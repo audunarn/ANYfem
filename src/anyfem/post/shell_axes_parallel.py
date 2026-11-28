@@ -6,14 +6,15 @@ children run while the worker does the ordinary recoveries:
 
 1. ``ShellAxesFanOut.start`` (before the ordinary recoveries): the solver
    module's public gate ``admit_shell_axes`` runs on every ORIGINAL shell; a
-   refusal is final.  For each admitted shell the original's recovery-input
-   digest is taken.  The solution is then encoded once through ANYfem's result
-   transport (the pre-recovery state: the ordinary recoveries have not yet
-   left any cache on the model) and the admitted shells are split into K
+   refusal is final.  The solution is then encoded once through ANYfem's
+   result transport (the pre-recovery state: the ordinary recoveries have not
+   yet left any cache on the model) and the admitted shells are split into K
    static partitions, each recovered by one contained child job
    (``job_process.run_in_worker_process(containment=True,
    terminate_on_cancel=True)``, the machinery the mesh jobs use; no pool of
-   its own).
+   its own).  While the children start, each admitted original's
+   recovery-input digest is taken (nothing has touched the originals since the
+   encoding, and the ordinary recoveries have not started).
 2. ``finish`` (after the ordinary recoveries): joins the children.  A child's
    entry is kept only when the copy's recovery-input digest equals the
    original's and the copy recovered (``ok``); every other admitted shell (a
@@ -66,6 +67,53 @@ MIN_PARALLEL_SHELLS = 512
 SHELLS_PER_CHILD = 256
 #: Admission / digest loop checks cancellation this often.
 _CHECK_EVERY = 256
+#: Element caches left out of the children's copy: stiffness matrices the
+#: elements recompute from their own inputs, exempt from the recovery-input
+#: digest, never read by the axes recovery.  Measured 2026-11-28: 148 of the
+#: quadratic 60 m barge's 191 MB transport payload are the stiffness matrices
+#: of its (non-shell) beam-shell coupling elements.
+_PAYLOAD_EXEMPT = frozenset({"_stiffness_matrix", "_hourglass_stiffness_matrix"})
+
+
+def _trim(envelope: Dict[str, Any]) -> Dict[str, Any]:
+    """The transport envelope with ``_PAYLOAD_EXEMPT`` caches left out of the
+    solver mesh's pickled elements (shallow copies; the originals and their
+    records' sharing are untouched).  Anything unexpected is left as it is."""
+
+    import copy
+
+    from anyfesolver.fe_core import FEMesh
+
+    from ..result_transport import _ELEMENT_PICKLE, _class_location
+
+    mesh_class = _class_location(FEMesh)
+    seen = set()
+    for obj in envelope.get("objects", ()):
+        if not isinstance(obj, dict) or obj.get("class") != mesh_class:
+            continue
+        values = obj.get("values")
+        elements = values.get("elements") if isinstance(values, dict) else None
+        if not isinstance(elements, dict):
+            continue
+        for record in elements.values():
+            if type(record) is not dict or id(record) in seen or record.get("codec") != _ELEMENT_PICKLE:
+                continue
+            seen.add(id(record))
+            element = record.get("value")
+            state = getattr(element, "__dict__", None)
+            if type(state) is not dict or not _PAYLOAD_EXEMPT & state.keys():
+                continue
+            try:
+                trimmed = copy.copy(element)
+            except Exception:  # noqa: BLE001 - keep the element as it is
+                continue
+            trimmed_state = getattr(trimmed, "__dict__", None)
+            if trimmed is element or type(trimmed) is not type(element) or type(trimmed_state) is not dict                     or trimmed_state is state:
+                continue
+            for key in _PAYLOAD_EXEMPT:
+                trimmed_state.pop(key, None)
+            record["value"] = trimmed
+    return envelope
 
 
 def parallel_refusal(n_shells: int) -> Optional[str]:
@@ -216,7 +264,6 @@ class ShellAxesFanOut:
                 if refused is not None:
                     case.entries[index] = refused
                     continue
-                case.originals[index] = recovery_input_digest(case.fe_model, case.u, eid)
                 dispatch.append((case_index, index))
         fan_out = cls(cases, progress, token)
         if not dispatch:
@@ -225,15 +272,15 @@ class ShellAxesFanOut:
             from ..job_process import dumps
             from ..result_transport import encode_result
 
-            payload = dumps(encode_result(owner, verify=False))
+            payload = dumps(_trim(encode_result(owner, verify=False)))
         except Exception as error:  # noqa: BLE001 - the transport refuses this result: serial on originals
             progress(f"recovering shell result axes serially [AXES_PARALLEL_UNAVAILABLE]: "
                      f"the result cannot be transported: {type(error).__name__}: {error}")
-            return fan_out  # finish() recovers every admitted shell serially
+            return fan_out  # finish() recovers every admitted shell serially (no digest needed)
         check()
         k = child_count(len(dispatch))
         fan_out.children = k
-        progress(f"recovering shell result axes on {k} child jobs")
+        progress(f"recovering shell result axes on {k} child jobs ({len(payload) / 1e6:.1f} MB model copy)")
         for j in range(k):
             items = dispatch[j::k]
             parts: List[tuple] = []
@@ -250,10 +297,20 @@ class ShellAxesFanOut:
         try:
             for thread in fan_out._threads:
                 thread.start()
+            # The originals' digests are taken while the children start (the
+            # transported state was encoded above and nothing has touched the
+            # originals since), and before the ordinary recoveries.
+            fan_out._digest_originals(dispatch, check)
         except BaseException:
             fan_out.abort()
             raise
         return fan_out
+
+    def _digest_originals(self, dispatch: Sequence[tuple], check: Callable[[int], None]) -> None:
+        for count, (case_index, index) in enumerate(dispatch):
+            check(count)
+            case = self._cases[case_index]
+            case.originals[index] = recovery_input_digest(case.fe_model, case.u, case.ids[index])
 
     def _run_child(self, j: int, payload: bytes, parts: list) -> None:
         from ..job_process import run_in_worker_process

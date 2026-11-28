@@ -203,6 +203,25 @@ def test_children_are_qualified_on_windows_only_and_never_from_a_daemonic_worker
     assert parallel.child_count(parallel.SHELLS_PER_CHILD * 2) <= 2
 
 
+def test_the_childrens_copy_leaves_out_only_the_stiffness_caches():
+    from anyfem.job_process import dumps, loads
+    from anyfem.result_transport import decode_result, encode_result
+
+    solution = _plate_solution()
+    mesh = solution.built.fe_model.mesh
+    before = {eid: dict(vars(element)) for eid, element in mesh.elements.items()}
+    assert any("_stiffness_matrix" in state for state in before.values())
+    copy = decode_result(loads(dumps(parallel._trim(encode_result(solution, verify=False)))))
+    for eid, element in mesh.elements.items():  # the originals are untouched
+        assert vars(element).keys() == before[eid].keys()
+        assert all(vars(element)[key] is value for key, value in before[eid].items())
+    copied = copy.built.fe_model.mesh.elements
+    assert copied.keys() == mesh.elements.keys()
+    for eid, element in copied.items():  # absent, or reset by the element's own pickle state
+        assert all(vars(element).get(key) is None for key in parallel._PAYLOAD_EXEMPT)
+        assert vars(element).keys() - parallel._PAYLOAD_EXEMPT == before[eid].keys() - parallel._PAYLOAD_EXEMPT
+
+
 # --------------------------------------------------- abort and cancellation
 @needs_children
 def test_abort_retires_every_child_and_attaches_nothing(small_children):
