@@ -1101,8 +1101,6 @@ def _worker_main(
     control: Any = None,
     worker_priority: str = "background",
 ) -> None:
-    from .jobs import _cancellation_token
-
     if worker_priority == "background":
         _lower_priority()
 
@@ -1170,7 +1168,13 @@ def _worker_main(
                     _abort_contained(4, owned_group)
             except (EOFError, OSError):
                 _abort_contained(4, owned_group)
-        token_factory = getattr(spec["function"], "cancellation_token_factory", _cancellation_token)
+        token_factory = getattr(spec["function"], "cancellation_token_factory", None)
+        if token_factory is None:
+            # Imported here, after the containment handshake, and only when the
+            # job brings no token of its own: anyfem.jobs pulls in the document
+            # and model chain (seconds), which must not count against a
+            # contained worker's bounded startup handshake.
+            from .jobs import _cancellation_token as token_factory
         token = token_factory()
 
         def forward_cancellation() -> None:

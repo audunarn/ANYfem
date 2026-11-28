@@ -174,6 +174,24 @@ def _child(*, payload: bytes, parts: Sequence[tuple], project: Any = None, progr
     return out
 
 
+class _ChildToken:
+    """The child job's own cancellation token (``cancellation_token_factory``):
+    the child then never imports the job manager's document and model chain.
+    Its trees are retired on cancellation anyway (``terminate_on_cancel``)."""
+
+    def __init__(self) -> None:
+        self._event = threading.Event()
+
+    def cancel(self, reason: Any = None) -> None:
+        self._event.set()
+
+    def is_cancelled(self) -> bool:
+        return self._event.is_set()
+
+
+_child.cancellation_token_factory = _ChildToken
+
+
 class _StopToken:
     """The children's token: cancelled by ``abort`` or by the job's own token."""
 
@@ -376,8 +394,11 @@ class ShellAxesFanOut:
 
         error = self._errors[j]
         if error is not None:
+            reason = " ".join(str(error).split())
+            if len(reason) > 300:
+                reason = reason[:297] + "..."
             self._progress(f"shell result axes: child job {j} did not complete "
-                           f"({getattr(error, 'remote_type', None) or type(error).__name__}); "
+                           f"({getattr(error, 'remote_type', None) or type(error).__name__}: {reason}); "
                            "its shells are recovered serially")
             return None
         result = self._results[j]

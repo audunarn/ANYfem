@@ -139,7 +139,7 @@ def test_a_failed_child_job_is_recovered_serially(small_children, monkeypatch):
     fan_out.finish()
     assert fan_out.children == 2 and len(calls) == 2
     assert all(call["containment"] and call["terminate_on_cancel"] for call in calls)
-    assert any("did not complete (WorkerProcessExited)" in message for message in messages)
+    assert any("did not complete (WorkerProcessExited: worker lost)" in message for message in messages)
     _records_equal(solution._requested_shell_axes, _serial(solution, provenances[0]), ignore=())
 
 
@@ -408,3 +408,19 @@ def test_the_workflow_requests_containment_only_for_axes_requests():
 
     assert _job_submit_options(_requested_recovery((scope("stress_von_mises"), scope("displacement.uz")))) == {}
     assert _job_submit_options(_requested_recovery((scope("axes_membrane_xx"),))) == {"containment": True}
+
+
+@pytest.mark.parametrize("containment", [False, True] if WINDOWS else [False])
+def test_a_function_with_its_own_token_factory_does_not_import_the_job_manager(containment):
+    """A contained child confirms its startup handshake (bounded) before the job
+    function runs; the worker must not spend that window importing anyfem.jobs
+    (the document and model chain, ~3.6 s) for a token the function does not
+    use.  Measured 2026-11-28: under load all 8 axes children of a quadratic
+    barge run missed the 10 s handshake."""
+
+    from anyfem.job_process import run_in_worker_process
+
+    result = run_in_worker_process(function=helpers.imports_before_function, kwargs={}, snapshot=None,
+                                   project_override={}, progress=lambda value: None, token=None,
+                                   containment=containment, **({"terminate_on_cancel": True} if containment else {}))
+    assert result == {"jobs_imported": False, "token": "_LightToken"}

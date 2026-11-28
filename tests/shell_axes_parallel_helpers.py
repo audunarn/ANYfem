@@ -43,3 +43,27 @@ def contained_sleeper(*, project, progress, cancellation_token=None):
 
     threading.Thread(target=child, daemon=True).start()
     time.sleep(600)
+
+
+class _LightToken:
+    def __init__(self):
+        import threading
+
+        self._event = threading.Event()
+
+    def cancel(self, reason=None):
+        self._event.set()
+
+    def is_cancelled(self):
+        return self._event.is_set()
+
+
+def imports_before_function(*, project=None, progress=None, cancellation_token=None):
+    """Whether the worker imported anyfem.jobs although this function brings its own token."""
+
+    import sys
+
+    return {"jobs_imported": "anyfem.jobs" in sys.modules, "token": type(cancellation_token).__name__}
+
+
+imports_before_function.cancellation_token_factory = _LightToken
