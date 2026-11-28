@@ -59,9 +59,12 @@ __all__ = [
     "loads",
     "prepare_call",
     "run_in_worker_process",
+    "in_contained_worker",
 ]
 
 _POLL_SECONDS = 0.05
+# Set in a worker process once its owned containment is confirmed ("go").
+_CONTAINED_WORKER = False
 _CONTAINED_POLL_SECONDS = 0.1
 _HANDSHAKE_SECONDS = 10.0
 _HANDSHAKE_POLL_SECONDS = 0.1
@@ -1033,6 +1036,15 @@ def _darwin_watch(
 
 
 # ----------------------------------------------------------------------
+def in_contained_worker() -> bool:
+    """Whether this process is a worker whose owned, kill-on-close containment
+    was confirmed by its parent (``run_in_worker_process(containment=True)``):
+    only such a process may start child jobs that a shutdown of its owner
+    retires with it."""
+
+    return _CONTAINED_WORKER
+
+
 def prepare_call(
     function: Callable[..., Any],
     kwargs: Mapping[str, Any],
@@ -1168,6 +1180,8 @@ def _worker_main(
                     _abort_contained(4, owned_group)
             except (EOFError, OSError):
                 _abort_contained(4, owned_group)
+            global _CONTAINED_WORKER
+            _CONTAINED_WORKER = True
         token_factory = getattr(spec["function"], "cancellation_token_factory", None)
         if token_factory is None:
             # Imported here, after the containment handshake, and only when the

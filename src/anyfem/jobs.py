@@ -490,14 +490,20 @@ class JobManager:
         try:
             return run(True)
         except WorkerProcessError as error:
-            with self._lock:
-                closing = self._shutdown
-            if (error.remote_type != "ContainmentUnavailable" or closing
+            # Only run_in_worker_process's own pre-dispatch refusal (raised in
+            # this process, so without a remote traceback) with its tree
+            # confirmed retired may fall back; an error the job itself
+            # reported, a cleanup failure or a shutdown never re-runs it.
+            if (error.remote_type != "ContainmentUnavailable" or error.remote_traceback
                     or getattr(error, "cleanup_failures", None)):
                 raise
-            # Refused before dispatch (the job never started): one ordinary,
-            # uncontained run, whose axes step is then serial.
             progress(f"contained analysis worker unavailable ({error}); shell result axes are recovered serially")
+            with self._lock:
+                if self._shutdown:
+                    raise
+            # One ordinary, uncontained run, whose axes step is then serial.
+            # A shutdown from here on stops it like any ordinary job
+            # (_register_process terminates a late registration).
             return run(False)
 
     def rerun(self, job_id: str, snapshot: ProjectSnapshot | None = None) -> JobRecord:

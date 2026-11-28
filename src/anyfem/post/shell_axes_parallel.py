@@ -123,9 +123,19 @@ def parallel_refusal(n_shells: int) -> Optional[str]:
         return "nested contained child jobs are qualified on Windows only"
     if multiprocessing.current_process().daemon:
         return "this worker is daemonic and cannot own child jobs"
+    if not _in_contained_worker():
+        # In-process (thread executor) or uncontained runs: nothing owns a
+        # tree that a shutdown of the job manager would retire.
+        return "the analysis does not run in an owned, contained worker process"
     if n_shells < MIN_PARALLEL_SHELLS:
         return f"{n_shells} shells (< {MIN_PARALLEL_SHELLS}): serial recovery is faster"
     return None
+
+
+def _in_contained_worker() -> bool:
+    from ..job_process import in_contained_worker
+
+    return in_contained_worker()
 
 
 def child_count(n_admitted: int) -> int:
@@ -349,21 +359,60 @@ class ShellAxesFanOut:
             if thread.is_alive() or thread.ident is not None:
                 thread.join()
 
+    def _cleanup_failures(self) -> List[str]:
+        """Children whose tree retirement run_in_worker_process could not confirm."""
+
+        failures = []
+        for j, error in enumerate(self._errors):
+            if error is None:
+                continue
+            details = getattr(error, "cleanup_failures", None)
+            if details or getattr(error, "remote_type", None) == "WorkerCleanupFailed":
+                failures.append(f"child job {j}: {'; '.join(map(str, details or ())) or error}")
+        return failures
+
     def abort(self) -> None:
-        """Retire every child tree (idempotent); the caller's error propagates."""
+        """Retire every child tree (idempotent).  Called while the caller's
+        error propagates: unconfirmed child retirements are attached to it as
+        cleanup notes (never masking it); without one in flight they raise."""
+
+        import sys
+
+        from ..job_process import WorkerProcessError, _cleanup_note
 
         self._stop.cancel()
         self._join()
+        failures = self._cleanup_failures()
+        if failures:
+            in_flight = sys.exc_info()[1]
+            if in_flight is not None:
+                _cleanup_note(in_flight, failures)
+            else:
+                error = WorkerProcessError("shell result-axes child job trees could not be confirmed retired",
+                                           remote_type="WorkerCleanupFailed")
+                _cleanup_note(error, failures)
+                raise error
 
     def finish(self) -> None:
-        """Join, merge, recover the rest serially on the originals, attach the records."""
+        """Join, merge, recover the rest serially on the originals, attach the records.
+
+        A child whose tree retirement was not confirmed fails the step (and the
+        job) before anything is recovered or attached; nothing falls back."""
+
+        from ..job_process import WorkerProcessError, _cleanup_note
 
         try:
             self._join()
         except BaseException:
             self.abort()
             raise
+        failures = self._cleanup_failures()
         token = self._outer
+        if failures:
+            error = WorkerProcessError("shell result-axes child job trees could not be confirmed retired; "
+                                       "nothing is attached", remote_type="WorkerCleanupFailed")
+            _cleanup_note(error, failures)
+            raise error
         if token is not None:
             token.raise_if_cancelled("shell result-axes recovery")
         kept = 0

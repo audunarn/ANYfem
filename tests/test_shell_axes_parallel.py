@@ -39,6 +39,10 @@ def small_children(monkeypatch):
     monkeypatch.setattr(parallel, "MIN_PARALLEL_SHELLS", 0)
     monkeypatch.setattr(parallel, "SHELLS_PER_CHILD", 1)
     monkeypatch.setattr(parallel, "MAX_CHILDREN", 2)
+    # This test process stands in for the owned contained analysis worker
+    # (test_an_axes_analysis_job_runs_its_children_in_the_contained_worker
+    # runs the real one).
+    monkeypatch.setattr(parallel, "_in_contained_worker", lambda: True, raising=False)
 
 
 def _plate_solution(order="linear"):
@@ -197,6 +201,10 @@ def test_children_are_qualified_on_windows_only_and_never_from_a_daemonic_worker
     assert parallel.parallel_refusal(large) == "this worker is daemonic and cannot own child jobs"
     monkeypatch.undo()
     if WINDOWS:
+        # Codex PR 2 r1 P1: an in-process (thread executor) analysis is not an
+        # owned contained worker; nothing would retire its children on shutdown.
+        assert parallel.parallel_refusal(large) == "the analysis does not run in an owned, contained worker process"
+        monkeypatch.setattr(parallel, "_in_contained_worker", lambda: True, raising=False)
         assert parallel.parallel_refusal(large) is None
         assert parallel.parallel_refusal(large - 1).startswith(f"{large - 1} shells")
     assert 1 <= parallel.child_count(10 ** 6) <= parallel.MAX_CHILDREN
@@ -424,3 +432,145 @@ def test_a_function_with_its_own_token_factory_does_not_import_the_job_manager(c
                                    project_override={}, progress=lambda value: None, token=None,
                                    containment=containment, **({"terminate_on_cancel": True} if containment else {}))
     assert result == {"jobs_imported": False, "token": "_LightToken"}
+
+
+# ------------------------------------------------------------ Codex PR 2 round 1
+def test_an_in_process_analysis_records_serially(monkeypatch):
+    """r1 P1: the thread executor (in-process analysis) never starts children."""
+
+    monkeypatch.setattr(parallel, "MIN_PARALLEL_SHELLS", 0)
+    messages = []
+    solution = _plate_solution()
+    _, provenances, fan_out = _start(solution, messages)
+    assert fan_out is None
+    assert any("[AXES_PARALLEL_UNAVAILABLE]" in m for m in messages)
+    assert not multiprocessing.active_children()
+    _records_equal(solution._requested_shell_axes, _serial(solution, provenances[0]), ignore=())
+
+
+@needs_children
+def test_an_axes_analysis_job_runs_its_children_in_the_contained_worker():
+    """End to end, no patches: JobManager process executor, contained analysis
+    worker, >= MIN_PARALLEL_SHELLS shells, records equal to a serial record."""
+
+    from anyfem.application.workflow import _execute_analysis_job
+    from anyfem.mesh_jobs import clone_mesh_for_job
+
+    project = _plate(pressure=1.0e3, in_plane=2.0e5)
+    mesh = project.generate_mesh(0.04)
+    manager = JobManager(project, executor="process")
+    record = manager.submit(AnalysisDefinition("Axes"), DocumentSession(project).snapshot(), _execute_analysis_job,
+                            kwargs={"solver_function": solve_linear_static, "analysis_name": "Linear static",
+                                    "options": {"mesh": clone_mesh_for_job(mesh)}, "requested_stress": True,
+                                    "requested_global_stress": True, "requested_shell_axes": True},
+                            containment=True)
+    assert manager.wait(record.id, timeout=300).status == JobStatus.COMPLETED, manager._logs[record.id][-3:]
+    messages = [entry["message"] for entry in manager._logs[record.id]]
+    result = manager.result(record.id)
+    n = len(result._requested_shell_axes["element_ids"])
+    assert n >= parallel.MIN_PARALLEL_SHELLS
+    assert any(m.startswith(f"shell result axes: {n} shells from ")
+               and m.endswith(" 0 recovered serially on the originals") for m in messages), messages
+    _records_equal(result._requested_shell_axes, _serial(result, result._requested_shell_axes["provenance"]),
+                   ignore=())
+
+
+def test_a_containment_refusal_reported_by_the_job_itself_is_never_retried(monkeypatch):
+    """r1 P2: only a local pre-dispatch refusal (no remote traceback) falls back."""
+
+    import anyfem.jobs as jobs
+
+    calls = []
+
+    def fake(**kwargs):
+        calls.append(kwargs["containment"])
+        raise WorkerProcessError("inner refusal", remote_type="ContainmentUnavailable",
+                                 remote_traceback="Traceback (most recent call last): ...")
+
+    monkeypatch.setattr(jobs, "run_in_worker_process", fake)
+    monkeypatch.setattr(jobs.os, "name", "nt")
+    manager = JobManager(Project("remote"), executor="process")
+    record = _submit(manager, helpers.contained_probe, containment=True)
+    assert manager.wait(record.id, timeout=30).status == JobStatus.FAILED
+    assert calls == [True]
+
+
+def test_no_fallback_worker_starts_after_a_shutdown_during_the_fallback(monkeypatch):
+    """r1 P2: a shutdown that lands while the fallback is announced stops it."""
+
+    import anyfem.jobs as jobs
+
+    calls = []
+    manager = JobManager(Project("closing"), executor="process")
+    original = manager._append_log
+
+    def fake(**kwargs):
+        calls.append(kwargs["containment"])
+        if kwargs["containment"]:
+            raise WorkerProcessError("no job object", remote_type="ContainmentUnavailable")
+        return "uncontained result"
+
+    def log_then_shutdown(job_id, kind, message, **details):
+        if "contained analysis worker unavailable" in str(message):
+            manager._shutdown = True  # what shutdown() sets, at the worst moment
+        return original(job_id, kind, message, **details)
+
+    monkeypatch.setattr(manager, "_append_log", log_then_shutdown)
+    monkeypatch.setattr(jobs, "run_in_worker_process", fake)
+    monkeypatch.setattr(jobs.os, "name", "nt")
+    record = _submit(manager, helpers.contained_probe, containment=True)
+    assert manager.wait(record.id, timeout=30).status == JobStatus.FAILED
+    assert calls == [True]
+
+
+@pytest.mark.parametrize("form", ["cleanup_failures", "WorkerCleanupFailed"])
+def test_an_unretired_child_tree_fails_the_step_and_attaches_nothing(small_children, monkeypatch, form):
+    """r1 P2: a child whose retirement was not confirmed is never treated as a
+    lost child (serial fallback); the step fails before anything is attached."""
+
+    from anyfem import job_process
+
+    real = job_process.run_in_worker_process
+    calls = []
+
+    def second_unretired(**kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            error = WorkerProcessError("tree", remote_type="WorkerCleanupFailed" if form == "WorkerCleanupFailed"
+                                       else "WorkerProcessExited")
+            if form == "cleanup_failures":
+                error.cleanup_failures = ["pid 1234 survived"]
+            raise error
+        return real(**kwargs)
+
+    monkeypatch.setattr(job_process, "run_in_worker_process", second_unretired)
+    solution = _plate_solution()
+    _, _, fan_out = _start(solution, [])
+    with pytest.raises(WorkerProcessError) as raised:
+        fan_out.finish()
+    assert raised.value.remote_type == "WorkerCleanupFailed"
+    assert "child job 1" in " ".join(raised.value.cleanup_failures)
+    assert not hasattr(solution, "_requested_shell_axes")
+
+
+def test_abort_attaches_unretired_children_to_the_error_in_flight(small_children, monkeypatch):
+    from anyfem import job_process
+
+    def unretired(**kwargs):
+        error = WorkerProcessError("cancelled", remote_type="CancelledByCaller")
+        error.cleanup_failures = ["pid 99 survived"]
+        raise error
+
+    monkeypatch.setattr(job_process, "run_in_worker_process", unretired)
+    solution = _plate_solution()
+    _, _, fan_out = _start(solution, [])
+    with pytest.raises(RuntimeError, match="ordinary recovery failed") as raised:
+        try:
+            raise RuntimeError("ordinary recovery failed")
+        except RuntimeError:
+            fan_out.abort()
+            raise
+    assert any("pid 99 survived" in failure for failure in raised.value.cleanup_failures)
+    with pytest.raises(WorkerProcessError) as direct:  # nothing in flight: the verdict raises
+        fan_out.abort()
+    assert direct.value.remote_type == "WorkerCleanupFailed"
