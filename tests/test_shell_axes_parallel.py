@@ -733,18 +733,21 @@ def test_an_ordinary_worker_error_keeps_the_historical_envelope():
     assert not getattr(raised.value, "cleanup_failures", None)
 
 
-@pytest.mark.parametrize("shape", ["four", "five", "six", "six_malformed"])
+@pytest.mark.parametrize("shape", ["four", "five", "six", "six_malformed", "six_none", "six_empty"])
 def test_every_error_envelope_shape_rebuilds(shape):
     from anyfem.job_process import _remote_error
 
     base = ("error", "RuntimeError", "boom", "Traceback ...")
     outcome = {"four": base, "five": base + ({"d": 1},), "six": base + ({"d": 1}, ["child survived"]),
-               "six_malformed": base + (None, "not a list")}[shape]
+               "six_malformed": base + (None, "not a list"), "six_none": base + (None, None),
+               "six_empty": base + (None, [])}[shape]
     error = _remote_error(outcome, ["outer survivor"])
     assert (error.remote_type, str(error), error.remote_traceback) == ("RuntimeError", "boom", "Traceback ...")
     assert error.remote_diagnostic == ({"d": 1} if shape in ("five", "six") else None)
     worker = {"four": [], "five": [], "six": ["in the worker: child survived"],
-              "six_malformed": ["in the worker: unreadable worker cleanup verdict: 'not a list'"]}[shape]
+              "six_malformed": ["in the worker: unreadable worker cleanup verdict: 'not a list'"],
+              "six_none": ["in the worker: unreadable worker cleanup verdict: None"],  # r5 P2
+              "six_empty": ["in the worker: unreadable worker cleanup verdict: []"]}[shape]
     assert error.cleanup_failures == worker + ["outer survivor"]
     assert not getattr(_remote_error(base, []), "cleanup_failures", None)
 

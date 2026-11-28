@@ -1824,9 +1824,13 @@ def _remote_error(outcome: tuple, cleanup_failures: list[str]) -> WorkerProcessE
         remote_traceback=remote_traceback,
         remote_diagnostic=rest[0] if rest else None,
     )
-    remote = rest[1] if len(rest) > 1 else None
-    if remote is not None and not (isinstance(remote, list) and all(isinstance(item, str) for item in remote)):
-        remote = [f"unreadable worker cleanup verdict: {remote!r}"[:500]]  # fail closed: still a verdict
+    remote = None
+    if len(rest) > 1:
+        # Present means a verdict: only a non-empty list of str reads as one;
+        # any other value (None and [] included) still counts (fail closed).
+        remote = rest[1]
+        if not (isinstance(remote, list) and remote and all(isinstance(item, str) for item in remote)):
+            remote = [f"unreadable worker cleanup verdict: {remote!r}"[:500]]
     merged = [f"in the worker: {item}" for item in (remote or ())] + list(cleanup_failures or ())
     if merged:
         _cleanup_note(error, merged)
