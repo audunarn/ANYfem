@@ -39,6 +39,7 @@ def small_children(monkeypatch):
     monkeypatch.setattr(parallel, "MIN_PARALLEL_SHELLS", 0)
     monkeypatch.setattr(parallel, "SHELLS_PER_CHILD", 1)
     monkeypatch.setattr(parallel, "MAX_CHILDREN", 2)
+    monkeypatch.setattr(parallel, "child_count", lambda n_admitted: min(2, n_admitted))  # host-independent K
     # This test process stands in for the owned contained analysis worker
     # (test_an_axes_analysis_job_runs_its_children_in_the_contained_worker
     # runs the real one).
@@ -523,45 +524,127 @@ def test_no_fallback_worker_starts_after_a_shutdown_during_the_fallback(monkeypa
     assert calls == [True]
 
 
+# ------------------------------------------------------------ Codex PR 2 round 2
+class _Stalling:
+    """Stand-in receive state: a result frame never completes (a partial stream)."""
+
+    real_class = None  # the unpatched receive state, captured before patching
+
+    def __init__(self):
+        self._real = self.real_class()
+        self.buffer = None
+        self.size = self.received = 0
+        self.kind = None
+
+    def accept(self, data):
+        message = self._real.accept(data)
+        if message is not None and message[0] in ("result", "encoded_result"):
+            self.buffer, self.kind = object(), message[0]  # the stream "ended partway"
+            return None
+        return message
+
+    def close(self):
+        self.buffer = None
+        self._real.close()
+
+
+@pytest.mark.parametrize("path", ["partial_stream", "cancelled_after_result"])
+def test_every_runner_failure_after_cleanup_carries_the_cleanup_verdict(monkeypatch, path):
+    """r2 P2: run_in_worker_process attaches unconfirmed retirement to whichever
+    error it raises after cleanup (here a partial stream, or a cancellation that
+    lands after a complete result), so callers can refuse a fallback on it."""
+
+    from anyfem import job_process
+
+    class Token:
+        cancelled = False
+
+        def is_cancelled(self):
+            return self.cancelled
+
+    token = Token()
+    real_cleanup = job_process._cleanup_worker
+
+    def unconfirmed(*args, **kwargs):
+        real_cleanup(*args, **kwargs)
+        token.cancelled = path == "cancelled_after_result"
+        return ["stand-in survivor"]
+
+    monkeypatch.setattr(job_process, "_cleanup_worker", unconfirmed)
+    if path == "partial_stream":
+        monkeypatch.setattr(_Stalling, "real_class", job_process._IncomingMessage)
+        monkeypatch.setattr(job_process, "_IncomingMessage", _Stalling)
+    with pytest.raises(WorkerProcessError) as raised:
+        job_process.run_in_worker_process(function=helpers.child_ping, kwargs={}, snapshot=None,
+                                          project_override={}, progress=lambda value: None, token=token)
+    assert raised.value.remote_type == ("ResultTransferError" if path == "partial_stream"
+                                        else "CancelledDuringTransfer")
+    assert raised.value.cleanup_failures == ["stand-in survivor"]
+
+
+@pytest.fixture
+def fake_children(monkeypatch):
+    """A deterministic two-child fan-out on any platform: the runner is a
+    stand-in keyed by the child's thread (anyfem-axes-child-<j>)."""
+
+    from anyfem import job_process
+
+    monkeypatch.setattr(parallel, "parallel_refusal", lambda n_shells: None)
+    monkeypatch.setattr(parallel, "child_count", lambda n_admitted: 2)
+    behaviour = {}
+
+    def runner(**kwargs):
+        j = int(threading.current_thread().name.rsplit("-", 1)[1])
+        raise behaviour[j]()
+
+    monkeypatch.setattr(job_process, "run_in_worker_process", runner)
+    return behaviour
+
+
+def _lost():
+    return WorkerProcessError("worker lost", remote_type="WorkerProcessExited")
+
+
 @pytest.mark.parametrize("form", ["cleanup_failures", "WorkerCleanupFailed"])
-def test_an_unretired_child_tree_fails_the_step_and_attaches_nothing(small_children, monkeypatch, form):
+def test_an_unretired_child_tree_fails_the_step_and_attaches_nothing(fake_children, form):
     """r1 P2: a child whose retirement was not confirmed is never treated as a
     lost child (serial fallback); the step fails before anything is attached."""
 
-    from anyfem import job_process
+    def unretired():
+        error = WorkerProcessError("tree", remote_type="WorkerCleanupFailed" if form == "WorkerCleanupFailed"
+                                   else "WorkerProcessExited")
+        if form == "cleanup_failures":
+            error.cleanup_failures = ["pid 1234 survived"]
+        return error
 
-    real = job_process.run_in_worker_process
-    calls = []
-
-    def second_unretired(**kwargs):
-        calls.append(1)
-        if len(calls) == 2:
-            error = WorkerProcessError("tree", remote_type="WorkerCleanupFailed" if form == "WorkerCleanupFailed"
-                                       else "WorkerProcessExited")
-            if form == "cleanup_failures":
-                error.cleanup_failures = ["pid 1234 survived"]
-            raise error
-        return real(**kwargs)
-
-    monkeypatch.setattr(job_process, "run_in_worker_process", second_unretired)
+    fake_children.update({0: _lost, 1: unretired})
     solution = _plate_solution()
     _, _, fan_out = _start(solution, [])
+    assert fan_out is not None and fan_out.children == 2
     with pytest.raises(WorkerProcessError) as raised:
         fan_out.finish()
     assert raised.value.remote_type == "WorkerCleanupFailed"
-    assert "child job 1" in " ".join(raised.value.cleanup_failures)
+    assert len(raised.value.cleanup_failures) == 1 and raised.value.cleanup_failures[0].startswith("child job 1")
     assert not hasattr(solution, "_requested_shell_axes")
 
 
-def test_abort_attaches_unretired_children_to_the_error_in_flight(small_children, monkeypatch):
-    from anyfem import job_process
+def test_lost_children_without_a_cleanup_verdict_are_recovered_serially(fake_children):
+    fake_children.update({0: _lost, 1: _lost})
+    solution = _plate_solution()
+    messages = []
+    _, provenances, fan_out = _start(solution, messages)
+    fan_out.finish()
+    assert sum("did not complete (WorkerProcessExited: worker lost)" in m for m in messages) == 2
+    _records_equal(solution._requested_shell_axes, _serial(solution, provenances[0]), ignore=())
 
-    def unretired(**kwargs):
+
+def test_abort_attaches_unretired_children_to_the_error_in_flight(fake_children):
+    def unretired():
         error = WorkerProcessError("cancelled", remote_type="CancelledByCaller")
         error.cleanup_failures = ["pid 99 survived"]
-        raise error
+        return error
 
-    monkeypatch.setattr(job_process, "run_in_worker_process", unretired)
+    fake_children.update({0: _lost, 1: unretired})
     solution = _plate_solution()
     _, _, fan_out = _start(solution, [])
     with pytest.raises(RuntimeError, match="ordinary recovery failed") as raised:
@@ -570,7 +653,7 @@ def test_abort_attaches_unretired_children_to_the_error_in_flight(small_children
         except RuntimeError:
             fan_out.abort()
             raise
-    assert any("pid 99 survived" in failure for failure in raised.value.cleanup_failures)
+    assert raised.value.cleanup_failures == ["child job 1: pid 99 survived"]
     with pytest.raises(WorkerProcessError) as direct:  # nothing in flight: the verdict raises
         fan_out.abort()
     assert direct.value.remote_type == "WorkerCleanupFailed"

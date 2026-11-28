@@ -1723,80 +1723,88 @@ def run_in_worker_process(
             if in_flight is not None:
                 _cleanup_note(in_flight, cleanup_failures)
 
-    if outcome is None:
-        if partial_stream:
-            raise WorkerProcessError(
-                f"worker transfer ended before completion (serialized_bytes={incoming.size}, received={received_bytes}, exit_code={process.exitcode}, connection_error={connection_error}); nothing attached",
-                remote_type="ResultTransferError")
+    # Every failure raised from here on carries the cleanup verdict as
+    # ``cleanup_failures`` (a caller may refuse a fallback on it), whichever
+    # error is primary: a partial stream, a cancellation, a remote error.
+    try:
+        if outcome is None:
+            if partial_stream:
+                raise WorkerProcessError(
+                    f"worker transfer ended before completion (serialized_bytes={incoming.size}, received={received_bytes}, exit_code={process.exitcode}, connection_error={connection_error}); nothing attached",
+                    remote_type="ResultTransferError")
+            error = WorkerProcessError(
+                f"the worker process ended unexpectedly (exit code {process.exitcode}, connection_error={connection_error}); "
+                "the application and the model are unaffected",
+                remote_type="WorkerProcessExited",
+            )
+            if cleanup_failures:
+                _cleanup_note(error, cleanup_failures)
+            raise error
+        if outcome[0] == "result":
+            if _is_cancelled(token):
+                raise WorkerProcessError("cancelled during worker result transfer; nothing attached", remote_type="CancelledDuringTransfer")
+            if cleanup_failures:
+                # Mandatory cleanup failed: the result exists but is not
+                # published while its worker tree was not confirmed retired.
+                raise WorkerProcessError(
+                    "the worker process tree could not be retired, so the result is "
+                    f"discarded: {'; '.join(cleanup_failures)}",
+                    remote_type="WorkerCleanupFailed",
+                )
+            return outcome[1]
+        if outcome[0] == "encoded_result":
+            # A result that refuses pickle travelled as plain data.  The worker
+            # tree is already confirmed retired (the cleanup above), so the
+            # decode happens here in the waiting job thread, before the result
+            # is returned and attached.  A decode failure is a structured
+            # transfer failure; the completed solve is never retried.
+            if cleanup_failures:
+                raise WorkerProcessError(
+                    "the worker process tree could not be retired, so the result is "
+                    f"discarded: {'; '.join(cleanup_failures)}",
+                    remote_type="WorkerCleanupFailed",
+                )
+            from .result_transport import decode_result
+
+            if _is_cancelled(token):
+                # Cancellation stays honoured while the completed result is being
+                # prepared for attachment: a job cancelled at this boundary ends
+                # cancelled, and its result is never attached.
+                raise WorkerProcessError(
+                    "the job was cancelled while its completed result was being "
+                    "transferred, so the result is not attached",
+                    remote_type="CancelledDuringTransfer",
+                )
+            progress("transferring the completed result")
+            try:
+                decoded = decode_result(outcome[1])
+            except Exception as error:
+                raise WorkerProcessError(
+                    f"the result could not be transferred to the application: "
+                    f"{type(error).__name__}: {error}",
+                    remote_type="ResultTransferError",
+                ) from error
+            if _is_cancelled(token):
+                raise WorkerProcessError(
+                    "the job was cancelled while its completed result was being "
+                    "transferred, so the result is not attached",
+                    remote_type="CancelledDuringTransfer",
+                )
+            return decoded
+        _, remote_type, message, remote_traceback, *rest = outcome
         error = WorkerProcessError(
-            f"the worker process ended unexpectedly (exit code {process.exitcode}, connection_error={connection_error}); "
-            "the application and the model are unaffected",
-            remote_type="WorkerProcessExited",
+            message,
+            remote_type=remote_type,
+            remote_traceback=remote_traceback,
+            remote_diagnostic=rest[0] if rest else None,
         )
         if cleanup_failures:
             _cleanup_note(error, cleanup_failures)
         raise error
-    if outcome[0] == "result":
-        if _is_cancelled(token):
-            raise WorkerProcessError("cancelled during worker result transfer; nothing attached", remote_type="CancelledDuringTransfer")
-        if cleanup_failures:
-            # Mandatory cleanup failed: the result exists but is not
-            # published while its worker tree was not confirmed retired.
-            raise WorkerProcessError(
-                "the worker process tree could not be retired, so the result is "
-                f"discarded: {'; '.join(cleanup_failures)}",
-                remote_type="WorkerCleanupFailed",
-            )
-        return outcome[1]
-    if outcome[0] == "encoded_result":
-        # A result that refuses pickle travelled as plain data.  The worker
-        # tree is already confirmed retired (the cleanup above), so the
-        # decode happens here in the waiting job thread, before the result
-        # is returned and attached.  A decode failure is a structured
-        # transfer failure; the completed solve is never retried.
-        if cleanup_failures:
-            raise WorkerProcessError(
-                "the worker process tree could not be retired, so the result is "
-                f"discarded: {'; '.join(cleanup_failures)}",
-                remote_type="WorkerCleanupFailed",
-            )
-        from .result_transport import decode_result
-
-        if _is_cancelled(token):
-            # Cancellation stays honoured while the completed result is being
-            # prepared for attachment: a job cancelled at this boundary ends
-            # cancelled, and its result is never attached.
-            raise WorkerProcessError(
-                "the job was cancelled while its completed result was being "
-                "transferred, so the result is not attached",
-                remote_type="CancelledDuringTransfer",
-            )
-        progress("transferring the completed result")
-        try:
-            decoded = decode_result(outcome[1])
-        except Exception as error:
-            raise WorkerProcessError(
-                f"the result could not be transferred to the application: "
-                f"{type(error).__name__}: {error}",
-                remote_type="ResultTransferError",
-            ) from error
-        if _is_cancelled(token):
-            raise WorkerProcessError(
-                "the job was cancelled while its completed result was being "
-                "transferred, so the result is not attached",
-                remote_type="CancelledDuringTransfer",
-            )
-        return decoded
-    _, remote_type, message, remote_traceback, *rest = outcome
-    error = WorkerProcessError(
-        message,
-        remote_type=remote_type,
-        remote_traceback=remote_traceback,
-        remote_diagnostic=rest[0] if rest else None,
-    )
-    if cleanup_failures:
-        _cleanup_note(error, cleanup_failures)
-    raise error
+    except WorkerProcessError as error:
+        if cleanup_failures and not getattr(error, "cleanup_failures", None):
+            _cleanup_note(error, cleanup_failures)
+        raise
 
 
 def _is_cancelled(token: Any) -> bool:
