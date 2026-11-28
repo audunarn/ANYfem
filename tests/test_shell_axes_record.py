@@ -195,12 +195,11 @@ def test_worker_step_attaches_records_only_on_request():
 
 
 def test_axes_step_runs_before_the_ordinary_recoveries():
-    """Owner decision 2026-11-27 (D2-1 (b)).  The solver's ordinary recovery of a
-    model with >= 100 elements caches its batch plan on the mesh, which the axes
-    module does not admit; with the old order (axes after the stress recovery)
-    every shell was refused AXES_OBJECT_NOT_PLAIN."""
-
-    from anyfesolver.shell_axes_outputs import recover_shell_axes
+    """Owner decision 2026-11-27 (D2-1 (b)): the axes step starts before the
+    ordinary recoveries, which cache the batch plan on a mesh of >= 100
+    elements.  Since ANYfeSolver#98 the module admits that cache (never read):
+    a serial recovery AFTER the ordinary recoveries -- the parallel route's
+    fallback on the originals -- gives the same record bit for bit."""
 
     flags = dict(requested_stress=True, requested_global_stress=True)
     solution = _run_job(_plate(pressure=1.0e3, in_plane=2.0e5), "Linear static", solve_linear_static, True,
@@ -210,22 +209,18 @@ def test_axes_step_runs_before_the_ordinary_recoveries():
     record = solution._requested_shell_axes
     assert set(record["element_refusal"]) == {""}
     assert solution._requested_global_stress is not None
-    # ... and the condition is real: after the ordinary recovery the module
-    # refuses (fails closed), so the order matters.
-    element = fe.mesh.elements[int(record["element_ids"][0])]
-    u = np.asarray(solution.displacements, float)[np.asarray(element.get_dof_mapping(fe.mesh))]
-    with pytest.raises(ShellAxesRefusal) as refused:
-        recover_shell_axes(element, fe.mesh, u, fe.get_material(element.material_name))
-    assert refused.value.code == "AXES_OBJECT_NOT_PLAIN"
+    assert "_recovery_batch_plan" in vars(fe.mesh)  # the cache is really there
+    after = recover_shell_axes_record(fe, solution.displacements, provenance=record["provenance"])
+    _records_equal(record, after, ignore=())
 
 
 def test_worker_step_refuses_unqualified_analyses():
-    from anyfem.application.workflow import _attach_shell_axes_records
+    from anyfem.application.workflow import _start_shell_axes_records
 
     project = _plate(tension=False)
     nonlinear = solve_nonlinear_static(project, target_size=0.5)
     with pytest.raises(ValueError, match="AXES_ANALYSIS_NOT_QUALIFIED"):
-        _attach_shell_axes_records(nonlinear, lambda msg: None)
+        _start_shell_axes_records(nonlinear, lambda msg: None)
 
 
 def test_transport_carries_the_record():
@@ -726,13 +721,10 @@ def test_a_non_str_mesh_key_refuses_every_shell():
     assert set(record["element_refusal"]) == {"AXES_OBJECT_NOT_PLAIN"}
 
 
-def test_without_the_admission_gate_every_shell_is_refused(monkeypatch):
-    """Temporary dependency on the private ``shell_axes_outputs._admit``
-    (coordinator 2026-11-27): without it nothing of an unadmitted element is
-    used; every shell carries a typed refusal (fail closed)."""
-
-    import sys
-    import types
+def test_the_public_admission_gate_decides_before_anything_is_used(monkeypatch):
+    """The solver's public ``admit_shell_axes`` (ANYfeSolver#98) is the gate:
+    its refusal is the element's entry, and nothing else of the element (its
+    material, DOFs, recovery) is touched."""
 
     import anyfesolver.shell_axes_outputs as solver_module
 
@@ -740,12 +732,20 @@ def test_without_the_admission_gate_every_shell_is_refused(monkeypatch):
 
     solution = solve_linear_static(_plate(pressure=1.0e3, in_plane=2.0e5), target_size=0.25)
     fe = solution.built.fe_model
-    stand_in = types.ModuleType(solver_module.__name__)
-    stand_in.__dict__.update({k: v for k, v in vars(solver_module).items() if k != "_admit"})
-    monkeypatch.setitem(sys.modules, solver_module.__name__, stand_in)
-    assert module._admission_gate() is None
+    assert not hasattr(module, "_admission_gate")
+
+    def refuse(element, mesh):
+        raise ShellAxesRefusal("AXES_OBJECT_NOT_PLAIN", "stand-in refusal")
+
+    def untouched(*args, **kwargs):
+        raise AssertionError("an unadmitted element was used")
+
+    monkeypatch.setattr(solver_module, "admit_shell_axes", refuse)
+    monkeypatch.setattr(module, "_resolve_inputs", untouched)
+    monkeypatch.setattr(solver_module, "recover_shell_axes", untouched)
     record = recover_shell_axes_record(fe, solution.displacements)
-    assert set(record["element_refusal"]) == {"AXES_ADMISSION_UNAVAILABLE"}
+    assert set(record["element_refusal"]) == {"AXES_OBJECT_NOT_PLAIN"}
+    assert set(record["element_refusal_reason"]) == {"stand-in refusal"}
     assert record["station_offsets"][-1] == 0
 
 
@@ -1214,7 +1214,7 @@ def test_writer_checks_exact_result_classes(damage):
 def test_worker_step_refuses_a_batch_case_that_is_not_linear():
     import dataclasses
 
-    from anyfem.application.workflow import _attach_shell_axes_records
+    from anyfem.application.workflow import _start_shell_axes_records
     from anyfem.post.results import LinearSolution
 
     batch = solve_linear_static_many(_plate(), target_size=0.5, load_cases=("default", "second"))
@@ -1223,7 +1223,7 @@ def test_worker_step_refuses_a_batch_case_that_is_not_linear():
     batch.shapes[0] = Impostor(**{field.name: getattr(case, field.name)
                                   for field in dataclasses.fields(case) if field.init})
     with pytest.raises(ValueError, match="AXES_ANALYSIS_NOT_QUALIFIED"):
-        _attach_shell_axes_records(batch, lambda message: None)
+        _start_shell_axes_records(batch, lambda message: None)
 
 
 def test_validation_bounds_stations_per_span_and_per_shell(monkeypatch, stored_tables):

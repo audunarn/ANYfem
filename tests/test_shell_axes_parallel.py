@@ -1,0 +1,391 @@
+"""D2-1 PR 2: shell result-axes records on contained child jobs (owner route A, 2026-11-28).
+
+The child route must give the serial record bit for bit (provenance included)
+for in-contract inputs, recover everything it cannot vouch for serially on the
+originals, retire every child on abort / cancellation, and run only where
+nested containment is qualified (Windows); elsewhere the PR 1 serial step runs
+with a typed reason.
+"""
+
+from __future__ import annotations
+
+import multiprocessing
+import os
+import threading
+import time
+
+import numpy as np
+import pytest
+
+import shell_axes_parallel_helpers as helpers
+from anyfem import solve_linear_static, solve_linear_static_many
+from anyfem.document import DocumentSession
+from anyfem.job_process import WorkerProcessError
+from anyfem.jobs import JobManager
+from anyfem.model.project import Project
+from anyfem.model.records import AnalysisDefinition, JobStatus
+from anyfem.post import shell_axes_parallel as parallel
+from anyfem.post.shell_axes_record import recover_shell_axes_record
+from test_shell_axes_record import _plate, _records_equal, _run_job
+
+WINDOWS = os.name == "nt"
+needs_children = pytest.mark.skipif(not WINDOWS, reason="nested contained child jobs are qualified on Windows only")
+
+
+@pytest.fixture
+def small_children(monkeypatch):
+    """Let a small test model use the child route (parent-side thresholds only)."""
+
+    monkeypatch.setattr(parallel, "MIN_PARALLEL_SHELLS", 0)
+    monkeypatch.setattr(parallel, "SHELLS_PER_CHILD", 1)
+    monkeypatch.setattr(parallel, "MAX_CHILDREN", 2)
+
+
+def _plate_solution(order="linear"):
+    project = _plate(pressure=1.0e3, in_plane=2.0e5)
+    mesh = project.generate_mesh(0.25, **({"order": "quadratic"} if order == "quadratic" else {}))
+    return solve_linear_static(project, mesh=mesh)
+
+
+def _v2d_solution():
+    from result_transport_helpers import s3_linear_result
+
+    return s3_linear_result(project=None, progress=lambda message=None: None)
+
+
+def _serial(solution, provenance):
+    from anyfem.post.solved_geometry import solved_model_of
+
+    return recover_shell_axes_record(solved_model_of(solution), solution.displacements, provenance=provenance)
+
+
+def _start(solution, messages, token=None):
+    cases = tuple(solution.shapes) if hasattr(solution, "shapes") else (solution,)
+    provenances = [{"analysis": "test", "case_index": index} for index in range(len(cases))]
+    return cases, provenances, parallel.ShellAxesFanOut.start(cases, provenances, messages.append, token,
+                                                               owner=solution)
+
+
+def _no_children_left():
+    deadline = time.monotonic() + 10
+    while multiprocessing.active_children():
+        assert time.monotonic() < deadline, multiprocessing.active_children()
+        time.sleep(0.05)
+
+
+# ------------------------------------------------------------------ parity
+@needs_children
+@pytest.mark.parametrize("model", ["q4", "q8", "v2d"])
+def test_child_route_record_is_the_serial_record_bit_for_bit(small_children, model):
+    solution = {"q4": _plate_solution, "q8": lambda: _plate_solution("quadratic"), "v2d": _v2d_solution}[model]()
+    messages = []
+    cases, provenances, fan_out = _start(solution, messages)
+    assert fan_out is not None and fan_out.children >= 1
+    fan_out.finish()
+    n = len(solution._requested_shell_axes["element_ids"])
+    assert f"shell result axes: {n} shells from {fan_out.children} child jobs, 0 recovered serially on the originals" \
+        in messages
+    _records_equal(solution._requested_shell_axes, _serial(solution, provenances[0]), ignore=())
+    _no_children_left()
+
+
+@needs_children
+def test_child_route_records_every_batch_case_like_the_serial_step(small_children):
+    solution = solve_linear_static_many(_plate(), load_cases=("default", "second"), target_size=0.25)
+    messages = []
+    cases, provenances, fan_out = _start(solution, messages)
+    fan_out.finish()
+    assert len(cases) == 2
+    for case, provenance in zip(cases, provenances):
+        _records_equal(case._requested_shell_axes, _serial(case, provenance), ignore=())
+    assert not np.array_equal(cases[0]._requested_shell_axes["bending_tensors"],
+                              cases[1]._requested_shell_axes["bending_tensors"], equal_nan=True)
+
+
+# ------------------------------------------------------------- fallbacks
+@needs_children
+def test_an_entry_whose_digest_differs_is_recovered_serially_on_the_original(small_children):
+    solution = _plate_solution()
+    messages = []
+    _, provenances, fan_out = _start(solution, messages)
+    case = fan_out._cases[0]
+    first, second = sorted(case.originals)[:2]
+    case.originals[first] = "0" * 64  # never a copy's digest
+    case.originals[second] = None  # identity not established
+    fan_out.finish()
+    n = len(case.ids)
+    assert f"shell result axes: {n - 2} shells from {fan_out.children} child jobs, 2 recovered serially " \
+           "on the originals" in messages
+    _records_equal(solution._requested_shell_axes, _serial(solution, provenances[0]), ignore=())
+
+
+@needs_children
+def test_a_failed_child_job_is_recovered_serially(small_children, monkeypatch):
+    from anyfem import job_process
+
+    real = job_process.run_in_worker_process
+    calls = []
+
+    def first_fails(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            raise WorkerProcessError("worker lost", remote_type="WorkerProcessExited")
+        return real(**kwargs)
+
+    monkeypatch.setattr(job_process, "run_in_worker_process", first_fails)
+    solution = _plate_solution()
+    messages = []
+    _, provenances, fan_out = _start(solution, messages)
+    fan_out.finish()
+    assert fan_out.children == 2 and len(calls) == 2
+    assert all(call["containment"] and call["terminate_on_cancel"] for call in calls)
+    assert any("did not complete (WorkerProcessExited)" in message for message in messages)
+    _records_equal(solution._requested_shell_axes, _serial(solution, provenances[0]), ignore=())
+
+
+@needs_children
+def test_a_malformed_child_result_is_recovered_serially(small_children, monkeypatch):
+    from anyfem import job_process
+
+    monkeypatch.setattr(job_process, "run_in_worker_process", lambda **kwargs: [[("x", ("ok",))]])
+    solution = _plate_solution()
+    messages = []
+    _, provenances, fan_out = _start(solution, messages)
+    fan_out.finish()
+    assert f"shell result axes: 0 shells from 2 child jobs, {len(fan_out._cases[0].ids)} recovered serially " \
+           "on the originals" in messages
+    _records_equal(solution._requested_shell_axes, _serial(solution, provenances[0]), ignore=())
+
+
+def test_an_untransportable_result_is_recovered_serially(small_children, monkeypatch):
+    from anyfem import result_transport
+
+    def refuse(*args, **kwargs):
+        raise TypeError("not transportable")
+
+    monkeypatch.setattr(result_transport, "encode_result", refuse)
+    monkeypatch.setattr(parallel, "parallel_refusal", lambda n_shells: None)
+    solution = _plate_solution()
+    messages = []
+    _, provenances, fan_out = _start(solution, messages)
+    assert fan_out.children == 0
+    fan_out.finish()
+    assert any("[AXES_PARALLEL_UNAVAILABLE]: the result cannot be transported: TypeError" in m for m in messages)
+    _records_equal(solution._requested_shell_axes, _serial(solution, provenances[0]), ignore=())
+
+
+def test_without_qualified_children_the_serial_step_runs_with_a_typed_reason(monkeypatch):
+    monkeypatch.setattr(parallel, "parallel_refusal", lambda n_shells: "stand-in reason")
+    solution = _plate_solution()
+    messages = []
+    _, provenances, fan_out = _start(solution, messages)
+    assert fan_out is None  # attached now, before the ordinary recoveries
+    assert "recovering shell result axes serially [AXES_PARALLEL_UNAVAILABLE]: stand-in reason" in messages
+    _records_equal(solution._requested_shell_axes, _serial(solution, provenances[0]), ignore=())
+
+
+def test_children_are_qualified_on_windows_only_and_never_from_a_daemonic_worker(monkeypatch):
+    large = parallel.MIN_PARALLEL_SHELLS
+    monkeypatch.setattr(parallel.os, "name", "posix")
+    assert parallel.parallel_refusal(large) == "nested contained child jobs are qualified on Windows only"
+    monkeypatch.setattr(parallel.os, "name", "nt")
+
+    class Daemonic:
+        daemon = True
+
+    monkeypatch.setattr(parallel.multiprocessing, "current_process", lambda: Daemonic())
+    assert parallel.parallel_refusal(large) == "this worker is daemonic and cannot own child jobs"
+    monkeypatch.undo()
+    if WINDOWS:
+        assert parallel.parallel_refusal(large) is None
+        assert parallel.parallel_refusal(large - 1).startswith(f"{large - 1} shells")
+    assert 1 <= parallel.child_count(10 ** 6) <= parallel.MAX_CHILDREN
+    assert parallel.child_count(parallel.SHELLS_PER_CHILD * 2) <= 2
+
+
+# --------------------------------------------------- abort and cancellation
+@needs_children
+def test_abort_retires_every_child_and_attaches_nothing(small_children):
+    solution = _plate_solution()
+    _, _, fan_out = _start(solution, [])
+    fan_out.abort()
+    assert not any(thread.is_alive() for thread in fan_out._threads)
+    assert not hasattr(solution, "_requested_shell_axes")
+    _no_children_left()
+
+
+@needs_children
+def test_cancellation_retires_the_children_and_cancels_the_step(small_children):
+    from anyfesolver import CancellationToken
+
+    token = CancellationToken()
+    solution = _plate_solution()
+    _, _, fan_out = _start(solution, [], token)
+    token.cancel("test")
+    with pytest.raises(Exception) as raised:
+        fan_out.finish()
+    assert "cancel" in type(raised.value).__name__.lower() or "cancel" in str(raised.value).lower()
+    assert not hasattr(solution, "_requested_shell_axes")
+    _no_children_left()
+
+
+# ------------------------------------------------------- the analysis job
+@needs_children
+def test_analysis_job_records_equal_the_serial_step_and_keep_the_ordinary_recoveries(small_children, monkeypatch):
+    flags = dict(requested_stress=True, requested_global_stress=True)
+    parallel_run = _run_job(_plate(pressure=1.0e3, in_plane=2.0e5), "Linear static", solve_linear_static, True,
+                            target_size=0.08, job_flags=flags)
+    monkeypatch.setattr(parallel, "parallel_refusal", lambda n_shells: "serial reference")
+    serial_run = _run_job(_plate(pressure=1.0e3, in_plane=2.0e5), "Linear static", solve_linear_static, True,
+                          target_size=0.08, job_flags=flags)
+    _records_equal(parallel_run._requested_shell_axes, serial_run._requested_shell_axes, ignore=())
+    assert parallel_run._requested_global_stress is not None
+    assert "_recovery_batch_plan" in vars(parallel_run.built.fe_model.mesh)
+
+
+@needs_children
+def test_a_failing_ordinary_recovery_retires_the_children(small_children, monkeypatch):
+    from anyfem.application import workflow
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("ordinary recovery failed")
+
+    monkeypatch.setattr(workflow, "_ordinary_recoveries", fail)
+    with pytest.raises(RuntimeError, match="ordinary recovery failed"):
+        _run_job(_plate(pressure=1.0e3, in_plane=2.0e5), "Linear static", solve_linear_static, True,
+                 target_size=0.25, job_flags=dict(requested_stress=True))
+    _no_children_left()
+
+
+# ------------------------------------------------- contained analysis job
+def _submit(manager, function, **kwargs):
+    project = manager.project
+    return manager.submit(AnalysisDefinition("Job"), DocumentSession(project).snapshot(), function, **kwargs)
+
+
+def test_ordinary_process_jobs_stay_uncontained_daemonic_workers():
+    manager = JobManager(Project("ordinary"), executor="process")
+    record = _submit(manager, helpers.contained_probe)
+    manager.wait(record.id, timeout=120)
+    assert manager.result(record.id)["daemon"] is True
+    assert manager._requests[record.id].containment is False
+
+
+@needs_children
+def test_a_contained_analysis_job_can_run_contained_child_jobs():
+    manager = JobManager(Project("contained"), executor="process")
+    record = _submit(manager, helpers.contained_probe, containment=True)
+    assert manager.wait(record.id, timeout=120).status == JobStatus.COMPLETED
+    result = manager.result(record.id)
+    assert result["daemon"] is False and result["child"]["ppid"] == result["pid"]
+    assert manager._requests[record.id].tree is None  # registration retracted after the run
+
+
+def test_containment_is_requested_only_on_windows(monkeypatch):
+    import anyfem.jobs as jobs
+
+    calls = []
+
+    def fake(**kwargs):
+        calls.append(kwargs)
+        return "done"
+
+    monkeypatch.setattr(jobs, "run_in_worker_process", fake)
+    manager = JobManager(Project("platform"), executor="process")
+    monkeypatch.setattr(jobs.os, "name", "posix")
+    record = _submit(manager, helpers.contained_probe, containment=True)
+    manager.wait(record.id, timeout=30)
+    monkeypatch.setattr(jobs.os, "name", "nt")
+    record = _submit(manager, helpers.contained_probe, containment=True)
+    manager.wait(record.id, timeout=30)
+    assert [call["containment"] for call in calls] == [False, True]
+    assert calls[0]["on_tree"] is None and callable(calls[1]["on_tree"])
+
+
+@pytest.mark.parametrize("failure", ["unavailable", "cleanup_failed", "other"])
+def test_containment_refusal_falls_back_once_to_an_ordinary_worker(monkeypatch, failure):
+    import anyfem.jobs as jobs
+
+    calls = []
+
+    def fake(**kwargs):
+        calls.append(kwargs["containment"])
+        if kwargs["containment"]:
+            error = WorkerProcessError("no job object", remote_type="ContainmentUnavailable"
+                                       if failure != "other" else "WorkerProcessExited")
+            if failure == "cleanup_failed":
+                error.cleanup_failures = ["tree not retired"]
+            raise error
+        return "uncontained result"
+
+    monkeypatch.setattr(jobs, "run_in_worker_process", fake)
+    monkeypatch.setattr(jobs.os, "name", "nt")
+    manager = JobManager(Project("fallback"), executor="process")
+    record = _submit(manager, helpers.contained_probe, containment=True)
+    final = manager.wait(record.id, timeout=30)
+    if failure == "unavailable":
+        assert calls == [True, False] and final.status == JobStatus.COMPLETED
+        assert manager.result(record.id) == "uncontained result"
+        assert any("contained analysis worker unavailable" in entry.get("message", "")
+                   for entry in manager._logs[record.id])
+    else:
+        assert calls == [True] and final.status == JobStatus.FAILED
+
+
+def test_rerun_keeps_the_containment(monkeypatch):
+    import anyfem.jobs as jobs
+
+    monkeypatch.setattr(jobs, "run_in_worker_process", lambda **kwargs: "done")
+    manager = JobManager(Project("rerun"), executor="process")
+    record = _submit(manager, helpers.contained_probe, containment=True)
+    manager.wait(record.id, timeout=30)
+    again = manager.rerun(record.id)
+    manager.wait(again.id, timeout=30)
+    assert manager._requests[again.id].containment is True
+
+
+def _alive(pid: int) -> bool:
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel32.OpenProcess(0x00100000 | 0x1000, False, pid)  # SYNCHRONIZE | QUERY_LIMITED
+    if not handle:
+        return False
+    try:
+        return kernel32.WaitForSingleObject(ctypes.c_void_p(handle), 0) == 0x102  # WAIT_TIMEOUT
+    finally:
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+
+@needs_children
+def test_shutdown_retires_the_contained_worker_and_its_child_jobs():
+    manager = JobManager(Project("shutdown"), executor="process")
+    record = _submit(manager, helpers.contained_sleeper, containment=True)
+    deadline = time.monotonic() + 120
+    child = None
+    while child is None:
+        assert time.monotonic() < deadline
+        for event in manager.poll():
+            if str(event.message).startswith("child "):
+                child = int(str(event.message).split()[1])
+        time.sleep(0.05)
+    request = manager._requests[record.id]
+    assert request.tree is not None and _alive(child)
+    worker = request.process
+    manager.shutdown()
+    assert manager.wait(record.id, timeout=30).status == JobStatus.FAILED
+    deadline = time.monotonic() + 10
+    while _alive(child) or worker.is_alive():
+        assert time.monotonic() < deadline, "a contained child outlived shutdown"
+        time.sleep(0.05)
+
+
+def test_the_workflow_requests_containment_only_for_axes_requests():
+    from anyfem.application.workflow import _job_submit_options, _requested_recovery
+
+    def scope(key):
+        return {"request": {"quantity_keys": [key], "basis": "global", "recovery": "native"}}
+
+    assert _job_submit_options(_requested_recovery((scope("stress_von_mises"), scope("displacement.uz")))) == {}
+    assert _job_submit_options(_requested_recovery((scope("axes_membrane_xx"),))) == {"containment": True}

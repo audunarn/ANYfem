@@ -23,12 +23,13 @@ Non-shell elements (beams, springs, solids, couplings) are not shells and are
 not recorded.  Solver errors of the recovery itself propagate unchanged (the
 analysis job fails, as an ordinary recovery error does).
 
-The loop is serial (a parallel route is a separate, later slice).  Each
-shell is first admitted by the solver module's own pre-recovery gate, before
-any of its material, DOFs or data are used.  Temporary dependency: that gate
-is the module's private ``_admit`` until the solver exposes a public
-``admit_shell_axes``; without it every shell is refused
-(``AXES_ADMISSION_UNAVAILABLE``), never recovered unadmitted.
+Each shell is first admitted by the solver module's public pre-recovery gate
+``admit_shell_axes`` (ANYfeSolver#98), before any of its material, DOFs or
+data are used.  ``recover_shell_axes_record`` is the serial loop; the
+parallel route (``post.shell_axes_parallel``) builds the same record from
+entries recovered on transported copies, kept only where the copy's
+recovery-input digest (``recovery_input_digest``) equals the original's, and
+recovers everything else serially on the original.
 
 Reader contract (owner decision 2026-11-27, option A).  The reader checks
 the stored record's structural integrity (schema, dtypes, shapes, lengths,
@@ -145,19 +146,18 @@ def _plain_float(value: Any) -> float:
 
 
 # ------------------------------------------------------------ one element
-def _admission_gate() -> Optional[Callable[[Any, Any], Any]]:
-    """The module's own pre-recovery admission (exact type, plain element, mesh
-    and nodes, exact attribute types), the first thing ``recover_shell_axes``
-    does.  ``anyfesolver.shell_axes_outputs._admit`` is a private name of the
-    opt-in module (a public equivalent is requested from the solver side);
-    without it there is no pool and no early gate (``recover_shell_axes``
-    still admits first)."""
+def admission_refusal(element: Any, mesh: Any) -> Optional[tuple]:
+    """The solver module's public pre-recovery gate ``admit_shell_axes`` (exact
+    type, plain element, mesh and nodes, exact attribute types; the first step
+    of ``recover_shell_axes``): None when admitted, else the refusal entry."""
+
+    from anyfesolver.shell_axes_outputs import ShellAxesRefusal, admit_shell_axes
 
     try:
-        from anyfesolver.shell_axes_outputs import _admit
-    except ImportError:
-        return None
-    return _admit if callable(_admit) else None
+        admit_shell_axes(element, mesh)
+    except ShellAxesRefusal as refusal:
+        return ("refused", _text(refusal.code), _text(refusal.reason))
+    return None
 
 
 def _resolve_inputs(fe_model: Any, u: np.ndarray, eid: int):
@@ -207,15 +207,9 @@ def _element_entry(fe_model: Any, u: np.ndarray, eid: int, admitted: bool = Fals
     mesh = fe_model.mesh
     element = mesh.elements[eid]
     if not admitted:
-        gate = _admission_gate()
-        if gate is None:
-            # Never resolve material or DOFs of an unadmitted element (fail closed).
-            return ("refused", "AXES_ADMISSION_UNAVAILABLE",
-                    "the solver module's admission gate is unavailable in this installation")
-        try:
-            gate(element, mesh)
-        except ShellAxesRefusal as refusal:
-            return ("refused", _text(refusal.code), _text(refusal.reason))
+        refused = admission_refusal(element, mesh)
+        if refused is not None:
+            return refused
     resolved = _resolve_inputs(fe_model, u, eid)
     if isinstance(resolved[0], str):
         return resolved
@@ -272,14 +266,127 @@ def _element_entry(fe_model: Any, u: np.ndarray, eid: int, admitted: bool = Fals
     )
 
 
-def _entries(fe_model: Any, u: np.ndarray, ids: Sequence[int],
-             cancelled: Optional[Callable[[], None]]) -> list:
+def element_entries(fe_model: Any, u: np.ndarray, ids: Sequence[int],
+                    cancelled: Optional[Callable[[], None]] = None) -> list:
+    """Serial entries in ``ids`` order (each admitted first, on ``fe_model``)."""
+
     entries = []
     for eid in ids:
         if cancelled is not None:
             cancelled()
         entries.append(_element_entry(fe_model, u, eid))
     return entries
+
+
+# ------------------------------------------------------- recovery-input digest
+#: State that the result transport does not carry by value and that is not a
+#: recovery input: stiffness/component caches the element recomputes from its
+#: own inputs, and the solver's mutation-ownership tokens (epoch objects).
+#: Measured (Q4 e4-pl, legacy Q8, S3 V2D; ANYfem 2026-11-27): these are the
+#: only element and node entries whose values differ after the transport or
+#: have no value identity.  ``_qualified_v2d_lease_epochs`` is the V2D capture
+#: subscription cache the solver admits and never reads (ANYfeSolver#98).
+#: Every other entry must be equal by value.
+_TRANSPORT_EXEMPT = {
+    "element": frozenset({
+        "_stiffness_matrix", "_hourglass_stiffness_matrix", "_qualified_cache_key",
+        "_qualified_component_guard", "_qualified_components",
+        "_qualified_direct_state_token", "_qualified_direct_state_tokens",
+        "_qualified_v2d_lease_epochs",
+    }),
+    "node": frozenset({"_qualified_direct_state_token", "_qualified_direct_state_tokens"}),
+}
+_DIGEST_SCALARS = (float, int, bool, str, bytes, type(None), np.float64, np.int64, np.bool_, np.float32, np.int32)
+_DIGEST_BUDGET = 200_000
+_MARK = object()
+
+
+class _Opaque(Exception):
+    """A value whose identity the digest cannot establish."""
+
+
+def _feed(digest: Any, value: Any) -> None:
+    """Deterministic, process-independent value digest of plain data and of
+    objects with an instance dict (recursively); anything else is opaque."""
+
+    import types
+
+    stack = [value]
+    visited = 0
+    while stack:
+        item = stack.pop()
+        visited += 1
+        if visited > _DIGEST_BUDGET:
+            raise _Opaque("digest budget exceeded")
+        if isinstance(item, tuple) and len(item) == 2 and item[0] is _MARK:
+            digest.update(item[1])
+            continue
+        kind = type(item)
+        name = f"{kind.__module__}.{kind.__qualname__}".encode()
+        if any(kind is scalar for scalar in _DIGEST_SCALARS):
+            digest.update(b"s" + name + repr(item).encode("utf-8", "backslashreplace") + b"\x1f")
+            continue
+        if kind is np.ndarray:
+            if item.dtype.hasobject:
+                raise _Opaque("object ndarray")
+            digest.update(b"a" + item.dtype.str.encode() + repr(item.shape).encode()
+                          + np.ascontiguousarray(item).tobytes() + b"\x1f")
+            continue
+        # A shared reference is fed again (deterministic); a cycle exhausts the
+        # budget and is opaque.
+        if kind in (tuple, list):
+            digest.update(b"(" + name + str(len(item)).encode())
+            stack.append((_MARK, b")"))
+            stack.extend(reversed(item))
+        elif kind in (dict, types.MappingProxyType):
+            pairs = sorted(item.items(), key=lambda pair: repr(pair[0]))
+            digest.update(b"{" + name + str(len(pairs)).encode())
+            stack.append((_MARK, b"}"))
+            for key, entry in reversed(pairs):
+                stack.append(entry)
+                stack.append(key)
+        else:
+            state = getattr(item, "__dict__", None)
+            if type(state) is not dict or kind in (set, frozenset):
+                raise _Opaque(f"{kind.__qualname__} has no plain instance state")
+            digest.update(b"o" + name)
+            stack.append((_MARK, b"/o"))
+            stack.append(state)
+
+
+def _state_digest(obj: Any, exempt: frozenset, digest: Any) -> None:
+    state = vars(obj)
+    digest.update(f"{type(obj).__module__}.{type(obj).__qualname__}".encode())
+    _feed(digest, {key: value for key, value in state.items() if key not in exempt})
+
+
+def recovery_input_digest(fe_model: Any, u: np.ndarray, eid: int) -> Optional[str]:
+    """Digest of what ``recover_shell_axes`` computes from for an ADMITTED
+    element, by value: its state (minus ``_TRANSPORT_EXEMPT``), its nodes, its
+    material, its DOF mapping and displacements.  None when the inputs do not
+    resolve or their identity cannot be established (never equal to anything).
+    """
+
+    import hashlib
+
+    resolved = _resolve_inputs(fe_model, u, eid)
+    if isinstance(resolved[0], str):
+        return None
+    element, material, element_u, mapping = resolved
+    try:
+        digest = hashlib.sha256()
+        _state_digest(element, _TRANSPORT_EXEMPT["element"], digest)
+        node_ids = vars(element).get("node_ids")
+        if type(node_ids) not in (tuple, list):
+            raise _Opaque("element node_ids")
+        for nid in node_ids:
+            _state_digest(fe_model.mesh.nodes[nid], _TRANSPORT_EXEMPT["node"], digest)
+        _feed(digest, getattr(material, "__dict__", None) if hasattr(material, "__dict__") else material)
+        _feed(digest, np.asarray(mapping))
+        _feed(digest, np.asarray(element_u))
+    except (_Opaque, KeyError, TypeError):
+        return None
+    return digest.hexdigest()
 
 
 # ------------------------------------------------------------------ record
@@ -300,8 +407,14 @@ def recover_shell_axes_record(
 
     u = np.asarray(displacements, dtype=float)
     ids = shell_element_ids(fe_model)
+    return record_from_entries(ids, element_entries(fe_model, u, ids, cancelled), provenance)
+
+
+def record_from_entries(ids: Sequence[int], entries: Sequence[tuple],
+                        provenance: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """The columnar record of per-shell ``entries`` (in ``ids`` order)."""
+
     n_e = len(ids)
-    entries = _entries(fe_model, u, ids, cancelled)
     if len(entries) != n_e:
         raise ValueError(f"shell axes record: {len(entries)} entries for {n_e} shells")
     element_refusal = [""] * n_e

@@ -296,6 +296,11 @@ class JobRequest:
     project_override: Any = None
     executor: str = "thread"
     process: Any = None  # the worker process while a "process" job is running
+    # Shell result-axes requests (D2-1 PR 2): a "process" job then runs in an
+    # owned, contained worker tree on Windows, so the worker may start its
+    # contained child jobs; ``tree`` is that tree while it runs.
+    containment: bool = False
+    tree: Any = None
 
 
 class JobManager:
@@ -344,6 +349,7 @@ class JobManager:
         name: str | None = None,
         project_override: Any = None,
         executor: str | None = None,
+        containment: bool = False,
     ) -> JobRecord:
         submitted_analysis_hash = analysis_hash(
             analysis,
@@ -380,6 +386,7 @@ class JobManager:
             # that case; normal geometry jobs continue to use ProjectSnapshot.
             project_override=deepcopy(project_override),
             executor=self.executor if executor is None else _resolve_executor(executor),
+            containment=bool(containment),
         )
         with self._lock:
             if self._shutdown:
@@ -431,7 +438,12 @@ class JobManager:
                 self.cancel(queued)
             request = self._requests.get(self._active_id) if self._active_id else None
             process = None if request is None else request.process
-        if process is not None and process.is_alive():
+            tree = None if request is None else request.tree
+        # A registered owned tree covers the worker AND its child jobs: it is
+        # retired instead of the worker alone (bounded, idempotent).
+        if tree is not None:
+            tree.terminate()
+        elif process is not None and process.is_alive():
             process.terminate()
 
     def _register_process(self, request: JobRequest, process: Any) -> None:
@@ -442,6 +454,51 @@ class JobManager:
             request.process = process
             if self._shutdown and process.is_alive():
                 process.terminate()
+
+    def _register_tree(self, request: JobRequest, process: Any, tree: Any) -> None:
+        with self._lock:
+            if self._shutdown:
+                # Shutdown ran before the tree was registered: refuse, so
+                # nothing is dispatched; run_in_worker_process retires it.
+                raise RuntimeError("the job manager is shutting down; no contained worker may start")
+            request.tree = tree
+
+    def _run_process(self, request: JobRequest, progress: Callable[[Any], None]) -> Any:
+        def run(contained: bool) -> Any:
+            try:
+                return run_in_worker_process(
+                    function=request.function,
+                    kwargs=request.kwargs,
+                    snapshot=request.snapshot,
+                    project_override=request.project_override,
+                    progress=progress,
+                    token=request.cancellation,
+                    on_process=lambda process: self._register_process(request, process),
+                    containment=contained,
+                    on_tree=(lambda process, tree: self._register_tree(request, process, tree)) if contained else None,
+                )
+            finally:
+                with self._lock:
+                    request.tree = None
+
+        # Only Windows nests the child jobs' containment inside the worker's
+        # own tree (measured 2026-11-28); elsewhere the axes step is serial in
+        # the ordinary daemon worker, exactly as before.
+        contained = request.containment and os.name == "nt"
+        if not contained:
+            return run(False)
+        try:
+            return run(True)
+        except WorkerProcessError as error:
+            with self._lock:
+                closing = self._shutdown
+            if (error.remote_type != "ContainmentUnavailable" or closing
+                    or getattr(error, "cleanup_failures", None)):
+                raise
+            # Refused before dispatch (the job never started): one ordinary,
+            # uncontained run, whose axes step is then serial.
+            progress(f"contained analysis worker unavailable ({error}); shell result axes are recovered serially")
+            return run(False)
 
     def rerun(self, job_id: str, snapshot: ProjectSnapshot | None = None) -> JobRecord:
         original = self._requests[job_id]
@@ -454,6 +511,7 @@ class JobManager:
             name=f"{original.record.name} rerun",
             project_override=original.project_override,
             executor=original.executor,
+            containment=original.containment,
         )
 
     def result(self, job_id: str) -> Any:
@@ -553,15 +611,7 @@ class JobManager:
             if request.executor == "process":
                 # The numerical work runs in its own process, so it cannot take the GUI's
                 # interpreter lock; this thread only waits on a pipe.
-                result = run_in_worker_process(
-                    function=request.function,
-                    kwargs=request.kwargs,
-                    snapshot=request.snapshot,
-                    project_override=request.project_override,
-                    progress=progress,
-                    token=request.cancellation,
-                    on_process=lambda process: self._register_process(request, process),
-                )
+                result = self._run_process(request, progress)
             else:
                 result = request.function(
                     **prepare_call(

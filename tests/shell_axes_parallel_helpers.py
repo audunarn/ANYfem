@@ -1,0 +1,45 @@
+"""Module-level job functions for tests/test_shell_axes_parallel.py (importable by spawned workers)."""
+
+from __future__ import annotations
+
+import multiprocessing
+import os
+import time
+
+
+def child_ping(*, project=None, progress=None, cancellation_token=None):
+    return {"pid": os.getpid(), "ppid": os.getppid()}
+
+
+def child_sleep(*, project=None, progress=None, cancellation_token=None):
+    time.sleep(600)
+
+
+def contained_probe(*, project, progress, cancellation_token=None):
+    """Whether this worker is daemonic, and whether it can run a contained child job."""
+
+    from anyfem.job_process import run_in_worker_process
+
+    daemon = multiprocessing.current_process().daemon
+    child = None
+    if not daemon:
+        child = run_in_worker_process(function=child_ping, kwargs={}, snapshot=None, project_override={},
+                                      progress=lambda value: None, token=None, containment=True,
+                                      terminate_on_cancel=True)
+    return {"daemon": daemon, "pid": os.getpid(), "child": child}
+
+
+def contained_sleeper(*, project, progress, cancellation_token=None):
+    """A contained worker that starts a long contained child job and reports it."""
+
+    import threading
+
+    from anyfem.job_process import run_in_worker_process
+
+    def child():
+        run_in_worker_process(function=child_sleep, kwargs={}, snapshot=None, project_override={},
+                              progress=lambda value: None, token=None, containment=True,
+                              on_process=lambda process: progress(f"child {process.pid}"))
+
+    threading.Thread(target=child, daemon=True).start()
+    time.sleep(600)
