@@ -687,11 +687,15 @@ class JobManager:
             remote = isinstance(error, WorkerProcessError)
             error_type = error.remote_type if remote else type(error).__name__
             error_traceback = (error.remote_traceback or traceback.format_exc()) if remote else traceback.format_exc()
+            # An unconfirmed worker-tree retirement is kept next to the primary
+            # error (the remote traceback alone would drop it).
+            cleanup = [str(item) for item in (getattr(error, "cleanup_failures", None) or ())]
             request.record.diagnostics.append(
                 {
                     "type": error_type,
                     "message": str(error),
                     "traceback": error_traceback,
+                    **({"cleanup_failures": cleanup} if cleanup else {}),
                 }
             )
             self._append_log(
@@ -700,6 +704,7 @@ class JobManager:
                 str(error),
                 error_type=error_type,
                 traceback=request.record.diagnostics[-1]["traceback"],
+                **({"cleanup_failures": cleanup} if cleanup else {}),
             )
             event = JobEvent(
                 request.record.id,

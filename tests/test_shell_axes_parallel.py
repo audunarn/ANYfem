@@ -657,3 +657,41 @@ def test_abort_attaches_unretired_children_to_the_error_in_flight(fake_children)
     with pytest.raises(WorkerProcessError) as direct:  # nothing in flight: the verdict raises
         fan_out.abort()
     assert direct.value.remote_type == "WorkerCleanupFailed"
+
+
+# ------------------------------------------------------------ Codex PR 2 round 3
+def test_a_child_runner_exception_outside_the_runner_contract_fails_closed(fake_children):
+    """r3 P2: only the runner's own WorkerProcessError without cleanup_failures
+    counts as a retired child; an exception escaping its teardown (here a
+    PermissionError from a failed terminate) leaves retirement unconfirmed."""
+
+    fake_children.update({0: _lost, 1: lambda: PermissionError("terminate refused")})
+    solution = _plate_solution()
+    _, _, fan_out = _start(solution, [])
+    with pytest.raises(WorkerProcessError) as raised:
+        fan_out.finish()
+    assert raised.value.remote_type == "WorkerCleanupFailed"
+    assert raised.value.cleanup_failures == ["child job 1: retirement not confirmed (PermissionError: terminate refused)"]
+    assert not hasattr(solution, "_requested_shell_axes")
+
+
+def test_the_job_record_keeps_an_unconfirmed_worker_retirement(monkeypatch):
+    """r3 P2: a remote failure whose worker tree was not confirmed retired keeps
+    the cleanup verdict in the job's diagnostic and log, not only in the event."""
+
+    import anyfem.jobs as jobs
+
+    def remote_failure_unretired(**kwargs):
+        error = WorkerProcessError("ordinary recovery failed", remote_type="RuntimeError",
+                                   remote_traceback="Traceback (most recent call last): ...")
+        error.cleanup_failures = ["pid 4242 survived"]
+        raise error
+
+    monkeypatch.setattr(jobs, "run_in_worker_process", remote_failure_unretired)
+    manager = JobManager(Project("verdict"), executor="process")
+    record = _submit(manager, helpers.contained_probe)
+    assert manager.wait(record.id, timeout=30).status == JobStatus.FAILED
+    assert record.diagnostics[-1]["cleanup_failures"] == ["pid 4242 survived"]
+    assert record.diagnostics[-1]["traceback"].startswith("Traceback")
+    failed = [entry for entry in manager._logs[record.id] if entry["kind"] == "failed"]
+    assert failed[-1]["cleanup_failures"] == ["pid 4242 survived"]

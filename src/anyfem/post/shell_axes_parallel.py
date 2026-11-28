@@ -202,6 +202,10 @@ class _ChildToken:
 _child.cancellation_token_factory = _ChildToken
 
 
+class _NotStarted(Exception):
+    """A child job that was never started (no process existed)."""
+
+
 class _StopToken:
     """The children's token: cancelled by ``abort`` or by the job's own token."""
 
@@ -345,7 +349,7 @@ class ShellAxesFanOut:
 
         try:
             if self._stop.is_cancelled():
-                raise RuntimeError("shell result-axes child not started: cancelled")
+                raise _NotStarted("shell result-axes child not started: cancelled")
             self._results[j] = run_in_worker_process(
                 function=_child, kwargs={"payload": payload, "parts": parts},
                 snapshot=None, project_override={}, progress=_ignore, token=self._stop,
@@ -360,11 +364,21 @@ class ShellAxesFanOut:
                 thread.join()
 
     def _cleanup_failures(self) -> List[str]:
-        """Children whose tree retirement run_in_worker_process could not confirm."""
+        """Children whose tree retirement was not confirmed.
+
+        Only run_in_worker_process's own ``WorkerProcessError`` without
+        ``cleanup_failures`` (or a child never started) counts as retired; any
+        other exception from the runner (e.g. one escaping its teardown) leaves
+        retirement unconfirmed, and nothing then falls back."""
+
+        from ..job_process import WorkerProcessError
 
         failures = []
         for j, error in enumerate(self._errors):
-            if error is None:
+            if error is None or isinstance(error, _NotStarted):
+                continue
+            if not isinstance(error, WorkerProcessError):
+                failures.append(f"child job {j}: retirement not confirmed ({type(error).__name__}: {error})")
                 continue
             details = getattr(error, "cleanup_failures", None)
             if details or getattr(error, "remote_type", None) == "WorkerCleanupFailed":
