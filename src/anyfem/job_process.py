@@ -1284,8 +1284,18 @@ def _worker_main(
                 diagnostic = hook(error)
         except BaseException:  # noqa: BLE001 - a broken hook must not hide the job's own error
             diagnostic = None
+        envelope = ("error", kind, str(error), traceback.format_exc(), diagnostic)
         try:
-            send(("error", kind, str(error), traceback.format_exc(), diagnostic))
+            # A verdict of this worker's own children (unconfirmed retirement)
+            # travels structured, as an optional sixth element; without one the
+            # envelope keeps its historical shape.
+            failures = getattr(error, "cleanup_failures", None)
+            if isinstance(failures, (list, tuple)) and failures:
+                envelope += ([str(item) for item in failures],)
+        except BaseException:  # noqa: BLE001 - the error itself is still reported
+            pass
+        try:
+            send(envelope)
         except Exception:  # pragma: no cover - the pipe itself is gone
             pass
     finally:
@@ -1791,20 +1801,36 @@ def run_in_worker_process(
                     remote_type="CancelledDuringTransfer",
                 )
             return decoded
-        _, remote_type, message, remote_traceback, *rest = outcome
-        error = WorkerProcessError(
-            message,
-            remote_type=remote_type,
-            remote_traceback=remote_traceback,
-            remote_diagnostic=rest[0] if rest else None,
-        )
-        if cleanup_failures:
-            _cleanup_note(error, cleanup_failures)
-        raise error
+        raise _remote_error(outcome, cleanup_failures)
     except WorkerProcessError as error:
         if cleanup_failures and not getattr(error, "cleanup_failures", None):
             _cleanup_note(error, cleanup_failures)
         raise
+
+
+def _remote_error(outcome: tuple, cleanup_failures: list[str]) -> WorkerProcessError:
+    """The ``WorkerProcessError`` of a worker's error envelope.
+
+    ``("error", type, message, traceback[, diagnostic[, worker cleanup failures]])``:
+    the optional sixth element is the worker's own unconfirmed retirement of ITS
+    children; it is merged (prefixed "in the worker") with this side's verdict
+    on the worker tree, so neither is lost.  Older shapes stay valid.
+    """
+
+    _, remote_type, message, remote_traceback, *rest = outcome
+    error = WorkerProcessError(
+        message,
+        remote_type=remote_type,
+        remote_traceback=remote_traceback,
+        remote_diagnostic=rest[0] if rest else None,
+    )
+    remote = rest[1] if len(rest) > 1 else None
+    if remote is not None and not (isinstance(remote, list) and all(isinstance(item, str) for item in remote)):
+        remote = [f"unreadable worker cleanup verdict: {remote!r}"[:500]]  # fail closed: still a verdict
+    merged = [f"in the worker: {item}" for item in (remote or ())] + list(cleanup_failures or ())
+    if merged:
+        _cleanup_note(error, merged)
+    return error
 
 
 def _is_cancelled(token: Any) -> bool:

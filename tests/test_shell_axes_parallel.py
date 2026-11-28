@@ -695,3 +695,66 @@ def test_the_job_record_keeps_an_unconfirmed_worker_retirement(monkeypatch):
     assert record.diagnostics[-1]["traceback"].startswith("Traceback")
     failed = [entry for entry in manager._logs[record.id] if entry["kind"] == "failed"]
     assert failed[-1]["cleanup_failures"] == ["pid 4242 survived"]
+
+
+# ------------------------------------------------------------ Codex PR 2 round 4
+@pytest.mark.parametrize("outer", [False, True])
+def test_the_workers_own_cleanup_verdict_crosses_the_error_transport(monkeypatch, outer):
+    """r4 P2: a worker whose children were not confirmed retired reports that
+    verdict structured; the parent merges it with its own verdict on the worker
+    tree (both present when both failed)."""
+
+    from anyfem import job_process
+
+    if outer:
+        real_cleanup = job_process._cleanup_worker
+
+        def unconfirmed(*args, **kwargs):
+            real_cleanup(*args, **kwargs)
+            return ["outer survivor"]
+
+        monkeypatch.setattr(job_process, "_cleanup_worker", unconfirmed)
+    with pytest.raises(WorkerProcessError) as raised:
+        job_process.run_in_worker_process(function=helpers.fail_with_child_verdict, kwargs={}, snapshot=None,
+                                          project_override={}, progress=lambda value: None, token=None)
+    expected = ["in the worker: child job 1: pid 777 survived"] + (["outer survivor"] if outer else [])
+    assert raised.value.remote_type == "RuntimeError"
+    assert raised.value.cleanup_failures == expected
+
+
+def test_an_ordinary_worker_error_keeps_the_historical_envelope():
+    from anyfem import job_process
+
+    with pytest.raises(WorkerProcessError) as raised:
+        job_process.run_in_worker_process(function=helpers.fail_plainly, kwargs={}, snapshot=None,
+                                          project_override={}, progress=lambda value: None, token=None)
+    assert raised.value.remote_type == "ValueError"
+    assert raised.value.remote_diagnostic == {"kind": "diagnostic kept"}
+    assert not getattr(raised.value, "cleanup_failures", None)
+
+
+@pytest.mark.parametrize("shape", ["four", "five", "six", "six_malformed"])
+def test_every_error_envelope_shape_rebuilds(shape):
+    from anyfem.job_process import _remote_error
+
+    base = ("error", "RuntimeError", "boom", "Traceback ...")
+    outcome = {"four": base, "five": base + ({"d": 1},), "six": base + ({"d": 1}, ["child survived"]),
+               "six_malformed": base + (None, "not a list")}[shape]
+    error = _remote_error(outcome, ["outer survivor"])
+    assert (error.remote_type, str(error), error.remote_traceback) == ("RuntimeError", "boom", "Traceback ...")
+    assert error.remote_diagnostic == ({"d": 1} if shape in ("five", "six") else None)
+    worker = {"four": [], "five": [], "six": ["in the worker: child survived"],
+              "six_malformed": ["in the worker: unreadable worker cleanup verdict: 'not a list'"]}[shape]
+    assert error.cleanup_failures == worker + ["outer survivor"]
+    assert not getattr(_remote_error(base, []), "cleanup_failures", None)
+
+
+def test_the_job_record_keeps_the_workers_child_verdict():
+    """r4 P2, end to end: JobManager's diagnostic and log keep it."""
+
+    manager = JobManager(Project("child verdict"), executor="process")
+    record = _submit(manager, helpers.fail_with_child_verdict)
+    assert manager.wait(record.id, timeout=120).status == JobStatus.FAILED
+    assert record.diagnostics[-1]["cleanup_failures"] == ["in the worker: child job 1: pid 777 survived"]
+    failed = [entry for entry in manager._logs[record.id] if entry["kind"] == "failed"]
+    assert failed[-1]["cleanup_failures"] == ["in the worker: child job 1: pid 777 survived"]

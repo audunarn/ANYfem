@@ -67,3 +67,18 @@ def imports_before_function(*, project=None, progress=None, cancellation_token=N
 
 
 imports_before_function.cancellation_token_factory = _LightToken
+
+
+def fail_with_child_verdict(*, project=None, progress=None, cancellation_token=None):
+    """A job whose own child tree was not confirmed retired (as the axes step reports it)."""
+
+    error = RuntimeError("shell result-axes child job trees could not be confirmed retired")
+    error.cleanup_failures = ["child job 1: pid 777 survived"]
+    raise error
+
+
+def fail_plainly(*, project=None, progress=None, cancellation_token=None):
+    raise ValueError("ordinary failure")
+
+
+fail_plainly.error_diagnostic = lambda error: {"kind": "diagnostic kept"}
