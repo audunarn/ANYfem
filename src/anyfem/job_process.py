@@ -1829,8 +1829,12 @@ def _remote_error(outcome: tuple, cleanup_failures: list[str]) -> WorkerProcessE
         # Present means a verdict: only a non-empty list of str reads as one;
         # any other value (None and [] included) still counts (fail closed).
         remote = rest[1]
-        if not (isinstance(remote, list) and remote and all(isinstance(item, str) for item in remote)):
-            remote = [f"unreadable worker cleanup verdict: {remote!r}"[:500]]
+        if not (isinstance(remote, list) and remote and all(type(item) is str for item in remote)):
+            try:
+                shown = repr(remote)[:400]
+            except BaseException:  # noqa: BLE001 - e.g. an int beyond the str conversion limit
+                shown = f"<{type(remote).__name__}, not representable>"
+            remote = [f"unreadable worker cleanup verdict: {shown}"]
     merged = [f"in the worker: {item}" for item in (remote or ())] + list(cleanup_failures or ())
     if merged:
         _cleanup_note(error, merged)

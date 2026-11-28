@@ -761,3 +761,14 @@ def test_the_job_record_keeps_the_workers_child_verdict():
     assert record.diagnostics[-1]["cleanup_failures"] == ["in the worker: child job 1: pid 777 survived"]
     failed = [entry for entry in manager._logs[record.id] if entry["kind"] == "failed"]
     assert failed[-1]["cleanup_failures"] == ["in the worker: child job 1: pid 777 survived"]
+
+
+def test_an_unrepresentable_worker_verdict_keeps_both_verdicts():
+    """r6 P2: repr() of a malformed sixth element may raise (an int beyond the
+    str conversion limit); both verdicts must survive the rebuild."""
+
+    from anyfem.job_process import _remote_error
+
+    error = _remote_error(("error", "RuntimeError", "boom", "Traceback ...", None, 10 ** 4300), ["outer survivor"])
+    assert error.cleanup_failures == ["in the worker: unreadable worker cleanup verdict: <int, not representable>",
+                                      "outer survivor"]
