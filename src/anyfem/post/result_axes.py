@@ -43,14 +43,21 @@ Check 4: ``AXES_NO_GEOMETRY_FACE`` / ``AXES_FACE_AMBIGUOUS`` from the mesh's
   ``elements_of_face`` (slice A refuses a shell listed on two faces, so the
   second is a guard).
 Check 5: ``AXES_OFF_FACE`` when the element centroid (corner mean) or any
-  station is further than 0.25 h (h: largest corner distance, as D1) from the
-  TRIMMED face (``project_to_face_many`` snaps an outside point to the trim, so
-  the distance also measures how far outside the trim it is; the trim tolerance
-  is therefore the same 0.25 h, which admits chord elements on curved trims).
-  The imperfection part of check 5 is D2-6 (moved coordinates are refused).
-Checks 6-8 per consumed normal d_p (the station basis normal, normalized):
+  station is further than 0.25 h (h: largest corner distance, as D1) from its
+  face, or lies outside the face trim: ``project_to_face_many`` snaps an
+  outside point to the trim, so the offset to its projection then has a
+  tangential part, refused above the geometry's length tolerance for the
+  element's extent (a station of a chord element on a concave trim is outside
+  only when the element is longer than about 1.7 trim radii).  The
+  imperfection part of check 5 is D2-6 (moved coordinates are refused).
+Consumed normals d_p: every station basis normal (normalized) and the element's
+  centre director (the node-order normal at the natural centre, oriented like
+  its basis normals), so a reference parallel to the centre director never
+  passes on its station directors alone (design section 6, warped saddle).
+Checks 6-8 per consumed normal d_p:
   ``AXES_DIRECTOR_DISAGREES`` if abs(d_p . n_face(p)) < cos(fold) with n_face the
-  face's du x dv at the station's projection (or no face normal there);
+  face's du x dv at the projection of the station (centroid for the centre
+  director), or no face normal there;
   ``AXES_SIDE_UNDECIDED`` if abs(d_p . n_side) < cos(fold);
   ``AXES_ELEMENT_ORIENTATION_MIXED`` if the signs s_p = sign(d_p . n_side) differ.
   n_side is evaluated once per element at its centroid (section 4): the sheet
@@ -64,10 +71,11 @@ Definition applicability (before grouping): ``AXES_DRAWING_NOT_PLANAR`` (a
   length tolerance of the axis).
 Check 9: continuity groups over the survivors: same rule (and, for ``drawing``,
   the same sheet), same side source, connected across shared corner edges where
-  the element mean geometry-oriented normals nu = s d differ by less than the
-  fold limit.
+  both elements' geometry-oriented normals nu = s d at the edge's midpoint (the
+  node-order normal there, oriented like the basis normals) differ by less
+  than the fold limit, so the limit applies where the elements meet.
 Check 10: per group the first rung whose minimum abs(sin(r, nu_p)) over every
-  station of every member is at least sin(band); else the group is refused
+  consumed normal of every member is at least sin(band); else the group is refused
   ``AXES_REFERENCE_NEAR_NORMAL`` with the minimum sine per rung.
 Check 11: G_p = [a1, a2, nu_p] by projection and normalization;
   ``AXES_FRAME_NOT_ORTHONORMAL`` if max abs(G^T G - I) > 1e-14.
@@ -159,10 +167,14 @@ def _direction(value: Any, what: str) -> Tuple[float, float, float]:
         raise ResultAxesRefusal(DEFINITION_INVALID, f"{what} is not a vector") from None
     if vector.shape != (3,) or not np.all(np.isfinite(vector)):
         raise ResultAxesRefusal(DEFINITION_INVALID, f"{what} must be three finite numbers")
-    norm = float(np.linalg.norm(vector))
-    if not norm > _DIRECTION_TOLERANCE:
-        raise ResultAxesRefusal(DEFINITION_INVALID, f"{what} has no direction (norm {norm:.3g})")
-    return tuple(float(v) for v in vector / norm)
+    largest = float(np.max(np.abs(vector)))
+    if not largest > 0.0:
+        raise ResultAxesRefusal(DEFINITION_INVALID, f"{what} has no direction")
+    scaled = vector / largest  # scale first: the norm of a large finite vector must not overflow
+    norm = float(np.linalg.norm(scaled))
+    if not (largest * norm > _DIRECTION_TOLERANCE):
+        raise ResultAxesRefusal(DEFINITION_INVALID, f"{what} has no direction (norm {largest * norm:.3g})")
+    return tuple(float(v) for v in scaled / norm)
 
 
 @dataclass(frozen=True)
@@ -288,7 +300,7 @@ class ResultAxesEvaluation:
     sheet: np.ndarray           # int64, -1 when the face has no single sheet
     rule: np.ndarray            # int64: 0 default, k+1 override k, -1 not decided
     group: np.ndarray           # int64, -1 when refused
-    side_sign: np.ndarray       # int8: +1 / -1, 0 when refused before check 8 passed
+    side_sign: np.ndarray       # int8: +1 / -1 once check 8 passed (kept if refused later), else 0
     side_source: np.ndarray     # str: drawing-plane | drawing-cylinder | face | ''
     rung: np.ndarray            # int64: index into the rule's rungs, -1 when none
     min_sine: np.ndarray        # float: the group's minimum sine at its rung, NaN when none
@@ -440,6 +452,43 @@ def _first(codes: np.ndarray, details: np.ndarray, mask: np.ndarray, code: str, 
         details[rows] = detail
 
 
+def _outward_radial(strip: Any, face_id: int, point: np.ndarray) -> Optional[np.ndarray]:
+    """F10 outward radial of a curved-strip sheet at ``point``: away from the
+    patch's own axis (the patch centre lies on it), with no trim tolerance (a
+    chord element's centroid lies inside the cylinder)."""
+
+    for patch in strip.patches:
+        if patch.face_id == face_id:
+            axis = np.asarray(strip.axis, dtype=float)
+            rel = np.asarray(point, dtype=float) - np.asarray(patch.centre, dtype=float)
+            radial = rel - (rel @ axis) * axis
+            norm = float(np.linalg.norm(radial))
+            if norm > 0.0 and np.isfinite(norm):
+                return radial / norm
+    return None
+
+
+def _length_tolerance(geometry: Any, extent: float) -> float:
+    tolerance = getattr(geometry, "tolerance", None)
+    if tolerance is None or not np.isfinite(extent):
+        return 1e-9
+    return float(tolerance.effective_length(extent))
+
+
+def _natural_table():
+    from .result_axes_binding import _derivatives_q4, _derivatives_q8, _derivatives_t3, _derivatives_t6
+
+    quad_edges = np.array([[0.0, -1.0], [1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]])  # corner edges 0-1, 1-2, 2-3, 3-0
+    tri_edges = np.array([[0.5, 0.0], [0.5, 0.5], [0.0, 0.5]])                  # corner edges 0-1, 1-2, 2-0
+    quad_centre = np.array([[0.0, 0.0]])
+    tri_centre = np.array([[1.0 / 3.0, 1.0 / 3.0]])
+    return {4: (_derivatives_q4, quad_centre, quad_edges), 8: (_derivatives_q8, quad_centre, quad_edges),
+            3: (_derivatives_t3, tri_centre, tri_edges), 6: (_derivatives_t6, tri_centre, tri_edges)}
+
+
+_NATURAL = _natural_table()
+
+
 # ------------------------------------------------------------------ evaluation
 def evaluate_result_axes(bound: Any, geometry: Any, definition: ResultAxesDefinition, *,
                          result_identity: Mapping[str, Any], current_model_hash: Optional[str]
@@ -535,7 +584,7 @@ def evaluate_result_axes(bound: Any, geometry: Any, definition: ResultAxesDefini
     tensors = {fam: np.asarray(record[_TENSOR_KEY[fam]], dtype=float) for fam in FAMILIES}
     for fam in FAMILIES:
         missing = ~certified[fam]
-        finite = np.isfinite(tensors[fam].reshape(n_s, -1)).all(axis=1)
+        finite = np.isfinite(tensors[fam]).all(axis=tuple(range(1, tensors[fam].ndim)))
         element_nonfinite = np.zeros(n_e, dtype=bool)
         np.logical_or.at(element_nonfinite, station_row, ~finite)
         missing |= element_nonfinite
@@ -573,23 +622,48 @@ def evaluate_result_axes(bound: Any, geometry: Any, definition: ResultAxesDefini
             named = sorted({by_sheet[s] for s in sheets if s in by_sheet})
             rule_of[row] = named[0] + 1 if named else 0
 
-    # element corners, centroid and size (as D1)
+    # element nodes, centroid and size (as D1); node-order normals at the
+    # natural centre and at the corner-edge midpoints (shape functions of slice A)
     centroid = np.full((n_e, 3), np.nan)
     size = np.full(n_e, np.nan)
     corners_of: List[Tuple[int, ...]] = [()] * n_e
+    centre_normal = np.full((n_e, 3), np.nan)
+    edge_normal = np.full((n_e, 4, 3), np.nan)
     nodes = mesh.nodes
+    coords_of: Dict[int, np.ndarray] = {}
+    by_count: Dict[int, List[int]] = {}
     for row in range(n_e):
         eid = int(ids[row])
         connectivity = mesh.quads.get(eid) if eid in mesh.quads else mesh.tris.get(eid)
-        if connectivity is None:
+        if connectivity is None or len(connectivity) not in _NATURAL:
             continue
         connectivity = tuple(int(n) for n in connectivity)
-        corners_of[row] = connectivity[:4] if len(connectivity) in (4, 8) else connectivity[:3]
-        xyz = np.array([nodes[n] for n in corners_of[row]], dtype=float)
-        centroid[row] = xyz.mean(axis=0)
-        size[row] = float(np.linalg.norm(xyz[:, None, :] - xyz[None, :, :], axis=2).max())
+        xyz = np.array([nodes[n] for n in connectivity], dtype=float)
+        n_corner = 4 if len(connectivity) in (4, 8) else 3
+        corners_of[row] = connectivity[:n_corner]
+        corners = xyz[:n_corner]
+        centroid[row] = corners.mean(axis=0)
+        size[row] = float(np.linalg.norm(corners[:, None, :] - corners[None, :, :], axis=2).max())
+        coords_of[row] = xyz
+        by_count.setdefault(len(connectivity), []).append(row)
+    for count, rows_list in by_count.items():
+        derivatives, centre_point, edge_points = _NATURAL[count]
+        rows_a = np.asarray(rows_list)
+        xyz = np.stack([coords_of[r] for r in rows_list])
+        d_xi, d_eta = derivatives(np.vstack((centre_point, edge_points)))
+        tangent_1 = np.einsum("pn,mnk->mpk", d_xi, xyz)
+        tangent_2 = np.einsum("pn,mnk->mpk", d_eta, xyz)
+        normal, _ = _unit_rows(np.cross(tangent_1, tangent_2))
+        centre_normal[rows_a] = normal[:, 0]
+        edge_normal[rows_a, :len(edge_points)] = normal[:, 1:]
+    # orient the geometric normals like the element's basis normals (the
+    # stored basis normal may be the reverse of node order, e.g. V2D)
+    mean_d = np.zeros((n_e, 3))
+    np.add.at(mean_d, station_row, np.nan_to_num(d))
+    orient = np.where(np.einsum("ij,ij->i", centre_normal, mean_d) < 0, -1.0, 1.0)
+    d_centre = centre_normal * orient[:, None]
 
-    # ---- checks 5-8, per face
+    # ---- checks 5-8, per face (one sort, no rescans)
     positions = np.asarray(record["station_positions"], dtype=float)
     n_side = np.full((n_e, 3), np.nan)
     sheets_cache = _Sheets(geometry)
@@ -599,11 +673,14 @@ def evaluate_result_axes(bound: Any, geometry: Any, definition: ResultAxesDefini
     disagrees = np.zeros(n_e, dtype=bool)
     undecided = np.zeros(n_e, dtype=bool)
     mixed = np.zeros(n_e, dtype=bool)
-    live = codes == ""
-    for fid in np.unique(face[live]):
-        rows = np.flatnonzero(live & (face == fid))
+    live_rows = np.flatnonzero(codes == "")
+    by_face = live_rows[np.argsort(face[live_rows], kind="stable")]
+    face_ids, face_starts = np.unique(face[by_face], return_index=True)
+    for fid, rows in zip(face_ids.tolist(), np.split(by_face, face_starts[1:])):
+        k = len(rows)
         st = np.concatenate([np.arange(offsets[r], offsets[r + 1]) for r in rows])
-        st_row = station_row[st]
+        st_local = np.repeat(np.arange(k), counts[rows])
+        st_row = rows[st_local]
         points = np.vstack((centroid[rows], positions[st]))
         try:
             _p, uvs, distances = geometry.project_to_face_many(int(fid), points)
@@ -614,57 +691,68 @@ def evaluate_result_axes(bound: Any, geometry: Any, definition: ResultAxesDefini
                 off_detail[int(r)] = f"face {int(fid)} projection failed: {type(error).__name__}: {error}"
             continue
         distances = np.asarray(distances, dtype=float)
-        limit = OFF_FACE_FRACTION * np.concatenate((size[rows], size[st_row]))
-        far = ~np.isfinite(distances) | ~(distances <= limit)
+        point_size = np.concatenate((size[rows], size[st_row]))
+        limit = OFF_FACE_FRACTION * point_size
         n_face, n_norm = _unit_rows(np.cross(np.asarray(du, float), np.asarray(dv, float)))
-        k = len(rows)
+        # outside the trim: the projection snaps an outside point to the trim, so
+        # the offset then has a tangential part; inside, it is along the normal
+        offset = points - np.asarray(_p, dtype=float)
+        tangential = np.linalg.norm(offset - np.einsum("ij,ij->i", offset, n_face)[:, None] * n_face, axis=1)
+        trim_tolerance = np.array([_length_tolerance(geometry, float(h)) for h in size[rows]])
+        outside = ~(tangential <= np.concatenate((trim_tolerance, trim_tolerance[st_local])))
+        far = ~np.isfinite(distances) | ~(distances <= limit) | outside
         far_element = far[:k].copy()
-        local = {int(r): i for i, r in enumerate(rows)}
-        st_local = np.array([local[int(r)] for r in st_row], dtype=np.int64)
         np.logical_or.at(far_element, st_local, far[k:])
         off_face[rows] |= far_element
         for i in np.flatnonzero(far_element):
-            worst = max([distances[i]] + [distances[k + j] for j in np.flatnonzero(st_local == i)])
-            off_detail[int(rows[i])] = f"{worst:.6g} m from the trimmed face, more than 0.25 h = {limit[i]:.6g} m"
-        # check 6: station normal against the face normal at its projection
-        dot_face = np.abs(np.einsum("ij,ij->i", d[st], n_face[k:]))
-        bad6 = ~(n_norm[k:] > 0) | ~(dot_face >= cos_fold)
-        np.logical_or.at(disagrees, st_row, bad6)
+            mine = np.concatenate(([i], k + np.flatnonzero(st_local == i)))
+            if outside[mine].any():
+                off_detail[int(rows[i])] = (f"{float(np.nanmax(tangential[mine])):.6g} m outside the face trim "
+                                            f"(tolerance {trim_tolerance[i]:.3g} m)")
+            else:
+                off_detail[int(rows[i])] = (f"{float(np.max(distances[mine])):.6g} m from the face, more than "
+                                            f"0.25 h = {limit[i]:.6g} m")
+        # check 6: every consumed normal (stations, centre) against the face normal at its projection
+        dot_station = np.abs(np.einsum("ij,ij->i", d[st], n_face[k:]))
+        np.logical_or.at(disagrees, st_row, ~(n_norm[k:] > 0) | ~(dot_station >= cos_fold))
+        dot_centre = np.abs(np.einsum("ij,ij->i", d_centre[rows], n_face[:k]))
+        disagrees[rows] |= ~(n_norm[:k] > 0) | ~(dot_centre >= cos_fold)
         # side normal at the centroid
-        face_side = n_face[:k]
         for i, r in enumerate(rows):
             sid = int(sheet_of[r])
             kind, data = sheets_cache.drawing(sid) if sid >= 0 else ("", None)
+            source, normal = SIDE_FACE, n_face[i]
             if kind == SIDE_DRAWING_PLANE:
-                n_side[r], side_source[r] = data[0], SIDE_DRAWING_PLANE
+                source, normal = SIDE_DRAWING_PLANE, data[0]
             elif kind == SIDE_DRAWING_CYLINDER:
-                try:
-                    index, angle, _a, _r = data.locate(centroid[r][None, :], face_id=int(fid))
-                    n_side[r] = data.patches[int(index[0])].direction(np.asarray(angle))[0]
-                    side_source[r] = SIDE_DRAWING_CYLINDER
-                except ValueError:
-                    n_side[r], side_source[r] = face_side[i], SIDE_FACE
-            else:
-                n_side[r], side_source[r] = face_side[i], SIDE_FACE
-        # checks 7, 8
+                radial = _outward_radial(data, int(fid), centroid[r])
+                if radial is not None:
+                    source, normal = SIDE_DRAWING_CYLINDER, radial
+            n_side[r], side_source[r] = normal, source
+        # checks 7, 8 over the stations and the centre
         side = np.einsum("ij,ij->i", d[st], n_side[st_row])
+        side_c = np.einsum("ij,ij->i", d_centre[rows], n_side[rows])
         np.logical_or.at(undecided, st_row, ~(np.abs(side) >= cos_fold))
+        undecided[rows] |= ~(np.abs(side_c) >= cos_fold)
         sign = np.where(side > 0, 1, -1).astype(np.int8)
+        sign_c = np.where(side_c > 0, 1, -1).astype(np.int8)
         starts = np.concatenate(([0], np.cumsum(counts[rows])[:-1]))  # stations of a row are contiguous
-        low = np.minimum.reduceat(sign, starts)
-        high = np.maximum.reduceat(sign, starts)
+        low = np.minimum(np.minimum.reduceat(sign, starts), sign_c)
+        high = np.maximum(np.maximum.reduceat(sign, starts), sign_c)
         mixed[rows] = low != high
         side_sign[rows] = np.where(low == high, low, 0)
     _first(codes, details, off_face, OFF_FACE, lambda r: off_detail.get(int(r), "off the face"))
     _first(codes, details, disagrees, DIRECTOR_DISAGREES,
-           f"a station normal differs from the face normal by more than {FOLD_LIMIT_DEG:g} deg")
+           f"a consumed normal differs from the face normal by more than {FOLD_LIMIT_DEG:g} deg")
     _first(codes, details, undecided, SIDE_UNDECIDED,
-           f"a station normal is within {90 - FOLD_LIMIT_DEG:g} deg of the side plane")
-    _first(codes, details, mixed, ORIENTATION_MIXED, "station side signs differ")
+           f"a consumed normal is within {90 - FOLD_LIMIT_DEG:g} deg of the side plane")
+    _first(codes, details, mixed, ORIENTATION_MIXED, "the side signs of the consumed normals differ")
+    side_sign[codes != ""] = 0  # decided only for elements that passed checks 0-8; kept from here on
 
     # ---- definition applicability
     sign_station = side_sign[station_row].astype(float)
     nu = d * sign_station[:, None]
+    nu_centre = d_centre * side_sign[:, None]
     drawing_u = np.full((n_e, 3), np.nan)
     not_planar = np.zeros(n_e, dtype=bool)
     on_axis = np.zeros(n_e, dtype=bool)
@@ -685,10 +773,12 @@ def evaluate_result_axes(bound: Any, geometry: Any, definition: ResultAxesDefini
             point = np.asarray(rule.axis_point)
             st_mask = np.isin(station_row, rows)
             rel = positions[st_mask] - point
-            radial = rel - np.outer(rel @ axis, axis)
-            scale = np.maximum(1.0, np.abs(positions[st_mask]).max(axis=1))
-            tol = geometry.tolerance.effective_length(float(np.max(scale))) if hasattr(geometry, "tolerance") else 1e-9
-            near = np.linalg.norm(radial, axis=1) <= tol
+            radial = np.linalg.norm(rel - np.outer(rel @ axis, axis), axis=1)
+            # the element's own extent sets the tolerance (not its world position)
+            tolerance = np.full(n_e, np.nan)
+            for r in rows:
+                tolerance[r] = _length_tolerance(geometry, float(size[r]))
+            near = ~(radial > tolerance[station_row[st_mask]])
             np.logical_or.at(on_axis, station_row[st_mask], near)
     _first(codes, details, not_planar, DRAWING_NOT_PLANAR, "a drawing rule needs a planar sheet")
     _first(codes, details, on_axis, CYLINDER_ON_AXIS, "a station lies on the cylinder axis")
@@ -696,9 +786,6 @@ def evaluate_result_axes(bound: Any, geometry: Any, definition: ResultAxesDefini
     # ---- check 9: continuity groups over the survivors
     group = np.full(n_e, -1, dtype=np.int64)
     survivors = np.flatnonzero(codes == "")
-    mean_nu = np.zeros((n_e, 3))
-    np.add.at(mean_nu, station_row, nu)
-    mean_nu, _ = _unit_rows(mean_nu)
     group_key = np.full(n_e, -1, dtype=np.int64)
     keys: Dict[Tuple[int, int, str], int] = {}
     for r in survivors:
@@ -706,75 +793,58 @@ def evaluate_result_axes(bound: Any, geometry: Any, definition: ResultAxesDefini
         key = (int(rule_of[r]), int(sheet_of[r]) if rule.kind == "drawing" else -1, str(side_source[r]))
         group_key[r] = keys.setdefault(key, len(keys))
     if survivors.size:
-        edge_a, edge_b, edge_row = [], [], []
-        for r in survivors:
-            c = corners_of[r]
-            for j in range(len(c)):
-                a, b = c[j], c[(j + 1) % len(c)]
-                edge_a.append(min(a, b))
-                edge_b.append(max(a, b))
-                edge_row.append(r)
-        edge_a, edge_b, edge_row = (np.asarray(v, dtype=np.int64) for v in (edge_a, edge_b, edge_row))
-        order = np.lexsort((edge_row, edge_b, edge_a))
-        edge_a, edge_b, edge_row = edge_a[order], edge_b[order], edge_row[order]
-        pair_i, pair_j = [], []
-        for shift in range(1, len(edge_a)):
-            same = (edge_a[shift:] == edge_a[:-shift]) & (edge_b[shift:] == edge_b[:-shift])
-            if not same.any():
-                break
-            pair_i.append(edge_row[:-shift][same])
-            pair_j.append(edge_row[shift:][same])
-        from scipy.sparse import coo_matrix
-        from scipy.sparse.csgraph import connected_components
+        oriented = edge_normal * (orient * side_sign)[:, None, None]
+        group[survivors] = _continuity_groups(n_e, survivors, corners_of, group_key, oriented, cos_fold)
 
-        if pair_i:
-            pi, pj = np.concatenate(pair_i), np.concatenate(pair_j)
-            joined = (group_key[pi] == group_key[pj]) & (
-                np.einsum("ij,ij->i", mean_nu[pi], mean_nu[pj]) > cos_fold) & (pi != pj)
-            pi, pj = pi[joined], pj[joined]
-        else:
-            pi = pj = np.zeros(0, dtype=np.int64)
-        graph = coo_matrix((np.ones(pi.size), (pi, pj)), shape=(n_e, n_e)).tocsr()
-        _n, labels = connected_components(graph, directed=False)
-        # deterministic numbering: by the first survivor row of each component
-        first: Dict[int, int] = {}
-        for r in survivors:
-            first.setdefault(int(labels[r]), len(first))
-        group[survivors] = [first[int(labels[r])] for r in survivors]
-
-    # ---- check 10: rung per group
+    # ---- check 10: rung per group, over every consumed normal (stations and centres)
     n_groups = int(group.max()) + 1 if survivors.size else 0
     rung = np.full(n_e, -1, dtype=np.int64)
     min_sine = np.full(n_e, np.nan)
     group_rung_sines: Dict[int, Tuple[float, ...]] = {}
     reference = np.full((n_e, 3), np.nan)  # the chosen rung direction per element
-    station_group = group[station_row]
-    for g in range(n_groups):
-        members = np.flatnonzero(group == g)
-        rule = rules[int(rule_of[members[0]])]
-        nu_g = nu[station_group == g]
-        if rule.kind == "drawing":
-            candidates = [drawing_u[members[0]]]
-        else:
-            candidates = [np.asarray(r) for r in rule.rungs()]
-        sin_band = math.sin(math.radians(rule.band_deg))
-        sines = []
-        chosen = -1
-        for k, r in enumerate(candidates):
-            sine = float(np.min(np.linalg.norm(np.cross(r[None, :], nu_g), axis=1)))
-            sines.append(sine)
-            if sine >= sin_band:
-                chosen = k
-                break
-        group_rung_sines[g] = tuple(sines)
-        if chosen < 0:
-            text = ", ".join(f"rung {k}: {s:.6g}" for k, s in enumerate(sines))
-            codes[members] = REFERENCE_NEAR_NORMAL
-            details[members] = f"minimum sine below sin({rule.band_deg:g} deg) = {sin_band:.6g} ({text})"
-            continue
-        rung[members] = chosen
-        min_sine[members] = sines[chosen]
-        reference[members] = candidates[chosen]
+    if n_groups:
+        leader = np.full(n_groups, -1, dtype=np.int64)
+        for r in survivors[::-1]:
+            leader[group[r]] = r
+        group_rules = [rules[int(rule_of[leader[g]])] for g in range(n_groups)]
+        tried = [1 if rule.kind == "drawing" else len(rule.rungs()) for rule in group_rules]
+        n_rungs = max(tried)
+        candidates = np.full((n_groups, n_rungs, 3), np.nan)
+        for g, rule in enumerate(group_rules):
+            if rule.kind == "drawing":
+                candidates[g, 0] = drawing_u[leader[g]]
+            else:
+                candidates[g, :tried[g]] = np.asarray(rule.rungs())
+        consumed_group = np.concatenate((group[station_row], group))
+        consumed_nu = np.vstack((nu, nu_centre))
+        keep = consumed_group >= 0
+        consumed_group, consumed_nu = consumed_group[keep], consumed_nu[keep]
+        sort = np.argsort(consumed_group, kind="stable")
+        consumed_group, consumed_nu = consumed_group[sort], consumed_nu[sort]
+        bucket = np.flatnonzero(np.r_[True, consumed_group[1:] != consumed_group[:-1]])
+        sines = np.full((n_groups, n_rungs), np.nan)
+        for k in range(n_rungs):
+            sine = np.linalg.norm(np.cross(candidates[consumed_group, k], consumed_nu), axis=1)
+            sines[consumed_group[bucket], k] = np.minimum.reduceat(sine, bucket)
+        sin_band = np.array([math.sin(math.radians(rule.band_deg)) for rule in group_rules])
+        with np.errstate(invalid="ignore"):
+            passes = sines >= sin_band[:, None]  # NaN (no such rung) never passes
+        group_members = np.split(np.flatnonzero(group >= 0)[np.argsort(group[group >= 0], kind="stable")],
+                                 np.cumsum(np.bincount(group[group >= 0], minlength=n_groups))[:-1])
+        for g, rule in enumerate(group_rules):
+            members = group_members[g]
+            ok = passes[g, :tried[g]]
+            chosen = int(np.argmax(ok)) if ok.any() else -1
+            group_rung_sines[g] = tuple(float(s) for s in sines[g, :(chosen + 1 if chosen >= 0 else tried[g])])
+            if chosen < 0:
+                text = ", ".join(f"rung {k}: {s:.6g}" for k, s in enumerate(group_rung_sines[g]))
+                codes[members] = REFERENCE_NEAR_NORMAL
+                details[members] = (f"minimum sine below sin({rule.band_deg:g} deg) = {sin_band[g]:.6g} "
+                                    f"({text})")
+                continue
+            rung[members] = chosen
+            min_sine[members] = sines[g, chosen]
+            reference[members] = candidates[g, chosen]
 
     # ---- check 11: frames and values
     admitted = codes == ""
@@ -805,7 +875,6 @@ def evaluate_result_axes(bound: Any, geometry: Any, definition: ResultAxesDefini
     group[~admitted] = -1
     rung[~admitted] = -1
     min_sine[~admitted] = np.nan
-    side_sign[~admitted] = 0
 
     membrane = np.full((n_s, 3), np.nan)
     bending = np.full((n_s, 3), np.nan)
@@ -840,3 +909,54 @@ def evaluate_result_axes(bound: Any, geometry: Any, definition: ResultAxesDefini
         refusal_detail=details, thickness=thickness, a1=a1, a2=a2, nu=nu_out, membrane=membrane,
         bending=bending, shear=shear, shear_residual=residual, family_refusal=family_refusal,
         family_refusal_detail=family_detail, group_rung_sines=group_rung_sines)
+
+
+def _continuity_groups(n_e: int, survivors: np.ndarray, corners_of: Sequence[Tuple[int, ...]],
+                       group_key: np.ndarray, oriented_edge_normals: np.ndarray, cos_fold: float) -> np.ndarray:
+    """Check 9: group numbers of ``survivors`` (in their order).  Two elements
+    join when they share a corner edge, have the same group key and their
+    geometry-oriented normals at that edge's midpoint (``oriented_edge_normals[row,
+    local edge]``) differ by less than the fold limit."""
+
+    edge_a, edge_b, edge_row, edge_local = [], [], [], []
+    for r in survivors:
+        c = corners_of[r]
+        for j in range(len(c)):
+            a, b = c[j], c[(j + 1) % len(c)]
+            edge_a.append(min(a, b))
+            edge_b.append(max(a, b))
+            edge_row.append(r)
+            edge_local.append(j)
+    edge_a, edge_b, edge_row, edge_local = (np.asarray(v, dtype=np.int64)
+                                            for v in (edge_a, edge_b, edge_row, edge_local))
+    order = np.lexsort((edge_row, edge_b, edge_a))
+    edge_a, edge_b, edge_row, edge_local = (v[order] for v in (edge_a, edge_b, edge_row, edge_local))
+    pair_i, pair_j, local_i, local_j = [], [], [], []
+    for shift in range(1, len(edge_a)):
+        same = (edge_a[shift:] == edge_a[:-shift]) & (edge_b[shift:] == edge_b[:-shift])
+        if not same.any():
+            break
+        pair_i.append(edge_row[:-shift][same])
+        pair_j.append(edge_row[shift:][same])
+        local_i.append(edge_local[:-shift][same])
+        local_j.append(edge_local[shift:][same])
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    if pair_i:
+        pi, pj = np.concatenate(pair_i), np.concatenate(pair_j)
+        li, lj = np.concatenate(local_i), np.concatenate(local_j)
+        # the fold limit applies where the elements meet: both elements'
+        # geometry-oriented normals at the shared edge's midpoint
+        meet = np.einsum("ij,ij->i", oriented_edge_normals[pi, li], oriented_edge_normals[pj, lj])
+        joined = (group_key[pi] == group_key[pj]) & (meet > cos_fold) & (pi != pj)
+        pi, pj = pi[joined], pj[joined]
+    else:
+        pi = pj = np.zeros(0, dtype=np.int64)
+    graph = coo_matrix((np.ones(pi.size), (pi, pj)), shape=(n_e, n_e)).tocsr()
+    _n, labels = connected_components(graph, directed=False)
+    # deterministic numbering: by the first survivor row of each component
+    first: Dict[int, int] = {}
+    for r in survivors:
+        first.setdefault(int(labels[r]), len(first))
+    return np.array([first[int(labels[r])] for r in survivors], dtype=np.int64)

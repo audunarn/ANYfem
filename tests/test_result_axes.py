@@ -65,8 +65,8 @@ def _plate_project(points, *, sheet=True, policy=None, faces=1, second=None):
     return project, face_ids
 
 
-def _bound(project, **mesh_options):
-    mesh = project.generate_mesh(0.25, **mesh_options)
+def _bound(project, size=0.25, **mesh_options):
+    mesh = project.generate_mesh(size, **mesh_options)
     solution = solve_linear_static(project, mesh=mesh)
     record = recover_shell_axes_record(solution.built.fe_model, np.asarray(solution.displacements, float))
     return bind_shell_axes_record(record, mesh, project.shell_formulation_policy,
@@ -175,9 +175,12 @@ def test_a_plate_normal_to_x_falls_back_to_y_for_the_whole_group():
 
 
 def test_director_reversal_with_the_elements_own_sign_gives_identical_output(rotated):
-    project, _faces, bound, _rotation = rotated
+    project, _faces, bound, rotation = rotated
+    n_side = _drawing_normal(rotation @ np.array([0.0, 0.0, 1.0]))
+    bound = _hand_built(bound, n_side, np.array([1.0, 0.0, 0.0]))[0]  # a nonzero shear residual (Codex r1 #10)
     record = bound.record
-    flipped = {f"{fam}_basis_normals": -np.asarray(record[f"{fam}_basis_normals"]) for fam in ra.FAMILIES}
+    assert np.max(np.abs(_evaluate(bound, project).shear_residual)) > 1.0
+    flipped ={f"{fam}_basis_normals": -np.asarray(record[f"{fam}_basis_normals"]) for fam in ra.FAMILIES}
     flipped["bending_tensors"] = -np.asarray(record["bending_tensors"])
     flipped["shear_vectors"] = -np.asarray(record["shear_vectors"])
     ev = _evaluate(bound, project)
@@ -253,9 +256,130 @@ def test_warped_saddle_reference_parallel_to_a_centre_director_moves_the_whole_g
     again = _evaluate(bound, project, definition)
     assert set(ev.refusal) == {""} and set(ev.group.tolist()) == {0}
     assert set(ev.rung.tolist()) == {1}
-    assert 0.0 < ev.group_rung_sines[0][0] < SIN_BAND
+    assert ev.group_rung_sines[0][0] < 1e-12  # the centre director is a consumed normal
     for name in ("rung", "group", "a1", "membrane"):
         assert np.array_equal(getattr(ev, name), getattr(again, name), equal_nan=True)
+    # Codex r1 #3: a band below every station's sine; the centre still moves the whole group
+    narrow = math.degrees(math.asin(float(sines.min()))) / 2.0
+    definition = ResultAxesDefinition(AxesRule(reference=tuple(centre), fallbacks=((1.0, 0.0, 0.0),),
+                                               band_deg=narrow))
+    ev = _evaluate(bound, project, definition)
+    assert set(ev.refusal) == {""} and set(ev.rung.tolist()) == {1}
+
+
+def _cylinder_panel():
+    """A 2 m radius panel whose du x dv points inward (negative sweep, Codex r1 #1)."""
+
+    from anygeometry import OrientedEdge
+    from anygeometry.surfaces import Cylinder
+
+    project = Project(name="cylinder panel")
+    project.add_material(steel("S355", THICKNESS))
+    project.add_plate_section("plate", thickness=THICKNESS, material="S355")
+    g = project.geometry
+    surface = Cylinder((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), 2.0, 1.0, sweep_angle=-math.pi / 3)
+    a, b, c, d = [g.add_point(*surface.evaluate(u, v)) for u, v in ((0, 0), (1, 0), (1, 1), (0, 1))]
+    bottom, top = [g.add_point(*surface.evaluate(0.5, v)) for v in (0, 1)]
+    edges = (g.add_arc(a, bottom, b), g.add_line(b, c), g.add_arc(c, top, d), g.add_line(d, a))
+    face = g.add_face_from_loop(tuple(OrientedEdge(e, True) for e in edges), corners=(0, 1, 2, 3), surface=surface)
+    project.assign_plate(face, "plate")
+    for edge in edges[1::2]:
+        project.add_support(pinned(project.edge(edge)))
+    project.load_case().add_pressure(project.face(face), 1.0e3)
+    project.shell_formulation_policy = ShellFormulationPolicy.current_default()
+    return project, face, surface
+
+
+def test_a_cylindrical_sheet_uses_its_outward_drawing_normal():
+    project, face, _surface = _cylinder_panel()
+    du, dv = project.geometry.face_derivatives_many(face, np.array([[0.5, 0.5]]))
+    bound = _bound(project, size=0.3)
+    ev = _evaluate(bound, project)
+    assert set(ev.refusal) == {""}
+    assert set(ev.side_source) == {"drawing-cylinder"}
+    positions = np.asarray(bound.record["station_positions"])
+    outward = positions * np.array([1.0, 1.0, 0.0])
+    outward /= np.linalg.norm(outward, axis=1)[:, None]
+    assert np.all(np.einsum("ij,ij->i", ev.nu, outward) > 0.9)
+    # the face's own du x dv points inward here: the drawing normal, not the face, decides the side
+    centre = positions.mean(axis=0) * np.array([1.0, 1.0, 0.0])
+    assert float(np.cross(du[0], dv[0]) @ centre) < 0.0
+
+
+def test_a_record_with_no_stations_returns_its_refusals(flat):
+    project, _faces, bound = flat
+    n_e = len(bound.element_ids)
+    empty3 = np.zeros((0, 3))
+    columns = {"station_offsets": np.zeros(n_e + 1, dtype=np.int64),
+               "element_refusal": ["AXES_GEOMETRY_CONDITIONING"] * n_e,
+               "element_refusal_reason": ["far from the origin"] * n_e,
+               "station_positions": empty3, "shear_normal_components": np.zeros(0),
+               "membrane_tensors": np.zeros((0, 3, 3)), "bending_tensors": np.zeros((0, 3, 3)),
+               "shear_vectors": empty3}
+    for fam in ra.FAMILIES:
+        columns[f"{fam}_basis_normals"] = empty3
+        columns[f"{fam}_certified"] = np.zeros(n_e, dtype=bool)
+    ev = _evaluate(_with(bound, **columns), project)
+    assert set(ev.refusal) == {"AXES_FORMULATION_NOT_QUALIFIED"}
+    assert ev.membrane.shape == (0, 3)
+    empty = {key: (np.zeros(1, dtype=np.int64) if key == "station_offsets" else value[:0])
+             for key, value in bound.record.items() if isinstance(value, (list, tuple, np.ndarray))}
+    none = dataclasses.replace(_with(bound, **empty), element_ids=np.zeros(0, dtype=np.int64),
+                               node_counts=np.zeros(0, dtype=np.int64), rules=(), row_refusals=())
+    ev = _evaluate(none, project)
+    assert ev.refusal.shape == (0,) and ev.group_rung_sines == {}
+
+
+def test_a_crease_at_the_shared_edge_splits_even_when_the_mean_normals_agree():
+    """Codex r1 #5: two elements whose mean normals are both +z but whose normals
+    where they meet differ by 40 deg must not join (unit test of check 9)."""
+
+    up = np.array([0.0, 0.0, 1.0])
+    tilt = lambda deg: np.array([math.sin(math.radians(deg)), 0.0, math.cos(math.radians(deg))])
+    corners = [(0, 1, 2, 3), (1, 4, 5, 2)]          # they share corner edge 1-2 (local edge 1 and 3)
+    normals = np.full((2, 4, 3), np.nan)
+    normals[0] = [up, tilt(20.0), up, tilt(-20.0)]  # mean +z, +20 deg at the shared edge
+    normals[1] = [up, tilt(20.0), up, tilt(-20.0)]  # mean +z, -20 deg at the shared edge (its local edge 3)
+    cos_fold = math.cos(math.radians(ra.FOLD_LIMIT_DEG))
+    groups = ra._continuity_groups(2, np.array([0, 1]), corners, np.zeros(2, dtype=np.int64), normals, cos_fold)
+    assert groups.tolist() == [0, 1]
+    normals[1, 3] = tilt(10.0)
+    groups = ra._continuity_groups(2, np.array([0, 1]), corners, np.zeros(2, dtype=np.int64), normals, cos_fold)
+    assert groups.tolist() == [0, 0]
+
+
+def test_the_on_axis_tolerance_is_the_elements_own_extent(flat, monkeypatch):
+    """Codex r1 #7: the tolerance follows the element size, not world coordinates."""
+
+    project, _faces, bound = flat
+    extents = []
+    original = type(project.geometry.tolerance).effective_length
+
+    def spy(self, extent):
+        extents.append(float(extent))
+        return original(self, extent)
+
+    monkeypatch.setattr(type(project.geometry.tolerance), "effective_length", spy)
+    rule = AxesRule(kind="cylindrical", axis_point=(0.5, 0.5, 5.0), axis_direction=(1.0, 0.0, 0.0))
+    _evaluate(bound, project, ResultAxesDefinition(rule))
+    element = 0.25 * math.sqrt(2.0)  # the largest corner distance of a 0.25 m quad
+    assert any(abs(e - element) <= 1e-12 for e in extents)
+    assert max(extents) < 10.0  # never a world-coordinate extent
+
+
+def test_a_large_finite_reference_normalizes():
+    """Codex r1 #8: the norm of a large finite vector must not overflow to zero."""
+
+    rule = AxesRule(reference=(1e200, 0.0, 0.0), fallbacks=((0.0, 1e300, 1e300),)).validated()
+    assert rule.reference == (1.0, 0.0, 0.0)
+    assert np.allclose(rule.fallbacks[0], (0.0, math.sqrt(0.5), math.sqrt(0.5)), rtol=0, atol=4e-16)
+
+
+def test_the_side_sign_is_kept_for_a_group_refused_after_check_8(flat):
+    project, _faces, bound = flat
+    ev = _evaluate(bound, project, ResultAxesDefinition(AxesRule(reference=(0.05, 0.0, 1.0))))
+    assert set(ev.refusal) == {"AXES_REFERENCE_NEAR_NORMAL"}
+    assert np.all(np.abs(ev.side_sign) == 1)
 
 
 # ----------------------------------------------------------------- check 0
@@ -449,6 +573,23 @@ def test_a_parallel_face_further_than_a_quarter_element_is_off_face(flat):
     ev = evaluate_result_axes(bound, near.geometry, ResultAxesDefinition(), result_identity=IDENTITY,
                               current_model_hash=IDENTITY["model_hash"])
     assert set(ev.refusal) == {""}
+
+
+def test_a_station_outside_the_trim_is_off_face(flat):
+    """Codex r1 #2: a station outside the trim within 0.25 h of the boundary."""
+
+    project, _faces, bound = flat
+    shrunk, _ = _plate_project([(0.06 + 0.88 * x, 0.06 + 0.88 * y, z) for (x, y, z) in SQUARE])
+    ev = evaluate_result_axes(bound, shrunk.geometry, ResultAxesDefinition(), result_identity=IDENTITY,
+                              current_model_hash=IDENTITY["model_hash"])
+    outside = ev.refusal == "AXES_OFF_FACE"
+    assert outside.any() and (ev.refusal[~outside] == "").any()
+    assert all("outside the face trim" in text for text in ev.refusal_detail[outside])
+    positions = np.asarray(bound.record["station_positions"])
+    rows = np.repeat(np.arange(len(ev.element_ids)), np.diff(ev.station_offsets))
+    beyond = np.zeros(len(ev.element_ids), dtype=bool)
+    np.logical_or.at(beyond, rows, np.any((positions[:, :2] < 0.06) | (positions[:, :2] > 0.94), axis=1))
+    assert np.array_equal(outside, beyond)
 
 
 def _tilted(bound, row, degrees):

@@ -427,7 +427,7 @@ adapter.
 | surface stress | choose the physical surface first: "top" = the +n_side surface = solver `top` if the adapter's physical-director sign q = sign(physical director . n_side) is +1 else `bot` (for legacy branches, which have no physical director, solver `top` follows the numbered normal and q = s; otherwise q comes from the physical director and polarity, not from s, which is built on the tensor-basis normal; they differ e.g. for V2D at polarity -1, where the basis normal is the owner reference normal but solver `top` is on the +director side, D2-0 round 2); then the **full** tensor G^T S G, all six components; no further sign change |
 | membrane (stress or N) | a_i . N a_j (invariant to s) |
 | bending (stress or M) | s (a_i . M a_j), M as stored after the adapter has removed any polarity factor the branch applied (F3a) |
-| shear (stress or Q) | s (a_i . Q), with the frame of the normal Q was built with (centre for warped Q4, F3); residual nu . Q recorded |
+| shear (stress or Q) | s (a_i . Q), with the frame of the normal Q was built with (centre for warped Q4, F3); residual s (nu . Q) = d . Q recorded (the side-normalized Q, so it is invariant under director reversal like the components; D2-2 slice B) |
 
 Component check (agrees with the D1 review, F3b): for an x-preserving flip of
 the element frame the *local* components bending_xx/yy and membrane_xy change
