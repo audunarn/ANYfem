@@ -205,7 +205,7 @@ def test_swapped_element_ids_move_stations_to_the_wrong_shell(planar):
     damaged = copy.deepcopy(record)
     damaged["element_ids"][[0, 1]] = damaged["element_ids"][[1, 0]]
     _reader_accepts(damaged)
-    assert _refusal(damaged, mesh, policy).reason == "station_position"
+    assert _refusal(damaged, mesh, policy).reason in ("row_order", "station_position")
 
 
 def test_station_order_must_be_the_rule_order(planar):
@@ -844,11 +844,11 @@ def test_batch_case_names_are_bound_to_the_artifact(tmp_path):
         bind_artifact_shell_axes(dataset, case, store, mesh_ref)
 
     class Renamed:
-        def __init__(self, inner):
+        def __init__(self, inner, which):
             self._inner = inner
             self._shell_axes_validated = None  # validate this view, not the inner one's cache
             meta = read_shell_axes_meta(inner)
-            meta["cases"][0]["case_name"] = "wrong-case"
+            meta["cases"][which[0]][which[1]] = which[2]
             self._meta = encode_meta(meta)
 
         def table(self, name, rows=None):
@@ -862,6 +862,68 @@ def test_batch_case_names_are_bound_to_the_artifact(tmp_path):
         def __getattr__(self, name):
             return getattr(self._inner, name)
 
-    with pytest.raises(ShellAxesBindingRefusal) as caught:
-        bind_artifact_shell_axes(Renamed(dataset), 0, store, mesh_ref)
-    assert caught.value.reason == "case_identity"
+    for which in ((0, "case_name", "wrong-case"), (0, "case_label", "static: wrong"), (1, "case_name", "x")):
+        with pytest.raises(ShellAxesBindingRefusal) as caught:
+            bind_artifact_shell_axes(Renamed(dataset, which), 0, store, mesh_ref)
+        assert caught.value.reason == "case_identity", which
+
+
+# ------------------------------------------------------------- Codex A round 5
+def test_a_repeated_id_in_a_face_list_binds_like_the_build(planar):
+    """Codex A r5 #1: the build adds a repeated id again in place."""
+
+    record, mesh, policy, _solution = planar
+    repeated = copy.copy(mesh)
+    repeated.elements_of_face = {face: list(elements) + list(elements[:1])
+                                 for face, elements in mesh.elements_of_face.items()}
+    bind_shell_axes_record(record, repeated, policy, _faces(repeated))
+
+
+def test_an_id_in_both_quad_and_tri_tables_is_the_quad_like_the_build(planar):
+    """Codex A r5 #2: the build looks up quads first."""
+
+    record, mesh, policy, _solution = planar
+    both = copy.copy(mesh)
+    both.tris = dict(mesh.tris)
+    first = int(record["element_ids"][0])
+    both.tris[first] = tuple(mesh.quads[first][:3])
+    bind_shell_axes_record(record, both, policy, _faces(both))
+
+
+def test_v2d_normals_are_the_director_exactly(v2d):
+    """Codex A r5 #3: tilted normals (inside the geometric bound) are refused."""
+
+    record, mesh, policy, _solution = v2d
+    lo, hi = record["station_offsets"][0], record["station_offsets"][1]
+    damaged = copy.deepcopy(record)
+    for fam in ("membrane", "bending", "shear"):
+        normals = damaged[f"{fam}_basis_normals"][lo:hi]
+        normals += (5.0e-10, 0.0, 0.0)
+        normals /= np.linalg.norm(normals, axis=1)[:, None]
+    damaged["shear_normal_components"][lo:hi] = np.einsum(
+        "ij,ij->i", damaged["shear_basis_normals"][lo:hi], damaged["shear_vectors"][lo:hi])
+    _reader_accepts(damaged)
+    assert _refusal(damaged, mesh, policy).reason in ("basis_normal", "branch_metadata")
+
+
+def test_rows_out_of_the_build_order_are_refused(planar):
+    """Codex A r5 #5: rows reversed together with their station spans."""
+
+    record, mesh, policy, _solution = planar
+    order = np.arange(len(record["element_ids"]))[::-1]
+    offsets = record["station_offsets"]
+    stations = np.concatenate([np.arange(offsets[r], offsets[r + 1]) for r in order])
+    damaged = {}
+    for key, value in record.items():
+        if key in ("schema", "provenance"):
+            damaged[key] = value
+        elif key == "station_offsets":
+            damaged[key] = np.concatenate([[0], np.cumsum(np.diff(offsets)[order])])
+        elif isinstance(value, np.ndarray) and value.shape[:1] == record["station_positions"].shape[:1]:
+            damaged[key] = value[stations]
+        elif isinstance(value, np.ndarray):
+            damaged[key] = value[order]
+        else:
+            damaged[key] = [value[r] for r in order]
+    _reader_accepts(damaged)
+    assert _refusal(damaged, mesh, policy).reason == "row_order"

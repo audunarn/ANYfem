@@ -379,27 +379,28 @@ class BoundShellAxes:
     row_refusals: Tuple[str, ...]
 
 
-def _shell_connectivity(mesh: Any) -> Dict[int, Tuple[int, ...]]:
-    """The shells the build adds (solve/build.py ``_add_shells``): the quads
-    and tris of ``elements_of_face``; a quad or tri on no face is not built."""
+def _built_shells(mesh: Any) -> Tuple[Dict[int, Tuple[int, ...]], Dict[int, int]]:
+    """The shells the build adds, mirroring solve/build.py ``_add_shells``:
+    for each face of ``elements_of_face`` in order, each listed element, its
+    quad connectivity if it is a quad, else its tri connectivity; a repeated
+    id is added again and replaces the earlier element in place (dict
+    assignment), so it keeps its first position and takes its last face.
+    Returns (connectivity in build insertion order, face per element)."""
 
-    on_faces = {int(eid) for elements in mesh.elements_of_face.values() for eid in elements}
     shells: Dict[int, Tuple[int, ...]] = {}
-    for table in (mesh.quads, mesh.tris):
-        for eid, nodes in table.items():
-            if int(eid) in on_faces:
-                shells[int(eid)] = tuple(int(n) for n in nodes)
-    return shells
-
-
-def _faces_of(mesh: Any) -> Dict[int, int]:
     faces: Dict[int, int] = {}
     for face, elements in mesh.elements_of_face.items():
         for eid in elements:
-            if int(eid) in faces:
-                raise ShellAxesBindingRefusal("mesh_faces", "element belongs to two faces", int(eid))
-            faces[int(eid)] = int(face)
-    return faces
+            eid = int(eid)
+            if eid in mesh.quads:
+                nodes = mesh.quads[eid]
+            elif eid in mesh.tris:
+                nodes = mesh.tris[eid]
+            else:
+                continue  # the build refuses this mesh; nothing was solved on it
+            shells[eid] = tuple(int(n) for n in nodes)
+            faces[eid] = int(face)
+    return shells, faces
 
 
 def _unit_rows(vectors: np.ndarray) -> np.ndarray:
@@ -427,7 +428,7 @@ def bind_shell_axes_record(record: Mapping[str, Any], mesh: Any, policy: Any,
     if len(set(ids.tolist())) != n_e:
         raise ShellAxesBindingRefusal("duplicate_element", "element ids are not unique")
 
-    shells = _shell_connectivity(mesh)
+    shells, faces = _built_shells(mesh)
     for row in range(n_e):
         eid = int(ids[row])
         if eid not in shells:
@@ -436,7 +437,10 @@ def bind_shell_axes_record(record: Mapping[str, Any], mesh: Any, policy: Any,
         missing = sorted(set(shells) - set(int(e) for e in ids))
         raise ShellAxesBindingRefusal("missing_element", f"{len(missing)} solved shells have no record row, "
                                       f"e.g. {missing[:5]}")
-    faces = _faces_of(mesh)
+    # the recovery emits rows in the model's element order: the build's
+    if [int(e) for e in ids] != list(shells):
+        row = next(k for k, (e, b) in enumerate(zip(ids, shells)) if int(e) != b)
+        raise ShellAxesBindingRefusal("row_order", f"row {row} is not the build's element order", int(ids[row]))
 
     refusal = record["element_refusal"]
     branch = record["branch"]
@@ -690,6 +694,11 @@ def _check_metadata(record: Mapping[str, Any], row: int, eid: int, branch: str,
         refuse(f"director polarity {polarity}; ANYfem builds V2D with +1")
     if np.abs(director - reference).max() > DIRECTOR_TOLERANCE:
         refuse("physical reference director is not the reference normal ANYfem built")
+    lo, hi = int(record["station_offsets"][row]), int(record["station_offsets"][row + 1])
+    for fam in FAMILIES:
+        normals = np.asarray(record[f"{fam}_basis_normals"][lo:hi], dtype=float)
+        if np.isfinite(normals).all() and not np.array_equal(normals, np.broadcast_to(director, normals.shape)):
+            refuse(f"{fam} basis normal is not the physical reference director (polarity +1)")
     expected = {
         "reference_surface_offset": 0.0,
         "section_origin_offset_from_reference": -0.0,
@@ -755,33 +764,33 @@ def bind_artifact_shell_axes(dataset: Any, case: int, store: Any, mesh_artifact:
     return bind_shell_axes_record(read_shell_axes_case(dataset, case), mesh, policy, thickness)
 
 
-#: Largest stored ``load_case_names`` table read for the case binding.
-MAX_CASE_NAMES_BYTES = 4 * 1024 * 1024
-
-
 def _check_case_identity(dataset: Any, case: int) -> None:
-    """The record case names its own case: its index, and in a batch the
-    artifact's load case name (the D2-1 reader leaves this binding to D2-2)."""
+    """Every axes case names its own case: its index, and in a batch the
+    artifact's load case name (the complete ordered list) and the label the
+    batch solve gives it (solve/run.py ``static: {name}``); the D2-1 reader
+    leaves this binding to D2-2."""
 
     from .shell_axes_record import _validated
 
     layout, _n_s = _validated(dataset)
     if type(case) is not int or not 0 <= case < layout.n_cases:
         raise ShellAxesBindingRefusal("case_identity", f"case {case!r} out of range 0..{layout.n_cases - 1}")
-    entry = layout.cases[case]
-    if entry.get("case_index") != case:
-        raise ShellAxesBindingRefusal("case_identity", f"axes case {case} names case index {entry.get('case_index')!r}")
+    for index, entry in enumerate(layout.cases):
+        if entry.get("case_index") != index:
+            raise ShellAxesBindingRefusal("case_identity",
+                                          f"axes case {index} names case index {entry.get('case_index')!r}")
     if "load_case_names" not in tuple(dataset.table_keys):
         return  # linear static: the reader requires one case and no name
-    shape = tuple(dataset.table_shape("load_case_names") or ())
-    if shape and int(np.prod(shape)) > MAX_CASE_NAMES_BYTES:
-        raise ShellAxesBindingRefusal("case_identity", "load case names table exceeds its read bound")
     names = dataset.table("load_case_names")
     if isinstance(names, np.ndarray):
         names = names.tolist()
-    if not isinstance(names, (list, tuple)) or case >= len(names) or entry.get("case_name") != str(names[case]):
-        raise ShellAxesBindingRefusal("case_identity", f"axes case {case} names {entry.get('case_name')!r}, the "
-                                      "artifact's load case differs")
+    if not isinstance(names, (list, tuple)) or len(names) != layout.n_cases \
+            or not all(type(name) is str for name in names):
+        raise ShellAxesBindingRefusal("case_identity", "load case names are not one name per axes case")
+    for index, (entry, name) in enumerate(zip(layout.cases, names)):
+        if entry.get("case_name") != name or entry.get("case_label") != f"static: {name}":
+            raise ShellAxesBindingRefusal("case_identity", f"axes case {index} names {entry.get('case_name')!r} / "
+                                          f"{entry.get('case_label')!r}, the artifact's load case is {name!r}")
 
 
 def _face_thickness(dataset: Any) -> Dict[int, float]:
