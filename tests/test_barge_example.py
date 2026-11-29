@@ -358,9 +358,14 @@ def _peak_von_mises(project):
     from anyfem.solve.run import solve_linear_static
 
     mesh = project.generate_mesh(project.target_size)
-    stresses = solve_linear_static(project, mesh=mesh).stresses()
-    peak, element = max((float(np.max(np.abs(s["von_mises"]))), e)
-                        for e, s in stresses.element_stresses.items() if s.get("von_mises") is not None)
+    stresses = solve_linear_static(project, mesh=mesh).stresses().element_stresses
+    # Every shell and beam must be recovered with finite values, so a missing or NaN
+    # stress cannot hide a governing element.
+    elements = set(mesh.shells) | set(mesh.beams)
+    assert elements and elements <= set(stresses)
+    values = {e: np.asarray(stresses[e].get("von_mises"), dtype=float) for e in elements}
+    assert all(v.size and np.all(np.isfinite(v)) for v in values.values())
+    peak, element = max((float(np.max(np.abs(v))), e) for e, v in values.items())
     return peak, "beam" if element in mesh.beams else "shell"
 
 

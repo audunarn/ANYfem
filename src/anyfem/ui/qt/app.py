@@ -661,7 +661,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         action.setToolTip("The barge in a travelling wave: wave pressure on the hull and a time-varying moment on a rigid end connection, 600 load cases over 60 s")
         action.setStatusTip(action.toolTip())
         action=self._action(examples,"Floating barge section — 15 m with bulkhead openings…",lambda:self.open_barge_example("large"))
-        action.setToolTip("Three times the length: two bulkheads with three access openings each, a flat bar FB 120×10 along every opening edge, same bending load")
+        action.setToolTip("Three times the length: two bulkheads with three access openings each, a flat bar FB 120×10 along every opening edge, bending load calibrated to the same 200 MPa peak")
         action.setStatusTip(action.toolTip())
         action=self._action(examples,"Drawing barge — 60 m structural example…",lambda:self.open_barge_example("drawing60"))
         action.setToolTip("60 m hull with centreline and transverse bulkheads, framed end structures to 6 m, and an illustrative linear-static load")

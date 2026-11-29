@@ -688,7 +688,7 @@ their local end deformation.
 access openings with rounded corners in each, a flat bar FB 120×10 on every opening edge and vertical
 T-bar stiffeners on the bulkheads between the openings; `floating_barge_section` takes `length`,
 `bulkheads`, `girders`, `openings` (`BulkheadOpening`, with a corner `radius`) and `bulkhead_stiffener`
-to build other variants. Its default mesh target is 250 mm (about 15 500 elements; meshing takes a
+to build other variants. Its default mesh target is 250 mm (about 10 500 elements; meshing takes a
 couple of minutes) because the mesher's divisions per stiffener bay depend on the model size.
 
 `floating_barge_seaway()` is the expanded example, built on a load series (below): the barge in a

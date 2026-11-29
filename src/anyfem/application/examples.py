@@ -38,7 +38,8 @@ BARGE_SOURCE = "https://www.damen.com/vessels/pontoons-and-barges/stan-pontoons/
 # the nominal-load linear run on the default 700 mm mesh (846 nodes, 434 shells, 344 beams),
 # refitted 2026-11-29 on the CI pins (ANYfeSolver 3bb126075, ANYgeometry 3f1db903f,
 # ANYmesh b16ac98d2). First fit (364.767 MPa at a beam, 4,348-node mesh, ANYsolver 0.4.6)
-# in QT_CONVERSION.md. The mesh, not the physics, moved the peak; no tolerance is calibrated.
+# in QT_CONVERSION.md. Both the default mesh and the solver revision changed between the two
+# fits; no tolerance is calibrated.
 BARGE_LINEAR_STRESS_SCALE = 200.e6 / 258154963.2386029
 # Recovered maximum (246.629 MPa, beam element 10381 on a side girder near the X = 12 m station)
 # of the 15 m model run with the 5 m scale on its default 250 mm mesh (10,580 nodes, 7,624 shells,
@@ -88,7 +89,7 @@ BARGE_LARGE_DESCRIPTION = (
     "and T600×10/200×16 girders (illustrative sections, dimensions in mm). "
     "The X = 0 end is fixed; an axial force couple at X = 15 m applies bending about Y, "
     "calibrated to peak von Mises stress near 200 MPa on the default 250 mm mesh "
-    "(about 15 000 elements; meshing takes about a minute). Local peaks can change with "
+    "(about 10 500 elements; meshing takes about a minute). Local peaks can change with "
     "refinement. Choose Generate mesh, then Solve (linear static). Hydrostatic "
     "equilibrium is not included."
 )
