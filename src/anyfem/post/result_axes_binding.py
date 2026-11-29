@@ -56,9 +56,17 @@ the result's ``shell_face_thickness_m`` table (written with the global
 route, which every axes request sets), and refuses a result solved on moved
 coordinates (imperfections: D2-6).
 
-Trust boundary A'' (owner): in contract are records ANYfem's own worker and
-writer produced and meshes ANYfem's own mesh store returned; crafted records
-or meshes are never admitted, but detecting them is not guaranteed.
+Trust boundary A'' (owner 2026-11-27, restated for D2-2 2026-11-29): in
+contract are records ANYfem's own worker and writer produced, unaltered, and
+meshes ANYfem's own mesh store returned.  A damaged or altered column (crafted
+HDF5) is out of contract: where the binding can derive a column it is never
+admitted; detection is not guaranteed.  Derived and compared here: element
+ids, branch, station offsets and positions, basis normals (value, sign,
+length, presence), the nu . Q diagnostic, conventions, thickness, polarity,
+director, offsets, metadata refusal.  NOT derivable, and so not checked beyond
+the D2-1 reader's invariants: the family tensor values, the element and family refusal codes, the certification
+flags and the refusal reasons and details; their payload integrity is not
+detected and is covered by A''.
 
 Pure numpy; no Qt, no solver import.  Vectorized per station rule.
 """
