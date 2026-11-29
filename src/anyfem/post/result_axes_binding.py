@@ -10,30 +10,36 @@ refuses an unbound or mismatched record as a whole with a typed refusal
 
 * the record's element ids are unique and are exactly the solved mesh's shell
   elements (no unknown id, no non-shell id, no shell left out);
-* each element's branch is one ANYfem builds under the result's shell
-  formulation policy for its node count (ANYfem never gives a Q4 a reference
-  normal: e4-pl Q4 is planar or warped-unreferenced, never ``e4pl-warped``;
-  qualified S3 is never built);
+* each element's branch is the one ANYfem builds and the solver selects:
+  the result's shell formulation policy for its node count (ANYfem never
+  gives a Q4 a reference normal, so e4-pl Q4 is planar or warped-unreferenced,
+  never ``e4pl-warped``; qualified S3 is never built), and for e4-pl Q4 the
+  solver's own warpage rule (``equation7_frame``, copied operation for
+  operation and pinned bit for bit) on the solved nodes;
 * each element's station count is its branch's recovery rule;
 * each station position is the shape-function interpolation of the element's
   solved nodes at the rule's natural point, in the rule's order, to
   ``1e-12 h + 8 eps max|x|`` (h: the element's bounding-box diagonal;
-  the second term is the rounding of the interpolation itself).  Stations
-  closer together than that are indistinguishable by position;
-* the branch metadata is what ANYfem builds and the solver module emits:
-  positive thickness and every family's sign convention; no polarity,
-  director or offsets on legacy and e4-pl rows; on V2D rows polarity +1, a
-  unit director equal (within 1e-6 rad) to the node-order facet normal, which
-  ANYfem admits only on the source side, basis normals equal to
-  polarity x director, and offsets from the element's own equations with
-  reference offset 0.  A solver metadata refusal names the first omitted
-  key; only that key and the keys after it may be missing, every present
-  value is still checked, and the row is marked (its signed families are
-  refused by the transform).
+  the second term is the rounding of the interpolation itself);
+* every present basis normal is the geometric normal its branch uses, with
+  its sign, within 2e-9 rad (the solver certifies within 1e-9): the
+  node-order tangent normal at the station (legacy, warped e4-pl), at the
+  centre (planar e4-pl), or the V2D reference normal ANYfem built (the mesh's
+  owner normal, or the source-side facet normal when ``faceted``);
+* the branch metadata is exactly what ANYfem builds and the solver module
+  emits: the solved plate thickness of the element's face, every family's
+  sign convention, no polarity, director or offsets on legacy and e4-pl rows;
+  on V2D rows polarity +1, the director equal to the reference normal, and
+  offsets from the element's own equations with reference offset 0.  ANYfem
+  builds only finite metadata, so a solver metadata refusal is a mismatch.
 
 A whole-record refusal (not per element) is deliberate: a shifted station
 offset table keeps the total station count while moving a station to the
-neighbouring shell, so one mismatch makes every row suspect.
+neighbouring shell, so one mismatch makes every row suspect.  One case binds
+but is not usable: stations within the position tolerance of each other (in
+one element, e.g. a folded quadratic map, or in two stacked elements) cannot
+be tied to their natural points by position; those rows carry the row
+refusal ``AXES_STATIONS_AMBIGUOUS``, which the transform reports for them.
 
 The station rules are those of the pinned solver (ANYfeSolver 3bb126075):
 ``ShellElement.gauss_points`` (3: three interior points, 6: seven-point
@@ -45,7 +51,9 @@ solver import at evaluation time) and pinned against the solver by tests.
 
 ``bind_artifact_shell_axes`` reads the mesh itself, from the store, with the
 result's own ``mesh_id`` and ``mesh_hash`` (the store refuses a mesh artifact
-whose recorded identity differs), and refuses a result solved on moved
+whose recorded identity differs), takes the plate thickness per face from
+the result's ``shell_face_thickness_m`` table (written with the global
+route, which every axes request sets), and refuses a result solved on moved
 coordinates (imperfections: D2-6).
 
 Trust boundary A'' (owner): in contract are records ANYfem's own worker and
@@ -65,10 +73,12 @@ import numpy as np
 
 __all__ = [
     "AXES_RECORD_MISMATCH",
+    "AXES_STATIONS_AMBIGUOUS",
     "BoundShellAxes",
     "ShellAxesBindingRefusal",
     "bind_artifact_shell_axes",
     "bind_shell_axes_record",
+    "q4_warpage",
     "read_shell_axes_case",
     "station_rule",
 ]
@@ -92,13 +102,14 @@ OFFSET_KEYS = (
 #: refuses by its mixed-orientation check).
 POSITION_RELATIVE_TOLERANCE = 1.0e-12
 POSITION_ROUNDING_ULPS = 8.0
-#: |director| must be 1 to this (the solver stores polarity * unit normal).
-DIRECTOR_UNIT_TOLERANCE = 1.0e-12
-#: Largest angle between a V2D director and its node-order facet normal: the
-#: solver admits a reference normal only within |e . n| <= 1e-10 sqrt(edge
-#: scale) of the facet (a source-normal V2D on a curved face differs by
-#: that); the sign is what this check decides.
-V2D_DIRECTOR_FACET_ANGLE = 1.0e-6
+#: A V2D director must equal the reference normal ANYfem built to this
+#: (measured: equal bit for bit; the solver stores polarity +1 times it).
+DIRECTOR_TOLERANCE = 1.0e-15
+#: Largest angle between a stored basis normal and the geometric normal of
+#: its branch and station (the solver module certifies its normals against
+#: the same tangents with no tilt above 1e-9 rad inside its geometry domain;
+#: measured on real records: 3e-17).
+NORMAL_ANGLE_TOLERANCE = 2.0e-9
 
 
 class ShellAxesBindingRefusal(ValueError):
@@ -158,6 +169,42 @@ def _shape_t6(points: np.ndarray) -> np.ndarray:
                       4.0 * l1 * l2, 4.0 * l2 * l3, 4.0 * l3 * l1])
 
 
+_CORNERS = np.array([[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]])
+
+
+def _derivatives_q4(points: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    xi, eta = points[:, 0:1], points[:, 1:2]
+    xc, yc = _CORNERS[:, 0], _CORNERS[:, 1]
+    return 0.25 * xc * (1.0 + eta * yc), 0.25 * (1.0 + xi * xc) * yc
+
+
+def _derivatives_q8(points: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    xi, eta = points[:, 0:1], points[:, 1:2]
+    xc, yc = _CORNERS[:, 0], _CORNERS[:, 1]
+    d_xi = np.hstack([0.25 * xc * (1.0 + eta * yc) * (2.0 * xi * xc + eta * yc),
+                      -xi * (1.0 - eta), 0.5 * (1.0 - eta * eta), -xi * (1.0 + eta), -0.5 * (1.0 - eta * eta)])
+    d_eta = np.hstack([0.25 * yc * (1.0 + xi * xc) * (xi * xc + 2.0 * eta * yc),
+                       -0.5 * (1.0 - xi * xi), -(1.0 + xi) * eta, 0.5 * (1.0 - xi * xi), -(1.0 - xi) * eta])
+    return d_xi, d_eta
+
+
+def _derivatives_t3(points: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    n = len(points)
+    return np.tile([-1.0, 1.0, 0.0], (n, 1)), np.tile([-1.0, 0.0, 1.0], (n, 1))
+
+
+def _derivatives_t6(points: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    r, s = points[:, 0:1], points[:, 1:2]
+    l1, l2, l3 = 1.0 - r - s, r, s
+    zero = np.zeros_like(r)
+    d_r = np.hstack([-(4.0 * l1 - 1.0), 4.0 * l2 - 1.0, zero, 4.0 * (l1 - l2), 4.0 * l3, -4.0 * l3])
+    d_s = np.hstack([-(4.0 * l1 - 1.0), zero, 4.0 * l3 - 1.0, -4.0 * l2, 4.0 * l2, 4.0 * (l1 - l3)])
+    return d_r, d_s
+
+
+_DERIVATIVES = {_shape_q4: _derivatives_q4, _shape_q8: _derivatives_q8, _shape_t3: _derivatives_t3,
+                _shape_t6: _derivatives_t6}
+
 #: (branch, node count) -> (rule name, natural points, shape functions)
 _RULES: Dict[Tuple[str, int], Tuple[str, np.ndarray, Any]] = {
     ("legacy", 3): ("legacy-t3", _TRI3, _shape_t3),
@@ -190,6 +237,72 @@ _DIRECTOR = {"membrane": "polarity_even", "bending": "physical_director", "shear
 _V2D_METADATA = ("director_polarity", "physical_reference_director", *OFFSET_KEYS)
 
 
+#: Default ``planar_tolerance`` of the qualified Q4 (ANYfem passes none):
+#: warpage above it recovers on the warped branch.
+Q4_PLANAR_TOLERANCE = 1.0e-10
+
+
+def q4_warpage(coordinates: np.ndarray) -> float:
+    """The solver's ``equation7_frame`` warpage ratio, operation for
+    operation (pinned bit-for-bit by a test); raises ValueError where the
+    solver refuses the facet."""
+
+    values = np.asarray(coordinates, dtype=float)
+    diagonal_1 = values[2] - values[0]
+    diagonal_2 = values[1] - values[3]
+    length = max((float(np.linalg.norm(values[a] - values[b])) for a in range(4) for b in range(a)), default=0.0)
+    if not math.isfinite(length) or length <= 0.0:
+        raise ValueError("E4-PL nodes must have positive finite diameter")
+    floor = 64.0 * np.finfo(float).eps
+    if float(np.linalg.norm(diagonal_1)) <= floor * length or float(np.linalg.norm(diagonal_2)) <= floor * length:
+        raise ValueError("degenerate diagonals")
+
+    def unit(vector: np.ndarray) -> np.ndarray:
+        scale = float(np.max(np.abs(vector)))
+        if not math.isfinite(scale) or scale <= 0.0:
+            raise ValueError("cannot normalize")
+        scaled = vector / scale
+        norm = float(np.linalg.norm(scaled))
+        if not math.isfinite(norm) or norm <= 0.0:
+            raise ValueError("cannot normalize")
+        return scaled / norm
+
+    normalized_1, normalized_2 = unit(diagonal_1), unit(diagonal_2)
+    source_1, source_2 = normalized_1 + normalized_2, normalized_1 - normalized_2
+    if float(np.linalg.norm(source_1)) <= floor or float(np.linalg.norm(source_2)) <= floor:
+        raise ValueError("no stable tangents")
+    normal = unit(np.cross(unit(source_1), unit(source_2)))
+    relative = values - np.mean(values, axis=0)
+    return float(np.max(np.abs(relative @ normal)) / length)
+
+
+def _q4_warpage_many(coordinates: np.ndarray) -> np.ndarray:
+    """``q4_warpage`` for (n, 4, 3) facets, vectorized; equal to it up to
+    rounding (the caller recomputes exactly where rounding could decide);
+    NaN where a facet is degenerate."""
+
+    values = np.asarray(coordinates, dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        pairs = [(a, b) for a in range(4) for b in range(a)]
+        length = np.max(np.stack([np.linalg.norm(values[:, a] - values[:, b], axis=1) for a, b in pairs]), axis=0)
+
+        def unit(vector: np.ndarray) -> np.ndarray:
+            scaled = vector / np.max(np.abs(vector), axis=1, keepdims=True)
+            return scaled / np.linalg.norm(scaled, axis=1, keepdims=True)
+
+        normalized_1 = unit(values[:, 2] - values[:, 0])
+        normalized_2 = unit(values[:, 1] - values[:, 3])
+        normal = unit(np.cross(unit(normalized_1 + normalized_2), unit(normalized_1 - normalized_2)))
+        relative = values - values.mean(axis=1, keepdims=True)
+        warpage = np.max(np.abs(np.einsum("nik,nk->ni", relative, normal)), axis=1) / length
+        floor = 64.0 * np.finfo(float).eps
+        degenerate = ((np.linalg.norm(values[:, 2] - values[:, 0], axis=1) <= floor * length)
+                      | (np.linalg.norm(values[:, 1] - values[:, 3], axis=1) <= floor * length)
+                      | (np.linalg.norm(normalized_1 + normalized_2, axis=1) <= floor)
+                      | (np.linalg.norm(normalized_1 - normalized_2, axis=1) <= floor))
+    return np.where(np.isfinite(warpage) & ~degenerate, warpage, np.nan)
+
+
 def station_rule(branch: str, node_count: int) -> Optional[Tuple[str, np.ndarray, np.ndarray]]:
     """(rule name, natural points, shape-function matrix (stations x nodes)) or None."""
 
@@ -201,18 +314,26 @@ def station_rule(branch: str, node_count: int) -> Optional[Tuple[str, np.ndarray
 
 
 # ------------------------------------------------------------------ binding
+#: Refusal of one row that binds but cannot be used: its stations are not
+#: distinguishable by position (two stations of the record within the
+#: position tolerance of each other, in one element or in two), so a
+#: station payload cannot be tied to its natural point.  The transform
+#: refuses the element with this code.
+AXES_STATIONS_AMBIGUOUS = "AXES_STATIONS_AMBIGUOUS"
+
+
 @dataclass(frozen=True)
 class BoundShellAxes:
     """A record bound to its solved mesh: the record (unchanged), the mesh it
-    is bound to, and per row the element's node count, station rule and
-    whether its metadata is usable (no solver metadata refusal)."""
+    is bound to, and per row the element's node count, station rule and row
+    refusal ("" when the row may be used, else a typed code)."""
 
     record: Mapping[str, Any]
     mesh: Any
     element_ids: np.ndarray
     node_counts: np.ndarray
     rules: Tuple[str, ...]
-    metadata_usable: np.ndarray
+    row_refusals: Tuple[str, ...]
 
 
 def _shell_connectivity(mesh: Any) -> Dict[int, Tuple[int, ...]]:
@@ -223,12 +344,28 @@ def _shell_connectivity(mesh: Any) -> Dict[int, Tuple[int, ...]]:
     return shells
 
 
-def bind_shell_axes_record(record: Mapping[str, Any], mesh: Any, policy: Any) -> BoundShellAxes:
+def _faces_of(mesh: Any) -> Dict[int, int]:
+    faces: Dict[int, int] = {}
+    for face, elements in mesh.elements_of_face.items():
+        for eid in elements:
+            if int(eid) in faces:
+                raise ShellAxesBindingRefusal("mesh_faces", "element belongs to two faces", int(eid))
+            faces[int(eid)] = int(face)
+    return faces
+
+
+def _unit_rows(vectors: np.ndarray) -> np.ndarray:
+    return vectors / np.linalg.norm(vectors, axis=-1, keepdims=True)
+
+
+def bind_shell_axes_record(record: Mapping[str, Any], mesh: Any, policy: Any,
+                           face_thickness: Mapping[int, float]) -> BoundShellAxes:
     """Bind one case's ``record`` (D2-1 columns) to the solved ``mesh``
-    (anymesher ``Mesh``: ``nodes``, ``quads``, ``tris``; its node coordinates
-    are the solved ones: results on moved geometry are refused by
-    ``bind_artifact_shell_axes``) under the shell formulation ``policy``;
-    raise ``ShellAxesBindingRefusal`` on any mismatch.
+    (anymesher ``Mesh``: ``nodes``, ``quads``, ``tris``, ``elements_of_face``,
+    ``structural_preparation``; its node coordinates are the solved ones:
+    results on moved geometry are refused by ``bind_artifact_shell_axes``)
+    under the shell formulation ``policy`` and the solved plate thickness per
+    face; raise ``ShellAxesBindingRefusal`` on any mismatch.
     """
 
     ids = np.asarray(record["element_ids"])
@@ -251,13 +388,13 @@ def bind_shell_axes_record(record: Mapping[str, Any], mesh: Any, policy: Any) ->
         missing = sorted(set(shells) - set(int(e) for e in ids))
         raise ShellAxesBindingRefusal("missing_element", f"{len(missing)} solved shells have no record row, "
                                       f"e.g. {missing[:5]}")
+    faces = _faces_of(mesh)
 
     refusal = record["element_refusal"]
     branch = record["branch"]
     node_counts = np.array([len(shells[int(eid)]) for eid in ids], dtype=np.int64)
     rules = [""] * n_e
-    metadata_usable = np.zeros(n_e, dtype=bool)
-    # rows per (branch, node count), for one vectorized position check per rule
+    # rows per (branch, node count), for one vectorized check per rule
     groups: Dict[Tuple[str, int], list] = {}
     for row in range(n_e):
         eid = int(ids[row])
@@ -284,7 +421,8 @@ def bind_shell_axes_record(record: Mapping[str, Any], mesh: Any, policy: Any) ->
 
     stored = np.asarray(record["station_positions"], dtype=float)
     eps = np.finfo(float).eps
-    coords_of: Dict[int, np.ndarray] = {}
+    station_tolerance = np.zeros(int(offsets[-1]) if n_e else 0)
+    owner_normals = None
     for (name, nodes), rows in groups.items():
         rule_name, points, shape = _RULES[(name, nodes)]
         n_matrix = shape(points)
@@ -303,20 +441,112 @@ def bind_shell_axes_record(record: Mapping[str, Any], mesh: Any, policy: Any) ->
             raise ShellAxesBindingRefusal(
                 "station_position", f"station off the {rule_name} shape-function position by {error[k]:.3e} m "
                 f"(tolerance {tolerance[k]:.3e} m)", int(ids[rows[k]]))
-        if name == "v2d":
+        station_tolerance[index] = tolerance[:, None]
+        # e4-pl Q4: the branch is the solver's own warpage rule on the solved nodes
+        if name in ("e4pl-planar", "e4pl-warped-unreferenced"):
+            approximate = _q4_warpage_many(coords)
+            # the exact replica only where rounding could decide (or the batch could not)
+            for k in np.flatnonzero(~(np.abs(approximate - Q4_PLANAR_TOLERANCE) > 1.0e-6 * Q4_PLANAR_TOLERANCE)):
+                row = rows[k]
+                try:
+                    approximate[k] = q4_warpage(coords[k])
+                except ValueError as error:
+                    raise ShellAxesBindingRefusal("branch_geometry", f"e4-pl facet: {error}", int(ids[row])) from None
             for k, row in enumerate(rows):
-                coords_of[row] = coords[k]
-    for row in range(n_e):
-        if not refusal[row]:
-            metadata_usable[row] = _check_metadata(record, row, int(ids[row]), branch[row], coords_of.get(row))
+                warped = approximate[k] > Q4_PLANAR_TOLERANCE
+                if warped != (name == "e4pl-warped-unreferenced"):
+                    raise ShellAxesBindingRefusal(
+                        "branch_geometry", f"branch {name!r} disagrees with the facet warpage rule", int(ids[row]))
+        # the geometric normal each family's basis must equal (node-order sign)
+        if name == "v2d":
+            if owner_normals is None:
+                owner_normals = _v2d_reference_normals(mesh, policy)
+            geometric = np.empty((len(rows), len(points), 3))
+            for k, row in enumerate(rows):
+                geometric[k] = _v2d_reference(owner_normals, int(ids[row]), coords[k], policy)
+        else:
+            tangent_points = np.zeros((1, 2)) if name == "e4pl-planar" else points
+            d_xi, d_eta = _DERIVATIVES[shape](tangent_points)
+            normal = _unit_rows(np.cross(np.einsum("sn,enk->esk", d_xi, coords),
+                                         np.einsum("sn,enk->esk", d_eta, coords)))
+            geometric = np.broadcast_to(normal, (len(rows), len(points), 3))
+        for fam in FAMILIES:
+            normals = np.asarray(record[f"{fam}_basis_normals"], dtype=float)[index]
+            present = np.isfinite(normals).all(axis=(1, 2))
+            # unit vectors: the chord |n - g| is the angle to O(angle^3)
+            chord = np.linalg.norm(normals - geometric, axis=2).max(axis=1)
+            wrong = present & ~(chord <= NORMAL_ANGLE_TOLERANCE)
+            if np.any(wrong):
+                k = int(np.argmax(wrong))
+                raise ShellAxesBindingRefusal(
+                    "basis_normal", f"{fam} basis normal is {chord[k]:.3e} rad from the {rule_name} geometric "
+                    "normal", int(ids[rows[k]]))
+        for k, row in enumerate(rows):
+            _check_metadata(record, row, int(ids[row]), name, geometric[k][0],
+                            face_thickness.get(faces.get(int(ids[row]), -1)))
+
+    row_refusals = [""] * n_e
+    for row in _ambiguous_rows(stored, offsets, station_tolerance, refusal):
+        row_refusals[row] = AXES_STATIONS_AMBIGUOUS
     return BoundShellAxes(record=record, mesh=mesh, element_ids=ids, node_counts=node_counts, rules=tuple(rules),
-                          metadata_usable=metadata_usable)
+                          row_refusals=tuple(row_refusals))
+
+
+def _ambiguous_rows(stored: np.ndarray, offsets: np.ndarray, tolerance: np.ndarray, refusal: Sequence[str]) -> set:
+    """Rows with a station within the position tolerance of another station
+    (of the same row or another one)."""
+
+    from scipy.spatial import cKDTree
+
+    if stored.shape[0] < 2:
+        return set()
+    radius = float(tolerance.max(initial=0.0))
+    pairs = cKDTree(stored).query_pairs(r=radius, output_type="ndarray") if radius > 0.0 else np.empty((0, 2), int)
+    rows = np.searchsorted(offsets, np.arange(stored.shape[0]), side="right") - 1
+    ambiguous = set()
+    for a, b in pairs:
+        if np.linalg.norm(stored[a] - stored[b]) <= max(tolerance[a], tolerance[b]):
+            ambiguous.update((int(rows[a]), int(rows[b])))
+    return ambiguous
+
+
+def _v2d_reference_normals(mesh: Any, policy: Any) -> Mapping[str, Any]:
+    preparation = getattr(mesh, "structural_preparation", None)
+    record = preparation.get("qualified_s3") if isinstance(preparation, Mapping) else None
+    normals = record.get("element_owner_normals") if isinstance(record, Mapping) else None
+    if not isinstance(normals, Mapping):
+        raise ShellAxesBindingRefusal("v2d_owner_normals", "the mesh carries no qualified S3 owner normals")
+    return normals
+
+
+def _v2d_reference(owner_normals: Mapping[str, Any], eid: int, coords: np.ndarray, policy: Any) -> np.ndarray:
+    """The reference normal ANYfem's build gives this V2D element (build.py):
+    the mesh's owner normal, or with ``faceted`` the node-order facet normal
+    (built only where it is on the owner side); one row per station."""
+
+    raw = owner_normals.get(str(eid))
+    try:
+        owner = np.asarray(raw, dtype=float)
+    except (TypeError, ValueError):
+        owner = np.full(3, np.nan)
+    if owner.shape != (3,) or not np.all(np.isfinite(owner)):
+        raise ShellAxesBindingRefusal("v2d_owner_normals", "no finite owner normal", eid)
+    reference = owner
+    if policy.s3_reference_surface == "faceted":
+        a, b, c = coords
+        facet = np.cross(b - a, c - a)
+        length = np.linalg.norm(facet)
+        if not np.isfinite(length) or length <= 0 or np.dot(facet, owner) <= 0:
+            raise ShellAxesBindingRefusal("v2d_owner_normals", "facet is not on the owner side", eid)
+        reference = facet / length
+    return np.repeat(reference[None, :], len(_HAMMER), axis=0)
 
 
 def _check_metadata(record: Mapping[str, Any], row: int, eid: int, branch: str,
-                    coords: Optional[np.ndarray]) -> bool:
-    """Branch metadata of one admitted row, against what ANYfem builds and
-    the solver module emits; True when the row has no metadata refusal."""
+                    reference: np.ndarray, face_thickness: Optional[float]) -> None:
+    """Branch metadata of one admitted row is exactly what ANYfem builds and
+    the solver module emits (ANYfem builds no metadata the module could
+    refuse: a metadata refusal is a mismatch)."""
 
     def refuse(detail: str) -> None:
         raise ShellAxesBindingRefusal("branch_metadata", f"{branch}: {detail}", eid)
@@ -324,61 +554,36 @@ def _check_metadata(record: Mapping[str, Any], row: int, eid: int, branch: str,
     thickness = float(record["thickness"][row])
     if not (math.isfinite(thickness) and thickness > 0.0):
         refuse(f"admitted shell without a positive thickness ({thickness!r})")
+    if face_thickness is None or thickness != float(face_thickness):
+        refuse(f"thickness {thickness!r} is not the solved plate thickness {face_thickness!r} of its face")
+    if record["metadata_refusal"][row]:
+        refuse(f"metadata refusal {record['metadata_refusal'][row]!r}; ANYfem builds only finite metadata")
     polarity = int(record["director_polarity"][row])
     director = np.asarray(record["physical_reference_director"][row], dtype=float)
     present = {
         "director_polarity": polarity != 0,
-        "physical_reference_director": bool(np.all(np.isfinite(director))),
-        **{key: math.isfinite(float(record[key][row])) for key in OFFSET_KEYS},
+        "physical_reference_director": not bool(np.any(np.isnan(director))),
+        **{key: not math.isnan(float(record[key][row])) for key in OFFSET_KEYS},
     }
-    if not present["physical_reference_director"] and not bool(np.all(np.isnan(director))):
-        refuse("partial physical reference director")
-    metadata_refusal = record["metadata_refusal"][row]
     directed = branch == "v2d"
     keys = _V2D_METADATA if directed else ()
-    # every family's convention is emitted for an admitted row, certified or not
     conventions = _DIRECTOR if directed else _NUMBERED
+    # every family's convention is emitted for an admitted row, certified or not
     for fam in FAMILIES:
         convention = record[f"{fam}_convention"][row]
         if convention != conventions[fam]:
             refuse(f"{fam} has convention {convention!r}, the branch uses {conventions[fam]!r}")
-    # the solver omits each nonfinite metadata key and names the first one
-    if metadata_refusal:
-        named = [key for key in keys if metadata_refusal == f"nonfinite: {key} is not finite"]
-        if not named or named[0] == "director_polarity" or present[named[0]]:
-            refuse(f"metadata refusal {metadata_refusal!r} does not name an omitted metadata key")
-        first = keys.index(named[0])
-        if not all(present[key] for key in keys[:first]):
-            refuse("a metadata key before the refused one is missing")
-        allowed_missing = set(keys[first:])
-    else:
-        allowed_missing = set()
     for key, there in present.items():
-        if key in keys:
-            if not there and key not in allowed_missing:
-                refuse(f"{key} is missing")
-        elif there:
-            refuse(f"{key} on a branch without it")
+        if there != (key in keys):
+            refuse(f"{key} {'present' if there else 'missing'}")
     if not directed:
-        return True
-    # V2D as ANYfem builds it: polarity +1, reference offset 0, director the
-    # node-order facet normal oriented to the source side (build.py admits
-    # only source-oriented facets), offsets the element's own equations
+        return
+    # V2D as ANYfem builds it: polarity +1 (the director is the reference
+    # normal), reference offset 0, offsets from the element's own equations
     if polarity != 1:
         refuse(f"director polarity {polarity}; ANYfem builds V2D with +1")
-    if present["physical_reference_director"]:
-        if abs(float(np.linalg.norm(director)) - 1.0) > DIRECTOR_UNIT_TOLERANCE:
-            refuse("physical reference director is not a unit vector")
-        facet = np.cross(coords[1] - coords[0], coords[2] - coords[0])
-        facet = facet / np.linalg.norm(facet)
-        if not float(np.dot(director, facet)) >= math.cos(V2D_DIRECTOR_FACET_ANGLE):
-            refuse("physical reference director is not the source-oriented facet normal")
-        lo, hi = int(record["station_offsets"][row]), int(record["station_offsets"][row + 1])
-        for fam in FAMILIES:
-            normals = np.asarray(record[f"{fam}_basis_normals"][lo:hi], dtype=float)
-            if normals.size and np.all(np.isfinite(normals)):
-                if np.abs(normals - polarity * director[None, :]).max() > DIRECTOR_UNIT_TOLERANCE:
-                    refuse(f"{fam} basis normal is not polarity times the physical reference director")
+    if np.abs(director - reference).max() > DIRECTOR_TOLERANCE:
+        refuse("physical reference director is not the reference normal ANYfem built")
     expected = {
         "reference_surface_offset": 0.0,
         "section_origin_offset_from_reference": -0.0,
@@ -386,10 +591,9 @@ def _check_metadata(record: Mapping[str, Any], row: int, eid: int, branch: str,
         "physical_top_offset_from_reference": 0.5 * thickness * 1.0 - 0.0,
     }
     for key, value in expected.items():
-        if present[key] and float(record[key][row]) != value:
+        if float(record[key][row]) != value:
             refuse(f"{key} {float(record[key][row])!r}, expected {value!r} (reference offset 0, "
                    f"thickness {thickness!r})")
-    return not metadata_refusal
 
 
 # ------------------------------------------------------------ from artifacts
@@ -440,4 +644,17 @@ def bind_artifact_shell_axes(dataset: Any, case: int, store: Any, mesh_artifact:
         mesh = store.read_mesh(mesh_artifact, mesh_id=mesh_id, mesh_hash=mesh_hash)
     except ArtifactError as error:
         raise ShellAxesBindingRefusal("mesh_identity", str(error)) from None
-    return bind_shell_axes_record(read_shell_axes_case(dataset, case), mesh, policy)
+    thickness = _face_thickness(dataset)
+    return bind_shell_axes_record(read_shell_axes_case(dataset, case), mesh, policy, thickness)
+
+
+def _face_thickness(dataset: Any) -> Dict[int, float]:
+    """The solved plate thickness per face (``shell_face_thickness_m``)."""
+
+    try:
+        table = dataset.table("shell_face_thickness_m")
+    except (KeyError, ValueError, OSError):
+        raise ShellAxesBindingRefusal("face_thickness", "the result has no plate thickness table") from None
+    if not isinstance(table, Mapping):
+        raise ShellAxesBindingRefusal("face_thickness", f"plate thickness table is a {type(table).__name__}")
+    return {int(face): float(value) for face, value in table.items()}
