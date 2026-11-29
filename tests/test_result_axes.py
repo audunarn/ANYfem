@@ -592,6 +592,45 @@ def test_a_station_outside_the_trim_is_off_face(flat):
     assert np.array_equal(outside, beyond)
 
 
+class _StopsShort:
+    """A geometry whose default projection stops 5 mm short of the closest
+    point (as Codex r2 measured on an oblique cubic extrusion) and whose
+    projection seeded with that uv converges."""
+
+    def __init__(self, geometry):
+        self._geometry = geometry
+
+    def __getattr__(self, name):
+        return getattr(self._geometry, name)
+
+    def project_to_face_many(self, face, xyz, initial_uv=None):
+        points, uvs, distances = self._geometry.project_to_face_many(face, xyz)
+        if initial_uv is not None:
+            return points, uvs, distances
+        short = np.asarray(points, float) + np.array([0.005, 0.0, 0.0])
+        uv = np.asarray(uvs, float) + np.array([0.005, 0.0])
+        return short, uv, np.linalg.norm(np.asarray(xyz, float) - short, axis=1)
+
+
+def test_a_projection_that_stops_short_is_refined_before_refusing(flat):
+    project, _faces, bound = flat
+    ev = evaluate_result_axes(bound, _StopsShort(project.geometry), ResultAxesDefinition(),
+                              result_identity=IDENTITY, current_model_hash=IDENTITY["model_hash"])
+    assert set(ev.refusal) == {""}
+
+
+def test_the_axis_point_may_be_given_anywhere_along_the_axis(flat):
+    """Codex r2 #1: the same line given by a distant point refuses the same elements."""
+
+    project, _faces, bound = flat
+    refusals = []
+    for point in ((0.0, 0.0, 0.0), (1e12, 1e12, 0.0)):
+        rule = AxesRule(kind="cylindrical", axis_point=point, axis_direction=(1.0, 1.0, 0.0))
+        refusals.append(_evaluate(bound, project, ResultAxesDefinition(rule)).refusal)
+    assert (refusals[0] == "AXES_CYLINDER_ON_AXIS").sum() > 0
+    assert np.array_equal(refusals[0], refusals[1])
+
+
 def _tilted(bound, row, degrees):
     """Tilt every family's basis normal of ``row`` by ``degrees`` about global X."""
 

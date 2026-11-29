@@ -700,39 +700,69 @@ def evaluate_result_axes(bound: Any, geometry: Any, definition: ResultAxesDefini
         k = len(rows)
         st_local = np.repeat(np.arange(k), counts[rows])
         lengths = counts[rows]
-        st = np.repeat(offsets[rows] - np.concatenate(([0], np.cumsum(lengths)[:-1])), lengths)             + np.arange(int(lengths.sum()))
+        first_station = offsets[rows] - np.concatenate(([0], np.cumsum(lengths)[:-1]))
+        st = np.repeat(first_station, lengths) + np.arange(int(lengths.sum()))
         st_row = rows[st_local]
         points = np.vstack((centroid[rows], positions[st]))
         try:
-            _p, uvs, distances = geometry.project_to_face_many(int(fid), points)
-            du, dv = geometry.face_derivatives_many(int(fid), uvs)
+            projected, uvs, distances = (np.asarray(v, dtype=float) for v in
+                                         geometry.project_to_face_many(int(fid), points))
+            du, dv = (np.asarray(v, dtype=float) for v in geometry.face_derivatives_many(int(fid), uvs))
         except Exception as error:  # a geometry refusal: report, never assume
             off_face[rows] = True
             for r in rows:
                 off_detail[int(r)] = f"face {int(fid)} projection failed: {type(error).__name__}: {error}"
             continue
-        distances = np.asarray(distances, dtype=float)
         point_size = np.concatenate((size[rows], size[st_row]))
         limit = OFF_FACE_FRACTION * point_size
-        n_face, n_norm = _unit_rows(np.cross(np.asarray(du, float), np.asarray(dv, float)))
-        # outside the trim: the projection snaps an outside point to the trim, so
-        # the offset then has a tangential part; inside, it is along the normal
-        offset = points - np.asarray(_p, dtype=float)
-        tangential = np.linalg.norm(offset - np.einsum("ij,ij->i", offset, n_face)[:, None] * n_face, axis=1)
         trim_tolerance = element_tolerance[rows]
-        outside = ~(tangential <= np.concatenate((trim_tolerance, trim_tolerance[st_local])))
-        far = ~np.isfinite(distances) | ~(distances <= limit) | outside
+        point_tolerance = np.concatenate((trim_tolerance, trim_tolerance[st_local]))
+
+        def assess():
+            n_unit, n_len = _unit_rows(np.cross(du, dv))
+            # outside the trim: the projection snaps an outside point to the trim,
+            # so the offset then has a tangential part; inside, it is along the normal
+            offset = points - projected
+            tangent = np.linalg.norm(offset - np.einsum("ij,ij->i", offset, n_unit)[:, None] * n_unit, axis=1)
+            out = ~(tangent <= point_tolerance)
+            return n_unit, n_len, tangent, out, ~np.isfinite(distances) | ~(distances <= limit) | out
+
+        n_face, n_norm, tangential, outside, far = assess()
+        if far.any():
+            # the default projection may stop short of the closest point on some
+            # surfaces (e.g. an oblique extrusion); refine from its own uv before
+            # deciding (the geometry owner's closest-point refinement)
+            redo = np.flatnonzero(far)
+            try:
+                p2, uv2, dist2 = (np.asarray(v, dtype=float) for v in geometry.project_to_face_many(
+                    int(fid), points[redo], initial_uv=uvs[redo]))
+                du2, dv2 = (np.asarray(v, dtype=float) for v in geometry.face_derivatives_many(int(fid), uv2))
+            except Exception:  # keep the first projection: its refusal stands
+                pass
+            else:
+                better = np.isfinite(dist2) & ~(dist2 > distances[redo])
+                take = redo[better]
+                projected[take], uvs[take], distances[take] = p2[better], uv2[better], dist2[better]
+                du[take], dv[take] = du2[better], dv2[better]
+                n_face, n_norm, tangential, outside, far = assess()
         far_element = far[:k].copy()
         np.logical_or.at(far_element, st_local, far[k:])
         off_face[rows] |= far_element
-        for i in np.flatnonzero(far_element):
-            mine = np.concatenate(([i], k + np.flatnonzero(st_local == i)))
-            if outside[mine].any():
-                off_detail[int(rows[i])] = (f"{float(np.nanmax(tangential[mine])):.6g} m outside the face trim "
-                                            f"(tolerance {trim_tolerance[i]:.3g} m)")
-            else:
-                off_detail[int(rows[i])] = (f"{float(np.max(distances[mine])):.6g} m from the face, more than "
-                                            f"0.25 h = {limit[i]:.6g} m")
+        if far_element.any():
+            owner = np.concatenate((np.arange(k), st_local))
+            worst_tangent = np.zeros(k)
+            np.maximum.at(worst_tangent, owner, np.nan_to_num(tangential, nan=np.inf))
+            worst_distance = np.zeros(k)
+            np.maximum.at(worst_distance, owner, np.nan_to_num(distances, nan=np.inf))
+            any_outside = np.zeros(k, dtype=bool)
+            np.logical_or.at(any_outside, owner, outside)
+            for i in np.flatnonzero(far_element):
+                if any_outside[i]:
+                    off_detail[int(rows[i])] = (f"{worst_tangent[i]:.6g} m outside the face trim "
+                                                f"(tolerance {trim_tolerance[i]:.3g} m)")
+                else:
+                    off_detail[int(rows[i])] = (f"{worst_distance[i]:.6g} m from the face, more than "
+                                                f"0.25 h = {limit[i]:.6g} m")
         # check 6: every consumed normal (stations, centre) against the face normal at its projection
         dot_station = np.abs(np.einsum("ij,ij->i", d[st], n_face[k:]))
         np.logical_or.at(disagrees, st_row, ~(n_norm[k:] > 0) | ~(dot_station >= cos_fold))
@@ -777,27 +807,32 @@ def evaluate_result_axes(bound: Any, geometry: Any, definition: ResultAxesDefini
     drawing_u = np.full((n_e, 3), np.nan)
     not_planar = np.zeros(n_e, dtype=bool)
     on_axis = np.zeros(n_e, dtype=bool)
-    for k, rule in enumerate(rules):
-        rows = np.flatnonzero((codes == "") & (rule_of == k))
-        if not rows.size:
-            continue
-        if rule.kind == "drawing":
-            for r in rows:
-                sid = int(sheet_of[r])
-                kind, data = sheets_cache.drawing(sid) if sid >= 0 else ("", None)
-                if kind == SIDE_DRAWING_PLANE:
-                    drawing_u[r] = data[1]
-                else:
-                    not_planar[r] = True
-        elif rule.kind == "cylindrical":
-            axis = np.asarray(rule.axis_direction)
-            point = np.asarray(rule.axis_point)
-            st_mask = np.isin(station_row, rows)
-            rel = positions[st_mask] - point
-            radial = np.linalg.norm(rel - np.outer(rel @ axis, axis), axis=1)
-            # the element's own extent sets the tolerance (not its world position)
-            near = ~(radial > element_tolerance[station_row[st_mask]])
-            np.logical_or.at(on_axis, station_row[st_mask], near)
+    alive = np.flatnonzero(codes == "")
+    kind_of_rule = np.array([rule.kind for rule in rules], dtype=object)
+    alive_kind = kind_of_rule[rule_of[alive]] if alive.size else np.zeros(0, dtype=object)
+    for r in alive[alive_kind == "drawing"]:
+        sid = int(sheet_of[r])
+        kind, data = sheets_cache.drawing(sid) if sid >= 0 else ("", None)
+        if kind == SIDE_DRAWING_PLANE:
+            drawing_u[r] = data[1]
+        else:
+            not_planar[r] = True
+    cylinder_rows = alive[alive_kind == "cylindrical"]
+    if cylinder_rows.size:
+        # the axis as a Pluecker line (direction a, moment m = p x a): the distance
+        # |x x a - m| does not depend on where along the line the point p was given
+        axis_of_rule = np.array([rule.axis_direction if rule.kind == "cylindrical" else (np.nan,) * 3
+                                 for rule in rules], dtype=float)
+        moment_of_rule = np.array([np.cross(rule.axis_point, rule.axis_direction) if rule.kind == "cylindrical"
+                                   else (np.nan,) * 3 for rule in rules], dtype=float)
+        is_cylinder = np.zeros(n_e, dtype=bool)
+        is_cylinder[cylinder_rows] = True
+        sel = np.flatnonzero(is_cylinder[station_row])
+        owner = station_row[sel]
+        axis = axis_of_rule[rule_of[owner]]
+        radial = np.linalg.norm(np.cross(positions[sel], axis) - moment_of_rule[rule_of[owner]], axis=1)
+        # the element's own extent sets the tolerance (not its world position)
+        np.logical_or.at(on_axis, owner, ~(radial > element_tolerance[owner]))
     _first(codes, details, not_planar, DRAWING_NOT_PLANAR, "a drawing rule needs a planar sheet")
     _first(codes, details, on_axis, CYLINDER_ON_AXIS, "a station lies on the cylinder axis")
 
