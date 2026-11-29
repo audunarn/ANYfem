@@ -41,6 +41,26 @@ one element, e.g. a folded quadratic map, or in two stacked elements) cannot
 be tied to their natural points by position; those rows carry the row
 refusal ``AXES_STATIONS_AMBIGUOUS``, which the transform reports for them.
 
+The build's element table (which shells exist, their connectivity, face and
+order) is not stored with the record; the binder reconstructs it from the
+reloaded mesh as ``_add_shells`` builds it.  The reconstruction cases found in
+review (Codex r4-r6) and how each is handled:
+
+1. an owner normal unit only to 1e-12 (the mesh admits it): normalized as the
+   V2D constructor does, then compared;
+2. a quad or tri on no face: not a built shell, not expected;
+3. an id repeated within one face list: the same shell;
+4. faces returned by the mesh store in sorted key order: only the order of
+   rows within each face is bound, not the order of the faces;
+5. an id in more than one element table (quad and tri, or shell and beam):
+   refused ``mesh_ambiguous``;
+6. a shell listed on more than one face: refused ``mesh_ambiguous``.
+
+Cases 5 and 6 are a deliberate limit (owner decision 2026-11-29): the face
+(thickness), position and survival the build gave such an id depend on
+build-time order the mesh store does not keep.  Recorded follow-up: persist the
+build's element map with the record (D2-1 writer), which would lift the limit.
+
 The station rules are those of the pinned solver (ANYfeSolver 3bb126075):
 ``ShellElement.gauss_points`` (3: three interior points, 6: seven-point
 Dunavant, 4: 2x2 in tensor order, 8: 3x3 with xi fastest; ANYfem never builds
@@ -380,26 +400,32 @@ class BoundShellAxes:
 
 
 def _built_shells(mesh: Any) -> Tuple[Dict[int, Tuple[int, ...]], Dict[int, int]]:
-    """The shells the build adds, mirroring solve/build.py ``_add_shells``:
-    for each face of ``elements_of_face`` in order, each listed element, its
-    quad connectivity if it is a quad, else its tri connectivity; a repeated
-    id is added again and replaces the earlier element in place (dict
-    assignment), so it keeps its first position and takes its last face.
-    Returns (connectivity in build insertion order, face per element)."""
+    """The shells the build adds (solve/build.py ``_add_shells``): for each
+    face of ``elements_of_face``, each listed quad or tri (a repeated id within
+    one face list is the same shell).  Returns (connectivity, face per element).
+
+    Deliberate limit (owner decision 2026-11-29): a mesh where a face-listed
+    shell id is listed on more than one face, or appears in more than one
+    element table (quads, tris, beams), is refused ``mesh_ambiguous``: which
+    face (thickness) and position the build gave it, and whether a later
+    element replaced it, depend on build-time order that the mesh store does
+    not keep.  Persisting the build's element map with the record (D2-1
+    writer) is the recorded follow-up that would lift it.
+    """
 
     shells: Dict[int, Tuple[int, ...]] = {}
     faces: Dict[int, int] = {}
+    tables = {"quads": mesh.quads, "tris": mesh.tris, "beams": getattr(mesh, "beams", {}) or {}}
     for face, elements in mesh.elements_of_face.items():
-        for eid in elements:
-            eid = int(eid)
-            if eid in mesh.quads:
-                nodes = mesh.quads[eid]
-            elif eid in mesh.tris:
-                nodes = mesh.tris[eid]
-            else:
-                continue  # the build refuses this mesh; nothing was solved on it
-            shells[eid] = tuple(int(n) for n in nodes)
-            faces[eid] = int(face)
+        for eid in dict.fromkeys(int(e) for e in elements):
+            if eid in faces:
+                raise ShellAxesBindingRefusal("mesh_ambiguous", f"listed on faces {faces[eid]} and {face}", eid)
+            owners = [name for name, table in tables.items() if eid in table]
+            if len(owners) > 1:
+                raise ShellAxesBindingRefusal("mesh_ambiguous", f"id in element tables {owners}", eid)
+            if owners and owners[0] in ("quads", "tris"):
+                shells[eid] = tuple(int(n) for n in tables[owners[0]][eid])
+                faces[eid] = int(face)
     return shells, faces
 
 
@@ -442,7 +468,7 @@ def bind_shell_axes_record(record: Mapping[str, Any], mesh: Any, policy: Any,
     # themselves is not kept by the mesh codec, which sorts face keys)
     position = {int(e): k for k, e in enumerate(ids)}
     for face, elements in mesh.elements_of_face.items():
-        rows = [position[int(e)] for e in dict.fromkeys(int(e) for e in elements) if faces.get(int(e)) == int(face)]
+        rows = [position[e] for e in dict.fromkeys(int(e) for e in elements) if e in position]
         bad = next((k for k in range(1, len(rows)) if rows[k] <= rows[k - 1]), None)
         if bad is not None:
             raise ShellAxesBindingRefusal("row_order", f"rows of face {face} are not in its element order",
@@ -785,14 +811,28 @@ def _check_case_identity(dataset: Any, case: int) -> None:
         if entry.get("case_index") != index:
             raise ShellAxesBindingRefusal("case_identity",
                                           f"axes case {index} names case index {entry.get('case_index')!r}")
+    provenance = dataset.metadata("provenance") or {}
     if "load_case_names" not in tuple(dataset.table_keys):
-        return  # linear static: the reader requires one case and no name
+        # linear static (the reader requires one case and no name): the label
+        # solve/run.py gives it
+        label = "static (inertia relief)" if provenance.get("inertia_relief") is not None else "static"
+        if layout.cases[0].get("case_label") != label:
+            raise ShellAxesBindingRefusal("case_identity", f"axes case label {layout.cases[0].get('case_label')!r}, "
+                                          f"the result's is {label!r}")
+        return
     names = dataset.table("load_case_names")
     if isinstance(names, np.ndarray):
         names = names.tolist()
     if not isinstance(names, (list, tuple)) or len(names) != layout.n_cases \
             or not all(type(name) is str for name in names):
         raise ShellAxesBindingRefusal("case_identity", "load case names are not one name per axes case")
+    try:
+        field_names = dataset.field("displacement").descriptor.provenance.get("load_cases")
+    except (KeyError, ValueError, AttributeError):
+        field_names = None
+    if field_names != list(names):
+        raise ShellAxesBindingRefusal("case_identity", "the displacement field's load cases differ from the "
+                                      "artifact's load case names")
     for index, (entry, name) in enumerate(zip(layout.cases, names)):
         if entry.get("case_name") != name or entry.get("case_label") != f"static: {name}":
             raise ShellAxesBindingRefusal("case_identity", f"axes case {index} names {entry.get('case_name')!r} / "

@@ -862,10 +862,30 @@ def test_batch_case_names_are_bound_to_the_artifact(tmp_path):
         def __getattr__(self, name):
             return getattr(self._inner, name)
 
-    for which in ((0, "case_name", "wrong-case"), (0, "case_label", "static: wrong"), (1, "case_name", "x")):
+    for which in ((0, "case_name", "wrong-case"), (0, "case_label", "static: wrong"), (1, "case_name", "x"),
+                  (1, "case_label", "static: x")):
         with pytest.raises(ShellAxesBindingRefusal) as caught:
             bind_artifact_shell_axes(Renamed(dataset, which), 0, store, mesh_ref)
         assert caught.value.reason == "case_identity", which
+
+    # Codex A r6 #5: axes case and load_case_names changed together; the
+    # displacement field still names its frame "second"
+    def rename_second(meta):
+        meta["cases"][1]["case_name"] = "other"
+        meta["cases"][1]["case_label"] = "static: other"
+
+    edited = _with_meta(dataset, rename_second)
+    real_table = edited.table
+
+    def table(name, rows=None):
+        if name == "load_case_names":
+            return ["default", "other"]
+        return real_table(name, rows)
+
+    edited.table = table
+    with pytest.raises(ShellAxesBindingRefusal) as caught:
+        bind_artifact_shell_axes(edited, 0, store, mesh_ref)
+    assert caught.value.reason == "case_identity" and "displacement" in caught.value.detail
 
 
 # ------------------------------------------------------------- Codex A round 5
@@ -879,15 +899,26 @@ def test_a_repeated_id_in_a_face_list_binds_like_the_build(planar):
     bind_shell_axes_record(record, repeated, policy, _faces(repeated))
 
 
-def test_an_id_in_both_quad_and_tri_tables_is_the_quad_like_the_build(planar):
-    """Codex A r5 #2: the build looks up quads first."""
+@pytest.mark.parametrize("ambiguity", ["quad_and_tri", "shell_and_beam", "two_faces"])
+def test_an_ambiguous_mesh_is_refused_mesh_ambiguous(planar, ambiguity):
+    """Owner decision 2026-11-29 (option 1), the r5-r6 reconstruction cases:
+    an id in two element tables or listed on two faces depends on build-time
+    order the mesh store does not keep; refused typed, deliberately."""
 
     record, mesh, policy, _solution = planar
-    both = copy.copy(mesh)
-    both.tris = dict(mesh.tris)
     first = int(record["element_ids"][0])
-    both.tris[first] = tuple(mesh.quads[first][:3])
-    bind_shell_axes_record(record, both, policy, _faces(both))
+    changed = copy.copy(mesh)
+    if ambiguity == "quad_and_tri":
+        changed.tris = dict(mesh.tris)
+        changed.tris[first] = tuple(mesh.quads[first][:3])
+    elif ambiguity == "shell_and_beam":
+        changed.beams = dict(mesh.beams)
+        changed.beams[first] = tuple(mesh.quads[first][:2])
+    else:
+        changed.elements_of_face = {face: list(elements) for face, elements in mesh.elements_of_face.items()}
+        changed.elements_of_face[max(changed.elements_of_face) + 1] = [first]
+    refusal = _refusal(record, changed, policy)
+    assert (refusal.code, refusal.reason, refusal.element_id) == (AXES_RECORD_MISMATCH, "mesh_ambiguous", first)
 
 
 def test_v2d_normals_are_the_director_exactly(v2d):
@@ -956,3 +987,42 @@ def test_face_order_is_free_but_order_within_a_face_is_bound(tmp_path):
     reread = store.read_mesh(store.write_mesh(mesh, mesh_id="m", document_id="d", model_hash="h", mesh_hash="h"))
     assert list(reread.elements_of_face) != list(mesh.elements_of_face)  # the store's face order differs
     bind_shell_axes_record(record, reread, project.shell_formulation_policy, _faces(reread))
+
+
+# ------------------------------------------------------------- Codex A round 6
+def _with_meta(dataset, edit):
+    from anyfem.post.shell_axes_record import encode_meta, read_shell_axes_meta
+
+    class Edited:
+        def __init__(self, inner):
+            self._inner = inner
+            self._shell_axes_validated = None
+            meta = read_shell_axes_meta(inner)
+            edit(meta)
+            self._meta = encode_meta(meta)
+
+        def table(self, name, rows=None):
+            if name == "shell_axes_meta__bytes":
+                return self._meta if rows is None else self._meta[rows]
+            return self._inner.table(name, rows) if rows is not None else self._inner.table(name)
+
+        def table_shape(self, name):
+            return self._meta.shape if name == "shell_axes_meta__bytes" else self._inner.table_shape(name)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    return Edited(dataset)
+
+
+def test_the_single_case_label_is_bound(stored):
+    """Codex A r6 #4: linear static is labelled 'static' by solve/run.py."""
+
+    store, dataset, mesh_ref = stored
+
+    def relabel(meta):
+        meta["cases"][0]["case_label"] = "anything"
+
+    with pytest.raises(ShellAxesBindingRefusal) as caught:
+        bind_artifact_shell_axes(_with_meta(dataset, relabel), 0, store, mesh_ref)
+    assert caught.value.reason == "case_identity"
