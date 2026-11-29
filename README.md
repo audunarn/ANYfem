@@ -44,10 +44,11 @@ that file compatibility does not qualify older installed package generations.
 ANYtimeseries remains independent of this release graph.
 
 Current development requires ANYfeSolver 0.5.x and ANYfeSolver-results 2.2 or later in major version 2. CI and the solver installation
-command below pin `bde9b658a1741f9b8b9258ccb0a41631a22876f3`, which includes
+command below pin `3bb126075561f7fc3ff4eb3c238723d21b2bd25c`, which includes
 the Q4 assumed-strain plastic route, unified Q4 elastic response, S3 von
 Karman response and the opt-in shell result-axes module
-(`anyfesolver.shell_axes_outputs`, ANYfeSolver#94). A package version alone does not identify these law updates.
+(`anyfesolver.shell_axes_outputs`, ANYfeSolver#94) with its public admission
+gate `admit_shell_axes` and the admitted recovery caches (ANYfeSolver#98). A package version alone does not identify these law updates.
 The application integration regressions exercise public build, nonlinear solve,
 committed recovery, cancellation and S3 admission; they do not extend the
 qualified release graph above. Solver capability and material-domain refusals
@@ -168,7 +169,7 @@ ANY3dView checkout at candidate commit
 Install this exact source candidate before the ANYfem GUI extra:
 
 ```bash
-python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@bde9b658a1741f9b8b9258ccb0a41631a22876f3" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@3f1db903f5321f56c22f12422aa8cbf64612904a" "ANYmesher @ git+https://github.com/audunarn/ANYmesh.git@b16ac98d20973e603a0f61696e3d346a80116480"
+python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@3bb126075561f7fc3ff4eb3c238723d21b2bd25c" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@3f1db903f5321f56c22f12422aa8cbf64612904a" "ANYmesher @ git+https://github.com/audunarn/ANYmesh.git@b16ac98d20973e603a0f61696e3d346a80116480"
 python -m pip install "ANY3dView[gpu,qt] @ git+https://github.com/audunarn/ANY3dView.git@6fa628bc3a9e1c74548901678ff2ee8033e6c5dc"
 python -m pip install -e ".[gui]"
 ```

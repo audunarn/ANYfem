@@ -59,9 +59,12 @@ __all__ = [
     "loads",
     "prepare_call",
     "run_in_worker_process",
+    "in_contained_worker",
 ]
 
 _POLL_SECONDS = 0.05
+# Set in a worker process once its owned containment is confirmed ("go").
+_CONTAINED_WORKER = False
 _CONTAINED_POLL_SECONDS = 0.1
 _HANDSHAKE_SECONDS = 10.0
 _HANDSHAKE_POLL_SECONDS = 0.1
@@ -1033,6 +1036,15 @@ def _darwin_watch(
 
 
 # ----------------------------------------------------------------------
+def in_contained_worker() -> bool:
+    """Whether this process is a worker whose owned, kill-on-close containment
+    was confirmed by its parent (``run_in_worker_process(containment=True)``):
+    only such a process may start child jobs that a shutdown of its owner
+    retires with it."""
+
+    return _CONTAINED_WORKER
+
+
 def prepare_call(
     function: Callable[..., Any],
     kwargs: Mapping[str, Any],
@@ -1101,8 +1113,6 @@ def _worker_main(
     control: Any = None,
     worker_priority: str = "background",
 ) -> None:
-    from .jobs import _cancellation_token
-
     if worker_priority == "background":
         _lower_priority()
 
@@ -1170,7 +1180,15 @@ def _worker_main(
                     _abort_contained(4, owned_group)
             except (EOFError, OSError):
                 _abort_contained(4, owned_group)
-        token_factory = getattr(spec["function"], "cancellation_token_factory", _cancellation_token)
+            global _CONTAINED_WORKER
+            _CONTAINED_WORKER = True
+        token_factory = getattr(spec["function"], "cancellation_token_factory", None)
+        if token_factory is None:
+            # Imported here, after the containment handshake, and only when the
+            # job brings no token of its own: anyfem.jobs pulls in the document
+            # and model chain (seconds), which must not count against a
+            # contained worker's bounded startup handshake.
+            from .jobs import _cancellation_token as token_factory
         token = token_factory()
 
         def forward_cancellation() -> None:
@@ -1266,8 +1284,18 @@ def _worker_main(
                 diagnostic = hook(error)
         except BaseException:  # noqa: BLE001 - a broken hook must not hide the job's own error
             diagnostic = None
+        envelope = ("error", kind, str(error), traceback.format_exc(), diagnostic)
         try:
-            send(("error", kind, str(error), traceback.format_exc(), diagnostic))
+            # A verdict of this worker's own children (unconfirmed retirement)
+            # travels structured, as an optional sixth element; without one the
+            # envelope keeps its historical shape.
+            failures = getattr(error, "cleanup_failures", None)
+            if isinstance(failures, (list, tuple)) and failures:
+                envelope += ([str(item) for item in failures],)
+        except BaseException:  # noqa: BLE001 - the error itself is still reported
+            pass
+        try:
+            send(envelope)
         except Exception:  # pragma: no cover - the pipe itself is gone
             pass
     finally:
@@ -1705,70 +1733,90 @@ def run_in_worker_process(
             if in_flight is not None:
                 _cleanup_note(in_flight, cleanup_failures)
 
-    if outcome is None:
-        if partial_stream:
-            raise WorkerProcessError(
-                f"worker transfer ended before completion (serialized_bytes={incoming.size}, received={received_bytes}, exit_code={process.exitcode}, connection_error={connection_error}); nothing attached",
-                remote_type="ResultTransferError")
-        error = WorkerProcessError(
-            f"the worker process ended unexpectedly (exit code {process.exitcode}, connection_error={connection_error}); "
-            "the application and the model are unaffected",
-            remote_type="WorkerProcessExited",
-        )
-        if cleanup_failures:
-            _cleanup_note(error, cleanup_failures)
-        raise error
-    if outcome[0] == "result":
-        if _is_cancelled(token):
-            raise WorkerProcessError("cancelled during worker result transfer; nothing attached", remote_type="CancelledDuringTransfer")
-        if cleanup_failures:
-            # Mandatory cleanup failed: the result exists but is not
-            # published while its worker tree was not confirmed retired.
-            raise WorkerProcessError(
-                "the worker process tree could not be retired, so the result is "
-                f"discarded: {'; '.join(cleanup_failures)}",
-                remote_type="WorkerCleanupFailed",
+    # Every failure raised from here on carries the cleanup verdict as
+    # ``cleanup_failures`` (a caller may refuse a fallback on it), whichever
+    # error is primary: a partial stream, a cancellation, a remote error.
+    try:
+        if outcome is None:
+            if partial_stream:
+                raise WorkerProcessError(
+                    f"worker transfer ended before completion (serialized_bytes={incoming.size}, received={received_bytes}, exit_code={process.exitcode}, connection_error={connection_error}); nothing attached",
+                    remote_type="ResultTransferError")
+            error = WorkerProcessError(
+                f"the worker process ended unexpectedly (exit code {process.exitcode}, connection_error={connection_error}); "
+                "the application and the model are unaffected",
+                remote_type="WorkerProcessExited",
             )
-        return outcome[1]
-    if outcome[0] == "encoded_result":
-        # A result that refuses pickle travelled as plain data.  The worker
-        # tree is already confirmed retired (the cleanup above), so the
-        # decode happens here in the waiting job thread, before the result
-        # is returned and attached.  A decode failure is a structured
-        # transfer failure; the completed solve is never retried.
-        if cleanup_failures:
-            raise WorkerProcessError(
-                "the worker process tree could not be retired, so the result is "
-                f"discarded: {'; '.join(cleanup_failures)}",
-                remote_type="WorkerCleanupFailed",
-            )
-        from .result_transport import decode_result
+            if cleanup_failures:
+                _cleanup_note(error, cleanup_failures)
+            raise error
+        if outcome[0] == "result":
+            if _is_cancelled(token):
+                raise WorkerProcessError("cancelled during worker result transfer; nothing attached", remote_type="CancelledDuringTransfer")
+            if cleanup_failures:
+                # Mandatory cleanup failed: the result exists but is not
+                # published while its worker tree was not confirmed retired.
+                raise WorkerProcessError(
+                    "the worker process tree could not be retired, so the result is "
+                    f"discarded: {'; '.join(cleanup_failures)}",
+                    remote_type="WorkerCleanupFailed",
+                )
+            return outcome[1]
+        if outcome[0] == "encoded_result":
+            # A result that refuses pickle travelled as plain data.  The worker
+            # tree is already confirmed retired (the cleanup above), so the
+            # decode happens here in the waiting job thread, before the result
+            # is returned and attached.  A decode failure is a structured
+            # transfer failure; the completed solve is never retried.
+            if cleanup_failures:
+                raise WorkerProcessError(
+                    "the worker process tree could not be retired, so the result is "
+                    f"discarded: {'; '.join(cleanup_failures)}",
+                    remote_type="WorkerCleanupFailed",
+                )
+            from .result_transport import decode_result
 
-        if _is_cancelled(token):
-            # Cancellation stays honoured while the completed result is being
-            # prepared for attachment: a job cancelled at this boundary ends
-            # cancelled, and its result is never attached.
-            raise WorkerProcessError(
-                "the job was cancelled while its completed result was being "
-                "transferred, so the result is not attached",
-                remote_type="CancelledDuringTransfer",
-            )
-        progress("transferring the completed result")
-        try:
-            decoded = decode_result(outcome[1])
-        except Exception as error:
-            raise WorkerProcessError(
-                f"the result could not be transferred to the application: "
-                f"{type(error).__name__}: {error}",
-                remote_type="ResultTransferError",
-            ) from error
-        if _is_cancelled(token):
-            raise WorkerProcessError(
-                "the job was cancelled while its completed result was being "
-                "transferred, so the result is not attached",
-                remote_type="CancelledDuringTransfer",
-            )
-        return decoded
+            if _is_cancelled(token):
+                # Cancellation stays honoured while the completed result is being
+                # prepared for attachment: a job cancelled at this boundary ends
+                # cancelled, and its result is never attached.
+                raise WorkerProcessError(
+                    "the job was cancelled while its completed result was being "
+                    "transferred, so the result is not attached",
+                    remote_type="CancelledDuringTransfer",
+                )
+            progress("transferring the completed result")
+            try:
+                decoded = decode_result(outcome[1])
+            except Exception as error:
+                raise WorkerProcessError(
+                    f"the result could not be transferred to the application: "
+                    f"{type(error).__name__}: {error}",
+                    remote_type="ResultTransferError",
+                ) from error
+            if _is_cancelled(token):
+                raise WorkerProcessError(
+                    "the job was cancelled while its completed result was being "
+                    "transferred, so the result is not attached",
+                    remote_type="CancelledDuringTransfer",
+                )
+            return decoded
+        raise _remote_error(outcome, cleanup_failures)
+    except WorkerProcessError as error:
+        if cleanup_failures and not getattr(error, "cleanup_failures", None):
+            _cleanup_note(error, cleanup_failures)
+        raise
+
+
+def _remote_error(outcome: tuple, cleanup_failures: list[str]) -> WorkerProcessError:
+    """The ``WorkerProcessError`` of a worker's error envelope.
+
+    ``("error", type, message, traceback[, diagnostic[, worker cleanup failures]])``:
+    the optional sixth element is the worker's own unconfirmed retirement of ITS
+    children; it is merged (prefixed "in the worker") with this side's verdict
+    on the worker tree, so neither is lost.  Older shapes stay valid.
+    """
+
     _, remote_type, message, remote_traceback, *rest = outcome
     error = WorkerProcessError(
         message,
@@ -1776,9 +1824,21 @@ def run_in_worker_process(
         remote_traceback=remote_traceback,
         remote_diagnostic=rest[0] if rest else None,
     )
-    if cleanup_failures:
-        _cleanup_note(error, cleanup_failures)
-    raise error
+    remote = None
+    if len(rest) > 1:
+        # Present means a verdict: only a non-empty list of str reads as one;
+        # any other value (None and [] included) still counts (fail closed).
+        remote = rest[1]
+        if not (isinstance(remote, list) and remote and all(type(item) is str for item in remote)):
+            try:
+                shown = repr(remote)[:400]
+            except BaseException:  # noqa: BLE001 - e.g. an int beyond the str conversion limit
+                shown = f"<{type(remote).__name__}, not representable>"
+            remote = [f"unreadable worker cleanup verdict: {shown}"]
+    merged = [f"in the worker: {item}" for item in (remote or ())] + list(cleanup_failures or ())
+    if merged:
+        _cleanup_note(error, merged)
+    return error
 
 
 def _is_cancelled(token: Any) -> bool:

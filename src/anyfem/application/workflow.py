@@ -1550,6 +1550,7 @@ class WorkbenchWorkflow:
                 **request_flags,
             },
             name=definition.name,
+            **_job_submit_options(request_flags),
         )
         self.active_job_id = record.id
         input_report = _submitted_input_report(
@@ -4659,6 +4660,14 @@ def _submitted_input_report(
     return json.dumps(payload, indent=2, sort_keys=True, allow_nan=False)
 
 
+def _job_submit_options(request_flags):
+    """Extra ``JobManager.submit`` options of an analysis job: a shell result-axes
+    request runs the analysis worker contained, so it may start the axes step's
+    contained child jobs (D2-1 PR 2); every other job is submitted as before."""
+
+    return {"containment": True} if request_flags.get("requested_shell_axes") else {}
+
+
 def _requested_recovery(output_scopes):
     """The ``requested_*`` keyword flags of :func:`_execute_analysis_job`
     implied by the frozen output requests.
@@ -4773,13 +4782,30 @@ def _execute_analysis_job(
     if cancellation_token is not None and "cancellation_token" in inspect.signature(solver_function).parameters:
         resolved["cancellation_token"] = cancellation_token
     solution = solver_function(**resolved)
+    axes = None
     if requested_shell_axes:
-        # Before the ordinary recoveries (owner decision 2026-11-27, D2-1 (b)):
-        # they leave solver-owned caches on the model (the batch recovery plan,
-        # the V2D lease epochs) that recover_shell_axes does not admit, which
-        # would refuse every shell with AXES_OBJECT_NOT_PLAIN.  Still fail
-        # closed: any later cache is a typed per-element refusal, never a value.
-        _attach_shell_axes_records(solution, progress, cancellation_token)
+        # Started before the ordinary recoveries (owner decisions 2026-11-27
+        # D2-1 (b) and 2026-11-28 route A): admission, digests and the
+        # transported copy are taken on the pre-recovery model; the child jobs
+        # (or, where they are unavailable, the serial step, done here) run
+        # while the worker does the ordinary recoveries below.
+        axes = _start_shell_axes_records(solution, progress, cancellation_token)
+    try:
+        _ordinary_recoveries(solution, progress, cancellation_token, requested_stress,
+                             requested_global_stress, requested_patch_stress)
+    except BaseException:
+        if axes is not None:
+            axes.abort()
+        raise
+    if axes is not None:
+        axes.finish()
+    return solution
+
+
+def _ordinary_recoveries(solution, progress, cancellation_token, requested_stress,
+                         requested_global_stress, requested_patch_stress):
+    """The requested ordinary stress recoveries of a solved analysis job."""
+
     if requested_stress:
         from ..post.results import LinearBatchSolution, NonlinearSolution, TransientSolution
         recovery_solutions = (solution,)
@@ -4818,21 +4844,21 @@ def _execute_analysis_job(
                 case_solution._requested_patch_stress = recovery(patch_config=PatchRecoveryConfig())
                 if cancellation_token is not None:
                     cancellation_token.raise_if_cancelled("requested patch stress recovery")
-    return solution
 
 
-def _attach_shell_axes_records(solution, progress, cancellation_token=None):
-    """Recover the shell result-axes station records of a linear static run (D2-1).
+def _start_shell_axes_records(solution, progress, cancellation_token=None):
+    """Start the shell result-axes station records of a linear static run (D2-1).
 
     Only on an ``axes_*`` request, in the analysis worker.  Linear static and
     batch linear static are the qualified analyses (the request gate refuses
     the others before submission); any other result type is refused here too,
     so an ungated caller cannot attach records built from the wrong model.
+    Returns the running fan-out (``finish`` after the ordinary recoveries,
+    ``abort`` on failure) or None when the records are already attached.
     """
 
     from ..post.results import LinearBatchSolution, LinearSolution
-    from ..post.shell_axes_record import recover_shell_axes_record
-    from ..post.solved_geometry import solved_model_of
+    from ..post.shell_axes_parallel import ShellAxesFanOut
 
     if type(solution) is LinearBatchSolution:
         cases = tuple(solution.shapes)
@@ -4849,19 +4875,12 @@ def _attach_shell_axes_records(solution, progress, cancellation_token=None):
     else:
         raise ValueError(f"[AXES_ANALYSIS_NOT_QUALIFIED] shell result axes are qualified for linear "
                          f"static analyses only, not {type(solution).__name__}")
-    check = None
-    if cancellation_token is not None:
-        def check():
-            cancellation_token.raise_if_cancelled("shell result-axes recovery")
+    provenances = []
     for index, case_solution in enumerate(cases):
         label = str(getattr(case_solution, "label", "") or "")
-        progress(f"recovering shell result axes: {label}" if label else "recovering shell result axes")
-        case_solution._requested_shell_axes = recover_shell_axes_record(
-            solved_model_of(case_solution), case_solution.displacements,
-            provenance={"analysis": analysis, "case_index": index, "case_label": label,
-                        **({} if names is None else {"case_name": names[index]})},
-            cancelled=check,
-        )
+        provenances.append({"analysis": analysis, "case_index": index, "case_label": label,
+                            **({} if names is None else {"case_name": names[index]})})
+    return ShellAxesFanOut.start(cases, provenances, progress, cancellation_token, owner=solution)
 
 
 def _format_preflight_errors(errors) -> str:
