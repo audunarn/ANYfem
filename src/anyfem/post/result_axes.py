@@ -833,7 +833,8 @@ def evaluate_result_axes(bound: Any, geometry: Any, definition: ResultAxesDefini
         sel = np.flatnonzero(is_cylinder[station_row])
         owner = station_row[sel]
         axis = axis_of_rule[rule_of[owner]]
-        radial = np.linalg.norm(np.cross(positions[sel], axis) - moment_of_rule[rule_of[owner]], axis=1)
+        # hypot: no overflow while squaring a large (finite) residual
+        radial = np.hypot.reduce(np.cross(positions[sel], axis) - moment_of_rule[rule_of[owner]], axis=1)
         # band: the geometry tolerance for the element's own extent, widened by
         # the rounding of the world coordinates the distance is computed from
         # (a station and an axis point far from the origin are known only to

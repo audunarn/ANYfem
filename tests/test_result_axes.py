@@ -638,6 +638,14 @@ def test_the_axis_point_may_be_given_anywhere_along_the_axis(flat):
     assert refused_near.any() and np.all(refused_far[refused_near])
 
 
+def test_a_huge_but_finite_axis_distance_does_not_overflow(flat):
+    """Codex r4: a distance of 1e155 m inside a 3.6e165 m rounding band is refused."""
+
+    project, _faces, bound = flat
+    rule = AxesRule(kind="cylindrical", axis_point=(1e180, 1e155, 0.0), axis_direction=(1.0, 0.0, 0.0))
+    assert set(_evaluate(bound, project, ResultAxesDefinition(rule)).refusal) == {"AXES_CYLINDER_ON_AXIS"}
+
+
 def test_a_station_exactly_on_the_axis_far_from_the_origin_is_refused(monkeypatch):
     """Codex r3: the plate 10 km along X with a 5e-13 m length tolerance (below
     the rounding of its coordinates); the axis passes exactly through a
