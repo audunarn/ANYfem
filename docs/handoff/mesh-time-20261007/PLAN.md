@@ -210,8 +210,8 @@ short note for the user with the call counts above and the hot path; suggest bat
 straight edges (closed-form projection instead of `lstsq`). The user schedules it.
 
 ### F. Re-verify the example after any change that touches the mesh
-`solve_and_calibrate.py` must print peak von Mises 200.000 MPa (to ~1e-9 relative) on a side girder, element 14231
-today. If it does not, update `BARGE_LARGE_STRESS_SCALE` the same way as before (new constant = old scale x 200 /
+`solve_and_calibrate.py` must print peak von Mises 200.000 MPa (to ~1e-9 relative); on 2026-10-07 it was on a side
+girder, element 14231. If it does not, update `BARGE_LARGE_STRESS_SCALE` the same way as before (new constant = old scale x 200 /
 new peak, expressed from `BARGE_LINEAR_STRESS_SCALE`), then rerun the tests.
 (2026-11-29: element 14231 is the 2026-10-07 measurement. Both constants were refitted on the current pins;
 the 15 m peak is now beam 10381, see the comments at the constants in `examples.py` and the CHANGELOG.)
