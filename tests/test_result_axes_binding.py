@@ -252,7 +252,7 @@ def test_v2d_polarity_zero_with_a_director_is_refused(v2d):
     _reader_accepts(damaged)
     refusal = _refusal(damaged, mesh, policy)
     assert (refusal.code, refusal.reason) == (AXES_RECORD_MISMATCH, "branch_metadata")
-    assert "polarity 0" in refusal.detail
+    assert "director_polarity is missing" in refusal.detail
 
 
 def test_v2d_director_must_be_polarity_times_the_basis_normal(v2d):
@@ -321,15 +321,12 @@ def stored(tmp_path_factory):
 
 def test_an_artifact_record_binds_to_its_own_mesh(stored):
     store, dataset, mesh_ref = stored
-    identity = dataset.identity
-    mesh = store.read_mesh(mesh_ref, mesh_id=identity["mesh_id"], mesh_hash=identity["mesh_hash"])
-    bound = bind_artifact_shell_axes(dataset, 0, mesh)
+    bound = bind_artifact_shell_axes(dataset, 0, store, mesh_ref)
     assert set(bound.rules) == {"e4pl-planar"}
 
 
 def test_an_artifact_solved_on_moved_geometry_is_not_qualified(stored):
     store, dataset, mesh_ref = stored
-    mesh = store.read_mesh(mesh_ref)
 
     class Moved:
         def __init__(self, inner):
@@ -345,13 +342,168 @@ def test_an_artifact_solved_on_moved_geometry_is_not_qualified(stored):
             return getattr(self._inner, name)
 
     with pytest.raises(ShellAxesBindingRefusal) as caught:
-        bind_artifact_shell_axes(Moved(dataset), 0, mesh)
+        bind_artifact_shell_axes(Moved(dataset), 0, store, mesh_ref)
     assert caught.value.code == "AXES_ANALYSIS_NOT_QUALIFIED"
 
 
-def test_an_artifact_record_does_not_bind_to_another_mesh(stored, v2d):
-    store, dataset, mesh_ref = stored
-    other = v2d[1]
+def test_an_artifact_record_does_not_bind_to_another_mesh_artifact(stored, planar):
+    """Codex A r1 #4: the mesh is read with the result's own identity; a mesh
+    artifact published under another identity (same shells and coordinates)
+    is refused."""
+
+    store, dataset, _mesh_ref = stored
+    other = store.write_mesh(planar[1], mesh_id="other", document_id="other", model_hash="other", mesh_hash="other")
     with pytest.raises(ShellAxesBindingRefusal) as caught:
-        bind_artifact_shell_axes(dataset, 0, other)
-    assert caught.value.code == AXES_RECORD_MISMATCH
+        bind_artifact_shell_axes(dataset, 0, store, other)
+    assert (caught.value.code, caught.value.reason) == (AXES_RECORD_MISMATCH, "mesh_identity")
+
+
+def test_the_raw_binder_has_no_coordinate_override():
+    """Codex A r1 #6: moved coordinates cannot be passed around the gate."""
+
+    import inspect
+
+    assert list(inspect.signature(bind_shell_axes_record).parameters) == ["record", "mesh", "policy"]
+
+
+# ------------------------------------------------------------- Codex A round 1
+def test_a_q4_row_cannot_claim_a_director(planar):
+    """Codex A r1 #1: ANYfem builds no Q4 reference normal."""
+
+    record, mesh, policy, _solution = planar
+    damaged = copy.deepcopy(record)
+    damaged["director_polarity"][0] = -1
+    damaged["physical_reference_director"][0] = (0.0, 0.0, 1.0)
+    for fam in ("bending", "shear"):
+        damaged[f"{fam}_convention"][0] = "physical_director"
+    _reader_accepts(damaged)
+    assert _refusal(damaged, mesh, policy).reason == "branch_metadata"
+
+
+def test_the_referenced_warped_branch_is_never_built():
+    """Codex A r1 #1: e4pl-warped shares the warped station table; ANYfem
+    never builds it."""
+
+    points, policy, options, _rules = CASES["e4pl-warped-unreferenced"]
+    record, mesh, policy, _solution = _solved(points, policy, **options)
+    damaged = copy.deepcopy(record)
+    damaged["branch"][0] = "e4pl-warped"
+    _reader_accepts(damaged)
+    assert _refusal(damaged, mesh, policy).reason == "branch_formulation"
+
+
+def test_planar_and_warped_q4_are_told_apart_by_station_order(planar):
+    record, mesh, policy, _solution = planar
+    damaged = copy.deepcopy(record)
+    damaged["branch"][0] = "e4pl-warped-unreferenced"
+    assert _refusal(damaged, mesh, policy).reason == "station_position"
+
+
+def test_v2d_reversed_polarity_and_director_are_refused(v2d):
+    """Codex A r1 #2: the product is unchanged, the build is not."""
+
+    record, mesh, policy, _solution = v2d
+    damaged = copy.deepcopy(record)
+    damaged["director_polarity"][0] = -1
+    damaged["physical_reference_director"][0] *= -1.0
+    _reader_accepts(damaged)
+    assert _refusal(damaged, mesh, policy).reason == "branch_metadata"
+
+
+def test_v2d_director_and_normals_reversed_together_are_refused(v2d):
+    """Codex A r1 #2: the director must be the source-oriented facet normal."""
+
+    record, mesh, policy, _solution = v2d
+    damaged = copy.deepcopy(record)
+    lo, hi = record["station_offsets"][0], record["station_offsets"][1]
+    damaged["physical_reference_director"][0] *= -1.0
+    for fam in ("membrane", "bending", "shear"):
+        damaged[f"{fam}_basis_normals"][lo:hi] *= -1.0
+    _reader_accepts(damaged)
+    refusal = _refusal(damaged, mesh, policy)
+    assert refusal.reason == "branch_metadata" and "facet" in refusal.detail
+
+
+@pytest.mark.parametrize("key", ["reference_surface_offset", "section_origin_offset_from_reference",
+                                 "physical_bottom_offset_from_reference", "physical_top_offset_from_reference"])
+def test_v2d_offsets_follow_the_element_equations(v2d, key):
+    """Codex A r1 #2: e.g. a top offset equal to the bottom one."""
+
+    record, mesh, policy, _solution = v2d
+    damaged = copy.deepcopy(record)
+    damaged[key][0] = damaged["physical_bottom_offset_from_reference"][0] if key.endswith("top_offset_from_reference") \
+        else damaged[key][0] + 1.0e-3
+    _reader_accepts(damaged)
+    assert _refusal(damaged, mesh, policy).reason == "branch_metadata"
+
+
+def test_v2d_offsets_of_the_real_record_are_exact(v2d):
+    record, *_rest = v2d
+    t = record["thickness"]
+    assert np.array_equal(record["physical_top_offset_from_reference"], 0.5 * t)
+    assert np.array_equal(record["physical_bottom_offset_from_reference"], -0.5 * t)
+    assert not record["reference_surface_offset"].any() and not record["section_origin_offset_from_reference"].any()
+
+
+def test_a_far_from_origin_station_shift_is_refused():
+    """Codex A r1 #3: at x = 1e4 m the rounding allowance is 8 eps max|x|
+    (1.8e-11 m), below a 5e-11 m shift; real records still bind there."""
+
+    far = [(1.0e4 + x, y, z) for x, y, z in SQUARE]
+    record, mesh, policy, _solution = _solved(far, ShellFormulationPolicy.current_default())
+    bind_shell_axes_record(record, mesh, policy)
+    damaged = copy.deepcopy(record)
+    damaged["station_positions"][1, 0] += 5.0e-11
+    assert _refusal(damaged, mesh, policy).reason == "station_position"
+
+
+def _v2d_metadata_refused(record, key):
+    damaged = copy.deepcopy(record)
+    damaged["metadata_refusal"][0] = f"nonfinite: {key} is not finite"
+    return damaged
+
+
+def test_a_genuine_v2d_metadata_refusal_binds_and_marks_the_row(v2d):
+    record, mesh, policy, _solution = v2d
+    damaged = _v2d_metadata_refused(record, "physical_reference_director")
+    damaged["physical_reference_director"][0] = np.nan
+    damaged["physical_top_offset_from_reference"][0] = np.nan  # a later key may be nonfinite too
+    bound = bind_shell_axes_record(damaged, mesh, policy)
+    assert not bound.metadata_usable[0] and bound.metadata_usable[1:].all()
+
+
+def test_a_metadata_refusal_does_not_excuse_other_omissions(v2d, planar):
+    """Codex A r1 #5."""
+
+    record, mesh, policy, _solution = v2d
+    # the refusal names the top offset, which is present; the director is missing
+    damaged = _v2d_metadata_refused(record, "physical_top_offset_from_reference")
+    damaged["physical_reference_director"][0] = np.nan
+    assert _refusal(damaged, mesh, policy).reason == "branch_metadata"
+    # the named key is missing, but a key before it is missing as well
+    damaged = _v2d_metadata_refused(record, "physical_top_offset_from_reference")
+    damaged["physical_top_offset_from_reference"][0] = np.nan
+    damaged["physical_reference_director"][0] = np.nan
+    assert _refusal(damaged, mesh, policy).reason == "branch_metadata"
+    # a branch without metadata cannot carry a metadata refusal
+    record, mesh, policy, _solution = planar
+    damaged = copy.deepcopy(record)
+    damaged["metadata_refusal"][0] = "nonfinite: physical_reference_director is not finite"
+    assert _refusal(damaged, mesh, policy).reason == "branch_metadata"
+
+
+def test_a_refused_family_keeps_its_branch_convention(planar):
+    """Codex A r1 #5: conventions are emitted for every family of an admitted row."""
+
+    record, mesh, policy, _solution = planar
+    damaged = copy.deepcopy(record)
+    lo, hi = record["station_offsets"][0], record["station_offsets"][1]
+    damaged["shear_certified"][0] = False
+    damaged["shear_refusal_reason"][0] = "residual"
+    damaged["shear_vectors"][lo:hi] = np.nan
+    damaged["shear_basis_normals"][lo:hi] = np.nan
+    damaged["shear_normal_components"][lo:hi] = np.nan
+    bind_shell_axes_record(damaged, mesh, policy)
+    damaged["shear_convention"][0] = "physical_director"
+    _reader_accepts(damaged)
+    assert _refusal(damaged, mesh, policy).reason == "branch_metadata"
