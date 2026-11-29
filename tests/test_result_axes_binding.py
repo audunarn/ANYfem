@@ -927,3 +927,32 @@ def test_rows_out_of_the_build_order_are_refused(planar):
             damaged[key] = [value[r] for r in order]
     _reader_accepts(damaged)
     assert _refusal(damaged, mesh, policy).reason == "row_order"
+
+
+def test_face_order_is_free_but_order_within_a_face_is_bound(tmp_path):
+    """The mesh store sorts face keys (1, 10, 11, ..., 2): a genuine record of
+    a many-face model bound to the codec's mesh keeps only the order within
+    each face (found on the 60 m barge: a global order check falsely refused)."""
+
+    project = Project(name="strip")
+    project.add_material(steel("S355", THICKNESS))
+    project.add_plate_section("plate", thickness=THICKNESS, material="S355")
+    points = project.geometry.add_points([(float(x), y, 0.0) for y in (0.0, 1.0) for x in range(12)])
+    faces = []
+    for x in range(11):
+        edges = project.geometry.add_polyline([points[x], points[x + 1], points[12 + x + 1], points[12 + x]],
+                                              close=True)
+        faces.append(project.geometry.add_face(edges))
+        project.assign_plate(faces[-1], "plate")
+        project.add_support(pinned(project.edge(edges[0])))
+    project.load_case().add_pressure(project.face(faces[0]), 1.0e3)
+    project.shell_formulation_policy = ShellFormulationPolicy.current_default()
+    mesh = project.generate_mesh(0.5)
+    solution = solve_linear_static(project, mesh=mesh)
+    record = recover_shell_axes_record(solution.built.fe_model, np.asarray(solution.displacements, float))
+    from anyfem.io.artifacts import ArtifactStore
+
+    store = ArtifactStore(tmp_path / "strip.anyfem")
+    reread = store.read_mesh(store.write_mesh(mesh, mesh_id="m", document_id="d", model_hash="h", mesh_hash="h"))
+    assert list(reread.elements_of_face) != list(mesh.elements_of_face)  # the store's face order differs
+    bind_shell_axes_record(record, reread, project.shell_formulation_policy, _faces(reread))

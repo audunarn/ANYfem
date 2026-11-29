@@ -437,10 +437,16 @@ def bind_shell_axes_record(record: Mapping[str, Any], mesh: Any, policy: Any,
         missing = sorted(set(shells) - set(int(e) for e in ids))
         raise ShellAxesBindingRefusal("missing_element", f"{len(missing)} solved shells have no record row, "
                                       f"e.g. {missing[:5]}")
-    # the recovery emits rows in the model's element order: the build's
-    if [int(e) for e in ids] != list(shells):
-        row = next(k for k, (e, b) in enumerate(zip(ids, shells)) if int(e) != b)
-        raise ShellAxesBindingRefusal("row_order", f"row {row} is not the build's element order", int(ids[row]))
+    # the recovery emits rows in the model's element order, the build's: the
+    # elements of one face in their face-list order (the order of the faces
+    # themselves is not kept by the mesh codec, which sorts face keys)
+    position = {int(e): k for k, e in enumerate(ids)}
+    for face, elements in mesh.elements_of_face.items():
+        rows = [position[int(e)] for e in dict.fromkeys(int(e) for e in elements) if faces.get(int(e)) == int(face)]
+        bad = next((k for k in range(1, len(rows)) if rows[k] <= rows[k - 1]), None)
+        if bad is not None:
+            raise ShellAxesBindingRefusal("row_order", f"rows of face {face} are not in its element order",
+                                          int(ids[rows[bad]]))
 
     refusal = record["element_refusal"]
     branch = record["branch"]
