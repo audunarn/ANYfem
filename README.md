@@ -680,8 +680,8 @@ For the barge example, `floating_barge_section("distributing")` applies the end 
 at the centre of the deck and bottom end lines; it reproduces the two-line-load result
 (200.000 MPa peak, the same displacement field) because both put the same nodal forces on
 the model. `floating_barge_section("rigid")` is the same moment on a rigid end section; on
-the default 700 mm mesh it measures a 213.6 MPa peak and a 5.4 mm maximum displacement
-(against 200.0 MPa and 18.7 mm), because holding the deck and bottom end lines plane stops
+the default 700 mm mesh it measures a 192.2 MPa peak and a 7.5 mm maximum displacement
+(against 200.0 MPa and 26.0 mm), because holding the deck and bottom end lines plane stops
 their local end deformation.
 
 `floating_barge_large()` is the same barge at three times the length (15 m) with two bulkheads, three

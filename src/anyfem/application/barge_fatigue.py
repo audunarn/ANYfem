@@ -28,9 +28,9 @@ BULKHEAD_FLANGE = "Bulkhead stiffener flange 8 mm"
 FACE_FLAT = "Knee face flat 8 mm"
 _FLAT_HALF = .0375
 _LOCAL_SIZE = .020
-# End couple of the original 5 m barge example (barge_bending_moment), as a constant so the
-# fatigue example need not rebuild that model; update it when the beam model changes the live
-# couple (the test compares the two).  41.456941 MN m before the foot-on-surface automatic offset.
+# End couple of the 5 m barge example (barge_bending_moment) before its 2026-11-29 stress-scale
+# refit, frozen here so the fatigue illustration and its bundled project keep their loads; the
+# live 5 m couple is now 58.472448 MN m. 41.456941 MN m before the foot-on-surface automatic offset.
 _REFERENCE_MOMENT_NM = 41_382_418.35865759
 
 

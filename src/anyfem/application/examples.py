@@ -29,18 +29,21 @@ BARGE_DESCRIPTION = (
     "and T600×10/200×16 girders (illustrative sections, dimensions in mm). "
     "A nominal 1.5 m draft places the waterline at Z = 1.5 m. "
     "The X = 0 end is fixed; an axial force couple at X = 5 m applies bending "
-    "about Y: approximately 41.38 MN·m, calibrated to peak von Mises stress "
+    "about Y: approximately 58.47 MN·m, calibrated to peak von Mises stress "
     "near 200 MPa on the default 700 mm mesh. Local peaks can change with refinement. "
     "Choose Generate mesh, then Solve (linear static). Hydrostatic equilibrium is not included."
 )
 BARGE_SOURCE = "https://www.damen.com/vessels/pontoons-and-barges/stan-pontoons/stan-pontoon-b11"
-# Recovered maximum from the nominal-load linear run on the default mesh,
-# ANYgeometry 0.4.5 / ANYmesher 0.5.1 / ANYsolver 0.4.6. Retained run evidence
-# is documented in QT_CONVERSION.md; no tolerances or physics are calibrated.
-BARGE_LINEAR_STRESS_SCALE = 200.e6 / 364767294.03233093
-# Recovered maximum (186.869 MPa, on a side girder at the X = 12 m station) of the 15 m model
-# run with the 5 m scale on its default 250 mm mesh, same versions as above; no physics is calibrated.
-BARGE_LARGE_STRESS_SCALE = BARGE_LINEAR_STRESS_SCALE * 200.e6 / 186869055.43141928
+# Recovered maximum |von Mises| over all elements (258.155 MPa, Q4 shell element 302) of
+# the nominal-load linear run on the default 700 mm mesh (846 nodes, 434 shells, 344 beams),
+# refitted 2026-11-29 on the CI pins (ANYfeSolver 3bb126075, ANYgeometry 3f1db903f,
+# ANYmesh b16ac98d2). First fit (364.767 MPa at a beam, 4,348-node mesh, ANYsolver 0.4.6)
+# in QT_CONVERSION.md. The mesh, not the physics, moved the peak; no tolerance is calibrated.
+BARGE_LINEAR_STRESS_SCALE = 200.e6 / 258154963.2386029
+# Recovered maximum (246.629 MPa, beam element 10381 on a side girder near the X = 12 m station)
+# of the 15 m model run with the 5 m scale on its default 250 mm mesh (10,580 nodes, 7,624 shells,
+# 2,888 beams), same pins as above; no physics is calibrated.
+BARGE_LARGE_STRESS_SCALE = BARGE_LINEAR_STRESS_SCALE * 200.e6 / 246629233.6982181
 
 
 BARGE_END_CONNECTION = "End section X = 5 m"
