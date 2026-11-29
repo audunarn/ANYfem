@@ -68,7 +68,9 @@ Checks 6-8 per consumed normal d_p:
 Definition applicability (before grouping): ``AXES_DRAWING_NOT_PLANAR`` (a
   ``drawing`` rule on an element whose sheet has no drawing plane) and
   ``AXES_CYLINDER_ON_AXIS`` (a ``cylindrical`` rule with a station within the
-  length tolerance of the axis).
+  geometry length tolerance for the element's extent of the axis, or within the
+  rounding of its world coordinates and the axis point, 16 eps (|x| + |p|),
+  whichever is larger: the decision fails closed when rounding could hide it).
 Check 9: continuity groups over the survivors: same rule (and, for ``drawing``,
   the same sheet), same side source, connected across shared corner edges where
   both elements' geometry-oriented normals nu = s d at the edge's midpoint (the
@@ -117,6 +119,7 @@ DEFAULT_BAND_DEG = 10.0        # owner decision O4
 OFF_FACE_FRACTION = 0.25       # of h, as D1
 ORTHONORMAL_TOLERANCE = 1e-14
 _DIRECTION_TOLERANCE = 1e-12   # norm of a direction vector (dimensionless after normalization)
+_AXIS_ROUNDING_ULPS = 16.0     # cross products, their difference and the norm, with margin
 _KINDS = ("projected", "cylindrical", "drawing")
 _MEMBRANE_CONVENTIONS = ("polarity_even",)
 _SIGNED_CONVENTIONS = ("numbered_normal", "physical_director")
@@ -831,8 +834,16 @@ def evaluate_result_axes(bound: Any, geometry: Any, definition: ResultAxesDefini
         owner = station_row[sel]
         axis = axis_of_rule[rule_of[owner]]
         radial = np.linalg.norm(np.cross(positions[sel], axis) - moment_of_rule[rule_of[owner]], axis=1)
-        # the element's own extent sets the tolerance (not its world position)
-        np.logical_or.at(on_axis, owner, ~(radial > element_tolerance[owner]))
+        # band: the geometry tolerance for the element's own extent, widened by
+        # the rounding of the world coordinates the distance is computed from
+        # (a station and an axis point far from the origin are known only to
+        # about eps |x|), so a station within rounding noise of the axis is
+        # refused, never admitted (fail closed)
+        point_scale = np.array([float(np.max(np.abs(rule.axis_point))) if rule.kind == "cylindrical" else 0.0
+                                for rule in rules])
+        rounding = _AXIS_ROUNDING_ULPS * np.finfo(float).eps * (
+            np.max(np.abs(positions[sel]), axis=1) + point_scale[rule_of[owner]])
+        np.logical_or.at(on_axis, owner, ~(radial > np.maximum(element_tolerance[owner], rounding)))
     _first(codes, details, not_planar, DRAWING_NOT_PLANAR, "a drawing rule needs a planar sheet")
     _first(codes, details, on_axis, CYLINDER_ON_AXIS, "a station lies on the cylinder axis")
 

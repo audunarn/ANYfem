@@ -629,6 +629,33 @@ def test_the_axis_point_may_be_given_anywhere_along_the_axis(flat):
         refusals.append(_evaluate(bound, project, ResultAxesDefinition(rule)).refusal)
     assert (refusals[0] == "AXES_CYLINDER_ON_AXIS").sum() > 0
     assert np.array_equal(refusals[0], refusals[1])
+    # Codex r3: an axis point given off the origin line, far along it: a point known
+    # only to about eps |p| never admits what the near point refuses (fail closed)
+    near = AxesRule(kind="cylindrical", axis_point=(0.0, 0.25, 0.0), axis_direction=(1.0, 1.0, 0.0))
+    far = AxesRule(kind="cylindrical", axis_point=(1e12, 1e12 + 0.25, 0.0), axis_direction=(1.0, 1.0, 0.0))
+    refused_near = _evaluate(bound, project, ResultAxesDefinition(near)).refusal == "AXES_CYLINDER_ON_AXIS"
+    refused_far = _evaluate(bound, project, ResultAxesDefinition(far)).refusal == "AXES_CYLINDER_ON_AXIS"
+    assert refused_near.any() and np.all(refused_far[refused_near])
+
+
+def test_a_station_exactly_on_the_axis_far_from_the_origin_is_refused(monkeypatch):
+    """Codex r3: the plate 10 km along X with a 5e-13 m length tolerance (below
+    the rounding of its coordinates); the axis passes exactly through a
+    station, so the rounding of world coordinates must not admit it."""
+
+    monkeypatch.setattr(ra, "_length_tolerances", lambda geometry, extents: np.full(np.shape(extents), 5e-13))
+    project, _faces = _plate_project([(x + 1.0e4, y, z) for (x, y, z) in SQUARE])
+    bound = _bound(project)
+    positions = np.asarray(bound.record["station_positions"])
+    rows = np.repeat(np.arange(len(bound.element_ids)), np.diff(np.asarray(bound.record["station_offsets"])))
+    admitted = []
+    for k in range(len(positions)):  # through every station in turn
+        point = tuple(positions[k] - np.array([0.25, 0.25, 0.0]))
+        ev = _evaluate(bound, project, ResultAxesDefinition(
+            AxesRule(kind="cylindrical", axis_point=point, axis_direction=(1.0, 1.0, 0.0))))
+        if ev.refusal[rows[k]] != "AXES_CYLINDER_ON_AXIS":
+            admitted.append(k)
+    assert admitted == []
 
 
 def _tilted(bound, row, degrees):
