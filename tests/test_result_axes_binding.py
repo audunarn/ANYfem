@@ -1,0 +1,357 @@
+"""D2-2: a stored shell result-axes record is bound to the solved mesh before any use.
+
+The D2-1 reader checks structure and the record's own invariants only; these
+tests show the records it accepts that do not belong to the solved mesh or to
+the solver's recovery rules, and that the binding refuses each, typed, as a
+whole record.  Required by the D2-1 handover (coordinator 2026-11-27): a
+shifted offset table [0,4,8] -> [0,3,8] with an unknown element id, and the
+branch-metadata inconsistencies (V2D polarity 0 with a director, an admitted
+Q4 without thickness, a certified family with a blank convention).
+"""
+
+from __future__ import annotations
+
+import copy
+
+import numpy as np
+import pytest
+
+from anyfem import Project, pinned, solve_linear_static, steel
+from anyfem.model.formulations import ShellFormulationPolicy
+from anyfem.post.result_axes_binding import (
+    AXES_RECORD_MISMATCH,
+    ShellAxesBindingRefusal,
+    bind_artifact_shell_axes,
+    bind_shell_axes_record,
+    station_rule,
+)
+from anyfem.post.shell_axes_record import _check_consistency, recover_shell_axes_record
+
+THICKNESS = 0.008
+SQUARE = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0)]
+TRIANGLE = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.3, 0.9, 0.0)]
+WARPED = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.15), (0.0, 1.0, 0.0)]
+
+
+def _project(points, policy, v2d=False):
+    project = Project(name="axes binding")
+    project.add_material(steel("S355", THICKNESS))
+    project.add_plate_section("plate", thickness=THICKNESS, material="S355")
+    ids = project.geometry.add_points(points)
+    edges = project.geometry.add_polyline(ids, close=True)
+    face = project.geometry.add_face(edges)
+    if v2d:  # the production V2D path (test_e4_pl_default_routing): a sheet, native triangles
+        from anyfem.native_meshing import NativeMeshSettings
+
+        project.geometry.add_sheet((face,), name="plate")
+        project.native_mesh_settings = NativeMeshSettings.create(0.4, backend="native",
+                                                                 parameters={"recombine": False})
+    project.assign_plate(face, "plate")
+    project.shell_formulation_policy = policy
+    return project, face, edges
+
+
+def _loaded(points, policy, v2d=False):
+    project, face, edges = _project(points, policy, v2d)
+    for edge in edges:
+        project.add_support(pinned(project.edge(edge)))
+    project.load_case().add_pressure(project.face(face), 1.0e3)
+    return project
+
+
+def _solved(points, policy, v2d=False, **mesh_options):
+    project = _loaded(points, policy, v2d)
+    mesh = project.generate_mesh() if v2d else project.generate_mesh(0.25, **mesh_options)
+    solution = solve_linear_static(project, mesh=mesh)
+    record = recover_shell_axes_record(solution.built.fe_model, np.asarray(solution.displacements, float))
+    return record, mesh, policy, solution
+
+
+CASES = {
+    "e4pl-planar": (SQUARE, ShellFormulationPolicy.current_default(), {}, {"e4pl-planar"}),
+    "legacy-q4-t3": (TRIANGLE, ShellFormulationPolicy.legacy_compatible(), {}, {"legacy-q4", "legacy-t3"}),
+    "legacy-q8-t6": (TRIANGLE, ShellFormulationPolicy.current_default(), {"order": "quadratic"},
+                     {"legacy-q8", "legacy-t6"}),
+    "e4pl-warped-unreferenced": (WARPED, ShellFormulationPolicy.current_default(), {},
+                                 {"e4pl-warped-unreferenced"}),
+}
+
+
+@pytest.fixture(scope="module", params=sorted(CASES))
+def solved(request):
+    points, policy, options, rules = CASES[request.param]
+    record, mesh, policy, solution = _solved(points, policy, **options)
+    return record, mesh, policy, rules, solution
+
+
+@pytest.fixture(scope="module")
+def planar():
+    points, policy, options, _rules = CASES["e4pl-planar"]
+    return _solved(points, policy, **options)
+
+
+@pytest.fixture(scope="module")
+def v2d():
+    record, mesh, policy, solution = _solved(SQUARE, ShellFormulationPolicy.current_default(), v2d=True)
+    assert set(record["branch"]) == {"v2d"}, set(record["branch"])
+    return record, mesh, policy, solution
+
+
+def _refusal(record, mesh, policy) -> ShellAxesBindingRefusal:
+    with pytest.raises(ShellAxesBindingRefusal) as caught:
+        bind_shell_axes_record(record, mesh, policy)
+    return caught.value
+
+
+def _reader_accepts(record) -> None:
+    """The D2-1 reader's record invariants (what the old code checks)."""
+
+    _check_consistency(record, 0)
+
+
+# ------------------------------------------------------------ real records bind
+def test_real_records_of_every_ansfem_branch_bind(solved):
+    record, mesh, policy, rules, _solution = solved
+    bound = bind_shell_axes_record(record, mesh, policy)
+    assert set(bound.rules) == rules
+    assert bound.metadata_usable.all()
+    assert sorted(bound.element_ids.tolist()) == sorted(list(mesh.quads) + list(mesh.tris))
+
+
+def test_real_v2d_record_binds(v2d):
+    record, mesh, policy, _solution = v2d
+    bound = bind_shell_axes_record(record, mesh, policy)
+    assert set(bound.rules) == {"v2d"} and bound.metadata_usable.all()
+
+
+def test_station_tables_are_the_pinned_solver_rules(solved, v2d):
+    """The copied tables equal the solver's natural points exactly, and the
+    shape functions agree with the solver's to rounding."""
+
+    from anyfesolver.e4_pl_element import _GAUSS
+    from anyfesolver.e4_pl_s3_v2_element import HAMMER_POINTS
+
+    for record, _mesh, _policy, *rest in (solved, v2d):
+        solution = rest[-1]
+        fe = solution.built.fe_model
+        seen = set()
+        for row, eid in enumerate(record["element_ids"]):
+            element = fe.mesh.elements[int(eid)]
+            branch = record["branch"][row]
+            nodes = len(element.node_ids)
+            if (branch, nodes) in seen:
+                continue
+            seen.add((branch, nodes))
+            _name, points, matrix = station_rule(branch, nodes)
+            if branch == "e4pl-planar":
+                assert np.array_equal(points, np.asarray(_GAUSS, dtype=float))
+            elif branch == "v2d":
+                assert np.array_equal(points, np.asarray(HAMMER_POINTS, dtype=float)[:, :2])
+            else:
+                assert np.array_equal(points, np.asarray(element.gauss_points, dtype=float)), branch
+            if branch != "v2d":  # V2D interpolates barycentrically: N = (1 - r - s, r, s)
+                solver = np.array([np.asarray(element.compute_shape_functions(float(x), float(y))[0])
+                                   for x, y in points])
+                assert np.abs(solver - matrix).max() <= 4 * np.finfo(float).eps, branch
+
+
+# ------------------------------------------------------- required regression 1
+def test_shifted_offsets_with_the_total_kept_are_refused(planar):
+    """[0,4,8] -> [0,3,8]: one station silently moves to the neighbour shell;
+    the D2-1 reader accepts it, the binding refuses the whole record."""
+
+    record, mesh, policy, _solution = planar
+    damaged = copy.deepcopy(record)
+    assert damaged["station_offsets"][:3].tolist() == [0, 4, 8]
+    damaged["station_offsets"][1] = 3
+    _reader_accepts(damaged)
+    refusal = _refusal(damaged, mesh, policy)
+    assert (refusal.code, refusal.reason) == (AXES_RECORD_MISMATCH, "station_count")
+    assert refusal.element_id == int(record["element_ids"][0])
+
+
+def test_unknown_element_id_is_refused(planar):
+    record, mesh, policy, _solution = planar
+    damaged = copy.deepcopy(record)
+    damaged["element_ids"][1] = 10_000_000
+    _reader_accepts(damaged)
+    refusal = _refusal(damaged, mesh, policy)
+    assert (refusal.code, refusal.reason, refusal.element_id) == (AXES_RECORD_MISMATCH, "unknown_element",
+                                                                   10_000_000)
+
+
+def test_shifted_offsets_together_with_an_unknown_id_are_refused(planar):
+    record, mesh, policy, _solution = planar
+    damaged = copy.deepcopy(record)
+    damaged["station_offsets"][1] = 3
+    damaged["element_ids"][1] = 10_000_000
+    _reader_accepts(damaged)
+    refusal = _refusal(damaged, mesh, policy)
+    assert refusal.code == AXES_RECORD_MISMATCH
+    assert refusal.reason in ("unknown_element", "station_count")
+
+
+def test_swapped_element_ids_move_stations_to_the_wrong_shell(planar):
+    """Same id set, same counts: only the positions show the mismatch."""
+
+    record, mesh, policy, _solution = planar
+    damaged = copy.deepcopy(record)
+    damaged["element_ids"][[0, 1]] = damaged["element_ids"][[1, 0]]
+    _reader_accepts(damaged)
+    assert _refusal(damaged, mesh, policy).reason == "station_position"
+
+
+def test_station_order_must_be_the_rule_order(planar):
+    """Planar e4-pl stations are counter-clockwise; the legacy tensor order
+    is a different physical point at the same index (D2-0 item 6)."""
+
+    record, mesh, policy, _solution = planar
+    damaged = copy.deepcopy(record)
+    damaged["station_positions"][[2, 3]] = damaged["station_positions"][[3, 2]]
+    _reader_accepts(damaged)
+    assert _refusal(damaged, mesh, policy).reason == "station_position"
+
+
+def test_a_small_station_shift_is_refused(planar):
+    record, mesh, policy, _solution = planar
+    damaged = copy.deepcopy(record)
+    damaged["station_positions"][5, 2] += 1.0e-9  # 4e-9 h on a 0.25 m element
+    assert _refusal(damaged, mesh, policy).reason == "station_position"
+
+
+def test_missing_and_duplicate_elements_are_refused(planar):
+    record, mesh, policy, _solution = planar
+    fewer = copy.deepcopy(record)
+    for key, value in list(fewer.items()):
+        if key in ("schema", "provenance"):
+            continue
+        if key == "station_offsets":
+            fewer[key] = value[:-1]
+        elif key in ("station_positions", "shear_normal_components", "membrane_tensors", "bending_tensors",
+                     "shear_vectors") or key.endswith("_basis_normals"):
+            fewer[key] = value[:int(record["station_offsets"][-2])]
+        else:
+            fewer[key] = value[:-1]
+    assert _refusal(fewer, mesh, policy).reason == "missing_element"
+    twice = copy.deepcopy(record)
+    twice["element_ids"][1] = twice["element_ids"][0]
+    assert _refusal(twice, mesh, policy).reason == "duplicate_element"
+
+
+def test_branch_must_be_built_by_the_policy(planar):
+    record, mesh, _policy, _solution = planar
+    refusal = _refusal(record, mesh, ShellFormulationPolicy.legacy_compatible())
+    assert refusal.reason == "branch_formulation"
+
+
+# ------------------------------------------------------- required regression 2
+def test_v2d_polarity_zero_with_a_director_is_refused(v2d):
+    record, mesh, policy, _solution = v2d
+    damaged = copy.deepcopy(record)
+    damaged["director_polarity"][0] = 0
+    _reader_accepts(damaged)
+    refusal = _refusal(damaged, mesh, policy)
+    assert (refusal.code, refusal.reason) == (AXES_RECORD_MISMATCH, "branch_metadata")
+    assert "polarity 0" in refusal.detail
+
+
+def test_v2d_director_must_be_polarity_times_the_basis_normal(v2d):
+    record, mesh, policy, _solution = v2d
+    damaged = copy.deepcopy(record)
+    damaged["physical_reference_director"][0] *= -1.0  # polarity kept: the director is now reversed
+    _reader_accepts(damaged)
+    assert _refusal(damaged, mesh, policy).reason == "branch_metadata"
+
+
+def test_v2d_without_offsets_is_refused(v2d):
+    record, mesh, policy, _solution = v2d
+    damaged = copy.deepcopy(record)
+    damaged["reference_surface_offset"][0] = np.nan
+    _reader_accepts(damaged)
+    assert _refusal(damaged, mesh, policy).reason == "branch_metadata"
+
+
+def test_an_admitted_q4_without_thickness_is_refused(planar):
+    record, mesh, policy, _solution = planar
+    damaged = copy.deepcopy(record)
+    damaged["thickness"][0] = np.nan
+    refusal = _refusal(damaged, mesh, policy)
+    assert (refusal.reason, refusal.element_id) == ("branch_metadata", int(record["element_ids"][0]))
+    assert "thickness" in refusal.detail
+
+
+def test_a_certified_family_with_a_blank_or_foreign_convention_is_refused(planar):
+    record, mesh, policy, _solution = planar
+    for convention in ("", "physical_director"):
+        damaged = copy.deepcopy(record)
+        damaged["bending_convention"][0] = convention
+        refusal = _refusal(damaged, mesh, policy)
+        assert refusal.reason == "branch_metadata" and "convention" in refusal.detail
+
+
+def test_a_director_on_a_branch_without_one_is_refused(planar):
+    record, mesh, policy, _solution = planar
+    damaged = copy.deepcopy(record)
+    damaged["physical_reference_director"][0] = (0.0, 0.0, 1.0)
+    _reader_accepts(damaged)
+    # unreferenced planar e4-pl: a director turns the row into a referenced one, which needs a polarity
+    assert _refusal(damaged, mesh, policy).reason == "branch_metadata"
+
+
+# ------------------------------------------------------------- from an artifact
+@pytest.fixture(scope="module")
+def stored(tmp_path_factory):
+    """An artifact written by the real worker step and writer (planar e4-pl)."""
+
+    from test_shell_axes_record import _run_job
+
+    from anyfem.io.artifacts import ArtifactStore
+    from anyfem.io.result_artifact import write_solution_artifact
+
+    points, policy, _options, _rules = CASES["e4pl-planar"]
+    project = _loaded(points, policy)
+    solution = _run_job(project, "Linear static", solve_linear_static, True, target_size=0.25)
+    store = ArtifactStore(tmp_path_factory.mktemp("axes") / "axes.anyfem")
+    identity = dict(mesh_id="mesh", document_id=project.document_id, model_hash="model", mesh_hash="hash")
+    mesh_ref = store.write_mesh(solution.built.mesh, **identity)
+    dataset = store.open_result(write_solution_artifact(store, solution, job_id="axes", analysis_hash="a",
+                                                        **identity))
+    return store, dataset, mesh_ref
+
+
+def test_an_artifact_record_binds_to_its_own_mesh(stored):
+    store, dataset, mesh_ref = stored
+    identity = dataset.identity
+    mesh = store.read_mesh(mesh_ref, mesh_id=identity["mesh_id"], mesh_hash=identity["mesh_hash"])
+    bound = bind_artifact_shell_axes(dataset, 0, mesh)
+    assert set(bound.rules) == {"e4pl-planar"}
+
+
+def test_an_artifact_solved_on_moved_geometry_is_not_qualified(stored):
+    store, dataset, mesh_ref = stored
+    mesh = store.read_mesh(mesh_ref)
+
+    class Moved:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def metadata(self, name):
+            value = self._inner.metadata(name)
+            if name == "provenance":
+                value = dict(value, reference_geometry={"kind": "solved_reference"})
+            return value
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    with pytest.raises(ShellAxesBindingRefusal) as caught:
+        bind_artifact_shell_axes(Moved(dataset), 0, mesh)
+    assert caught.value.code == "AXES_ANALYSIS_NOT_QUALIFIED"
+
+
+def test_an_artifact_record_does_not_bind_to_another_mesh(stored, v2d):
+    store, dataset, mesh_ref = stored
+    other = v2d[1]
+    with pytest.raises(ShellAxesBindingRefusal) as caught:
+        bind_artifact_shell_axes(dataset, 0, other)
+    assert caught.value.code == AXES_RECORD_MISMATCH
