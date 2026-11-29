@@ -680,15 +680,15 @@ For the barge example, `floating_barge_section("distributing")` applies the end 
 at the centre of the deck and bottom end lines; it reproduces the two-line-load result
 (200.000 MPa peak, the same displacement field) because both put the same nodal forces on
 the model. `floating_barge_section("rigid")` is the same moment on a rigid end section; on
-the default 700 mm mesh it measures a 213.6 MPa peak and a 5.4 mm maximum displacement
-(against 200.0 MPa and 18.7 mm), because holding the deck and bottom end lines plane stops
+the default 700 mm mesh it measures a 192.2 MPa peak and a 7.5 mm maximum displacement
+(against 200.0 MPa and 26.0 mm), because holding the deck and bottom end lines plane stops
 their local end deformation.
 
 `floating_barge_large()` is the same barge at three times the length (15 m) with two bulkheads, three
 access openings with rounded corners in each, a flat bar FB 120×10 on every opening edge and vertical
 T-bar stiffeners on the bulkheads between the openings; `floating_barge_section` takes `length`,
 `bulkheads`, `girders`, `openings` (`BulkheadOpening`, with a corner `radius`) and `bulkhead_stiffener`
-to build other variants. Its default mesh target is 250 mm (about 15 500 elements; meshing takes a
+to build other variants. Its default mesh target is 250 mm (about 10 500 elements; meshing takes a
 couple of minutes) because the mesher's divisions per stiffener bay depend on the model size.
 
 `floating_barge_seaway()` is the expanded example, built on a load series (below): the barge in a

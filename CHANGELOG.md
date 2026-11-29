@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- The barge example stress scales are refitted to the CI pins (ANYfeSolver 3bb126075, ANYgeometry 3f1db903f,
+  ANYmesh b16ac98d2), with the same method as before: the end moment is scaled so the recovered maximum |von Mises|
+  over all elements of the linear run on the example's default mesh is 200 MPa. The shipped constants, fitted on
+  ANYsolver 0.4.6 and an older mesh, had drifted to 141.545 MPa (5 m section) and 186.811 MPa (15 m barge).
+  Changed results: `BARGE_LINEAR_STRESS_SCALE` 0.548295 to 0.774728 (+41.30 %), so the 5 m end couple goes from
+  41.382 to 58.472 MN m and the 5 m example's displacements, stresses and reactions scale by 1.41298 (energies by
+  its square, 1.9965) (peak 200.000 MPa on Q4 shell 302; the 700 mm mesh is
+  now 846 nodes, 434 shells, 344 beams, where the first fit had a 4,348-node mesh governed by a beam);
+  `BARGE_LARGE_STRESS_SCALE` 0.586822 to 0.628254 (+7.06 %), end couple 44.290 to 47.417 MN m (peak 200.000 MPa on
+  beam 10381, a side girder near X = 12 m). The rigid-end 5 m variant now peaks at 192.2 MPa with 7.5 mm maximum
+  displacement (line loads: 200.0 MPa, 26.0 mm). `floating_barge_seaway()` uses the 5 m couple, so its moment terms
+  scale by 1.41298 too; its wave pressure is unchanged. The barge fatigue example keeps its frozen 41.382 MN m reference couple: its loads, bundled
+  project and results are unchanged. New tests pin both calibrated peaks (relative tolerance 1e-6).
 - Trimmed cylinder and cone faces are drawn from their trim (display tessellation N5). A face on an exact Cylinder or
   Cone support, without an explicit parameterization and with corners, used to be drawn as its support's whole
   parameter box; the floating tripod's skins (full-turn supports with a 7 m overrun) therefore stuck out past their

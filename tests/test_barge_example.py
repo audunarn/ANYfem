@@ -1,5 +1,6 @@
 """The menu's example is a connected, editable and persistable section."""
 import numpy as np
+import pytest
 
 from anyfem.application.examples import drawing_barge_60m, floating_barge_section
 from anyfem.io.project_file import project_from_dict, project_to_dict
@@ -350,3 +351,36 @@ def test_the_basic_barge_is_unchanged_by_the_large_variant_parameters():
     assert not any(face.holes for face in project.geometry.faces.values())
     assert not any(name.startswith("FB") for name in project.edge_sections.values())
     assert project.target_size == .7
+
+
+def _peak_von_mises(project):
+    """Recovered maximum |von Mises| over all elements, as the stress scales were fitted."""
+    from anyfem.solve.run import solve_linear_static
+
+    mesh = project.generate_mesh(project.target_size)
+    stresses = solve_linear_static(project, mesh=mesh).stresses().element_stresses
+    # Every shell and beam must be recovered with finite values, so a missing or NaN
+    # stress cannot hide a governing element.
+    elements = set(mesh.shells) | set(mesh.beams)
+    assert elements and elements <= set(stresses)
+    values = {e: np.asarray(stresses[e].get("von_mises"), dtype=float) for e in elements}
+    assert all(v.size and np.all(np.isfinite(v)) for v in values.values())
+    peak, element = max((float(np.max(np.abs(v))), e) for e, v in values.items())
+    return peak, "beam" if element in mesh.beams else "shell"
+
+
+# The scales are exact ratios of linear solves, so the pinned run reproduces 200 MPa to
+# round-off; 1e-6 leaves room for platform BLAS/floating-point differences only. The
+# constants before the 2026-11-29 refit gave 141.545 MPa (-29 %) and 186.811 MPa (-6.6 %).
+def test_basic_barge_end_moment_gives_the_calibrated_200_mpa_peak():
+    peak, kind = _peak_von_mises(floating_barge_section())
+    assert peak == pytest.approx(200.e6, rel=1.e-6)
+    assert kind == "shell"
+
+
+def test_large_barge_end_moment_gives_the_calibrated_200_mpa_peak():
+    from anyfem.application.examples import floating_barge_large
+
+    peak, kind = _peak_von_mises(floating_barge_large())
+    assert peak == pytest.approx(200.e6, rel=1.e-6)
+    assert kind == "beam"

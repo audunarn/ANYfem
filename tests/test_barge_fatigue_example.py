@@ -115,10 +115,9 @@ def test_signed_series_is_a_pure_variable_bending_couple(project):
         if reference is None and MOMENT_FACTORS[index]:
             reference = moment[1] / MOMENT_FACTORS[index]
         moments.append(moment[1])
-    # Same end couple as the original 5 m beam-stiffened example.
-    from anyfem.application.examples import floating_barge_section
-    original = floating_barge_section().load_case().line_loads[0]
-    assert reference == pytest.approx(original.force_per_length[0] * 11. * 2.5)
+    # The 5 m example's end couple before its 2026-11-29 stress-scale refit, frozen so the
+    # fatigue illustration and its bundled project keep their loads.
+    assert reference == pytest.approx(41_382_418.35865759, rel=1.e-12)
     np.testing.assert_allclose(moments, np.asarray(MOMENT_FACTORS) * reference)
 
 
