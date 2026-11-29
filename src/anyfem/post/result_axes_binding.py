@@ -79,6 +79,7 @@ __all__ = [
     "bind_artifact_shell_axes",
     "bind_shell_axes_record",
     "q4_warpage",
+    "q4_warpage_many",
     "read_shell_axes_case",
     "station_rule",
 ]
@@ -110,6 +111,12 @@ DIRECTOR_TOLERANCE = 1.0e-15
 #: the same tangents with no tilt above 1e-9 rad inside its geometry domain;
 #: measured on real records: 3e-17).
 NORMAL_ANGLE_TOLERANCE = 2.0e-9
+#: Rounding allowance of the vectorized warpage screen, in eps times
+#: (1 + max|x| / facet diameter); inside it the exact replica decides.
+WARPAGE_SCREEN_ULPS = 256.0
+#: The solver module's refusal reasons that are evidence against a frame
+#: (``shell_axes_outputs._FRAME_EVIDENCE``, pinned by a test).
+_FRAME_EVIDENCE = ("residual", "out_of_plane", "nonfinite", "normal_geometry")
 
 
 class ShellAxesBindingRefusal(ValueError):
@@ -303,6 +310,34 @@ def _q4_warpage_many(coordinates: np.ndarray) -> np.ndarray:
     return np.where(np.isfinite(warpage) & ~degenerate, warpage, np.nan)
 
 
+class _FacetError(ValueError):
+    def __init__(self, index: int, reason: str) -> None:
+        super().__init__(reason)
+        self.index, self.reason = index, reason
+
+
+def q4_warpage_many(coordinates: np.ndarray) -> np.ndarray:
+    """The solver's warpage ratio of (n, 4, 3) facets, decided exactly
+    against ``Q4_PLANAR_TOLERANCE``: a vectorized screen, and the exact
+    replica ``q4_warpage`` wherever the screen's rounding (absolute in the
+    dimensionless ratio: a few eps per unit of coordinate size over the facet
+    diameter, cancellation included) could reach the threshold, and where the
+    screen cannot decide (degenerate or non-finite)."""
+
+    values = np.asarray(coordinates, dtype=float)
+    warpage = _q4_warpage_many(values)
+    size = np.linalg.norm(values.max(axis=1) - values.min(axis=1), axis=1)
+    magnitude = np.abs(values).max(axis=(1, 2))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        band = WARPAGE_SCREEN_ULPS * np.finfo(float).eps * (1.0 + magnitude / size)
+    for k in np.flatnonzero(~(np.abs(warpage - Q4_PLANAR_TOLERANCE) > band)):
+        try:
+            warpage[k] = q4_warpage(values[k])
+        except ValueError as error:
+            raise _FacetError(int(k), str(error)) from None
+    return warpage
+
+
 def station_rule(branch: str, node_count: int) -> Optional[Tuple[str, np.ndarray, np.ndarray]]:
     """(rule name, natural points, shape-function matrix (stations x nodes)) or None."""
 
@@ -422,6 +457,7 @@ def bind_shell_axes_record(record: Mapping[str, Any], mesh: Any, policy: Any,
     stored = np.asarray(record["station_positions"], dtype=float)
     eps = np.finfo(float).eps
     station_tolerance = np.zeros(int(offsets[-1]) if n_e else 0)
+    derived = np.full((station_tolerance.size, 3), np.nan)
     owner_normals = None
     for (name, nodes), rows in groups.items():
         rule_name, points, shape = _RULES[(name, nodes)]
@@ -442,18 +478,16 @@ def bind_shell_axes_record(record: Mapping[str, Any], mesh: Any, policy: Any,
                 "station_position", f"station off the {rule_name} shape-function position by {error[k]:.3e} m "
                 f"(tolerance {tolerance[k]:.3e} m)", int(ids[rows[k]]))
         station_tolerance[index] = tolerance[:, None]
+        derived[index] = expected
         # e4-pl Q4: the branch is the solver's own warpage rule on the solved nodes
         if name in ("e4pl-planar", "e4pl-warped-unreferenced"):
-            approximate = _q4_warpage_many(coords)
-            # the exact replica only where rounding could decide (or the batch could not)
-            for k in np.flatnonzero(~(np.abs(approximate - Q4_PLANAR_TOLERANCE) > 1.0e-6 * Q4_PLANAR_TOLERANCE)):
-                row = rows[k]
-                try:
-                    approximate[k] = q4_warpage(coords[k])
-                except ValueError as error:
-                    raise ShellAxesBindingRefusal("branch_geometry", f"e4-pl facet: {error}", int(ids[row])) from None
+            try:
+                warpage = q4_warpage_many(coords)
+            except _FacetError as error:
+                raise ShellAxesBindingRefusal("branch_geometry", f"e4-pl facet: {error.reason}",
+                                              int(ids[rows[error.index]])) from None
             for k, row in enumerate(rows):
-                warped = approximate[k] > Q4_PLANAR_TOLERANCE
+                warped = warpage[k] > Q4_PLANAR_TOLERANCE
                 if warped != (name == "e4pl-warped-unreferenced"):
                     raise ShellAxesBindingRefusal(
                         "branch_geometry", f"branch {name!r} disagrees with the facet warpage rule", int(ids[row]))
@@ -470,9 +504,28 @@ def bind_shell_axes_record(record: Mapping[str, Any], mesh: Any, policy: Any,
             normal = _unit_rows(np.cross(np.einsum("sn,enk->esk", d_xi, coords),
                                          np.einsum("sn,enk->esk", d_eta, coords)))
             geometric = np.broadcast_to(normal, (len(rows), len(points), 3))
+        # the solver emits a certified family's normal exactly when its frame
+        # is certified (every ANYfem branch uses one station frame for all
+        # three families): some family certified and none refused for a
+        # reason that is evidence against the frame
+        certified = {fam: np.asarray(record[f"{fam}_certified"], dtype=bool)[rows_a] for fam in FAMILIES}
+        evidence = np.array([any(record[f"{fam}_refusal_reason"][row] in _FRAME_EVIDENCE for fam in FAMILIES)
+                             for row in rows])
+        frame_ok = (certified["membrane"] | certified["bending"] | certified["shear"]) & ~evidence
         for fam in FAMILIES:
             normals = np.asarray(record[f"{fam}_basis_normals"], dtype=float)[index]
             present = np.isfinite(normals).all(axis=(1, 2))
+            expected_present = certified[fam] & frame_ok
+            if np.any(present != expected_present):
+                k = int(np.argmax(present != expected_present))
+                raise ShellAxesBindingRefusal(
+                    "basis_normal", f"{fam} basis normal {'present' if present[k] else 'missing'} where the "
+                    "solver's frame rule says otherwise", int(ids[rows[k]]))
+            length = np.abs(np.linalg.norm(normals, axis=2) - 1.0).max(axis=1)
+            if np.any(present & ~(length <= 64.0 * eps)):
+                k = int(np.argmax(present & ~(length <= 64.0 * eps)))
+                raise ShellAxesBindingRefusal("basis_normal", f"{fam} basis normal is not unit length",
+                                              int(ids[rows[k]]))
             # unit vectors: the chord |n - g| is the angle to O(angle^3)
             chord = np.linalg.norm(normals - geometric, axis=2).max(axis=1)
             wrong = present & ~(chord <= NORMAL_ANGLE_TOLERANCE)
@@ -481,31 +534,53 @@ def bind_shell_axes_record(record: Mapping[str, Any], mesh: Any, policy: Any,
                 raise ShellAxesBindingRefusal(
                     "basis_normal", f"{fam} basis normal is {chord[k]:.3e} rad from the {rule_name} geometric "
                     "normal", int(ids[rows[k]]))
+        # nu . Q with the station normal: present exactly with a certified shear
+        # on a certified frame, and equal to the product of the stored arrays
+        shear = np.asarray(record["shear_vectors"], dtype=float)[index]
+        # the station frame's normal (one frame for all families; the shear
+        # normal is present exactly where the diagnostic is expected)
+        station_normals = np.asarray(record["shear_basis_normals"], dtype=float)[index]
+        components = np.asarray(record["shear_normal_components"], dtype=float)[index]
+        have = np.isfinite(components).all(axis=1)
+        expected_have = certified["shear"] & frame_ok
+        product = np.einsum("esi,esi->es", station_normals, shear)
+        scale = np.abs(shear).max(axis=2)
+        mismatch = (have != expected_have) | (have & ~(np.abs(components - product) <= 4.0 * eps * scale).all(axis=1))
+        if np.any(mismatch):
+            k = int(np.argmax(mismatch))
+            raise ShellAxesBindingRefusal("shear_normal_components", "nu . Q diagnostic is not the stored "
+                                          "normal times the stored shear", int(ids[rows[k]]))
         for k, row in enumerate(rows):
             _check_metadata(record, row, int(ids[row]), name, geometric[k][0],
                             face_thickness.get(faces.get(int(ids[row]), -1)))
 
     row_refusals = [""] * n_e
-    for row in _ambiguous_rows(stored, offsets, station_tolerance, refusal):
+    for row in _ambiguous_rows(derived, offsets, station_tolerance):
         row_refusals[row] = AXES_STATIONS_AMBIGUOUS
     return BoundShellAxes(record=record, mesh=mesh, element_ids=ids, node_counts=node_counts, rules=tuple(rules),
                           row_refusals=tuple(row_refusals))
 
 
-def _ambiguous_rows(stored: np.ndarray, offsets: np.ndarray, tolerance: np.ndarray, refusal: Sequence[str]) -> set:
-    """Rows with a station within the position tolerance of another station
-    (of the same row or another one)."""
+def _ambiguous_rows(derived: np.ndarray, offsets: np.ndarray, tolerance: np.ndarray) -> set:
+    """Rows with a station whose admitted position neighbourhood (the
+    re-derived shape-function position +- its tolerance) overlaps another
+    station's (of the same row or another one): a stored payload there
+    cannot be tied to its natural point by position."""
 
     from scipy.spatial import cKDTree
 
-    if stored.shape[0] < 2:
+    admitted = np.flatnonzero(np.isfinite(derived).all(axis=1))
+    if admitted.size < 2:
         return set()
-    radius = float(tolerance.max(initial=0.0))
-    pairs = cKDTree(stored).query_pairs(r=radius, output_type="ndarray") if radius > 0.0 else np.empty((0, 2), int)
-    rows = np.searchsorted(offsets, np.arange(stored.shape[0]), side="right") - 1
+    points = derived[admitted]
+    radius = 2.0 * float(tolerance[admitted].max())
+    if not radius > 0.0:
+        return set()
+    pairs = cKDTree(points).query_pairs(r=radius, output_type="ndarray")
+    rows = np.searchsorted(offsets, admitted, side="right") - 1
     ambiguous = set()
     for a, b in pairs:
-        if np.linalg.norm(stored[a] - stored[b]) <= max(tolerance[a], tolerance[b]):
+        if np.linalg.norm(points[a] - points[b]) <= tolerance[admitted[a]] + tolerance[admitted[b]]:
             ambiguous.update((int(rows[a]), int(rows[b])))
     return ambiguous
 
@@ -651,10 +726,9 @@ def bind_artifact_shell_axes(dataset: Any, case: int, store: Any, mesh_artifact:
 def _face_thickness(dataset: Any) -> Dict[int, float]:
     """The solved plate thickness per face (``shell_face_thickness_m``)."""
 
-    try:
-        table = dataset.table("shell_face_thickness_m")
-    except (KeyError, ValueError, OSError):
-        raise ShellAxesBindingRefusal("face_thickness", "the result has no plate thickness table") from None
+    if "shell_face_thickness_m" not in tuple(dataset.table_keys):
+        return {}  # an admitted shell row then refuses (no solved thickness to bind to)
+    table = dataset.table("shell_face_thickness_m")
     if not isinstance(table, Mapping):
         raise ShellAxesBindingRefusal("face_thickness", f"plate thickness table is a {type(table).__name__}")
     return {int(face): float(value) for face, value in table.items()}

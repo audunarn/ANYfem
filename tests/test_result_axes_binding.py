@@ -600,15 +600,10 @@ def test_thickness_is_the_solved_plate_thickness(planar):
     assert refusal.reason == "branch_metadata" and "plate thickness" in refusal.detail
 
 
-def test_coincident_stations_make_their_rows_unusable(planar):
-    """Codex A r2 #3: stations within the position tolerance of each other
-    cannot be tied to their natural points by position; the rows bind but are
-    refused for use (AXES_STATIONS_AMBIGUOUS), here two shells stacked on the
-    same nodes (a duplicated face)."""
+def _stacked(record, mesh):
+    """The mesh with a second shell on the first shell's nodes (a duplicated
+    face), and the record with that shell's row (a copy of the first)."""
 
-    from anyfem.post.result_axes_binding import AXES_STATIONS_AMBIGUOUS
-
-    record, mesh, policy, _solution = planar
     stacked = copy.copy(mesh)
     stacked.quads = dict(mesh.quads)
     stacked.elements_of_face = {face: list(elements) for face, elements in mesh.elements_of_face.items()}
@@ -631,6 +626,19 @@ def test_coincident_stations_make_their_rows_unusable(planar):
         else:
             damaged[key] = list(value) + [value[0]]
     damaged["element_ids"][-1] = twin
+    return stacked, damaged, first, twin
+
+
+def test_coincident_stations_make_their_rows_unusable(planar):
+    """Codex A r2 #3: stations within the position tolerance of each other
+    cannot be tied to their natural points by position; the rows bind but are
+    refused for use (AXES_STATIONS_AMBIGUOUS), here two shells stacked on the
+    same nodes (a duplicated face)."""
+
+    from anyfem.post.result_axes_binding import AXES_STATIONS_AMBIGUOUS
+
+    record, mesh, policy, _solution = planar
+    stacked, damaged, first, twin = _stacked(record, mesh)
     bound = bind_shell_axes_record(damaged, stacked, policy, _faces(stacked))
     refused = {int(e) for e, r in zip(bound.element_ids, bound.row_refusals) if r}
     assert refused == {first, twin}
@@ -644,7 +652,7 @@ def test_a_refused_family_keeps_its_branch_convention(planar):
     damaged = copy.deepcopy(record)
     lo, hi = record["station_offsets"][0], record["station_offsets"][1]
     damaged["shear_certified"][0] = False
-    damaged["shear_refusal_reason"][0] = "residual"
+    damaged["shear_refusal_reason"][0] = "unresolvable_family"  # no evidence against the frame
     damaged["shear_vectors"][lo:hi] = np.nan
     damaged["shear_basis_normals"][lo:hi] = np.nan
     damaged["shear_normal_components"][lo:hi] = np.nan
@@ -652,3 +660,122 @@ def test_a_refused_family_keeps_its_branch_convention(planar):
     damaged["shear_convention"][0] = "physical_director"
     _reader_accepts(damaged)
     assert _refusal(damaged, mesh, policy).reason == "branch_metadata"
+
+
+# ------------------------------------------------------------- Codex A round 3
+CODEX_R3_FACET = np.array([
+    [-0.43173808476823217, -1.2228967598581983, -1.8470334401268407],
+    [0.3293711662595826, -0.8845093172010817, -2.4003928591772934],
+    [0.2908484717337691, -0.9253121884033796, -2.3855457981865893],
+    [-0.7618720251800596, -1.3921761077067731, -1.6195202053216828],
+])
+
+
+def test_the_warpage_decision_is_the_solvers_at_the_threshold():
+    """Codex A r3 #1: a genuine warped facet (solver warpage 1.0000001e-10)
+    that the vectorized screen alone put below the threshold."""
+
+    from anyfesolver.e4_pl_element import equation7_frame
+
+    from anyfem.post.result_axes_binding import Q4_PLANAR_TOLERANCE, q4_warpage_many
+
+    assert equation7_frame(CODEX_R3_FACET)[2] > Q4_PLANAR_TOLERANCE
+    assert q4_warpage_many(CODEX_R3_FACET[None])[0] > Q4_PLANAR_TOLERANCE
+    # facets around the threshold, near and far from the origin
+    rng = np.random.default_rng(11)
+    facets = []
+    for _ in range(3000):
+        base = np.array(SQUARE) * rng.uniform(0.05, 5.0) + rng.uniform(-1e4, 1e4, 3) * rng.choice([0.0, 1e-3, 1.0])
+        lift = np.zeros((4, 3))
+        lift[2, 2] = 4.0 * Q4_PLANAR_TOLERANCE * rng.uniform(0.7, 1.4) * np.linalg.norm(base[2] - base[0])
+        rotation, _ = np.linalg.qr(rng.normal(size=(3, 3)))
+        facets.append((base + lift) @ rotation.T)
+    facets = np.array(facets)
+    mine = q4_warpage_many(facets) > Q4_PLANAR_TOLERANCE
+    solver = np.array([equation7_frame(f)[2] > Q4_PLANAR_TOLERANCE for f in facets])
+    assert np.array_equal(mine, solver)
+    assert 0 < solver.sum() < len(solver)
+
+
+def test_the_frame_evidence_reasons_are_the_solvers():
+    from anyfesolver import shell_axes_outputs
+
+    from anyfem.post.result_axes_binding import _FRAME_EVIDENCE
+
+    assert tuple(shell_axes_outputs._FRAME_EVIDENCE) == _FRAME_EVIDENCE
+
+
+def test_stacked_stations_stay_ambiguous_when_stored_positions_are_nudged_apart(planar):
+    """Codex A r3 #2: ambiguity is decided on the re-derived positions with
+    the admitted neighbourhoods (sum of the tolerances), not on the stored
+    positions."""
+
+    from anyfem.post.result_axes_binding import AXES_STATIONS_AMBIGUOUS
+
+    record, mesh, policy, _solution = planar
+    stacked, damaged, first, twin = _stacked(record, mesh)
+    n = int(record["station_offsets"][1] - record["station_offsets"][0])
+    tolerance = 1.0e-12 * np.sqrt(2.0) * 0.25 + 8.0 * np.finfo(float).eps * 1.0
+    damaged["station_positions"][:n, 0] += 0.75 * tolerance
+    damaged["station_positions"][-n:, 0] -= 0.75 * tolerance
+    bound = bind_shell_axes_record(damaged, stacked, policy, _faces(stacked))
+    assert {int(e) for e, r in zip(bound.element_ids, bound.row_refusals) if r == AXES_STATIONS_AMBIGUOUS} \
+        == {first, twin}
+
+
+def test_an_empty_record_needs_no_thickness_table(tmp_path):
+    """Codex A r3 #3: a beam-only axes job writes an empty record and no
+    plate thickness table; it binds (nothing to bind)."""
+
+    from test_analyses import strut_project
+    from test_shell_axes_record import _run_job
+
+    from anyfem.io.artifacts import ArtifactStore
+    from anyfem.io.result_artifact import write_solution_artifact
+
+    project, _section, _start, _end = strut_project()
+    flags = dict(requested_stress=True, requested_global_stress=True)
+    solution = _run_job(project, "Linear static", solve_linear_static, True, target_size=0.25, job_flags=flags)
+    store = ArtifactStore(tmp_path / "beam.anyfem")
+    identity = dict(mesh_id="mesh", document_id=project.document_id, model_hash="model", mesh_hash="hash")
+    mesh_ref = store.write_mesh(solution.built.mesh, **identity)
+    dataset = store.open_result(write_solution_artifact(store, solution, job_id="beam", analysis_hash="a",
+                                                        **identity))
+    assert "shell_face_thickness_m" not in dataset.table_keys
+    bound = bind_artifact_shell_axes(dataset, 0, store, mesh_ref)
+    assert bound.element_ids.size == 0
+
+
+def test_basis_normals_must_be_unit_and_present_where_the_frame_is_certified(planar, v2d):
+    """Codex A r3 #4."""
+
+    record, mesh, policy, _solution = planar
+    row = next(r for r in range(len(record["element_ids"]))
+               if np.isfinite(record["bending_basis_normals"][record["station_offsets"][r]]).all())
+    lo, hi = record["station_offsets"][row], record["station_offsets"][row + 1]
+    damaged = copy.deepcopy(record)
+    damaged["bending_basis_normals"][lo:hi] *= 1.000000001
+    _reader_accepts(damaged)
+    assert _refusal(damaged, mesh, policy).reason == "basis_normal"
+    record, mesh, policy, _solution = v2d
+    lo, hi = record["station_offsets"][0], record["station_offsets"][1]
+    assert all(record[f"{fam}_certified"][0] for fam in ("membrane", "bending", "shear"))
+    damaged = copy.deepcopy(record)
+    for fam in ("membrane", "bending", "shear"):
+        damaged[f"{fam}_basis_normals"][lo:hi] = np.nan
+    damaged["shear_normal_components"][lo:hi] = np.nan
+    _reader_accepts(damaged)
+    assert _refusal(damaged, mesh, policy).reason == "basis_normal"
+
+
+def test_the_shear_normal_diagnostic_is_the_stored_product(planar):
+    """Codex A r3 #5."""
+
+    record, mesh, policy, _solution = planar
+    row = next(r for r in range(len(record["element_ids"]))
+               if np.isfinite(record["shear_normal_components"][record["station_offsets"][r]]))
+    lo = record["station_offsets"][row]
+    damaged = copy.deepcopy(record)
+    damaged["shear_normal_components"][lo] += 1.0
+    _reader_accepts(damaged)
+    assert _refusal(damaged, mesh, policy).reason == "shear_normal_components"
