@@ -52,7 +52,8 @@ review (Codex r4-r6) and how each is handled:
 3. an id repeated within one face list: the same shell;
 4. faces returned by the mesh store in sorted key order: only the order of
    rows within each face is bound, not the order of the faces;
-5. an id in more than one element table (quad and tri, or shell and beam):
+5. an id in more than one element table (quad and tri, shell and beam, or
+   shell and coupling):
    refused ``mesh_ambiguous``;
 6. a shell listed on more than one face: refused ``mesh_ambiguous``.
 
@@ -406,7 +407,7 @@ def _built_shells(mesh: Any) -> Tuple[Dict[int, Tuple[int, ...]], Dict[int, int]
 
     Deliberate limit (owner decision 2026-11-29): a mesh where a face-listed
     shell id is listed on more than one face, or appears in more than one
-    element table (quads, tris, beams), is refused ``mesh_ambiguous``: which
+    element table (quads, tris, beams, couplings), is refused ``mesh_ambiguous``: which
     face (thickness) and position the build gave it, and whether a later
     element replaced it, depend on build-time order that the mesh store does
     not keep.  Persisting the build's element map with the record (D2-1
@@ -415,7 +416,10 @@ def _built_shells(mesh: Any) -> Tuple[Dict[int, Tuple[int, ...]], Dict[int, int]
 
     shells: Dict[int, Tuple[int, ...]] = {}
     faces: Dict[int, int] = {}
-    tables = {"quads": mesh.quads, "tris": mesh.tris, "beams": getattr(mesh, "beams", {}) or {}}
+    # every table whose ids the build inserts as elements (build.py: shells,
+    # beams, couplings; connection springs take fresh ids above the maximum)
+    tables = {"quads": mesh.quads, "tris": mesh.tris, "beams": getattr(mesh, "beams", {}) or {},
+              "couplings": getattr(mesh, "couplings", {}) or {}}
     for face, elements in mesh.elements_of_face.items():
         for eid in dict.fromkeys(int(e) for e in elements):
             if eid in faces:
@@ -469,7 +473,8 @@ def bind_shell_axes_record(record: Mapping[str, Any], mesh: Any, policy: Any,
     position = {int(e): k for k, e in enumerate(ids)}
     for face, elements in mesh.elements_of_face.items():
         rows = [position[e] for e in dict.fromkeys(int(e) for e in elements) if e in position]
-        bad = next((k for k in range(1, len(rows)) if rows[k] <= rows[k - 1]), None)
+        # each face is one contiguous block of rows in its element order
+        bad = next((k for k in range(1, len(rows)) if rows[k] != rows[k - 1] + 1), None)
         if bad is not None:
             raise ShellAxesBindingRefusal("row_order", f"rows of face {face} are not in its element order",
                                           int(ids[rows[bad]]))

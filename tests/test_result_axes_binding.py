@@ -899,7 +899,7 @@ def test_a_repeated_id_in_a_face_list_binds_like_the_build(planar):
     bind_shell_axes_record(record, repeated, policy, _faces(repeated))
 
 
-@pytest.mark.parametrize("ambiguity", ["quad_and_tri", "shell_and_beam", "two_faces"])
+@pytest.mark.parametrize("ambiguity", ["quad_and_tri", "shell_and_beam", "shell_and_coupling", "two_faces"])
 def test_an_ambiguous_mesh_is_refused_mesh_ambiguous(planar, ambiguity):
     """Owner decision 2026-11-29 (option 1), the r5-r6 reconstruction cases:
     an id in two element tables or listed on two faces depends on build-time
@@ -911,6 +911,9 @@ def test_an_ambiguous_mesh_is_refused_mesh_ambiguous(planar, ambiguity):
     if ambiguity == "quad_and_tri":
         changed.tris = dict(mesh.tris)
         changed.tris[first] = tuple(mesh.quads[first][:3])
+    elif ambiguity == "shell_and_coupling":  # Codex A r7: a coupling installed at a shell's id
+        changed.couplings = dict(mesh.couplings)
+        changed.couplings[first] = object()
     elif ambiguity == "shell_and_beam":
         changed.beams = dict(mesh.beams)
         changed.beams[first] = tuple(mesh.quads[first][:2])
@@ -1026,3 +1029,35 @@ def test_the_single_case_label_is_bound(stored):
     with pytest.raises(ShellAxesBindingRefusal) as caught:
         bind_artifact_shell_axes(_with_meta(dataset, relabel), 0, store, mesh_ref)
     assert caught.value.reason == "case_identity"
+
+
+def test_rows_of_one_face_are_one_contiguous_block(planar):
+    """Codex A r7 P3: the build emits each face as one block."""
+
+    record, mesh, policy, _solution = planar
+    face, elements = next(iter(mesh.elements_of_face.items()))
+    two = copy.copy(mesh)
+    half = len(elements) // 2
+    two.elements_of_face = {face: list(elements[:half]), max(mesh.elements_of_face) + 1: list(elements[half:])}
+    bind_shell_axes_record(record, two, policy, _faces(two))
+    # interleave: the second face's first row moved between the first face's rows
+    order = list(range(len(record["element_ids"])))
+    order.insert(1, order.pop(half))
+    offsets = record["station_offsets"]
+    stations = np.concatenate([np.arange(offsets[r], offsets[r + 1]) for r in order])
+    damaged = {}
+    for key, value in record.items():
+        if key in ("schema", "provenance"):
+            damaged[key] = value
+        elif key == "station_offsets":
+            damaged[key] = np.concatenate([[0], np.cumsum(np.diff(offsets)[order])])
+        elif isinstance(value, np.ndarray) and value.shape[:1] == record["station_positions"].shape[:1]:
+            damaged[key] = value[stations]
+        elif isinstance(value, np.ndarray):
+            damaged[key] = value[order]
+        else:
+            damaged[key] = [value[r] for r in order]
+    _reader_accepts(damaged)
+    with pytest.raises(ShellAxesBindingRefusal) as caught:
+        bind_shell_axes_record(damaged, two, policy, _faces(two))
+    assert caught.value.reason == "row_order"
