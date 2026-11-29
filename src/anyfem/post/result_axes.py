@@ -468,11 +468,26 @@ def _outward_radial(strip: Any, face_id: int, point: np.ndarray) -> Optional[np.
     return None
 
 
-def _length_tolerance(geometry: Any, extent: float) -> float:
+def _length_tolerances(geometry: Any, extents: np.ndarray) -> np.ndarray:
+    """The geometry's computational length tolerance for each element extent
+    (``tolerance.effective_length``: max(length, relative_length * extent)),
+    vectorized and checked against the owner's scalar call at both ends."""
+
+    extents = np.asarray(extents, dtype=float)
+    out = np.full(extents.shape, np.nan)
+    finite = np.isfinite(extents) & (extents >= 0.0)
     tolerance = getattr(geometry, "tolerance", None)
-    if tolerance is None or not np.isfinite(extent):
-        return 1e-9
-    return float(tolerance.effective_length(extent))
+    if tolerance is None or not finite.any():
+        return out
+    try:
+        out[finite] = np.maximum(float(tolerance.length), float(tolerance.relative_length) * extents[finite])
+        probe = extents[finite]
+        for extent, value in ((probe.min(), out[finite].min()), (probe.max(), out[finite].max())):
+            if float(tolerance.effective_length(float(extent))) != float(value):
+                raise ValueError("tolerance formula changed")
+    except (AttributeError, ValueError, TypeError):  # fall back to the owner's scalar call
+        out[finite] = [float(tolerance.effective_length(float(e))) for e in extents[finite]]
+    return out
 
 
 def _natural_table():
@@ -626,36 +641,41 @@ def evaluate_result_axes(bound: Any, geometry: Any, definition: ResultAxesDefini
     # natural centre and at the corner-edge midpoints (shape functions of slice A)
     centroid = np.full((n_e, 3), np.nan)
     size = np.full(n_e, np.nan)
-    corners_of: List[Tuple[int, ...]] = [()] * n_e
+    corner_ids = np.full((n_e, 4), -1, dtype=np.int64)
+    n_corners = np.zeros(n_e, dtype=np.int64)
     centre_normal = np.full((n_e, 3), np.nan)
     edge_normal = np.full((n_e, 4, 3), np.nan)
     nodes = mesh.nodes
-    coords_of: Dict[int, np.ndarray] = {}
-    by_count: Dict[int, List[int]] = {}
+    connectivity_of: Dict[int, List[Tuple[int, Tuple[int, ...]]]] = {}
     for row in range(n_e):
         eid = int(ids[row])
         connectivity = mesh.quads.get(eid) if eid in mesh.quads else mesh.tris.get(eid)
-        if connectivity is None or len(connectivity) not in _NATURAL:
-            continue
-        connectivity = tuple(int(n) for n in connectivity)
-        xyz = np.array([nodes[n] for n in connectivity], dtype=float)
-        n_corner = 4 if len(connectivity) in (4, 8) else 3
-        corners_of[row] = connectivity[:n_corner]
-        corners = xyz[:n_corner]
-        centroid[row] = corners.mean(axis=0)
-        size[row] = float(np.linalg.norm(corners[:, None, :] - corners[None, :, :], axis=2).max())
-        coords_of[row] = xyz
-        by_count.setdefault(len(connectivity), []).append(row)
-    for count, rows_list in by_count.items():
+        if connectivity is not None and len(connectivity) in _NATURAL:
+            connectivity_of.setdefault(len(connectivity), []).append((row, tuple(connectivity)))
+    node_index: Dict[int, int] = {}
+    for entries in connectivity_of.values():
+        for _row, connectivity in entries:
+            for n in connectivity:
+                node_index.setdefault(int(n), len(node_index))
+    node_xyz = np.array([nodes[n] for n in node_index], dtype=float).reshape(-1, 3)
+    for count, entries in connectivity_of.items():
         derivatives, centre_point, edge_points = _NATURAL[count]
-        rows_a = np.asarray(rows_list)
-        xyz = np.stack([coords_of[r] for r in rows_list])
+        rows_a = np.array([row for row, _c in entries], dtype=np.int64)
+        local = np.array([[node_index[int(n)] for n in c] for _r, c in entries], dtype=np.int64)
+        xyz = node_xyz[local]                                   # (m, count, 3)
+        n_corner = 4 if count in (4, 8) else 3
+        corners = xyz[:, :n_corner]
+        corner_ids[rows_a, :n_corner] = np.array([c[:n_corner] for _r, c in entries], dtype=np.int64)
+        n_corners[rows_a] = n_corner
+        centroid[rows_a] = corners.mean(axis=1)
+        size[rows_a] = np.linalg.norm(corners[:, :, None, :] - corners[:, None, :, :], axis=3).max(axis=(1, 2))
         d_xi, d_eta = derivatives(np.vstack((centre_point, edge_points)))
         tangent_1 = np.einsum("pn,mnk->mpk", d_xi, xyz)
         tangent_2 = np.einsum("pn,mnk->mpk", d_eta, xyz)
         normal, _ = _unit_rows(np.cross(tangent_1, tangent_2))
         centre_normal[rows_a] = normal[:, 0]
         edge_normal[rows_a, :len(edge_points)] = normal[:, 1:]
+    element_tolerance = _length_tolerances(geometry, size)
     # orient the geometric normals like the element's basis normals (the
     # stored basis normal may be the reverse of node order, e.g. V2D)
     mean_d = np.zeros((n_e, 3))
@@ -678,8 +698,9 @@ def evaluate_result_axes(bound: Any, geometry: Any, definition: ResultAxesDefini
     face_ids, face_starts = np.unique(face[by_face], return_index=True)
     for fid, rows in zip(face_ids.tolist(), np.split(by_face, face_starts[1:])):
         k = len(rows)
-        st = np.concatenate([np.arange(offsets[r], offsets[r + 1]) for r in rows])
         st_local = np.repeat(np.arange(k), counts[rows])
+        lengths = counts[rows]
+        st = np.repeat(offsets[rows] - np.concatenate(([0], np.cumsum(lengths)[:-1])), lengths)             + np.arange(int(lengths.sum()))
         st_row = rows[st_local]
         points = np.vstack((centroid[rows], positions[st]))
         try:
@@ -698,7 +719,7 @@ def evaluate_result_axes(bound: Any, geometry: Any, definition: ResultAxesDefini
         # the offset then has a tangential part; inside, it is along the normal
         offset = points - np.asarray(_p, dtype=float)
         tangential = np.linalg.norm(offset - np.einsum("ij,ij->i", offset, n_face)[:, None] * n_face, axis=1)
-        trim_tolerance = np.array([_length_tolerance(geometry, float(h)) for h in size[rows]])
+        trim_tolerance = element_tolerance[rows]
         outside = ~(tangential <= np.concatenate((trim_tolerance, trim_tolerance[st_local])))
         far = ~np.isfinite(distances) | ~(distances <= limit) | outside
         far_element = far[:k].copy()
@@ -775,10 +796,7 @@ def evaluate_result_axes(bound: Any, geometry: Any, definition: ResultAxesDefini
             rel = positions[st_mask] - point
             radial = np.linalg.norm(rel - np.outer(rel @ axis, axis), axis=1)
             # the element's own extent sets the tolerance (not its world position)
-            tolerance = np.full(n_e, np.nan)
-            for r in rows:
-                tolerance[r] = _length_tolerance(geometry, float(size[r]))
-            near = ~(radial > tolerance[station_row[st_mask]])
+            near = ~(radial > element_tolerance[station_row[st_mask]])
             np.logical_or.at(on_axis, station_row[st_mask], near)
     _first(codes, details, not_planar, DRAWING_NOT_PLANAR, "a drawing rule needs a planar sheet")
     _first(codes, details, on_axis, CYLINDER_ON_AXIS, "a station lies on the cylinder axis")
@@ -794,7 +812,7 @@ def evaluate_result_axes(bound: Any, geometry: Any, definition: ResultAxesDefini
         group_key[r] = keys.setdefault(key, len(keys))
     if survivors.size:
         oriented = edge_normal * (orient * side_sign)[:, None, None]
-        group[survivors] = _continuity_groups(n_e, survivors, corners_of, group_key, oriented, cos_fold)
+        group[survivors] = _continuity_groups(n_e, survivors, corner_ids, group_key, oriented, cos_fold)
 
     # ---- check 10: rung per group, over every consumed normal (stations and centres)
     n_groups = int(group.max()) + 1 if survivors.size else 0
@@ -911,24 +929,31 @@ def evaluate_result_axes(bound: Any, geometry: Any, definition: ResultAxesDefini
         family_refusal_detail=family_detail, group_rung_sines=group_rung_sines)
 
 
-def _continuity_groups(n_e: int, survivors: np.ndarray, corners_of: Sequence[Tuple[int, ...]],
+def _continuity_groups(n_e: int, survivors: np.ndarray, corners_of: Any,
                        group_key: np.ndarray, oriented_edge_normals: np.ndarray, cos_fold: float) -> np.ndarray:
-    """Check 9: group numbers of ``survivors`` (in their order).  Two elements
+    """Check 9: group numbers of ``survivors`` (in their order).  ``corners_of``:
+    per element row its corner node ids (an (n_e, 4) array padded with -1, or a
+    sequence of tuples).  Two elements
     join when they share a corner edge, have the same group key and their
     geometry-oriented normals at that edge's midpoint (``oriented_edge_normals[row,
     local edge]``) differ by less than the fold limit."""
 
-    edge_a, edge_b, edge_row, edge_local = [], [], [], []
-    for r in survivors:
-        c = corners_of[r]
-        for j in range(len(c)):
-            a, b = c[j], c[(j + 1) % len(c)]
-            edge_a.append(min(a, b))
-            edge_b.append(max(a, b))
-            edge_row.append(r)
-            edge_local.append(j)
-    edge_a, edge_b, edge_row, edge_local = (np.asarray(v, dtype=np.int64)
-                                            for v in (edge_a, edge_b, edge_row, edge_local))
+    corners = np.full((n_e, 4), -1, dtype=np.int64)
+    n_corner = np.zeros(n_e, dtype=np.int64)
+    for r in survivors if not isinstance(corners_of, np.ndarray) else ():
+        c = tuple(corners_of[r])
+        corners[r, :len(c)], n_corner[r] = c, len(c)
+    if isinstance(corners_of, np.ndarray):
+        corners = np.asarray(corners_of, dtype=np.int64)
+        n_corner = (corners >= 0).sum(axis=1)
+    parts = []
+    for count in (3, 4):
+        rows = survivors[n_corner[survivors] == count]
+        for j in range(count):
+            a, b = corners[rows, j], corners[rows, (j + 1) % count]
+            parts.append((np.minimum(a, b), np.maximum(a, b), rows, np.full(rows.size, j, dtype=np.int64)))
+    edge_a, edge_b, edge_row, edge_local = (np.concatenate([p[i] for p in parts]) if parts else
+                                            np.zeros(0, dtype=np.int64) for i in range(4))
     order = np.lexsort((edge_row, edge_b, edge_a))
     edge_a, edge_b, edge_row, edge_local = (v[order] for v in (edge_a, edge_b, edge_row, edge_local))
     pair_i, pair_j, local_i, local_j = [], [], [], []
