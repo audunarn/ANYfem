@@ -779,3 +779,89 @@ def test_the_shear_normal_diagnostic_is_the_stored_product(planar):
     damaged["shear_normal_components"][lo] += 1.0
     _reader_accepts(damaged)
     assert _refusal(damaged, mesh, policy).reason == "shear_normal_components"
+
+
+# ------------------------------------------------------------- Codex A round 4
+def test_a_v2d_owner_normal_unit_only_to_rounding_binds(v2d):
+    """Codex A r4 #1: the mesh admits owner normals unit to 1e-12; the solver
+    normalizes them; the binder compares with the normalized vector."""
+
+    record, mesh, policy, _solution = v2d
+    stretched = copy.copy(mesh)
+    preparation = copy.deepcopy(dict(mesh.structural_preparation))
+    normals = preparation["qualified_s3"]["element_owner_normals"]
+    for key, value in normals.items():
+        normals[key] = [float(v) * (1.0 + 5.0e-13) for v in value]
+    stretched.structural_preparation = preparation
+    bind_shell_axes_record(record, stretched, policy, _faces(stretched))
+
+
+def test_a_mesh_shell_on_no_face_is_not_expected(planar):
+    """Codex A r4 #2: the build adds only face-associated shells."""
+
+    record, mesh, policy, _solution = planar
+    extra = copy.copy(mesh)
+    extra.quads = dict(mesh.quads)
+    extra.quads[max(mesh.quads) + 1] = mesh.quads[int(record["element_ids"][0])]
+    bind_shell_axes_record(record, extra, policy, _faces(extra))
+
+
+def test_one_family_normal_differing_from_the_station_frame_is_refused(planar):
+    """Codex A r4 #3: the solver emits one station normal for every present family."""
+
+    record, mesh, policy, _solution = planar
+    row = next(r for r in range(len(record["element_ids"]))
+               if np.isfinite(record["membrane_basis_normals"][record["station_offsets"][r]]).all())
+    lo = record["station_offsets"][row]
+    damaged = copy.deepcopy(record)
+    damaged["membrane_basis_normals"][lo] += (5.0e-10, 0.0, 0.0)
+    damaged["membrane_basis_normals"][lo] /= np.linalg.norm(damaged["membrane_basis_normals"][lo])
+    _reader_accepts(damaged)
+    assert _refusal(damaged, mesh, policy).reason == "basis_normal"
+
+
+def test_batch_case_names_are_bound_to_the_artifact(tmp_path):
+    """Codex A r4 #5: the reader leaves the case-name binding to D2-2."""
+
+    from test_shell_axes_record import _run_job
+
+    from anyfem import solve_linear_static_many
+    from anyfem.io.artifacts import ArtifactStore
+    from anyfem.io.result_artifact import write_solution_artifact
+    from anyfem.post.shell_axes_record import encode_meta, read_shell_axes_meta
+
+    points, policy, _options, _rules = CASES["e4pl-planar"]
+    project = _loaded(points, policy)
+    project.load_case("second").add_pressure(project.face(next(iter(project.face_sections))), -5.0e2)
+    flags = dict(requested_stress=True, requested_global_stress=True)
+    solution = _run_job(project, "Batch linear static", solve_linear_static_many, True, target_size=0.25,
+                        load_cases=("default", "second"), job_flags=flags)
+    store = ArtifactStore(tmp_path / "batch.anyfem")
+    identity = dict(mesh_id="mesh", document_id=project.document_id, model_hash="model", mesh_hash="hash")
+    mesh_ref = store.write_mesh(solution.built.mesh, **identity)
+    dataset = store.open_result(write_solution_artifact(store, solution, job_id="b", analysis_hash="a", **identity))
+    for case in (0, 1):
+        bind_artifact_shell_axes(dataset, case, store, mesh_ref)
+
+    class Renamed:
+        def __init__(self, inner):
+            self._inner = inner
+            self._shell_axes_validated = None  # validate this view, not the inner one's cache
+            meta = read_shell_axes_meta(inner)
+            meta["cases"][0]["case_name"] = "wrong-case"
+            self._meta = encode_meta(meta)
+
+        def table(self, name, rows=None):
+            if name == "shell_axes_meta__bytes":
+                return self._meta if rows is None else self._meta[rows]
+            return self._inner.table(name, rows) if rows is not None else self._inner.table(name)
+
+        def table_shape(self, name):
+            return self._meta.shape if name == "shell_axes_meta__bytes" else self._inner.table_shape(name)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    with pytest.raises(ShellAxesBindingRefusal) as caught:
+        bind_artifact_shell_axes(Renamed(dataset), 0, store, mesh_ref)
+    assert caught.value.reason == "case_identity"

@@ -380,10 +380,15 @@ class BoundShellAxes:
 
 
 def _shell_connectivity(mesh: Any) -> Dict[int, Tuple[int, ...]]:
+    """The shells the build adds (solve/build.py ``_add_shells``): the quads
+    and tris of ``elements_of_face``; a quad or tri on no face is not built."""
+
+    on_faces = {int(eid) for elements in mesh.elements_of_face.values() for eid in elements}
     shells: Dict[int, Tuple[int, ...]] = {}
     for table in (mesh.quads, mesh.tris):
         for eid, nodes in table.items():
-            shells[int(eid)] = tuple(int(n) for n in nodes)
+            if int(eid) in on_faces:
+                shells[int(eid)] = tuple(int(n) for n in nodes)
     return shells
 
 
@@ -542,6 +547,21 @@ def bind_shell_axes_record(record: Mapping[str, Any], mesh: Any, policy: Any,
                 raise ShellAxesBindingRefusal(
                     "basis_normal", f"{fam} basis normal is {chord[k]:.3e} rad from the {rule_name} geometric "
                     "normal", int(ids[rows[k]]))
+        # the solver emits one station-frame normal for every present family,
+        # repeated at every station of a constant-frame branch (planar Q4, V2D)
+        stack = [np.asarray(record[f"{fam}_basis_normals"], dtype=float)[index] for fam in FAMILIES]
+        differs = np.zeros(len(rows), dtype=bool)
+        for left in range(len(FAMILIES)):
+            here = np.isfinite(stack[left]).all(axis=(1, 2))
+            for right in range(left + 1, len(FAMILIES)):
+                both = here & np.isfinite(stack[right]).all(axis=(1, 2))
+                differs |= both & ~np.all(stack[left] == stack[right], axis=(1, 2))
+            if name in ("e4pl-planar", "v2d"):
+                differs |= here & ~np.all(stack[left] == stack[left][:, :1, :], axis=(1, 2))
+        if np.any(differs):
+            k = int(np.argmax(differs))
+            raise ShellAxesBindingRefusal("basis_normal", "the families' basis normals are not the one station "
+                                          "frame normal the solver emits", int(ids[rows[k]]))
         # nu . Q with the station normal: present exactly with a certified shear
         # on a certified frame, and equal to the product of the stored arrays
         shear = np.asarray(record["shear_vectors"], dtype=float)[index]
@@ -581,7 +601,7 @@ def _ambiguous_rows(derived: np.ndarray, offsets: np.ndarray, tolerance: np.ndar
     if admitted.size < 2:
         return set()
     points = derived[admitted]
-    radius = 2.0 * float(tolerance[admitted].max())
+    radius = float(np.nextafter(2.0 * float(tolerance[admitted].max()) * (1.0 + 1.0e-9), np.inf))
     if not radius > 0.0:
         return set()
     pairs = cKDTree(points).query_pairs(r=radius, output_type="ndarray")
@@ -622,6 +642,9 @@ def _v2d_reference(owner_normals: Mapping[str, Any], eid: int, coords: np.ndarra
         if not np.isfinite(length) or length <= 0 or np.dot(facet, owner) <= 0:
             raise ShellAxesBindingRefusal("v2d_owner_normals", "facet is not on the owner side", eid)
         reference = facet / length
+    # the V2D constructor stores the reference normal as vector / |vector|
+    # (``_immutable_vector``); the owner normal is unit only to 1e-12
+    reference = np.ascontiguousarray(reference / float(np.linalg.norm(reference)), dtype=np.float64)
     return np.repeat(reference[None, :], len(_HAMMER), axis=0)
 
 
@@ -727,8 +750,38 @@ def bind_artifact_shell_axes(dataset: Any, case: int, store: Any, mesh_artifact:
         mesh = store.read_mesh(mesh_artifact, mesh_id=mesh_id, mesh_hash=mesh_hash)
     except ArtifactError as error:
         raise ShellAxesBindingRefusal("mesh_identity", str(error)) from None
+    _check_case_identity(dataset, case)
     thickness = _face_thickness(dataset)
     return bind_shell_axes_record(read_shell_axes_case(dataset, case), mesh, policy, thickness)
+
+
+#: Largest stored ``load_case_names`` table read for the case binding.
+MAX_CASE_NAMES_BYTES = 4 * 1024 * 1024
+
+
+def _check_case_identity(dataset: Any, case: int) -> None:
+    """The record case names its own case: its index, and in a batch the
+    artifact's load case name (the D2-1 reader leaves this binding to D2-2)."""
+
+    from .shell_axes_record import _validated
+
+    layout, _n_s = _validated(dataset)
+    if type(case) is not int or not 0 <= case < layout.n_cases:
+        raise ShellAxesBindingRefusal("case_identity", f"case {case!r} out of range 0..{layout.n_cases - 1}")
+    entry = layout.cases[case]
+    if entry.get("case_index") != case:
+        raise ShellAxesBindingRefusal("case_identity", f"axes case {case} names case index {entry.get('case_index')!r}")
+    if "load_case_names" not in tuple(dataset.table_keys):
+        return  # linear static: the reader requires one case and no name
+    shape = tuple(dataset.table_shape("load_case_names") or ())
+    if shape and int(np.prod(shape)) > MAX_CASE_NAMES_BYTES:
+        raise ShellAxesBindingRefusal("case_identity", "load case names table exceeds its read bound")
+    names = dataset.table("load_case_names")
+    if isinstance(names, np.ndarray):
+        names = names.tolist()
+    if not isinstance(names, (list, tuple)) or case >= len(names) or entry.get("case_name") != str(names[case]):
+        raise ShellAxesBindingRefusal("case_identity", f"axes case {case} names {entry.get('case_name')!r}, the "
+                                      "artifact's load case differs")
 
 
 def _face_thickness(dataset: Any) -> Dict[int, float]:
