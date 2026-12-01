@@ -624,7 +624,7 @@ def test_the_axis_point_may_be_given_anywhere_along_the_axis(flat):
 
     project, _faces, bound = flat
     refusals = []
-    for point in ((0.0, 0.0, 0.0), (1e12, 1e12, 0.0)):
+    for point in ((0.0, 0.0, 0.0), (5e6, 5e6, 0.0)):
         rule = AxesRule(kind="cylindrical", axis_point=point, axis_direction=(1.0, 1.0, 0.0))
         refusals.append(_evaluate(bound, project, ResultAxesDefinition(rule)).refusal)
     assert (refusals[0] == "AXES_CYLINDER_ON_AXIS").sum() > 0
@@ -632,18 +632,83 @@ def test_the_axis_point_may_be_given_anywhere_along_the_axis(flat):
     # Codex r3: an axis point given off the origin line, far along it: a point known
     # only to about eps |p| never admits what the near point refuses (fail closed)
     near = AxesRule(kind="cylindrical", axis_point=(0.0, 0.25, 0.0), axis_direction=(1.0, 1.0, 0.0))
-    far = AxesRule(kind="cylindrical", axis_point=(1e12, 1e12 + 0.25, 0.0), axis_direction=(1.0, 1.0, 0.0))
+    far = AxesRule(kind="cylindrical", axis_point=(5e6, 5e6 + 0.25, 0.0), axis_direction=(1.0, 1.0, 0.0))
     refused_near = _evaluate(bound, project, ResultAxesDefinition(near)).refusal == "AXES_CYLINDER_ON_AXIS"
     refused_far = _evaluate(bound, project, ResultAxesDefinition(far)).refusal == "AXES_CYLINDER_ON_AXIS"
     assert refused_near.any() and np.all(refused_far[refused_near])
 
 
 def test_a_huge_but_finite_axis_distance_does_not_overflow(flat):
-    """Codex r4: a distance of 1e155 m inside a 3.6e165 m rounding band is refused."""
+    """Codex r4: a distance of 1e155 m inside a 3.6e165 m rounding band is refused,
+    now typed at validation (definition domain, owner decision 2026-12-01)."""
 
     project, _faces, bound = flat
     rule = AxesRule(kind="cylindrical", axis_point=(1e180, 1e155, 0.0), axis_direction=(1.0, 0.0, 0.0))
-    assert set(_evaluate(bound, project, ResultAxesDefinition(rule)).refusal) == {"AXES_CYLINDER_ON_AXIS"}
+    with pytest.raises(ResultAxesRefusal) as caught:
+        _evaluate(bound, project, ResultAxesDefinition(rule))
+    assert caught.value.code == "AXES_DEFINITION_INVALID"
+
+
+_CYLINDER = dict(kind="cylindrical", axis_direction=(1.0, 0.0, 0.0))
+
+
+@pytest.mark.parametrize("band, valid", [
+    (0.1, True), (math.nextafter(0.1, 1.0), True), (math.nextafter(0.1, 0.0), False), (0.0999, False),
+    (45.0, True), (math.nextafter(45.0, 0.0), True), (math.nextafter(45.0, 46.0), False), (45.0001, False),
+    (1e-201, False), (5e-324, False),
+])
+def test_the_band_domain_is_0_1_to_45_degrees(flat, band, valid):
+    """Owner decision 2026-12-01 (option A): band_deg in [0.1, 45], at, just inside
+    and just outside each bound; the r5 extremes are refused typed."""
+
+    project, _faces, bound = flat
+    for rule in (AxesRule(band_deg=band), AxesRule(kind="drawing", band_deg=band),
+                 AxesRule(axis_point=(0.5, 0.5, 5.0), band_deg=band, **_CYLINDER)):
+        if valid:
+            assert rule.validated().band_deg == band
+            _evaluate(bound, project, ResultAxesDefinition(rule))
+        else:
+            with pytest.raises(ResultAxesRefusal) as caught:
+                _evaluate(bound, project, ResultAxesDefinition(rule))
+            assert caught.value.code == "AXES_DEFINITION_INVALID"
+
+
+@pytest.mark.parametrize("coordinate, valid", [
+    (1e7, True), (-1e7, True), (math.nextafter(1e7, 0.0), True), (math.nextafter(1e7, 2e7), False),
+    (-math.nextafter(1e7, 2e7), False), (1.0000001e7, False), (1e12, False), (1e180, False),
+    (1.7976931348623157e308, False), (1.5e308, False),
+])
+def test_the_axis_point_domain_is_1e7_m_per_coordinate(flat, coordinate, valid):
+    """Owner decision 2026-12-01 (option A): |axis_point_i| <= 1e7 m in every
+    coordinate, at, just inside and just outside the bound; the r3-r5 extreme
+    points are refused typed."""
+
+    project, _faces, bound = flat
+    for index in range(3):
+        point = [0.5, 0.5, 5.0]
+        point[index] = coordinate
+        rule = AxesRule(axis_point=tuple(point), **_CYLINDER)
+        if valid:
+            _evaluate(bound, project, ResultAxesDefinition(rule))
+        else:
+            with pytest.raises(ResultAxesRefusal) as caught:
+                _evaluate(bound, project, ResultAxesDefinition(rule))
+            assert caught.value.code == "AXES_DEFINITION_INVALID", point
+
+
+def test_the_r5_reference_underflow_case_is_refused_typed(flat):
+    """Codex r5: reference (1e-200, 0, 1) with band 1e-201 deg picked a wrong rung;
+    the band is now refused at validation, and with the smallest admitted band
+    the same reference keeps its rung on the XY plate."""
+
+    project, _faces, bound = flat
+    with pytest.raises(ResultAxesRefusal) as caught:
+        _evaluate(bound, project, ResultAxesDefinition(
+            AxesRule(reference=(1e-200, 0.0, 1.0), fallbacks=((0.0, 1.0, 0.0),), band_deg=1e-201)))
+    assert caught.value.code == "AXES_DEFINITION_INVALID"
+    ev = _evaluate(bound, project, ResultAxesDefinition(
+        AxesRule(reference=(1e-200, 0.0, 1.0), fallbacks=((0.0, 1.0, 0.0),), band_deg=0.1)))
+    assert set(ev.refusal) == {""} and set(ev.rung.tolist()) == {1}
 
 
 def test_a_station_exactly_on_the_axis_far_from_the_origin_is_refused(monkeypatch):

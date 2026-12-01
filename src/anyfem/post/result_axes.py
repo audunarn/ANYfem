@@ -116,6 +116,12 @@ __all__ = [
 
 FOLD_LIMIT_DEG = 30.0          # owner decision O4
 DEFAULT_BAND_DEG = 10.0        # owner decision O4
+#: Definition domain (owner decision 2026-12-01, option A): the band and the
+#: cylinder axis point are bounded at validation, so no definition value can
+#: drive a sine, a moment or a rounding band into underflow or overflow.
+BAND_MIN_DEG = 0.1             # error amplification 1/sin(0.1 deg) = 573
+BAND_MAX_DEG = 45.0
+AXIS_POINT_MAX_M = 1.0e7       # per coordinate
 OFF_FACE_FRACTION = 0.25       # of h, as D1
 ORTHONORMAL_TOLERANCE = 1e-14
 _DIRECTION_TOLERANCE = 1e-12   # norm of a direction vector (dimensionless after normalization)
@@ -204,8 +210,9 @@ class AxesRule:
             band = float(self.band_deg)
         except (TypeError, ValueError):
             raise ResultAxesRefusal(DEFINITION_INVALID, "band_deg is not a number") from None
-        if not (0.0 < band <= 45.0):
-            raise ResultAxesRefusal(DEFINITION_INVALID, f"band_deg {band!r} is outside (0, 45]")
+        if not (BAND_MIN_DEG <= band <= BAND_MAX_DEG):
+            raise ResultAxesRefusal(DEFINITION_INVALID,
+                                    f"band_deg {band!r} is outside [{BAND_MIN_DEG:g}, {BAND_MAX_DEG:g}]")
         if self.kind == "projected":
             if self.axis_point is not None or self.axis_direction is not None or self.x != "axial":
                 raise ResultAxesRefusal(DEFINITION_INVALID, "a projected rule has no axis")
@@ -241,6 +248,9 @@ class AxesRule:
             raise ResultAxesRefusal(DEFINITION_INVALID, "axis_point is not a point") from None
         if point.shape != (3,) or not np.all(np.isfinite(point)):
             raise ResultAxesRefusal(DEFINITION_INVALID, "axis_point must be three finite numbers")
+        if not np.all(np.abs(point) <= AXIS_POINT_MAX_M):
+            raise ResultAxesRefusal(DEFINITION_INVALID, f"axis_point coordinates must be within "
+                                    f"+-{AXIS_POINT_MAX_M:g} m")
         axis = _direction(self.axis_direction, "axis_direction")
         return AxesRule("cylindrical", None, (), band, tuple(float(v) for v in point), axis, self.x)
 

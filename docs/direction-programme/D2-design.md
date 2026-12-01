@@ -299,7 +299,7 @@ result_axes:
     kind: projected
     reference: [1, 0, 0]               # global X
     fallbacks: [[0, 1, 0], [0, 0, 1]]
-    band_deg: 10                       # admissible (0, 45]
+    band_deg: 10                       # admissible [0.1, 45]
   overrides:                           # precedence: face > sheet > default
     - target: {sheet: "Transverse BHD 3"}   # id or unique name
       kind: projected
@@ -314,7 +314,9 @@ result_axes:
 
 Validation when set (typed `AXES_DEFINITION_INVALID`): references and axis
 directions finite with norm above the length tolerance (normalized on store);
-band in (0, 45]; fallbacks distinct from the reference; target exists and is
+band in [0.1, 45] deg; cylinder axis-point coordinates within +-1e7 m (owner decision
+2026-12-01: no definition value may drive a sine, moment or rounding band into underflow or
+overflow); fallbacks distinct from the reference; target exists and is
 unique; no two overrides on one target.
 
 Kinds:
