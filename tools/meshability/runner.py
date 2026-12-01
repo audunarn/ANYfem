@@ -92,6 +92,11 @@ def run_one(spec, outdir, python, no_routes=False):
         written = None
     rec = checked_record(written, spec, limit)
     rec.setdefault("spec", spec)
+    total = (rec.get("timing_s") or {}).get("total")
+    if (rec.get("outcome") not in ("TIMEOUT", "CRASHED") and isinstance(total, (int, float))
+            and total > spec["timeout_s"]):
+        # The route allowance covers route history only: a primary case that ran past its own limit is a TIMEOUT.
+        rec.update(late_outcome=rec["outcome"], outcome="TIMEOUT", gate="timeout")
     rec.setdefault("timing_s", {})["process_wall"] = wall
     rec["leftover_processes_killed"] = leftover
     rec["deadline_s"] = limit
@@ -140,6 +145,7 @@ def main(argv=None):
         specs = [s for s in specs if any(o in s["id"] for o in args.only)]
     outdir = args.outdir.resolve()
     (outdir / "cases").mkdir(parents=True, exist_ok=True)
+    (outdir / "run.json").unlink(missing_ok=True)  # an interrupted restart must not look like the finished old run
     started = time.perf_counter()
     lock = threading.Lock()
     done = [0]

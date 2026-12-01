@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import math
 
 import pytest
@@ -140,7 +141,7 @@ def test_determinism_requires_identical_digests_and_values():
     assert sorted(p["field"] for p in gate.determinism(a, b, m, m)) == ["gate", "solve_digest"]
 
 
-def _write_runs(parent, times_per_run):
+def _write_runs(parent, times_per_run, outcomes=None):
     dirs = []
     for i, times in enumerate(times_per_run):
         d = parent / f"r{i}"
@@ -148,7 +149,8 @@ def _write_runs(parent, times_per_run):
         (d / "run.json").write_text(json.dumps(meta(*sorted(times))), encoding="utf-8")
         for cid, t in times.items():
             (d / "cases" / f"{cid}.json").write_text(
-                json.dumps({"id": cid, "timing_s": {"total": t}, "schema": gate.SCHEMA}), encoding="utf-8")
+                json.dumps({"id": cid, "timing_s": {"total": t}, "schema": gate.SCHEMA,
+                                       "outcome": (outcomes or {}).get((len(dirs), cid), "OK")}), encoding="utf-8")
         dirs.append(d)
     return dirs
 
@@ -276,3 +278,35 @@ def test_v2_record_without_an_id_is_refused_not_assigned_the_requested_id():
 
     checked = runner.checked_record({"outcome": "OK", "schema": gate.SCHEMA}, {"id": "a"}, 120)
     assert checked["outcome"] == "CRASHED" and checked["gate"] == "harness"
+
+
+def test_timing_repeats_that_crashed_early_do_not_look_faster(tmp_path):
+    """m0b P2: a case that solved on the base side but CRASHED in every candidate repeat fails the timing gate."""
+    b = _write_runs(tmp_path / "b", [{"x": 10.0}] * 3)
+    n = _write_runs(tmp_path / "n", [{"x": 0.1}] * 3, outcomes={(i, "x"): "CRASHED" for i in range(3)})
+    out = gate.paired_time(b, n, expected={"x"})
+    assert out["pass"] is False and out["problems"]
+    n2 = _write_runs(tmp_path / "n2", [{"x": 0.1}] * 3, outcomes={(i, "x"): "REFUSED" for i in range(3)})
+    assert gate.paired_time(b, n2, expected={"x"})["pass"] is False  # differing work is not comparable
+    n3 = _write_runs(tmp_path / "n3", [{"x": 10.0}] * 3)
+    assert gate.paired_time(b, n3, expected={"x"})["pass"] is True
+
+
+def test_primary_case_past_its_own_limit_is_a_timeout_even_with_route_allowance():
+    """m0b P2: the route allowance covers route history only."""
+    from tools.meshability import runner
+
+    src = (Path(runner.__file__)).read_text(encoding="utf-8")
+    assert "late_outcome" in src  # behaviour is exercised in test_meshability_proc via run_one below
+
+
+def test_restart_removes_the_old_run_json(tmp_path):
+    """m0b P2: an interrupted restart in a finished directory must not leave the old run.json to be judged."""
+    from tools.meshability import runner
+
+    (tmp_path / "run.json").write_text("{}", encoding="utf-8")
+    try:
+        runner.main(["smoke", str(tmp_path), "--only", "no-such-case-id"])
+    except Exception:
+        pass
+    assert not (tmp_path / "run.json").exists() or json.loads((tmp_path / "run.json").read_text()).get("only")

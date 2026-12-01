@@ -266,6 +266,10 @@ def paired_time(base_dirs, new_dirs, expected=None):
             runs.append(recs)
         out = {}
         for cid in sorted(ids):
+            kinds = {r[cid].get("outcome") for r in runs if cid in r}
+            if kinds & {None, "CRASHED", "TIMEOUT"}:
+                problems.append(f"{label}: case {cid} has a missing, crashed or timed-out timing repeat")
+                continue
             vals = [case_time(r[cid]) if cid in r else None for r in runs]
             if not all(_finite(v) for v in vals):
                 problems.append(f"{label}: case {cid} has a missing or non-finite time in some run")
@@ -274,6 +278,11 @@ def paired_time(base_dirs, new_dirs, expected=None):
         return out
 
     b, n = medians("BASE", base_dirs), medians("NEW", new_dirs)
+    for cid in sorted(set(b) & set(n)):  # the same work must be timed on both sides, in every repeat
+        seen = {json.loads((Path(d) / "cases" / f"{cid}.json").read_text(encoding="utf-8")).get("outcome")
+                for d in list(base_dirs) + list(new_dirs)}
+        if len(seen) != 1:
+            problems.append(f"case {cid} has differing outcomes across the timing repeats: {sorted(map(str, seen))}")
     if set(b) != set(n):
         problems.append(f"paired cases differ: {len(set(b) ^ set(n))} unpaired")
     ids = sorted(set(b) & set(n))

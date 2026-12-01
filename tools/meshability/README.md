@@ -11,7 +11,7 @@ no product code is changed or patched; every route is run through public API cal
 | `manifest.py` | the versioned case list: `full`, `smoke`, `confirm` |
 | `run_case.py` | runs ONE case in-process and writes one JSON record (plan 2.4) |
 | `runner.py` | runs a profile: one process per case, hard timeout, at most 16 workers (8 by default, the owner's slot rule) |
-| `_proc.py` | the case process: Windows Job Object (created suspended, assigned, resumed; kill-on-close), POSIX process group; a timeout or any leftover descendant kills the case's own tree, never by image name |
+| `_proc.py` | the case process: Windows Job Object (created suspended, assigned, resumed; kill-on-close); POSIX is refused (a process group cannot verifiably contain a descendant that starts its own session); a timeout or any leftover descendant kills the case's own tree, never by image name |
 | `compare.py` | the regression gate `compare BASE NEW` (plan 2.5) |
 | `report.py` | Markdown report: outcomes per gate, success per axis, repair stop reasons, timings |
 | `cause.py` | sliver cause reproduction (plan 2.6 step 2), diagnostic only (G1 set to warning) |
