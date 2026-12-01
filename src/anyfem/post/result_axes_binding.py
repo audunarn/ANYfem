@@ -74,9 +74,14 @@ format ``/1`` record (no build element map) is refused ``mesh_ambiguous`` there
   per face, the rows of the ids listed on that face only follow its element
   order; and no face listing a shared id is added after the map's face by the
   row order (the build adds face after face).  Thickness is then that of the
-  map's face.  Not re-derived (covered by A''): which coupling records the
-  build collapses (``_add_couplings``), so survival next to a coupling id is
-  taken from the map.
+  map's face.  These are necessary conditions, not a full re-derivation:
+  the build's face order is checked only where faces keep rows of their own
+  (a face whose ids all survive elsewhere, or were first added by an earlier
+  face, has no position the stored rows fix; Codex item-5 r2, P3), and which
+  coupling records the build collapses (``_add_couplings``) is not
+  re-derived, so survival next to a coupling id is taken from the map.  The
+  map is written from the build's own record (``BuiltModel.shell_faces``);
+  an altered map is out of contract (A'').
 
 The station rules are those of the pinned solver (ANYfeSolver 3bb126075):
 ``ShellElement.gauss_points`` (3: three interior points, 6: seven-point
