@@ -1127,9 +1127,11 @@ def _worker_main(
 ) -> None:
     if solver_import == "light-axes":
         # Before the job spec is unpickled: its function's module chain imports
-        # anyfesolver, and the solver reads the opt-in at its first import.
-        # The light solver refuses every module outside its audited shell-axes
-        # set with a typed ImportError, so a job that needs more fails (and the
+        # anyfesolver, and the solver reads the opt-in at its first import
+        # (when spawn's replay of the parent's main module already imported
+        # it, the full import stays: complete, only slower).  The light solver
+        # refuses every module outside its audited shell-axes set with the
+        # typed LightImportRefusal, so a job that needs more fails (and the
         # shell-axes fan-out recovers that child's shells serially).
         os.environ[SOLVER_LIGHT_IMPORT_ENV] = SOLVER_LIGHT_IMPORT_VALUE
     if worker_priority == "background":
@@ -1150,7 +1152,19 @@ def _worker_main(
     spec = None
     guardian: tuple[int, int] | None = None
     try:
-        spec = loads(payload)
+        try:
+            spec = loads(payload)
+        except BaseException as error:  # noqa: BLE001 - re-raised below
+            if control is not None:
+                # A contained parent is waiting on the startup handshake, not
+                # on the result pipe: name the real cause there (for example
+                # the light solver import refusing a module the job needs).
+                try:
+                    control.send(("refused", (getattr(error, "remote_type", None) or type(error).__name__,
+                                              " ".join(str(error).split())[:2000])))
+                except Exception:  # noqa: BLE001 - the generic error path still runs
+                    pass
+            raise
         if not spec.get("containment"):
             # Solve workers keep the historical daemon behaviour: a watch
             # thread exits when the GUI disappears.  A contained worker must
@@ -1637,8 +1651,13 @@ def run_in_worker_process(
     preserves application priority during bootstrap; the default remains the
     existing background policy. No high or real-time priority is supported.
     ``solver_import="light-axes"`` starts the worker with ANYfeSolver's light
-    package import (only the audited shell-axes child modules; anything else
-    is refused with a typed ImportError); the default is the full import.
+    package import (only the audited shell-axes child modules; any other
+    solver module is refused with the typed ``LightImportRefusal``, reported
+    here as ``WorkerProcessError(remote_type="LightImportRefusal")``); the
+    default is the full import.  The opt-in takes effect only if nothing in
+    the worker imported the solver before ``_worker_main`` (spawn replays the
+    parent's main module first): otherwise the worker keeps the full import,
+    which is complete and only slower.
     """
 
     if terminate_on_cancel and not containment:
@@ -1797,6 +1816,11 @@ def run_in_worker_process(
                 # worker, which has no children before "go".
                 on_process(process)
             ready = _await_startup(control_parent, token)
+            if ready[0] == "refused" and type(ready[1]) is tuple and len(ready[1]) == 2:
+                raise WorkerProcessError(
+                    f"the contained worker could not load the job: {ready[1][1]}",
+                    remote_type=str(ready[1][0]),
+                )
             if ready[0] != "ready":
                 raise WorkerProcessError(
                     f"the contained mesh worker refused to start: {ready[1]}",

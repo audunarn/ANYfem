@@ -1,8 +1,8 @@
 """Shell-axes child jobs start with ANYfeSolver's light package import (item 2, 2026-12-01).
 
 The light import loads only the solver's audited shell-axes modules and refuses
-every other solver module with a typed ImportError (fail closed); a refused
-child's shells are recovered serially by the fan-out.
+every other solver module with the typed LightImportRefusal (a BaseException;
+fail closed); a refused child's shells are recovered serially by the fan-out.
 """
 
 from __future__ import annotations
@@ -72,6 +72,18 @@ def test_light_worker_refuses_an_unaudited_module_with_a_typed_error():
     assert info.value.remote_type == "LightImportRefusal"
     assert "LIGHT_IMPORT_MODULE_NOT_AUDITED" in str(info.value)
     assert _run(helpers.import_unaudited) == "imported"  # the default worker imports it
+
+
+def test_contained_worker_names_a_refusal_while_loading_the_job():
+    """Codex r4 of 2026-12-01: the job spec is unpickled before the contained
+    startup handshake; a refusal there was reported as ContainmentUnavailable."""
+
+    from anyfesolver.prepared_static import prepare_static_evaluator
+
+    with pytest.raises(WorkerProcessError) as info:
+        _run(prepare_static_evaluator, solver_import="light-axes", containment=True, terminate_on_cancel=True)
+    assert info.value.remote_type == "LightImportRefusal"
+    assert "anyfesolver.prepared_static" in str(info.value)
 
 
 def test_axes_children_ask_for_the_light_import(monkeypatch):
