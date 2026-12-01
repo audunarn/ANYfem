@@ -129,6 +129,22 @@ def pins():
     return out
 
 
+EXPECTED_PINS = {"ANYmesh": "a3a4378", "ANYgeometry": "3f1db90", "ANYfeSolver": "3bb126075"}  # m0env, 2026-12-01
+
+
+def pin_problems(found, expected=EXPECTED_PINS):
+    """Fail closed: every expected repo must be present, at the expected commit, with no tracked changes."""
+
+    out = []
+    for repo, sha in expected.items():
+        got = found.get(repo) or {}
+        if not str(got.get("sha", "")).startswith(sha):
+            out.append(f"{repo}: commit {got.get('sha') or got.get('error') or 'unknown'!s} is not {sha}")
+        elif got.get("dirty_tracked") is not False:
+            out.append(f"{repo}: working tree is dirty or unknown")
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("profile", choices=("full", "smoke", "confirm"))
@@ -140,6 +156,9 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.workers < 1 or args.workers > 16:  # hard ceiling; the owner's load rule grants 8 inside a slot
         ap.error("workers must be 1..16")
+    problems = pin_problems(pins())  # the run's environment is part of its evidence: wrong pins never run
+    if problems:
+        ap.error("environment pins do not match the study's (use C:\w\m0env): " + "; ".join(problems))
     specs = manifest.cases(args.profile)
     if args.only:
         specs = [s for s in specs if any(o in s["id"] for o in args.only)]

@@ -310,3 +310,14 @@ def test_restart_removes_the_old_run_json(tmp_path):
     except Exception:
         pass
     assert not (tmp_path / "run.json").exists() or json.loads((tmp_path / "run.json").read_text()).get("only")
+
+
+def test_runner_refuses_wrong_or_dirty_pins():
+    from tools.meshability import runner
+
+    good = {r: {"sha": s + "0" * (40 - len(s)), "dirty_tracked": False} for r, s in runner.EXPECTED_PINS.items()}
+    assert runner.pin_problems(good) == []
+    assert runner.pin_problems({**good, "ANYmesh": {"sha": "0d85b68" + "0" * 33, "dirty_tracked": False}})
+    assert runner.pin_problems({**good, "ANYgeometry": {**good["ANYgeometry"], "dirty_tracked": True}})
+    assert runner.pin_problems({k: v for k, v in good.items() if k != "ANYfeSolver"})
+    assert runner.pin_problems({**good, "ANYfeSolver": {"sha": "", "dirty_tracked": False}})
