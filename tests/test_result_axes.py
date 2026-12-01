@@ -706,13 +706,26 @@ def test_a_reference_just_outside_the_smallest_band_builds_an_orthonormal_frame(
     t = np.cross(n, [1.0, 0.0, 0.0])
     t /= np.linalg.norm(t)
     for k in range(50):
-        angle = math.radians(0.1 + 2e-4 * k)
+        angle = math.radians(0.1002 + 2e-4 * k)  # just inside the band (Codex r6: 0.1 exactly can round out)
         reference = math.cos(angle) * n + math.sin(angle) * np.cross(t, n)
         ev = _evaluate(bound, project, ResultAxesDefinition(
             AxesRule(reference=tuple(reference), fallbacks=(), band_deg=0.1)))
         assert set(ev.refusal) == {""}, (k, set(ev.refusal))
         frame = np.stack((ev.a1, ev.a2, ev.nu), axis=2)
         assert np.max(np.abs(np.einsum("sji,sjk->sik", frame, frame) - np.eye(3))) <= 1e-14
+
+
+@pytest.mark.parametrize("rule", [
+    AxesRule(band_deg=10 ** 400), AxesRule(reference=(10 ** 400, 0, 0)),
+    AxesRule(kind="cylindrical", axis_point=(10 ** 400, 0, 0), axis_direction=(1.0, 0.0, 0.0)),
+])
+def test_an_unrepresentable_number_is_refused_typed(flat, rule):
+    """Codex r6 P3: an int too large for a float is a typed refusal, not an OverflowError."""
+
+    project, _faces, bound = flat
+    with pytest.raises(ResultAxesRefusal) as caught:
+        _evaluate(bound, project, ResultAxesDefinition(rule))
+    assert caught.value.code == "AXES_DEFINITION_INVALID"
 
 
 def test_the_r5_reference_underflow_case_is_refused_typed(flat):

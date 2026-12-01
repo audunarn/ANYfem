@@ -172,7 +172,7 @@ class ResultAxesRefusal(ValueError):
 def _direction(value: Any, what: str) -> Tuple[float, float, float]:
     try:
         vector = np.asarray(value, dtype=float)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ResultAxesRefusal(DEFINITION_INVALID, f"{what} is not a vector") from None
     if vector.shape != (3,) or not np.all(np.isfinite(vector)):
         raise ResultAxesRefusal(DEFINITION_INVALID, f"{what} must be three finite numbers")
@@ -208,7 +208,7 @@ class AxesRule:
             raise ResultAxesRefusal(DEFINITION_INVALID, "band_deg is not a number")
         try:
             band = float(self.band_deg)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise ResultAxesRefusal(DEFINITION_INVALID, "band_deg is not a number") from None
         if not (BAND_MIN_DEG <= band <= BAND_MAX_DEG):
             raise ResultAxesRefusal(DEFINITION_INVALID,
@@ -244,7 +244,7 @@ class AxesRule:
             raise ResultAxesRefusal(DEFINITION_INVALID, f"cylindrical x {self.x!r} is not 'axial' or 'hoop'")
         try:
             point = np.asarray(self.axis_point, dtype=float)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise ResultAxesRefusal(DEFINITION_INVALID, "axis_point is not a point") from None
         if point.shape != (3,) or not np.all(np.isfinite(point)):
             raise ResultAxesRefusal(DEFINITION_INVALID, "axis_point must be three finite numbers")
