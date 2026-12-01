@@ -1536,7 +1536,13 @@ def _stop_or_verify(
 
 
 def _close_job_handle_quietly(job: Any) -> None:
-    """Close a Windows job handle that no WorkerTree owns; never raises."""
+    """Close a Windows job handle that no WorkerTree owns; never raises.
+
+    Known limit (decided 2026-12-01): when this release step itself cannot
+    allocate (a MemoryError while binding CloseHandle), the handle is not
+    released.  No process is assigned to the job at that point, so the cost
+    is one handle at worst, never an orphan process or a hang.
+    """
 
     try:
         _windows_kernel32().CloseHandle(job)
