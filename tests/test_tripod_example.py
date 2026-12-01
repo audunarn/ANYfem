@@ -179,6 +179,60 @@ def test_tripod_example_meshes_with_qualified_s3_after_save_and_reopen(tmp_path)
     assert "ANYGEOMETRY_SEAM_POLICY" not in os.environ
 
 
+@pytest.mark.skipif(os.environ.get("ANYFEM_RUN_TRIPOD_MESH") != "1",
+                    reason="set ANYFEM_RUN_TRIPOD_MESH=1 (about 10-20 minutes, one core busy; run under the machine slot)")
+def test_tripod_example_meshes_through_the_gui_route_with_method_recovery_on():
+    """Generate mesh as the GUI does it: settings from the real Qt Mesh panel (offscreen), automatic method
+    recovery ON, submitted snapshot meshed by the worker's run_mesh_job.
+
+    Regression (2026-11-28): the GUI route failed with MeshValidityError after about 975 s while the
+    headless route passed, because recovery put a native frontal recipe in front of the explicit
+    quad_first request and its budget-limited result was invalid. Same 1000 s guard as the headless test."""
+    import time
+    from dataclasses import replace
+    pytest.importorskip("PySide6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from anyfem.jobs import _cancellation_token
+    from anyfem.mesh_execution import resolve_policy
+    from anyfem.mesh_jobs import run_mesh_job
+    from anyfem.ui.qt.tasks import MeshTask
+    from anymesher import MeshAutomationOptions
+    from test_mesh_publication_numbers import Workbench
+    app = Workbench(floating_tripod())
+    captured = []
+    app.mesh_task_manager.submit = lambda job_id, snapshot, settings: captured.append((job_id, snapshot, settings))
+    task = MeshTask(app)
+    task.reset_mesh_drafts()
+    # Owner rule (2026-11-28): only method and size are chosen; every other setting is the panel default.
+    task.set_strategy("quad_first")
+    task.size.setText("0.5")
+    options = task.settings()
+    assert isinstance(options["automation"], MeshAutomationOptions)  # method recovery on by default
+    assert options["automation"] == MeshAutomationOptions()
+    assert task.strategy_token() == "quad_first" and float(options["target_size"]) == 0.5
+    app.generate_mesh_async(**options)
+    (_, snapshot, settings), = captured
+    settings = replace(settings, execution_policy=resolve_policy(settings.execution_policy))
+    began = time.perf_counter()
+    result = run_mesh_job(snapshot.thaw(), snapshot.revision.model_hash, settings, lambda *a: None,
+                          _cancellation_token())
+    wall = time.perf_counter() - began
+    mesh = result.mesh
+    automation = mesh.hybrid_diagnostics.get("automation", {})
+    qualified = mesh.structural_preparation["qualified_s3"]
+    print("tripod GUI-route mesh wall %.1f s" % wall, automation.get("selected_method"),
+          {key: qualified[key] for key in ("status", "legacy_fallback")})
+    # The explicit request is attempted first and is the one that meshes the tripod.
+    assert automation.get("selected_method") == "quad_first"
+    attempts = automation.get("attempts") or []
+    assert attempts and (attempts[0].get("method"), attempts[0].get("status")) == ("quad_first", "selected"), attempts
+    assert qualified["status"] == "ADMITTED" and qualified["legacy_fallback"] == "FORBIDDEN"
+    assert qualified["element_ids"]
+    assert wall < float(os.environ.get("ANYFEM_TRIPOD_MESH_CAP", "1000"))
+
+
 @pytest.mark.skipif(os.environ.get("ANYFEM_RUN_TRIPOD_PREPARATION") != "1",
                     reason="set ANYFEM_RUN_TRIPOD_PREPARATION=1 (about 2 minutes)")
 def test_tripod_structural_preparation_completes(tripod):

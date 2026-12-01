@@ -16,7 +16,7 @@ on:
         default: all
       mesher_ref:
         type: string
-        default: 'b16ac98d20973e603a0f61696e3d346a80116480'
+        default: 'a3a43786b2de15f94dd09722b4a670ffeab9328f'
       backend:
         type: string
         default: software

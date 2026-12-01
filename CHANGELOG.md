@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Pin ANYmesh a3a4378 (ANYmesh #28). Generate mesh in the GUI now meshes the floating tripod with the panel defaults
+  (method quad_first, size 0.5, method recovery on). Recovery used to put a native frontal recipe in front of the
+  explicit quad_first request; on one 0.319 m x 19 m web strip it published zero-area triangles and the job failed
+  after about 975 s. ANYmesh now attempts the explicit request first (speculatively; outcomes otherwise unchanged)
+  and its frontal refinement refuses near-duplicate points. Tripod GUI route: 470.6 s, quad_first, qualified S3
+  ADMITTED, mesh digest identical to the same settings without recovery. Method auto on the tripod still tries
+  native frontal first and does not finish within 2 h (stretched-chart refinement; open, separate decision).
+  New opt-in test `test_tripod_example_meshes_through_the_gui_route_with_method_recovery_on`
+  (ANYFEM_RUN_TRIPOD_MESH=1, machine slot).
+
 - The barge example stress scales are refitted to the CI pins (ANYfeSolver 3bb126075, ANYgeometry 3f1db903f,
   ANYmesh b16ac98d2), with the same method as before: the end moment is scaled so the recovered maximum |von Mises|
   over all elements of the linear run on the example's default mesh is 200 MPa. The shipped constants, fitted on
