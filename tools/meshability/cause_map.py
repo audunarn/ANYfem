@@ -167,17 +167,20 @@ def analyse(project, mesh, target, refinements):
         cen = P.mean(axis=0)
         f = face_of.get(int(e))
         h = local_size(f, cen)
-        if h is None:
+        violates = amin < FLOOR["min_angle"] or amax > FLOOR["max_angle"] or ratio > FLOOR["edge_ratio"]
+        if h is None:  # unmapped face: raw shape metrics kept, no size observation
             unmapped_rows.append(int(e))
+            rows.append({"id": int(e), "face": f, "source_face": None, "amin": amin, "amax": amax,
+                         "edge_ratio": ratio, "violates": violates, "mapped": False, "centroid": cen.tolist(),
+                         "nodes": P.tolist(), "local_size": None, "d_transition": None, "d_transition_h": None,
+                         "face_width_h": None, "jump": None, "nearest_edges": []})
             continue
         dt = segs_dist(cen, TA, TB)
         near = sorted(((poly_dist(cen, edges[x]["pts"]), x) for x in face_edges.get(f, ())))[:2]
         jump = max([max(edges[x]["sizes"]) / min(edges[x]["sizes"]) for d, x in near
                     if edges[x]["transition"] and d / h <= 1.0] or [1.0])
         rows.append({"id": int(e), "face": f, "source_face": source_of.get(f), "amin": amin, "amax": amax,
-                     "jump": jump,
-                     "edge_ratio": ratio,
-                     "violates": amin < FLOOR["min_angle"] or amax > FLOOR["max_angle"] or ratio > FLOOR["edge_ratio"],
+                     "jump": jump, "mapped": True, "edge_ratio": ratio, "violates": violates,
                      "centroid": cen.tolist(), "nodes": P.tolist(), "local_size": h,
                      "d_transition": dt, "d_transition_h": dt / h,
                      "face_width_h": width.get(f, float("nan")) / h,
@@ -191,12 +194,15 @@ def analyse(project, mesh, target, refinements):
                                         "transition": edges[x]["transition"]} for d, x in near]})
     return rows, {"transition_edges": len(transition), "edges": len(edges), "source_faces": len(sizes),
                   "working_faces": len(source_of), "working_faces_unmapped": len(unmapped),
-                  "triangles_unmapped_excluded": len(unmapped_rows),
-                  "unmapped_note": "mapping is a planar loop test (arcs as chords); unmapped triangles are excluded"}
+                  "triangles_unmapped": len(unmapped_rows),
+                  "unmapped_note": "mapping is a planar loop test (arcs as chords); unmapped triangles keep their shape "
+                                   "metrics but are excluded from the size-dependent tests"}
 
 
 def summarise(rows):
-    bad = [r for r in rows if r["violates"]]
+    bad = [r for r in rows if r["violates"]]  # raw shape count over every triangle, mapped or not
+    mapped = [r for r in rows if r.get("mapped", True)]
+    mapped_bad = [r for r in mapped if r["violates"]]
 
     def frac(rs, pred):
         return sum(1 for r in rs if pred(r)) / len(rs) if rs else None
@@ -213,13 +219,18 @@ def summarise(rows):
             x["distance_h"] <= 1.0 and not 0.8 <= x["seed_over_size"] <= 1.25 for x in r["nearest_edges"]),
     }
     out = {"triangles": len(rows), "violators": len(bad),
-           "violator_min_angle": min((r["amin"] for r in bad), default=None)}
+           "violator_min_angle": min((r["amin"] for r in bad), default=None),
+           "unmapped_triangles": len(rows) - len(mapped), "unmapped_violators": len(bad) - len(mapped_bad),
+           "size_tests_over": "mapped triangles only"}
     for name, pred in tests.items():
-        fb, fa = frac(bad, pred), frac(rows, pred)
+        fb, fa = frac(mapped_bad, pred), frac(mapped, pred)
         out[name] = {"violators": fb, "all_triangles": fa,
                      "enrichment": (fb / fa) if (fb is not None and fa) else None}
-    out["all_rows_compact"] = [[r["id"], round(r["amin"], 3), round(r["d_transition_h"], 3),
-                                round(r["face_width_h"], 3), round(r["jump"], 3), int(r["violates"])] for r in rows]
+    def _r(x):
+        return None if x is None else round(x, 3)
+
+    out["all_rows_compact"] = [[r["id"], _r(r["amin"]), _r(r["d_transition_h"]), _r(r["face_width_h"]),
+                                _r(r["jump"]), int(r["violates"])] for r in rows]
     out["angle_clusters"] = collections.Counter(round(r["amin"], 1) for r in bad).most_common(12)
     out["source_faces_with_violators"] = collections.Counter(r["source_face"] for r in bad).most_common(15)
     return out

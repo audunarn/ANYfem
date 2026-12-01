@@ -63,6 +63,8 @@ def expected_ids(meta):
     ids = set(meta["case_ids"])
     if len(ids) != len(meta["case_ids"]):
         raise GateError("run.json lists a case id twice")
+    if not meta.get("profile") and not meta.get("synthetic"):
+        raise GateError("run.json names no manifest profile")
     if meta.get("profile"):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import manifest
@@ -207,7 +209,7 @@ def case_time(rec):
     return t.get("total")
 
 
-def paired_time(base_dirs, new_dirs):
+def paired_time(base_dirs, new_dirs, expected=None):
     """Median per case over at least three repeated runs per side, then the paired sum.
 
     Fails closed: fewer than three runs, runs covering different cases, or a missing or non-finite time in any
@@ -220,8 +222,19 @@ def paired_time(base_dirs, new_dirs):
         if len(dirs) < MIN_TIMING_RUNS:
             problems.append(f"{label}: {len(dirs)} runs, at least {MIN_TIMING_RUNS} required")
             return {}
-        runs = [load(d)[0] for d in dirs]
-        ids = set.union(*(set(r) for r in runs))
+        runs, ids = [], None
+        for d in dirs:
+            try:
+                recs, meta = load(d)
+                want = expected_ids(meta)
+            except GateError as error:
+                problems.append(f"{label}: {error}")
+                return {}
+            if ids is None:
+                ids = want
+            if want != ids or (expected is not None and want != expected):
+                problems.append(f"{label}: repeat {Path(d).name} covers different cases")
+            runs.append(recs)
         out = {}
         for cid in sorted(ids):
             vals = [case_time(r[cid]) if cid in r else None for r in runs]
@@ -275,7 +288,7 @@ def main(argv=None):
     if args.time:
         bd = sorted(p for p in Path(args.time[0]).iterdir() if (p / "cases").is_dir())
         nd = sorted(p for p in Path(args.time[1]).iterdir() if (p / "cases").is_dir())
-        verdict["time"] = paired_time(bd, nd)
+        verdict["time"] = paired_time(bd, nd, expected_ids(bmeta))
         if verdict["time"]["pass"] is not True:
             failures.append({"rule": "time", **verdict["time"]})
     verdict["pass"] = not failures

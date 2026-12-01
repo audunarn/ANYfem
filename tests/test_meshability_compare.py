@@ -25,7 +25,7 @@ def run(*records):
 
 
 def meta(*ids):
-    return {"case_ids": list(ids)}
+    return {"case_ids": list(ids), "synthetic": True}
 
 
 def check(base, new, accept=None):
@@ -169,3 +169,28 @@ def test_paired_time_fails_closed(tmp_path):
     n2 = _write_runs(tmp_path / "n2", [{"x": 10.0}] * 3)
     assert gate.paired_time(b, n2)["pass"] is False
     assert gate.paired_time(b[:1], b[:1])["pass"] is False
+
+
+def test_cut_writer_shaped_records_are_gated():
+    """r2 item 3: the C1/C1F writer shape (numeric zone_peak_vm, per-side zone_peaks, per-toe MPa and Pa)."""
+    def c1(zone_port, toe, digest):
+        return {"id": "c", "outcome": "OK", "spec": {"id": "c", "product": False}, "timing_s": {"total": 1.0},
+                "solve_digest": digest,
+                "results": {"peak_vm": 1.2e8, "zone_peak_vm": max(zone_port, 6.9e7),
+                            "zone_peaks": {"Port": {"peak_vm": zone_port}, "Starboard": {"peak_vm": 6.9e7}},
+                            "hotspot": {"Port deck": {"value_mpa": toe, "value_pa": toe * 1e6}}}}
+    failures, _ = check(run(c1(6.0e7, 67.7, "d1")), run(c1(1.2e8, 101.6, "d2")))
+    assert sorted(f["metric"] for f in failures) == ["hotspot:Port deck", "zone_peak:Port", "zone_peak_vm"]
+
+
+def test_timing_repeats_must_cover_the_compared_cases(tmp_path):
+    """r2 item 2: a case absent from every repeat is not silently dropped."""
+    b = _write_runs(tmp_path / "b", [{"x": 10.0}] * 3)
+    n = _write_runs(tmp_path / "n", [{"x": 10.0}] * 3)
+    assert gate.paired_time(b, n, expected={"x"})["pass"] is True
+    assert gate.paired_time(b, n, expected={"x", "y"})["pass"] is False
+
+
+def test_run_without_a_manifest_profile_is_refused():
+    with pytest.raises(gate.GateError):
+        gate.expected_ids({"case_ids": ["a"]})

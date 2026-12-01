@@ -39,16 +39,20 @@ def build(run_dir):
     import manifest
 
     specs = {x["id"]: x for x in manifest.cases(meta["profile"])} if meta.get("profile") else {}
+    extra = sorted(set(recs) - ids)
     for cid in sorted(ids - set(recs)):
         recs[cid] = {"id": cid, "spec": specs.get(cid, {"product": True, "expected": "success", "local": "?",
                                                          "method": "?", "level": "?", "detail": "?"}),
                      "outcome": "MISSING", "timing_s": {}}
-    allr = [recs[cid] for cid in sorted(recs)]
+    # Eligibility comes from the manifest spec, never from a record's own copy of it; extra records are ignored.
+    allr = [dict(recs[cid], spec=specs.get(cid, recs[cid]["spec"])) for cid in sorted(ids)]
     product = [r for r in allr if r["spec"].get("product")]
     not_applicable = [r for r in product if r["outcome"] == "NOT_APPLICABLE"]
     denom = [r for r in product if r["spec"].get("expected") != "reserved" and r["outcome"] != "NOT_APPLICABLE"]
     diag = [r for r in allr if not r["spec"].get("product")]
     lines = [f"# Meshability run: {Path(run_dir).name}", ""]
+    if extra:
+        lines += [f"**{len(extra)} record(s) not in this run's manifest were ignored:** {', '.join(extra[:20])}", ""]
     lines.append(f"- manifest `{meta.get('manifest')}`, profile `{meta.get('profile')}`, {meta.get('cases')} cases, "
                  f"{meta.get('workers')} workers, wall {meta.get('wall_s', 0):.0f} s")
     for repo, p in (meta.get("pins") or {}).items():

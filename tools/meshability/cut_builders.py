@@ -128,7 +128,7 @@ def make_job(session, store, project, mesh, case):
                                    structural_preparation=preparation)
     record = MeshRecord(name="Mesh", source_model_hash=model_hash, mesh_input_hash="sha256:confirm-mesh-input",
                         mesh_hash=mesh_hash, structural_preparation=preparation)
-    mesh_ref = store.write_mesh(mesh, mesh_id=record.id, document_id=project.document_id,
+    mesh_ref = run_case.product("parent_solve", store.write_mesh, mesh, mesh_id=record.id, document_id=project.document_id,
                                 model_hash=model_hash, mesh_hash=mesh_hash, structural_preparation=preparation)
     record.artifact_id = mesh_ref.id
     with session.transaction("mesh record", solver_affecting=False):
@@ -136,10 +136,10 @@ def make_job(session, store, project, mesh, case):
         project.artifacts[mesh_ref.id] = mesh_ref
     document = session.snapshot().document
     submitted = analysis_hash(analysis, project.output_requests, document=document)
-    solution = solve_linear_static(project, mesh=mesh, load_case=case)
+    solution = run_case.product("parent_solve", solve_linear_static, project, mesh=mesh, load_case=case)
     job = JobRecord(analysis_id=analysis.id, name="governing step", model_hash=model_hash, mesh_hash=mesh_hash,
                     analysis_hash=submitted, input_hash="sha256:confirm-input", status=JobStatus.COMPLETED)
-    result_ref = write_solution_artifact(store, solution, job_id=job.id, document_id=project.document_id,
+    result_ref = run_case.product("parent_solve", write_solution_artifact, store, solution, job_id=job.id, document_id=project.document_id,
                                          mesh_id=record.id, model_hash=model_hash, mesh_hash=mesh_hash,
                                          analysis_hash=submitted)
     job.result_artifact_id = result_ref.id
@@ -173,7 +173,7 @@ def hotspots(project, solution, targets):
 
     from anyfem.application.fatigue import load_fatigue_input
 
-    data = load_fatigue_input(solution=solution, mesh=solution.built.mesh, project=project)
+    data = run_case.product("post", load_fatigue_input, solution=solution, mesh=solution.built.mesh, project=project)
     return {key: hotspot(project, solution, data, *args) for key, args in targets.items()}
 
 
@@ -201,11 +201,12 @@ def hotspot(project, solution, data, face, edge, leg):
     else:
         raise ValueError(f"{leg} flange has inconsistent weld-side directors")
     direction = (1., 0., 0.) if leg == "deck" else (0., 0., -1.)
-    detail = prepare_fatigue_location(data, (element,), target=project.edge(edge), thickness_mm=thickness,
-                                      direction=direction, surface=surface)
+    detail = run_case.product("post", prepare_fatigue_location, data, (element,), target=project.edge(edge),
+                              thickness_mm=thickness, direction=direction, surface=surface)
     measure = StressMeasure.parse("normal_to_weld")
     signals = np.asarray([measure.signed_series(pt.tensors, pt.normal, pt.weld_direction)
-                          for pt in extract(detail.source, detail.location)], float).reshape(-1)
+                          for pt in run_case.product("post", extract, detail.source, detail.location)],
+                         float).reshape(-1)
     k = int(np.argmax(np.abs(signals)))
     return {"value_mpa": float(signals[k]), "value_pa": float(signals[k]) * 1.0e6,
             "stations": int(signals.size), "station": k,
@@ -213,29 +214,16 @@ def hotspot(project, solution, data, face, edge, leg):
             "element_id": int(element), "surface": surface, "thickness_mm": float(thickness)}
 
 
-def _refused(rec, error, stage, mesh_like_stages=("mesh", "parent_mesh")):
-    rec["outcome"] = "REFUSED"
-    rec["stage"] = stage
-    if stage in mesh_like_stages:
-        gate_stage = "mesh"
-    elif stage in ("solve", "parent_solve"):
-        gate_stage = "solve"
-    elif stage.endswith("post"):
-        gate_stage = "post"
-    else:
-        gate_stage = "build"
-    rec["gate"] = run_case.classify(error, gate_stage)
-    if gate_stage == "build" or run_case.raised_in_harness(error):
-        rec["outcome"] = "CRASHED"
-        rec["gate"] = "harness"
-    if isinstance(error, run_case.PostRefusal):
-        rec["gate"] = "post"
+def _refused(rec, caught, stage):
+    """Type a non-OK outcome: refusals only from product calls (``run_case.product``) or typed refusals."""
+
+    rec["outcome"], gate, error = run_case.outcome_of(caught, stage)
+    rec["stage"] = caught.stage if isinstance(caught, run_case.ProductError) else stage
+    code = getattr(error, "code", None)
+    rec["gate"] = f"{gate}:{code}" if (code is not None and rec["outcome"] == "REFUSED"
+                                        and gate in ("preparation", "other", "solve")) else gate
     if isinstance(error, run_case.InspectionOnly):
         rec["inspection_only"] = True
-        rec["gate"] = run_case.gate_of_reason(error.reason)
-    code = getattr(error, "code", None)
-    if code is not None and gate_stage == "build":
-        rec["gate"] = f"{rec['gate']}:{code}"
     rec["exception"] = f"{type(error).__module__}.{type(error).__qualname__}"
     rec["chain"] = [f"{type(e).__module__}.{type(e).__qualname__}" for e in run_case._chain(error)]
     rec["message"] = str(error)[:1500]
@@ -281,7 +269,7 @@ def run_c1(scale=1.0, size=None, boxes=None, policy="drive_all"):
         T["parent_build"] = time.perf_counter() - t
         stage = "parent_mesh"
         t = time.perf_counter()
-        parent_mesh = parent.generate_mesh(parent.target_size)
+        parent_mesh = run_case.product("parent_mesh", parent.generate_mesh, parent.target_size)
         if ((parent_mesh.hybrid_diagnostics or {}).get("automation") or {}).get("status") == "inspection_only":
             raise run_case.InspectionOnly("parent mesh is inspection only", parent_mesh)
         T["parent_mesh"] = time.perf_counter() - t
@@ -299,8 +287,9 @@ def run_c1(scale=1.0, size=None, boxes=None, policy="drive_all"):
         p_zone, p_global = zone_peaks(parent_solution, zones)
         T["parent_post_peaks"] = time.perf_counter() - t
         p_hot = hotspots(parent, parent_solution, {f"{s} {l}": (f, e, l) for (s, l), (f, e, _d) in targets.items()})
-        full = {"peak_vm": p_global["peak_vm"], "zone_peak_vm": {s: p_zone[s]["peak_vm"] for s in boxes},
-                "hotspot": {k: v["value_mpa"] for k, v in p_hot.items()},
+        full = {"peak_vm": p_global["peak_vm"], "zone_peak_vm": max(p_zone[s]["peak_vm"] for s in boxes),
+                "zone_peaks": {s: {"peak_vm": p_zone[s]["peak_vm"]} for s in boxes},
+                "hotspot": {k: {"value_mpa": v["value_mpa"], "value_pa": v["value_pa"]} for k, v in p_hot.items()},
                 "zone_detail": p_zone, "hotspot_detail": p_hot, "global_peak": p_global,
                 "mesh": {"nodes": len(parent_mesh.nodes), "quads": len(parent_mesh.quads),
                          "tris": len(parent_mesh.tris), "digest": run_case.mesh_digest(parent_mesh)}}
@@ -312,8 +301,9 @@ def run_c1(scale=1.0, size=None, boxes=None, policy="drive_all"):
         source = SourceReference(job.id, GOVERNING_CASE)
         defs = {}
         for side, box in boxes.items():
-            cut = cut_submodel(session.snapshot(), BoxVolume(tuple(box[0]), tuple(box[1])), source=source,
-                               policy=policy, target_size=parent.target_size * scale, name=f"C1 {side} knee")
+            cut = run_case.product("cut", cut_submodel, session.snapshot(), BoxVolume(tuple(box[0]), tuple(box[1])),
+                                   source=source, policy=policy, target_size=parent.target_size * scale,
+                                   name=f"C1 {side} knee")
             definition, report = cut.definition, cut.report
             child = definition.child
             carried_refinements = len(child.refinements)
@@ -329,21 +319,22 @@ def run_c1(scale=1.0, size=None, boxes=None, policy="drive_all"):
                 "child_faces_without_override": sorted(set(child.geometry.faces) - {
                     r.ref.id for r in child.refinements if r.ref is not None and r.ref.kind == "face"})}
             with session.transaction(f"add {side} submodel", solver_affecting=False):
-                add_submodel(parent, definition)
+                run_case.product("cut", add_submodel, parent, definition)
             defs[side] = (definition.id, report)
         T["cut"] = time.perf_counter() - t
 
         # ---------------- source admission (one job, revalidated once)
         stage = "source"
         t = time.perf_counter()
-        snap = submodel_snapshot(session).snapshot
+        snap = run_case.product("source", submodel_snapshot, session).snapshot
         thawed = snap.thaw()
         first = thawed.submodels[next(iter(defs.values()))[0]]
-        src = job_source(thawed, first.source, store, document=snap.document, model_hash=snap.revision.model_hash)
-        binding = bind_source(src.solution)
+        src = run_case.product("source", job_source, thawed, first.source, store, document=snap.document,
+                               model_hash=snap.revision.model_hash)
+        binding = run_case.product("source", bind_source, src.solution)
         T["source"] = time.perf_counter() - t
 
-        res = {"zone_peak_vm": {}, "hotspot": {}, "zone_detail": {}, "hotspot_detail": {}, "global_peak": {},
+        res = {"zone_peaks": {}, "hotspot": {}, "zone_detail": {}, "hotspot_detail": {}, "global_peak": {},
                "full_model": full}
         meshes, digests = {}, {}
         for side, (definition_id, report) in defs.items():
@@ -354,14 +345,14 @@ def run_c1(scale=1.0, size=None, boxes=None, policy="drive_all"):
                 float(definition.target_size)]
             stage = "mesh"
             t = time.perf_counter()
-            child_mesh = child.generate_mesh(definition.target_size)
+            child_mesh = run_case.product("mesh", child.generate_mesh, definition.target_size)
             diag = getattr(child_mesh, "hybrid_diagnostics", {}) or {}
             auto = diag.get("automation") if isinstance(diag.get("automation"), dict) else None
             if (auto or {}).get("status") == "inspection_only":
                 reason = next((a.get("reason") for a in reversed(auto.get("attempts", ()))
                                if isinstance(a, dict) and a.get("status") == "inspection_only"), "") or ""
                 raise run_case.InspectionOnly(reason, child_mesh)
-            check_cut_beam_connections(definition, child_mesh)
+            run_case.product("mesh", check_cut_beam_connections, definition, child_mesh)
             T[f"mesh {side}"] = time.perf_counter() - t
             meshes[side] = {"nodes": len(child_mesh.nodes), "quads": len(child_mesh.quads),
                             "tris": len(child_mesh.tris), "digest": run_case.mesh_digest(child_mesh),
@@ -370,8 +361,8 @@ def run_c1(scale=1.0, size=None, boxes=None, policy="drive_all"):
             rec["mesh_per_side"] = meshes  # kept when a later stage refuses
             stage = "solve"
             t = time.perf_counter()
-            result = solve_submodel(
-                src.solution, binding, child, child_mesh,
+            result = run_case.product(
+                "solve", solve_submodel, src.solution, binding, child, child_mesh,
                 SubmodelLineage(dict(definition.source_faces), dict(definition.cut_faces)),
                 SubmodelSettings(policy=definition.policy, physical_tolerance=definition.tolerances["physical"],
                                  natural_tolerance=definition.tolerances["natural"],
@@ -398,14 +389,15 @@ def run_c1(scale=1.0, size=None, boxes=None, policy="drive_all"):
                                  if set(map(int, srcs)) & set(zones[side])})
             rec["cut"][side]["zone_faces"] = [len(zones[side]), len(child_zone)]
             c_zone, c_global = zone_peaks(solution, {side: child_zone})
-            res["zone_peak_vm"][side] = c_zone[side]["peak_vm"]
+            res["zone_peaks"][side] = {"peak_vm": c_zone[side]["peak_vm"]}
             res["zone_detail"][side] = c_zone[side]
             res["global_peak"][side] = c_global
             c_targets = {f"{side} {leg}": (_child_entity(inverse, "face", f, f"{side} {leg} toe receiver"),
                                            _child_entity(inverse, "edge", e, f"{side} {leg} terminal weld"), leg)
                          for (s, leg), (f, e, _d) in targets.items() if s == side}
             c_hot = hotspots(child, solution, c_targets)
-            res["hotspot"].update({k: v["value_mpa"] for k, v in c_hot.items()})
+            res["hotspot"].update({k: {"value_mpa": v["value_mpa"], "value_pa": v["value_pa"]}
+                                   for k, v in c_hot.items()})
             res["hotspot_detail"].update(c_hot)
             T[f"post {side}"] = time.perf_counter() - t
 
@@ -416,9 +408,12 @@ def run_c1(scale=1.0, size=None, boxes=None, policy="drive_all"):
         rec["solve_digest"] = run_case._h(digests)
         rec["solve_digest_per_side"] = digests
         res["peak_vm"] = max(g["peak_vm"] for g in res["global_peak"].values())
+        res["zone_peak_vm"] = max(z["peak_vm"] for z in res["zone_peaks"].values())
         res["relative_difference"] = {
-            **{f"zone_peak_vm {s}": _rel(res["zone_peak_vm"][s], full["zone_peak_vm"][s]) for s in boxes},
-            **{f"hotspot {k}": _rel(res["hotspot"][k], full["hotspot"][k]) for k in res["hotspot"]},
+            **{f"zone_peak_vm {s}": _rel(res["zone_peaks"][s]["peak_vm"], full["zone_peaks"][s]["peak_vm"])
+               for s in boxes},
+            **{f"hotspot {k}": _rel(res["hotspot"][k]["value_mpa"], full["hotspot"][k]["value_mpa"])
+               for k in res["hotspot"]},
             "peak_vm (child global, incl. cut boundary, vs parent global)": _rel(res["peak_vm"], full["peak_vm"]),
         }
         res["within_1pct"] = all(abs(v) <= 0.01 for k, v in res["relative_difference"].items()
@@ -470,9 +465,9 @@ def _c2_cut_attempt(box):
         project.jobs[job.id] = job
         session = DocumentSession(project)
         stage = "cut"
-        cut = cut_submodel(session.snapshot(), BoxVolume(tuple(box[0]), tuple(box[1])),
-                           source=SourceReference(job.id, "default"), policy="drive_all",
-                           target_size=project.target_size, name="C2 arm 1 + hub")
+        cut = run_case.product("cut", cut_submodel, session.snapshot(), BoxVolume(tuple(box[0]), tuple(box[1])),
+                               source=SourceReference(job.id, "default"), policy="drive_all",
+                               target_size=project.target_size, name="C2 arm 1 + hub")
         out["outcome"] = "OK"
         out["cut"] = {"carried": dict(cut.report.carried), "dropped_outside": dict(cut.report.dropped_outside),
                       "cut_edges": dict(cut.report.cut_edges), "notes": list(cut.report.notes),
@@ -525,7 +520,8 @@ def run_c1_full(scale=1.0, size=None):
         T["build"] = time.perf_counter() - t0
         stage = "mesh"
         t = time.perf_counter()
-        mesh = project.generate_mesh(project.target_size, automation=MeshAutomationOptions())
+        mesh = run_case.product("mesh", project.generate_mesh, project.target_size,
+                                automation=MeshAutomationOptions())
         T["mesh"] = time.perf_counter() - t
         auto = (mesh.hybrid_diagnostics or {}).get("automation") or {}
         if auto.get("status") == "inspection_only":
@@ -537,7 +533,7 @@ def run_c1_full(scale=1.0, size=None):
         stage = "solve"
         t = time.perf_counter()
         from anyfem.solve.run import solve_linear_static
-        solution = solve_linear_static(project, mesh=mesh, load_case=GOVERNING_CASE)
+        solution = run_case.product("solve", solve_linear_static, project, mesh=mesh, load_case=GOVERNING_CASE)
         T["solve"] = time.perf_counter() - t
         rec["solve_digest"] = run_case.solve_digest(solution.built)
         stage = "post"
@@ -550,8 +546,10 @@ def run_c1_full(scale=1.0, size=None):
         targets = {f"{side} {leg}": (*barge_fatigue_detail(project, side, leg)[:2], leg) for side in SIDES for leg in LEGS}
         hs = hotspots(project, solution, targets)
         T["post_hotspots"] = time.perf_counter() - t
-        rec["results"] = {"zone_peaks": zone, "peak_vm": glob["peak_vm"], "global": glob, "hotspot": hs,
-                          "zone_peak_vm": max(z["peak_vm"] for z in zone.values())}
+        rec["results"] = {"zone_peaks": {k: {"peak_vm": z["peak_vm"]} for k, z in zone.items()},
+                          "zone_detail": zone, "peak_vm": glob["peak_vm"], "global": glob,
+                          "hotspot": {k: {"value_mpa": v["value_mpa"], "value_pa": v["value_pa"]} for k, v in hs.items()},
+                          "hotspot_detail": hs, "zone_peak_vm": max(z["peak_vm"] for z in zone.values())}
         rec["outcome"] = "OK"
     except Exception as error:
         _refused(rec, error, stage)

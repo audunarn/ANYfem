@@ -58,6 +58,38 @@ def gate_of_reason(reason):
     return "mesh_other"
 
 
+class ProductError(Exception):
+    """An exception raised by a product API call at a named stage (``product``); the only path to a refusal."""
+
+    def __init__(self, stage, error):
+        super().__init__(f"{stage}: {type(error).__name__}: {error}")
+        self.stage = stage
+        self.error = error
+
+
+def product(stage, fn, *args, **kwargs):
+    """Call a product API; any exception it raises is a product outcome of ``stage``."""
+
+    try:
+        return fn(*args, **kwargs)
+    except (ProductError, TypedRefusal):
+        raise
+    except Exception as error:
+        raise ProductError(stage, error) from error
+
+
+def outcome_of(error, stage):
+    """``(outcome, gate, underlying error)``: refusals only from product calls or typed refusals."""
+
+    if isinstance(error, ProductError):
+        return "REFUSED", classify(error.error, error.stage), error.error
+    if isinstance(error, PostRefusal):
+        return "REFUSED", "post", error
+    if isinstance(error, InspectionOnly):
+        return "REFUSED", gate_of_reason(error.reason), error
+    return "CRASHED", "harness", error  # builder failures and any other harness defect
+
+
 def raised_in_harness(error):
     """True when the innermost frame of ``error`` is harness code (tools/meshability): a harness defect.
 
@@ -74,6 +106,24 @@ def raised_in_harness(error):
         return Path(last.tb_frame.f_code.co_filename).resolve().parent == HERE
     except (OSError, ValueError):
         return False
+
+
+G3_FUNCTIONS = ("_qualified_s3_owner_normals", "assert_s3_admissible", "_add_shells")
+G3_FILE = ("anyfem", "solve", "build.py")
+
+
+def _raised_in(error, functions):
+    """Whether any error in the chain was raised from ANYfem's build admission functions (solve/build.py)."""
+
+    for e in _chain(error):
+        tb = e.__traceback__
+        while tb is not None:
+            code = tb.tb_frame.f_code
+            parts = Path(code.co_filename).parts[-3:]
+            if code.co_name in functions and tuple(x.lower() for x in parts) == G3_FILE:
+                return True
+            tb = tb.tb_next
+    return False
 
 
 def _chain(error):
@@ -98,8 +148,8 @@ def classify(error, stage):
     chain = _chain(error)
     text = str(error)
     if stage == "solve":
-        if (any(isinstance(e, S3QualityError) for e in chain) or "qualified S3 mesh admission failed" in text
-                or "qualified S3 mesh authority" in text):
+        if (any(isinstance(e, S3QualityError) for e in chain) or "qualified S3 mesh" in text
+                or _raised_in(error, G3_FUNCTIONS)):
             return "G3"
         return "solve"
     if stage == "post":
@@ -264,7 +314,7 @@ def element_peaks(solution, built):
     shells = sorted(int(e) for e, el in mesh.elements.items() if hasattr(el, "thickness") and len(el.node_ids) in (3, 4, 6, 8, 9))
     cfg = RecoveryConfig(element_ids=tuple(shells), components=GLOBAL, include_displacements=False,
                          include_reactions=False)
-    rec = solution.stresses(return_global=True, recovery_config=cfg)
+    rec = product("post", solution.stresses, return_global=True, recovery_config=cfg)
     es = rec.element_stresses
     peaks = {}
     missing = [e for e in shells if es.get(e) is None]
@@ -275,7 +325,17 @@ def element_peaks(solution, built):
         d = es[e]
         best = -math.inf
         for sfx in ("top", "bot"):
-            c = {a: np.atleast_1d(np.asarray(d[f"global_{a}_{sfx}"], float)) for a in ("xx", "yy", "zz", "xy", "yz", "xz")}
+            c = {}
+            for a in ("xx", "yy", "zz", "xy", "yz", "xz"):
+                key = f"global_{a}_{sfx}"
+                if key not in d:
+                    raise PostRefusal(f"stress recovery of element {e} has no {key}")
+                values = np.atleast_1d(np.asarray(d[key], float))
+                if values.size == 0 or not np.all(np.isfinite(values)):
+                    raise PostRefusal(f"stress recovery of element {e} has an empty or non-finite {key}")
+                c[a] = values
+            if len({v.shape for v in c.values()}) != 1:
+                raise PostRefusal(f"stress recovery of element {e} has mismatched {sfx} component shapes")
             vm = np.sqrt(0.5 * ((c["xx"] - c["yy"]) ** 2 + (c["yy"] - c["zz"]) ** 2 + (c["zz"] - c["xx"]) ** 2)
                          + 3.0 * (c["xy"] ** 2 + c["yz"] ** 2 + c["xz"] ** 2))
             best = max(best, float(np.max(vm)))
@@ -363,8 +423,8 @@ def run(spec):
         strategy = "quad_first" if method == "qf_t3warn" else method
         stage = "mesh"
         t = time.perf_counter()
-        mesh = mesh_once(detail.project, spec, refinements, strategy=strategy, strict=False,
-                         t3_warning=(method == "qf_t3warn"))
+        mesh = product("mesh", mesh_once, detail.project, spec, refinements, strategy=strategy, strict=False,
+                       t3_warning=(method == "qf_t3warn"))
         T["mesh"] = time.perf_counter() - t
         diag = getattr(mesh, "hybrid_diagnostics", {}) or {}
         auto = diag.get("automation") if isinstance(diag.get("automation"), dict) else None
@@ -385,7 +445,7 @@ def run(spec):
         stage = "solve"
         from anyfem import solve_linear_static
         t = time.perf_counter()
-        solution = solve_linear_static(detail.project, mesh=mesh, load_case=detail.load_case)
+        solution = product("solve", solve_linear_static, detail.project, mesh=mesh, load_case=detail.load_case)
         T["solve"] = time.perf_counter() - t
         built = solution.built
         rec["solve_digest"] = solve_digest(built)
@@ -408,19 +468,11 @@ def run(spec):
                           "hotspot": None}
         T["post"] = time.perf_counter() - t
         rec["outcome"] = "OK"
-    except Exception as error:  # every non-OK outcome is typed
-        rec["outcome"] = "REFUSED"
-        rec["stage"] = stage
-        rec["gate"] = classify(error, stage)
-        if stage == "build" or raised_in_harness(error):
-            # A builder failure or an exception raised in harness code is a harness defect, never a refusal.
-            rec["outcome"] = "CRASHED"
-            rec["gate"] = "harness"
-        if isinstance(error, PostRefusal):
-            rec["gate"] = "post"
+    except Exception as caught:  # every non-OK outcome is typed
+        rec["outcome"], rec["gate"], error = outcome_of(caught, stage)
+        rec["stage"] = caught.stage if isinstance(caught, ProductError) else stage
         if isinstance(error, InspectionOnly):
             rec["inspection_only"] = True
-            rec["gate"] = gate_of_reason(error.reason)
             try:
                 rec["inspection_quality"] = quality(error.mesh, detail.peak_point, zone_r)
             except Exception as q_error:  # the record stays typed even if the candidate cannot be measured
@@ -456,7 +508,8 @@ def route_history(spec):
         item = {"route": route}
         try:
             detail = _builder(spec["detail"])(**spec.get("builder_args", {}))
-            mesh = mesh_once(detail.project, spec, refinements_for(spec, detail), strategy=route, strict=True)
+            mesh = product("mesh", mesh_once, detail.project, spec, refinements_for(spec, detail),
+                           strategy=route, strict=True)
             status = ((getattr(mesh, "hybrid_diagnostics", {}) or {}).get("automation") or {}).get("status")
             item["status"] = status
             item["outcome"] = "REFUSED" if status == "inspection_only" else "OK"
@@ -468,11 +521,8 @@ def route_history(spec):
                 item["message"] = str(reason)[:400]
             item["elements"] = len(mesh.quads) + len(mesh.tris)
             item["tris"] = len(mesh.tris)
-        except Exception as error:
-            item["outcome"] = "REFUSED"
-            item["gate"] = classify(error, "mesh")
-            if raised_in_harness(error):
-                item["outcome"], item["gate"] = "CRASHED", "harness"
+        except Exception as caught:
+            item["outcome"], item["gate"], error = outcome_of(caught, "mesh")
             item["exception"] = f"{type(error).__module__}.{type(error).__qualname__}"
             item["message"] = str(error)[:400]
         item["seconds"] = time.perf_counter() - t

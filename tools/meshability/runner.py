@@ -49,7 +49,10 @@ def run_one(spec, outdir, python, no_routes=False):
         command = [python, str(HERE / "cut_builders.py"), spec["detail"], spec["level"], str(out_path)]
     else:
         command = [python, str(HERE / "run_case.py"), str(spec_path), str(out_path)]
-    limit = spec["timeout_s"] + (0 if no_routes or not spec.get("route_history", True) else ROUTE_ALLOWANCE_S)
+    routes_eligible = (not no_routes and spec.get("route_history", True) and spec.get("expected") != "reserved"
+                       and spec.get("h0") is not None)  # confirmation and reserved cases never run route history
+    allowance = ROUTE_ALLOWANCE_S if routes_eligible else 0
+    limit = spec["timeout_s"] + allowance
     started = time.perf_counter()
     log_path = cases / f"{spec['id']}.log"
     with open(log_path, "w", encoding="utf-8") as log:
@@ -76,6 +79,8 @@ def run_one(spec, outdir, python, no_routes=False):
     rec.setdefault("spec", spec)
     rec.setdefault("timing_s", {})["process_wall"] = wall
     rec["leftover_processes_killed"] = leftover
+    rec["deadline_s"] = limit
+    rec["route_allowance_s"] = allowance
     out_path.write_text(json.dumps(rec, indent=1, default=str), encoding="utf-8")
     spec_path.unlink(missing_ok=True)
     return rec
@@ -140,7 +145,8 @@ def main(argv=None):
         list(pool.map(task, order))
     wall = time.perf_counter() - started
     run = {"profile": args.profile, "manifest": manifest.MANIFEST_VERSION, "cases": len(specs),
-           "case_ids": [x["id"] for x in specs],
+           "case_ids": [x["id"] for x in specs], "route_allowance_s": ROUTE_ALLOWANCE_S,
+           "deadline_rule": "timeout_s + route_allowance_s when route history can run, else timeout_s",
            "workers": args.workers, "wall_s": wall, "counts": dict(sorted(counts.items())), "pins": pins(),
            "python": args.python, "routes": not args.no_routes, "only": list(args.only)}
     (outdir / "run.json").write_text(json.dumps(run, indent=1), encoding="utf-8")

@@ -61,3 +61,11 @@ def test_orphaned_descendant_is_killed_after_a_normal_exit(tmp_path):
     assert proc.wait(60) == "exited"
     assert proc.close() >= 1  # the sleeping grandchild was still in the case's tree
     assert _gone(grandchild)
+
+
+def test_a_failed_start_closes_its_job(tmp_path):
+    """r2 P3: the Job Object is closed when the child cannot be started."""
+    import pytest
+
+    with open(tmp_path / "log.txt", "w", encoding="utf-8") as log, pytest.raises(OSError):
+        CaseProcess([str(tmp_path / "no-such.exe")], stdout=log, env=dict(os.environ), cwd=str(tmp_path))

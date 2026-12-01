@@ -1,9 +1,10 @@
 """One case process with a guaranteed whole-tree kill (r1 review: no descendant may outlive its case).
 
-Windows: the child is created suspended, assigned to a Job Object with KILL_ON_JOB_CLOSE, then resumed, so every
+Windows only: the child is created suspended, assigned to a Job Object with KILL_ON_JOB_CLOSE, then resumed, so every
 descendant belongs to the job from its first instruction. A timeout terminates the job; after a normal exit any
-process still in the job is counted, terminated and reported. POSIX: a new session (process group) is killed with
-SIGKILL and probed afterwards. Only this case's own processes are ever touched (never by image name).
+process still in the job is counted, terminated and reported; a failed start terminates and closes the job. POSIX is
+refused: a process group cannot contain a descendant that starts its own session. Only this case's own processes
+are ever touched (never by image name).
 """
 
 from __future__ import annotations
@@ -64,11 +65,15 @@ class CaseProcess:
     """Popen wrapper: ``wait(limit)`` returns ``"exited"`` or ``"timeout"``; ``close()`` kills leftovers."""
 
     def __init__(self, command, *, stdout, env, cwd):
+        if os.name != "nt":
+            # A POSIX process group cannot contain a descendant that starts its own session, so containment
+            # would not be verifiable there: refuse rather than run uncontained (the harness runs on Windows).
+            raise OSError("the meshability runner requires Windows Job Objects for verifiable process containment")
         self.leftover = 0
-        self.job = None
-        if os.name == "nt":
-            self.job = _k32.CreateJobObjectW(None, None)
-            _check(self.job, "CreateJobObjectW")
+        self.proc = None
+        self.job = _k32.CreateJobObjectW(None, None)
+        _check(self.job, "CreateJobObjectW")
+        try:
             info = _EXTENDED_LIMIT()
             info.BasicLimitInformation.LimitFlags = _KILL_ON_JOB_CLOSE
             _check(_k32.SetInformationJobObject(self.job, 9, ctypes.byref(info), ctypes.sizeof(info)),
@@ -76,43 +81,30 @@ class CaseProcess:
             flags = _CREATE_SUSPENDED | subprocess.CREATE_NEW_PROCESS_GROUP
             self.proc = subprocess.Popen(command, stdout=stdout, stderr=subprocess.STDOUT, env=env, cwd=cwd,
                                          creationflags=flags)
-            try:
-                _check(_k32.AssignProcessToJobObject(self.job, int(self.proc._handle)), "AssignProcessToJobObject")
-            except OSError:
-                self.proc.kill()
-                self.proc.wait(timeout=30)
-                _k32.CloseHandle(self.job)
-                raise
+            _check(_k32.AssignProcessToJobObject(self.job, int(self.proc._handle)), "AssignProcessToJobObject")
             status = _ntdll.NtResumeProcess(int(self.proc._handle))
             if status != 0:
-                self._terminate()
                 raise OSError(f"NtResumeProcess failed with status {status:#x}")
-        else:
-            self.proc = subprocess.Popen(command, stdout=stdout, stderr=subprocess.STDOUT, env=env, cwd=cwd,
-                                         start_new_session=True)
+        except BaseException:
+            if self.proc is not None and self.proc.poll() is None:
+                self.proc.kill()  # still suspended or unassigned: our own child, by handle
+                try:
+                    self.proc.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    pass
+            _k32.TerminateJobObject(self.job, 1)
+            _k32.CloseHandle(self.job)
+            self.job = None
+            raise
 
     def _active(self):
-        if os.name == "nt":
-            acct = _BASIC_ACCOUNTING()
-            _check(_k32.QueryInformationJobObject(self.job, 1, ctypes.byref(acct), ctypes.sizeof(acct), None),
-                   "QueryInformationJobObject")
-            return int(acct.ActiveProcesses)
-        import signal
-        try:
-            os.killpg(self.proc.pid, 0)
-            return 1
-        except (ProcessLookupError, PermissionError):
-            return 0
+        acct = _BASIC_ACCOUNTING()
+        _check(_k32.QueryInformationJobObject(self.job, 1, ctypes.byref(acct), ctypes.sizeof(acct), None),
+               "QueryInformationJobObject")
+        return int(acct.ActiveProcesses)
 
     def _terminate(self):
-        if os.name == "nt":
-            _k32.TerminateJobObject(self.job, 1)
-        else:
-            import signal
-            try:
-                os.killpg(self.proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        _k32.TerminateJobObject(self.job, 1)
 
     def wait(self, limit):
         try:
@@ -139,7 +131,7 @@ class CaseProcess:
                 if self._active():
                     raise RuntimeError(f"processes of case {self.proc.pid} survived termination")
         finally:
-            if os.name == "nt" and self.job:
+            if self.job:
                 _k32.CloseHandle(self.job)  # KILL_ON_JOB_CLOSE: the last safety net
                 self.job = None
         return self.leftover
