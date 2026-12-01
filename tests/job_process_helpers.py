@@ -186,3 +186,16 @@ def _gated_error_diagnostic(error):
 
 
 gated_mesh_job_entry.error_diagnostic = _gated_error_diagnostic
+
+
+def park_then_sleep(*, project, progress, cancellation_token=None, settle=0.5):
+    """Give the worker's cancellation watcher time to block, then report and sleep.
+
+    The cancel-then-shutdown regression test hard-stops the worker after the
+    "parked" progress, while the watcher thread is still waiting for a
+    cancellation that has not been sent yet.
+    """
+    time.sleep(settle)
+    progress("parked")
+    time.sleep(60)
+    return "never cancelled"
