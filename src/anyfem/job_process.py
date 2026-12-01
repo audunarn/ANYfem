@@ -1436,7 +1436,7 @@ def _cleanup_worker(
             (sender, receiver, control_child, cancel_sender, cancel_receiver),
         )
     except Exception as error:  # noqa: BLE001 - defensive: recorded, never raised
-        failures.append(f"worker teardown failed: {type(error).__name__}: {error}")
+        failures.append(f"worker teardown failed: {_describe(error)}")
     _close_quietly(control_parent)
     return failures
 
@@ -1447,8 +1447,21 @@ def _attempt(failures: list[str], what: str, action: Callable[..., Any], *args: 
     try:
         return action(*args), True
     except Exception as error:  # noqa: BLE001 - recorded, never raised
-        failures.append(f"{what} failed: {type(error).__name__}: {error}")
+        failures.append(f"{what} failed: {_describe(error)}")
         return None, False
+
+
+def _describe(error: BaseException) -> str:
+    """Format an exception for a cleanup record; never raises."""
+
+    try:
+        name = type(error).__name__
+    except Exception:  # noqa: BLE001 - pragma: no cover
+        name = "exception"
+    try:
+        return f"{name}: {error}"
+    except Exception:  # noqa: BLE001 - an unprintable exception is still recorded
+        return f"{name} (unprintable)"
 
 
 def _teardown_steps(
@@ -1634,6 +1647,15 @@ def run_in_worker_process(
 
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe(duplex=False)
+    try:
+        # Allocated before any containment resource, so every refusal below
+        # releases it with the result pipe; _cleanup_worker owns it later.
+        cancel_receiver, cancel_sender = context.Pipe(duplex=False)
+    except BaseException:
+        _close_quietly(receiver)
+        _close_quietly(sender)
+        raise
+    cancel_sent = False
     control_parent = control_child = None
     job = None
     if containment:
@@ -1650,6 +1672,8 @@ def run_in_worker_process(
                 _close_quietly(control_child)
                 _close_quietly(receiver)
                 _close_quietly(sender)
+                _close_quietly(cancel_receiver)
+                _close_quietly(cancel_sender)
                 raise WorkerProcessError(
                     "parallel meshing needs a contained worker process tree, but "
                     f"the process-tree containment is unavailable: {error}",
@@ -1663,15 +1687,13 @@ def run_in_worker_process(
             _close_quietly(control_child)
             _close_quietly(receiver)
             _close_quietly(sender)
+            _close_quietly(cancel_receiver)
+            _close_quietly(cancel_sender)
             raise WorkerProcessError(
                 "parallel meshing needs a contained worker process tree, but "
                 "process-tree containment is only supported on Linux, macOS and Windows",
                 remote_type="ContainmentUnavailable",
             )
-    # Created after the early containment refusals above (which close only
-    # the pipes that exist by then); torn down by _cleanup_worker from here.
-    cancel_receiver, cancel_sender = context.Pipe(duplex=False)
-    cancel_sent = False
     worker_arguments = (sender, cancel_receiver, payload, control_child)
     if worker_priority == "normal":
         worker_arguments += (worker_priority,)
@@ -1703,7 +1725,10 @@ def run_in_worker_process(
         sender.close()  # the worker owns its end; EOF here then means the worker is gone
         # Only the worker reads cancellations: with no reader left in this
         # process, a cancellation sent to a stopped worker fails at once
-        # instead of waiting on anything.
+        # instead of waiting on anything.  (Known limit shared with the
+        # result pipe's sender: on Windows a worker that dies before it
+        # unpickles its pipe ends leaves the spawn-duplicated handles open
+        # in this process; a handle, never a process or a hang.)
         cancel_receiver.close()
         if control_child is not None:
             control_child.close()
