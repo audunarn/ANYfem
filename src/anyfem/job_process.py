@@ -1111,13 +1111,27 @@ def _exit_with_parent() -> None:
     threading.Thread(target=watch, name="anyfem-parent-watch", daemon=True).start()
 
 
+#: ANYfeSolver's opt-in light package import (``anyfesolver._light_import``):
+#: the exact environment value, set in a worker before its first solver import.
+SOLVER_LIGHT_IMPORT_ENV = "ANYFESOLVER_LIGHT_IMPORT"
+SOLVER_LIGHT_IMPORT_VALUE = "axes-child-v1"
+
+
 def _worker_main(
     connection: Any,
     cancel_connection: Any,
     payload: bytes,
     control: Any = None,
     worker_priority: str = "background",
+    solver_import: str | None = None,
 ) -> None:
+    if solver_import == "light-axes":
+        # Before the job spec is unpickled: its function's module chain imports
+        # anyfesolver, and the solver reads the opt-in at its first import.
+        # The light solver refuses every module outside its audited shell-axes
+        # set with a typed ImportError, so a job that needs more fails (and the
+        # shell-axes fan-out recovers that child's shells serially).
+        os.environ[SOLVER_LIGHT_IMPORT_ENV] = SOLVER_LIGHT_IMPORT_VALUE
     if worker_priority == "background":
         _lower_priority()
 
@@ -1600,6 +1614,7 @@ def run_in_worker_process(
     on_tree: Callable[[Any, Any], None] | None = None,
     terminate_on_cancel: bool = False,
     worker_priority: str = "background",
+    solver_import: str | None = None,
 ) -> Any:
     """Run ``function`` in a fresh worker process and return its result.
 
@@ -1621,12 +1636,17 @@ def run_in_worker_process(
     The default remains cooperative cancellation. ``worker_priority="normal"``
     preserves application priority during bootstrap; the default remains the
     existing background policy. No high or real-time priority is supported.
+    ``solver_import="light-axes"`` starts the worker with ANYfeSolver's light
+    package import (only the audited shell-axes child modules; anything else
+    is refused with a typed ImportError); the default is the full import.
     """
 
     if terminate_on_cancel and not containment:
         raise ValueError("terminate_on_cancel requires an owned contained process tree")
     if worker_priority not in ("background", "normal"):
         raise ValueError("worker_priority must be 'background' or 'normal'")
+    if solver_import is not None and not (type(solver_import) is str and solver_import == "light-axes"):
+        raise ValueError("solver_import must be None or 'light-axes'")
     if containment and os.name != "nt" and sys.platform == "darwin":
         # Refuse BEFORE any multiprocessing object exists AND before the job is
         # pickled (a caller __reduce__ may create an Event): Pipe/Event register
@@ -1709,8 +1729,10 @@ def run_in_worker_process(
                     remote_type="ContainmentUnavailable",
                 )
         worker_arguments = (sender, cancel_receiver, payload, control_child)
-        if worker_priority == "normal":
+        if worker_priority == "normal" or solver_import is not None:
             worker_arguments += (worker_priority,)
+        if solver_import is not None:
+            worker_arguments += ("light-axes",)
         process = context.Process(
             target=_worker_main,
             args=worker_arguments,
