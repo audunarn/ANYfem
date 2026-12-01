@@ -69,3 +69,27 @@ def test_a_failed_start_closes_its_job(tmp_path):
 
     with open(tmp_path / "log.txt", "w", encoding="utf-8") as log, pytest.raises(OSError):
         CaseProcess([str(tmp_path / "no-such.exe")], stdout=log, env=dict(os.environ), cwd=str(tmp_path))
+
+
+def test_job_cleanup_runs_even_when_killing_the_child_fails(tmp_path, monkeypatch):
+    """r3 P2: a secondary error while killing the suspended child still terminates and closes the job."""
+    import pytest
+
+    from tools.meshability import _proc
+
+    calls = []
+    monkeypatch.setattr(_proc._k32, "AssignProcessToJobObject", lambda job, handle: 0)
+    real_terminate, real_close = _proc._k32.TerminateJobObject, _proc._k32.CloseHandle
+    monkeypatch.setattr(_proc._k32, "TerminateJobObject", lambda job, code: calls.append("terminate")
+                        or real_terminate(job, code))
+    monkeypatch.setattr(_proc._k32, "CloseHandle", lambda handle: calls.append("close") or real_close(handle))
+    real_kill = subprocess.Popen.kill
+
+    def kill_then_fail(self):
+        real_kill(self)
+        raise OSError("kill failed")
+
+    monkeypatch.setattr(subprocess.Popen, "kill", kill_then_fail)
+    with open(tmp_path / "log.txt", "w", encoding="utf-8") as log, pytest.raises(OSError):
+        _proc.CaseProcess([sys.executable, "-c", "pass"], stdout=log, env=dict(os.environ), cwd=str(tmp_path))
+    assert calls == ["terminate", "close"]

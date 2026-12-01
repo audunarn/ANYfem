@@ -45,7 +45,7 @@ def build(run_dir):
                                                          "method": "?", "level": "?", "detail": "?"}),
                      "outcome": "MISSING", "timing_s": {}}
     # Eligibility comes from the manifest spec, never from a record's own copy of it; extra records are ignored.
-    allr = [dict(recs[cid], spec=specs.get(cid, recs[cid]["spec"])) for cid in sorted(ids)]
+    allr = [dict(recs[cid], spec=specs[cid] if cid in specs else recs[cid].get("spec", {})) for cid in sorted(ids)]
     product = [r for r in allr if r["spec"].get("product")]
     not_applicable = [r for r in product if r["outcome"] == "NOT_APPLICABLE"]
     denom = [r for r in product if r["spec"].get("expected") != "reserved" and r["outcome"] != "NOT_APPLICABLE"]

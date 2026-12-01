@@ -86,15 +86,16 @@ class CaseProcess:
             if status != 0:
                 raise OSError(f"NtResumeProcess failed with status {status:#x}")
         except BaseException:
-            if self.proc is not None and self.proc.poll() is None:
-                self.proc.kill()  # still suspended or unassigned: our own child, by handle
-                try:
+            try:
+                if self.proc is not None and self.proc.poll() is None:
+                    self.proc.kill()  # still suspended or unassigned: our own child, by handle
                     self.proc.wait(timeout=30)
-                except subprocess.TimeoutExpired:
-                    pass
-            _k32.TerminateJobObject(self.job, 1)
-            _k32.CloseHandle(self.job)
-            self.job = None
+            except Exception as cleanup:  # reported, and the job cleanup below still runs
+                self.cleanup_error = f"{type(cleanup).__name__}: {cleanup}"
+            finally:
+                _k32.TerminateJobObject(self.job, 1)
+                _k32.CloseHandle(self.job)
+                self.job = None
             raise
 
     def _active(self):

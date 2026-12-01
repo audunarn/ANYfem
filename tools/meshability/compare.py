@@ -80,6 +80,21 @@ def expected_ids(meta):
     return ids
 
 
+SCHEMA = "anyfem.meshability.case-record-v2"
+
+
+def schema_problems(*runs):
+    """Records of another schema (e.g. v1 C1 records with MPa toes) are refused, never reinterpreted."""
+
+    out = []
+    for label, recs in runs:
+        bad = sorted(cid for cid, r in recs.items() if r.get("schema", SCHEMA) != SCHEMA)
+        if bad:
+            out.append({"rule": "schema", "run": label, "cases": bad[:20], "count": len(bad),
+                        "note": f"records must be {SCHEMA}"})
+    return out
+
+
 def coverage(label, recs, meta):
     want = expected_ids(meta)
     out = []
@@ -145,6 +160,7 @@ def compare(base, new, base_meta, new_meta, accept=None):
     accept = accept or {}
     failures, notes = [], []
     failures += coverage("BASE", base, base_meta) + coverage("NEW", new, new_meta)
+    failures += schema_problems(("BASE", base), ("NEW", new))
     if expected_ids(base_meta) != expected_ids(new_meta):
         failures.append({"rule": "coverage", "note": "BASE and NEW cover different case ids"})
     for cid in sorted(set(base) | set(new)):
@@ -187,6 +203,7 @@ def determinism(first, second, first_meta, second_meta):
     """Two runs of the same code: identical ids, outcomes, gates, digests and metric values; full coverage."""
 
     problems = coverage("first", first, first_meta) + coverage("second", second, second_meta)
+    problems += schema_problems(("first", first), ("second", second))
     if expected_ids(first_meta) != expected_ids(second_meta):
         problems.append({"rule": "coverage", "note": "the two runs cover different case ids"})
     for cid in sorted(set(first) | set(second)):
@@ -232,8 +249,9 @@ def paired_time(base_dirs, new_dirs, expected=None):
                 return {}
             if ids is None:
                 ids = want
-            if want != ids or (expected is not None and want != expected):
-                problems.append(f"{label}: repeat {Path(d).name} covers different cases")
+            if want != ids or (expected is not None and want != expected) or set(recs) != want:
+                problems.append(f"{label}: repeat {Path(d).name} covers different cases "
+                                f"({len(set(recs) - want)} extra, {len(want - set(recs))} missing records)")
             runs.append(recs)
         out = {}
         for cid in sorted(ids):

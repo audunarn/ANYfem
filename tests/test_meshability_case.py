@@ -131,3 +131,39 @@ def test_partial_or_empty_recovery_is_a_post_refusal():
         solution, built = _solution({1: good, 2: second})
         with pytest.raises(run_case.PostRefusal):
             run_case.element_peaks(solution, built)
+
+
+def test_mesh_request_errors_in_harness_code_crash():
+    """r3 P2: building the mesh request is harness code; only generate_mesh itself is a product call."""
+    with pytest.raises(KeyError) as missing:
+        run_case.mesh_once(SimpleNamespace(generate_mesh=None), {}, [], strategy="auto", strict=True)
+    assert run_case.outcome_of(missing.value, "mesh")[:2] == ("CRASHED", "harness")
+
+
+def _raise_from(function, filename, message):
+    from anyfem.model.project import ProjectError
+
+    namespace = {"ProjectError": ProjectError}
+    exec(compile(f"def {function}():\n    raise ProjectError({message!r})\n", filename, "exec"), namespace)
+    with pytest.raises(ProjectError) as raised:
+        namespace[function]()
+    return raised.value
+
+
+def test_g3_is_limited_to_the_qualified_s3_checks_and_covers_parent_solves():
+    """r3 P2: a non-S3 shell assembly error is a solve refusal; an S3 authority refusal in a parent solve is G3."""
+    build = "C:/x/anyfem/solve/build.py"
+    assert run_case.classify(_raise_from("_add_shells", build, "face 3 has no plate section"), "solve") == "solve"
+    s3 = _raise_from("_qualified_s3_owner_normals", build, "owner normal is not unit")
+    assert run_case.classify(s3, "parent_solve") == "G3"
+
+
+def test_mismatched_or_non_numeric_recovery_is_a_post_refusal():
+    """r3 P2: all twelve components share one shape; non-numeric values refuse."""
+    good = _surfaces(1.0)
+    two_bottom = dict(good, **{f"global_{a}_bot": [1.0, 2.0] for a in ("xx", "yy", "zz", "xy", "yz", "xz")})
+    text = dict(good, global_xx_top=["abc"])
+    for second in (two_bottom, text):
+        solution, built = _solution({1: good, 2: second})
+        with pytest.raises(run_case.PostRefusal):
+            run_case.element_peaks(solution, built)

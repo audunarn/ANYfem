@@ -194,3 +194,26 @@ def test_timing_repeats_must_cover_the_compared_cases(tmp_path):
 def test_run_without_a_manifest_profile_is_refused():
     with pytest.raises(gate.GateError):
         gate.expected_ids({"case_ids": ["a"]})
+
+
+def test_timing_repeat_with_an_extra_record_fails(tmp_path):
+    """r3 P2: a stale extra record in one repeat is a coverage failure, not ignored."""
+    b = _write_runs(tmp_path / "b", [{"x": 10.0}] * 3)
+    n = _write_runs(tmp_path / "n", [{"x": 10.0}] * 3)
+    (n[1] / "cases" / "stale.json").write_text(json.dumps({"id": "stale", "timing_s": {"total": 1.0}}),
+                                                encoding="utf-8")
+    assert gate.paired_time(b, n, expected={"x"})["pass"] is False
+
+
+def test_records_of_another_schema_are_refused():
+    """r3 P2: v1 C1 records (MPa toes) are never reinterpreted against v2 records."""
+    old = rec("a")
+    old["schema"] = "anyfem.meshability.case-record-v1"
+    failures, _ = check(run(old), run(rec("a")))
+    assert rules(failures) == ["schema"]
+
+
+def test_runner_and_case_runner_agree_on_the_record_schema():
+    from tools.meshability import run_case, runner
+
+    assert runner.RECORD_SCHEMA == run_case.RECORD_SCHEMA == gate.SCHEMA

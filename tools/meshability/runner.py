@@ -24,6 +24,8 @@ sys.path.insert(0, str(HERE))
 
 import manifest  # noqa: E402
 
+RECORD_SCHEMA = "anyfem.meshability.case-record-v2"  # = run_case.RECORD_SCHEMA (checked in tests)
+
 THREAD_ENV = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
               "NUMEXPR_NUM_THREADS": "1", "VECLIB_MAXIMUM_THREADS": "1", "PYTHONHASHSEED": "0"}
 
@@ -69,12 +71,12 @@ def run_one(spec, outdir, python, no_routes=False):
         outcome = "CRASHED"
     if outcome is not None:
         tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-8:]
-        rec = {"schema": "anyfem.meshability.case-record-v1", "id": spec["id"], "spec": spec, "outcome": outcome,
+        rec = {"schema": RECORD_SCHEMA, "id": spec["id"], "spec": spec, "outcome": outcome,
                "gate": outcome.lower(), "returncode": child.proc.returncode, "log_tail": tail, "timing_s": {},
                "deadline_s": limit}
         out_path.write_text(json.dumps(rec, indent=1), encoding="utf-8")
     rec = json.loads(out_path.read_text(encoding="utf-8"))
-    rec.setdefault("schema", "anyfem.meshability.case-record-v1")
+    rec.setdefault("schema", RECORD_SCHEMA)
     rec.setdefault("id", spec["id"])
     rec.setdefault("spec", spec)
     rec.setdefault("timing_s", {})["process_wall"] = wall

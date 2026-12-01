@@ -26,7 +26,7 @@ sys.path.insert(0, str(HERE))
 
 import numpy as np  # noqa: E402
 
-RECORD_SCHEMA = "anyfem.meshability.case-record-v1"
+RECORD_SCHEMA = "anyfem.meshability.case-record-v2"
 ROUTES = ("smart_mapped", "quad_first", "auto", "native")
 GLOBAL = tuple(f"global_{a}_{s}" for s in ("top", "bot") for a in ("xx", "yy", "zz", "xy", "yz", "xz"))
 
@@ -108,7 +108,7 @@ def raised_in_harness(error):
         return False
 
 
-G3_FUNCTIONS = ("_qualified_s3_owner_normals", "assert_s3_admissible", "_add_shells")
+G3_FUNCTIONS = ("_qualified_s3_owner_normals", "assert_s3_admissible")
 G3_FILE = ("anyfem", "solve", "build.py")
 
 
@@ -147,6 +147,7 @@ def classify(error, stage):
         from anymesher.quad.quality_gate import QuadQualityRejected
     chain = _chain(error)
     text = str(error)
+    stage = next((k for k in ("solve", "mesh", "post") if stage == k or stage.endswith("_" + k)), stage)
     if stage == "solve":
         if (any(isinstance(e, S3QualityError) for e in chain) or "qualified S3 mesh" in text
                 or _raised_in(error, G3_FUNCTIONS)):
@@ -324,18 +325,25 @@ def element_peaks(solution, built):
     for e in shells:
         d = es[e]
         best = -math.inf
+        surfaces = {}
         for sfx in ("top", "bot"):
             c = {}
             for a in ("xx", "yy", "zz", "xy", "yz", "xz"):
                 key = f"global_{a}_{sfx}"
                 if key not in d:
                     raise PostRefusal(f"stress recovery of element {e} has no {key}")
-                values = np.atleast_1d(np.asarray(d[key], float))
+                try:
+                    values = np.atleast_1d(np.asarray(d[key], dtype=float))
+                except (TypeError, ValueError) as error:
+                    raise PostRefusal(f"stress recovery of element {e} has a non-numeric {key}") from error
                 if values.size == 0 or not np.all(np.isfinite(values)):
                     raise PostRefusal(f"stress recovery of element {e} has an empty or non-finite {key}")
                 c[a] = values
-            if len({v.shape for v in c.values()}) != 1:
-                raise PostRefusal(f"stress recovery of element {e} has mismatched {sfx} component shapes")
+            surfaces[sfx] = c
+        if len({v.shape for c in surfaces.values() for v in c.values()}) != 1:
+            raise PostRefusal(f"stress recovery of element {e} has mismatched component shapes")
+        for sfx in ("top", "bot"):
+            c = surfaces[sfx]
             vm = np.sqrt(0.5 * ((c["xx"] - c["yy"]) ** 2 + (c["yy"] - c["zz"]) ** 2 + (c["zz"] - c["xx"]) ** 2)
                          + 3.0 * (c["xy"] ** 2 + c["yz"] ** 2 + c["xz"] ** 2))
             best = max(best, float(np.max(vm)))
@@ -390,13 +398,16 @@ def refinements_for(spec, detail):
 
 
 def mesh_once(project, spec, refinements, *, strategy, strict, t3_warning=False):
+    """Build the request in harness code, then call the product's generate_mesh through the boundary."""
+
     from anymesher.recovery import MeshAutomationOptions
 
+    size = float(spec["size"])
     options = dict(strategy=strategy, refinements=refinements, order="linear",
                    automation=MeshAutomationOptions(strict_method=strict))
     if t3_warning:
         options["quad_t3_angle_action"] = "warning"
-    return project.generate_mesh(spec["size"], **options)
+    return product("mesh", project.generate_mesh, size, **options)
 
 
 def run(spec):
@@ -423,8 +434,8 @@ def run(spec):
         strategy = "quad_first" if method == "qf_t3warn" else method
         stage = "mesh"
         t = time.perf_counter()
-        mesh = product("mesh", mesh_once, detail.project, spec, refinements, strategy=strategy, strict=False,
-                       t3_warning=(method == "qf_t3warn"))
+        mesh = mesh_once(detail.project, spec, refinements, strategy=strategy, strict=False,
+                         t3_warning=(method == "qf_t3warn"))
         T["mesh"] = time.perf_counter() - t
         diag = getattr(mesh, "hybrid_diagnostics", {}) or {}
         auto = diag.get("automation") if isinstance(diag.get("automation"), dict) else None
@@ -508,8 +519,7 @@ def route_history(spec):
         item = {"route": route}
         try:
             detail = _builder(spec["detail"])(**spec.get("builder_args", {}))
-            mesh = product("mesh", mesh_once, detail.project, spec, refinements_for(spec, detail),
-                           strategy=route, strict=True)
+            mesh = mesh_once(detail.project, spec, refinements_for(spec, detail), strategy=route, strict=True)
             status = ((getattr(mesh, "hybrid_diagnostics", {}) or {}).get("automation") or {}).get("status")
             item["status"] = status
             item["outcome"] = "REFUSED" if status == "inspection_only" else "OK"
