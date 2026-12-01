@@ -933,6 +933,10 @@ def evaluate_result_axes(bound: Any, geometry: Any, definition: ResultAxesDefini
         cyl_hoop = np.array([rules[int(rule_of[row])].kind == "cylindrical" and rules[int(rule_of[row])].x == "hoop"
                              for row in station_row[st_ok]], dtype=bool)
         first_axis, _ = _unit_rows(r - np.einsum("ij,ij->i", r, n)[:, None] * n)
+        # a second projection pass: near the band (sine down to sin 0.1 deg) the
+        # normalization amplifies the first pass's rounding by 1/sine; projecting
+        # again restores orthogonality to rounding ("twice is enough")
+        first_axis, _ = _unit_rows(first_axis - np.einsum("ij,ij->i", first_axis, n)[:, None] * n)
         if cyl_hoop.any():
             first_axis[cyl_hoop], _ = _unit_rows(np.cross(n[cyl_hoop], first_axis[cyl_hoop]))
         second_axis = np.cross(n, first_axis)

@@ -696,6 +696,25 @@ def test_the_axis_point_domain_is_1e7_m_per_coordinate(flat, coordinate, valid):
             assert caught.value.code == "AXES_DEFINITION_INVALID", point
 
 
+def test_a_reference_just_outside_the_smallest_band_builds_an_orthonormal_frame(rotated):
+    """Codex r6 (interrupted, reproduced): at the smallest admitted band the
+    normalization of the projected reference amplifies rounding by 1/sine
+    (about 573); a second projection pass keeps every frame within 1e-14."""
+
+    project, _faces, bound, rotation = rotated
+    n = rotation @ np.array([0.0, 0.0, 1.0])
+    t = np.cross(n, [1.0, 0.0, 0.0])
+    t /= np.linalg.norm(t)
+    for k in range(50):
+        angle = math.radians(0.1 + 2e-4 * k)
+        reference = math.cos(angle) * n + math.sin(angle) * np.cross(t, n)
+        ev = _evaluate(bound, project, ResultAxesDefinition(
+            AxesRule(reference=tuple(reference), fallbacks=(), band_deg=0.1)))
+        assert set(ev.refusal) == {""}, (k, set(ev.refusal))
+        frame = np.stack((ev.a1, ev.a2, ev.nu), axis=2)
+        assert np.max(np.abs(np.einsum("sji,sjk->sik", frame, frame) - np.eye(3))) <= 1e-14
+
+
 def test_the_r5_reference_underflow_case_is_refused_typed(flat):
     """Codex r5: reference (1e-200, 0, 1) with band 1e-201 deg picked a wrong rung;
     the band is now refused at validation, and with the smallest admitted band
