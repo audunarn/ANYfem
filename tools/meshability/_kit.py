@@ -62,14 +62,42 @@ class Sketch:
         pairs = list(zip(pts, pts[1:] + (pts[:1] if close else [])))
         return [self.line(a, b) for a, b in pairs]
 
-    def face(self, edges, surface=None) -> int:
-        """A face on an explicit support; planar by default (fitted through the loop's points)."""
+    def face(self, edges, surface=None, normal=None) -> int:
+        """A face on an explicit support whose loop runs counter-clockwise about the support normal.
+
+        Planar by default: the chart is the loop's bounding rectangle (``plane_of``). ``add_face`` orders the
+        loop itself and may pick the direction opposing the support normal; strict quad_first then refused a
+        flat plate at S3 adjudication ("edge has equal traversal in elements", findings/loop_orientation_repro.py).
+        So an opposing loop is reversed and created with the same corner detection ``add_face`` uses.
+        """
+
+        from anygeometry.entities import OrientedEdge
 
         if surface is None:
-            surface = self.plane_of(edges)
-        return self.g.add_face(list(edges), surface=surface)
+            surface = self.plane_of(edges, normal)
+        u, v = getattr(surface, "u_vector", None), getattr(surface, "v_vector", None)
+        if u is None or v is None:  # non-planar supports keep add_face's own loop
+            return self.g.add_face(list(edges), surface=surface)
+        loop = self.g.order_loop(list(edges))
+        pts = []
+        for item in loop:
+            edge = self.g.edges[item.edge]
+            pts.append(np.asarray(self.g.vertex_position(edge.start if item.forward else edge.end), float))
+        newell = sum(np.cross(a, b) for a, b in zip(pts, pts[1:] + pts[:1]))
+        if float(np.dot(newell, np.cross(np.asarray(u, float), np.asarray(v, float)))) >= 0.0:
+            return self.g.add_face(list(edges), surface=surface)
+        reverse = tuple(OrientedEdge(item.edge, not item.forward) for item in reversed(loop))
+        corners = self.g._detect_corners(reverse) if len(reverse) >= 4 else None  # read only, as add_face does
+        return self.g.add_face_from_loop(reverse, corners, surface=surface)
 
-    def plane_of(self, edges):
+    def plane_of(self, edges, normal=None):
+        """Plane whose chart [0, 1]^2 is the loop's bounding rectangle in an orthonormal in-plane frame.
+
+        A Plane chart that does not cover every loop vertex is clamped in preparation and refused there
+        ("canonical face contact exceeds its qualified tolerance"; findings/plane_chart_cover_repro.py).
+        The normal follows ``normal`` or the sketch's hint when given.
+        """
+
         from anygeometry.surfaces import Plane
 
         pts = []
@@ -77,27 +105,19 @@ class Sketch:
             edge = self.g.edges[e]
             pts += [np.asarray(self.g.vertex_position(v), float) for v in (edge.start, edge.end)]
         pts = np.unique(np.round(np.asarray(pts), 12), axis=0)
-        # Origin and u along the first given edge (the barge builder's convention). A plane whose u axis
-        # is rotated off the face's edges was refused by structural preparation ("canonical face contact
-        # exceeds its qualified tolerance") on an L-junction that prepares with edge-aligned axes; that
-        # sensitivity is recorded as a finding (findings/plane_axis_prep_repro.py).
-        first = self.g.edges[edges[0]]
-        o = np.asarray(self.g.vertex_position(first.start), float)
-        u = np.asarray(self.g.vertex_position(first.end), float) - o
-        n = None
-        for p in pts:
-            c = np.cross(u, p - o)
-            if np.linalg.norm(c) > 1e-9 * max(1.0, np.linalg.norm(u)) ** 2:
-                n = c
-                break
-        if n is None:
-            raise ValueError("degenerate face loop")
-        if self.normal is not None and float(np.dot(n, self.normal)) < 0.0:
+        c = pts.mean(axis=0)
+        _, _, vt = np.linalg.svd(pts - c)
+        n = vt[2]
+        hint = normal if normal is not None else self.normal
+        if hint is not None and float(np.dot(n, hint)) < 0.0:
             n = -n
-        u = u / np.linalg.norm(u)
-        n = n / np.linalg.norm(n)
-        v = np.cross(n, u)
-        return Plane(o, u, v)
+        e1 = vt[0] - float(np.dot(vt[0], n)) * n
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(n, e1)
+        q = (pts - c) @ np.column_stack((e1, e2))
+        lo, hi = q.min(axis=0), q.max(axis=0)
+        origin = c + lo[0] * e1 + lo[1] * e2
+        return Plane(origin, (hi[0] - lo[0]) * e1, (hi[1] - lo[1]) * e2)
 
     def quad(self, a, b, c, d) -> int:
         return self.face(self.polyline([a, b, c, d]))

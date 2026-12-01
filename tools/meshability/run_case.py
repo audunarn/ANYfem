@@ -339,6 +339,13 @@ def run(spec):
                          "thickness": detail.thickness, "reference": detail.reference,
                          "reference_note": detail.reference_note, "zone_radius": zone_r, **detail.notes}
         refinements = refinements_for(spec, detail)
+        if any(r.mode == "refine" and r.size >= spec["size"] for r in refinements):
+            # A refine zone no finer than the level's global size is not a local refinement: the mesher
+            # rejects such a request by contract. Typed, excluded from the success denominators.
+            rec["outcome"] = "NOT_APPLICABLE"
+            rec["reason"] = f"local size {min(r.size for r in refinements):.6g} >= level size {spec['size']:.6g}"
+            T["total"] = time.perf_counter() - t0
+            return rec
         method = spec["method"]
         strategy = "quad_first" if method == "qf_t3warn" else method
         stage = "mesh"

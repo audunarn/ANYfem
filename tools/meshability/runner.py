@@ -122,7 +122,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("profile", choices=("full", "smoke", "confirm"))
     ap.add_argument("outdir", type=Path)
-    ap.add_argument("--workers", type=int, default=16)
+    ap.add_argument("--workers", type=int, default=8)  # owner load rule 2026-12-01: 8 inside a granted slot
     ap.add_argument("--only", nargs="*", default=())
     ap.add_argument("--no-routes", action="store_true")
     ap.add_argument("--python", default=sys.executable)

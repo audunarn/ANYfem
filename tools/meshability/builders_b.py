@@ -20,35 +20,9 @@ PRESSURE = 50.0e3  # lateral pressure, Pa
 
 
 def _face(sk, edges, normal=None):
-    """A planar face whose Plane chart [0, 1]^2 covers the whole loop.
+    """A planar face through the shared kit (bounding-rectangle chart, loop oriented with the normal)."""
 
-    ``Sketch.face`` fits ``Plane(o, u, v)`` from the loop's points but its parallelogram need not
-    contain every vertex; then ``face_local_uv`` clamps and structural preparation refuses with
-    "canonical face contact exceeds its qualified tolerance" at T-junctions. Here the chart is
-    the loop's bounding rectangle in an orthonormal in-plane frame (normal by the hint).
-    """
-
-    from anygeometry.surfaces import Plane
-
-    g = sk.g
-    pts = []
-    for e in edges:
-        edge = g.edges[e]
-        pts += [np.asarray(g.vertex_position(v), float) for v in (edge.start, edge.end)]
-    pts = np.unique(np.round(np.asarray(pts), 12), axis=0)
-    c = pts.mean(axis=0)
-    _, _, vt = np.linalg.svd(pts - c)
-    n = vt[2]
-    hint = normal if normal is not None else sk.normal
-    if hint is not None and float(np.dot(n, hint)) < 0.0:
-        n = -n
-    e1 = vt[0] - float(np.dot(vt[0], n)) * n
-    e1 /= np.linalg.norm(e1)
-    e2 = np.cross(n, e1)
-    q = (pts - c) @ np.column_stack((e1, e2))
-    lo, hi = q.min(axis=0), q.max(axis=0)
-    origin = c + lo[0] * e1 + lo[1] * e2
-    return g.add_face(list(edges), surface=Plane(origin, (hi[0] - lo[0]) * e1, (hi[1] - lo[1]) * e2))
+    return sk.face(edges, normal=None if normal is None else np.asarray(normal, float))
 
 
 def _quad(sk, a, b, c, d, normal=None):

@@ -36,7 +36,8 @@ def build(run_dir):
     recs, meta = load(run_dir)
     allr = list(recs.values())
     product = [r for r in allr if r["spec"].get("product")]
-    denom = [r for r in product if r["spec"].get("expected") != "reserved"]
+    not_applicable = [r for r in product if r["outcome"] == "NOT_APPLICABLE"]
+    denom = [r for r in product if r["spec"].get("expected") != "reserved" and r["outcome"] != "NOT_APPLICABLE"]
     diag = [r for r in allr if not r["spec"].get("product")]
     lines = [f"# Meshability run: {Path(run_dir).name}", ""]
     lines.append(f"- manifest `{meta.get('manifest')}`, profile `{meta.get('profile')}`, {meta.get('cases')} cases, "
@@ -46,7 +47,8 @@ def build(run_dir):
     lines += ["", "## Headline", "",
               f"- Success under local refinement (fixed denominator): **{rate([r for r in denom if r['spec']['local'] in LOCAL_REFINED])}**",
               f"- Success, all product cases on the denominator: {rate(denom)}",
-              f"- Reserved (excluded): {len(product) - len(denom)}; diagnostic (excluded): {len(diag)}", ""]
+              f"- Excluded: reserved {sum(r['spec'].get('expected') == 'reserved' for r in product)}, "
+              f"not applicable (local size >= level size) {len(not_applicable)}, diagnostic {len(diag)}", ""]
     lines += ["## Outcomes", "", "| outcome | product | diagnostic |", "|---|---|---|"]
     kp = collections.Counter(_key(r) for r in product)
     kd = collections.Counter(_key(r) for r in diag)

@@ -98,3 +98,14 @@ def test_determinism_requires_identical_digests_and_values():
     assert gate.determinism(a, json.loads(json.dumps(a))) == []
     b = run(rec("a", digest="d2"), rec("b", outcome="REFUSED", gate_id="G2"))
     assert sorted(p["field"] for p in gate.determinism(a, b)) == ["gate", "solve_digest"]
+
+
+def test_multi_toe_hotspots_are_compared_per_toe():
+    def toe(cid, deck):
+        r = rec(cid)
+        r["results"]["hotspot"] = {"Port deck": {"value_mpa": deck}, "Port bulkhead": {"value_mpa": -17.0}}
+        return r
+
+    assert gate.compare(run(toe("a", 67.7)), run(toe("a", 67.7)))[0] == []
+    failures, _ = gate.compare(run(toe("a", 67.7)), run(toe("a", 67.7 * (1 + 1e-6))))
+    assert [(f["rule"], f["metric"]) for f in failures] == [("drift_same_digest", "hotspot:Port deck")]

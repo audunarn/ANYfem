@@ -68,10 +68,24 @@ def _scale(rec):
 
 def _metric(rec, name):
     res = rec.get("results") or {}
+    if name.startswith("hotspot:"):  # one weld toe of a multi-toe hot-spot record
+        v = (res.get("hotspot") or {}).get(name.split(":", 1)[1])
+        return v.get("value_mpa") if isinstance(v, dict) else v
     v = res.get(name)
     if name == "hotspot" and isinstance(v, dict):
-        v = v.get("value")
+        v = v.get("value") if "value" in v else None
     return v
+
+
+def metrics_of(*records):
+    """METRICS plus one entry per weld toe when a record carries several hot-spots."""
+
+    names = list(METRICS)
+    for rec in records:
+        hs = (rec.get("results") or {}).get("hotspot")
+        if isinstance(hs, dict) and "value" not in hs:
+            names += [f"hotspot:{k}" for k in sorted(hs) if f"hotspot:{k}" not in names]
+    return names
 
 
 def compare(base, new, accept=None, base_meta=None, new_meta=None):
@@ -101,7 +115,7 @@ def compare(base, new, accept=None, base_meta=None, new_meta=None):
             continue
         same = b.get("solve_digest") == n.get("solve_digest")
         floor = 1.0e-6 * _scale(b)
-        for m in METRICS:
+        for m in metrics_of(b, n):
             bv, nv = _metric(b, m), _metric(n, m)
             if not _finite(bv):
                 continue
@@ -134,7 +148,7 @@ def determinism(first, second):
         pairs = [("outcome", a.get("outcome"), b.get("outcome")), ("gate", a.get("gate"), b.get("gate")),
                  ("mesh_digest", (a.get("mesh") or {}).get("digest"), (b.get("mesh") or {}).get("digest")),
                  ("solve_digest", a.get("solve_digest"), b.get("solve_digest"))]
-        pairs += [(m, _metric(a, m), _metric(b, m)) for m in METRICS]
+        pairs += [(m, _metric(a, m), _metric(b, m)) for m in metrics_of(a, b)]
         for name, x, y in pairs:
             if x != y:
                 problems.append({"case": cid, "field": name, "first": x, "second": y})
