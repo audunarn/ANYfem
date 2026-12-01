@@ -222,13 +222,9 @@ def test_a_failing_control_pipe_allocation_releases_every_pipe(monkeypatch):
 @pytest.mark.skipif(os.name != "nt", reason="the job object is the Windows containment mechanism")
 def test_a_failing_process_construction_releases_the_job_object(monkeypatch):
     closed_jobs = []
-
-    class RecordingTree(job_process.WorkerTree):
-        def close(self):
-            closed_jobs.append(self._job)
-            super().close()
-
-    monkeypatch.setattr(job_process, "WorkerTree", RecordingTree)
+    real_close = job_process._close_job_handle_quietly
+    monkeypatch.setattr(job_process, "_close_job_handle_quietly",
+                        lambda job: (closed_jobs.append(job), real_close(job)))
     pipes = _pipe_recording_context(monkeypatch, process_error=RuntimeError("no process object"))
     with pytest.raises(RuntimeError, match="no process object"):
         _run(helpers.add, containment=True)
@@ -270,6 +266,7 @@ def test_cancel_after_a_hard_stop_does_not_hang_the_job_thread(containment):
         assert not owned["process"].is_alive(), "the hard stop must land before the cancellation"
         # ... and the user's cancellation reaches the job thread afterwards.
         token.cancel("cancelled by caller")
+        owned["cancelled_after_stop"] = True
 
     outcome = {}
 
@@ -290,6 +287,7 @@ def test_cancel_after_a_hard_stop_does_not_hang_the_job_thread(containment):
     thread.start()
     thread.join(30)
     assert not thread.is_alive(), "the job thread hung forwarding a cancellation to a stopped worker"
+    assert owned.get("cancelled_after_stop"), "the stop-then-cancel order was never exercised"
     assert "value" not in outcome, "a stopped, cancelled job must not publish a result"
     assert isinstance(outcome.get("error"), WorkerProcessError), outcome.get("error")
     assert not owned["process"].is_alive()

@@ -1535,6 +1535,15 @@ def _stop_or_verify(
         failures.append(unretired)
 
 
+def _close_job_handle_quietly(job: Any) -> None:
+    """Close a Windows job handle that no WorkerTree owns; never raises."""
+
+    try:
+        _windows_kernel32().CloseHandle(job)
+    except Exception:  # noqa: BLE001 - a startup failure is already propagating
+        pass
+
+
 def _send_cancellation(connection: Any) -> None:
     """Forward a cancellation to the worker; never blocks on its state.
 
@@ -1707,8 +1716,9 @@ def run_in_worker_process(
         for handle in (control_parent, control_child, receiver, sender, cancel_receiver, cancel_sender):
             _close_quietly(handle)
         if job is not None and tree is None:
-            # The raw job handle has no owner yet: release it here.
-            WorkerTree(None, job=job).close()
+            # The raw job handle has no owner yet: release it here, directly
+            # (no allocation that could fail the same way again).
+            _close_job_handle_quietly(job)
         raise
     started = False
     incoming = _IncomingMessage()
