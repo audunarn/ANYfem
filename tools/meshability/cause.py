@@ -80,7 +80,7 @@ def run(kind, args, sizing, out):
         project, target, refs, strategy = barge_project(float(args[0]), sizing)
     else:
         project, target, refs, strategy = detail_project(args[0], args[1], args[2], sizing)
-    rec = {"kind": kind, "args": args, "sizing": sizing, "target": target, "strategy": strategy,
+    rec = {"schema": "anyfem.meshability.cause-record-v1", "kind": kind, "args": args, "sizing": sizing, "target": target, "strategy": strategy,
            "diagnostic": "quad_t3_angle_action=warning (G1 to warning, diagnostic only)",
            "requested_sizes": sorted({round(r.size, 6) for r in refs} | {round(target, 6)})}
     common = dict(strategy=strategy, refinements=refs, order="linear", quad_t3_angle_action="warning")

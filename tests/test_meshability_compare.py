@@ -239,3 +239,16 @@ def test_foreign_or_unversioned_records_are_never_evaluated(tmp_path):
         r["schema"] = "anyfem.meshability.case-record-v1"
         f.write_text(json.dumps(r), encoding="utf-8")
     assert gate.paired_time(b, n, expected={"x"})["pass"] is False
+
+
+def test_runner_never_stamps_a_schema_on_a_childs_record():
+    """r5 sweep: an unversioned or foreign record from a case process is a harness defect, not a v2 record."""
+    from tools.meshability import runner
+
+    spec = {"id": "a"}
+    for written in ({"id": "a", "outcome": "OK"}, {"id": "a", "outcome": "OK", "schema": "anyfem.meshability.case-record-v1"},
+                    {"id": "b", "outcome": "OK", "schema": gate.SCHEMA}):
+        checked = runner.checked_record(written, spec, 120)
+        assert checked["outcome"] == "CRASHED" and checked["schema"] == gate.SCHEMA
+    good = {"id": "a", "outcome": "OK", "schema": gate.SCHEMA}
+    assert runner.checked_record(good, spec, 120) is good

@@ -30,6 +30,16 @@ THREAD_ENV = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THRE
               "NUMEXPR_NUM_THREADS": "1", "VECLIB_MAXIMUM_THREADS": "1", "PYTHONHASHSEED": "0"}
 
 
+def checked_record(rec, spec, limit):
+    """The child's writer must stamp the current schema and this case's id; it is never stamped on its behalf."""
+
+    if rec.get("schema") != RECORD_SCHEMA or rec.get("id", spec["id"]) != spec["id"]:
+        return {"schema": RECORD_SCHEMA, "id": spec["id"], "spec": spec, "outcome": "CRASHED", "gate": "harness",
+                "message": f"record writer produced schema {rec.get('schema')!r} / id {rec.get('id')!r}",
+                "timing_s": {}, "deadline_s": limit}
+    return rec
+
+
 ROUTE_ALLOWANCE_S = 240  # separate budget for the strict per-route runs after a refusal
 
 
@@ -75,8 +85,7 @@ def run_one(spec, outdir, python, no_routes=False):
                "gate": outcome.lower(), "returncode": child.proc.returncode, "log_tail": tail, "timing_s": {},
                "deadline_s": limit}
         out_path.write_text(json.dumps(rec, indent=1), encoding="utf-8")
-    rec = json.loads(out_path.read_text(encoding="utf-8"))
-    rec.setdefault("schema", RECORD_SCHEMA)
+    rec = checked_record(json.loads(out_path.read_text(encoding="utf-8")), spec, limit)
     rec.setdefault("id", spec["id"])
     rec.setdefault("spec", spec)
     rec.setdefault("timing_s", {})["process_wall"] = wall
@@ -101,9 +110,10 @@ def pins():
         pass
     for repo, root in roots.items():
         try:
-            sha = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+            sha = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True,
+                                 timeout=60).stdout.strip()
             dirty = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
-                                   capture_output=True, text=True).stdout.strip()
+                                   capture_output=True, text=True, timeout=60).stdout.strip()
             out[repo] = {"sha": sha, "dirty_tracked": bool(dirty), "root": str(root)}
         except Exception as error:
             out[repo] = {"error": str(error)}
