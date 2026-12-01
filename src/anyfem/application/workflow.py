@@ -50,7 +50,7 @@ from ..solve.run import (
     solve_transient,
 )
 
-from ..presentation.scene import (Polyline, Scene, build_attribute_overlay, build_collision_overlay, build_geometry_scene, build_mesh_scene, build_persisted_result_scene, build_result_scene, geometry_display_resolution)
+from ..presentation.scene import (Polyline, Scene, build_attribute_overlay, build_collision_overlay, build_geometry_scene, build_mesh_scene, build_persisted_result_scene, build_result_scene, display_ownership, geometry_display_resolution, trimmed_face_meshes)
 from .worker import JobWorkerFacade
 from .mesh_publication import (
     PublicationTicket, check_ticket, commit_generated_mesh, publication_ticket, retained_mesh, unchanged_record,
@@ -192,7 +192,8 @@ class WorkbenchWorkflow:
         self._mesh_details_record_id: Optional[str] = None
         self._mesh_layout_preview: tuple[Any, Any] | None = None
         self._inspection_mesh = None
-        self._geometry_scene_cache: tuple[object, Scene, Scene] | None = None
+        # (key, scene, interaction scene, trimmed face meshes of that geometry revision)
+        self._geometry_scene_cache: tuple[object, Scene, Scene, object, object] | None = None
         self._closing = False
         self._refresh_suspended = 0
         self._project_lock: ProjectLock | None = None
@@ -673,6 +674,8 @@ class WorkbenchWorkflow:
         effective_native_backend = (
             None if resolved_strategy == "mapped" else requested_backend
         )
+        if _regional_update:
+            self._refuse_regional_parent()
         ticket = publication_ticket(self)
         settings = MeshSettings.create(
             target_size, element_order=self.project.element_order, overrides=self.seeding_overrides,
@@ -711,6 +714,8 @@ class WorkbenchWorkflow:
                 execution_policy=execution_policy,
                 pool_lease=pool_lease,
             )
+        # Offsets the mesher was handed for this mesh (numbering returns a new object).
+        mesher_offsets = None if update else getattr(created_mesh, "_anyfem_mesher_beam_offsets", None)
         automation_result = created_mesh.hybrid_diagnostics.get("automation", {})
         inspection_only = automation_result.get("status") == "inspection_only"
         if update is None and not inspection_only:
@@ -841,7 +846,8 @@ class WorkbenchWorkflow:
             commit_generated_mesh(self, ticket, record, created_mesh, baseline,
                                   retained_nodes=update.retained_nodes if update else (),
                                   retained_elements=update.retained_elements if update else (),
-                                  repairs=_reference_repairs, settings_hash=settings.input_hash)
+                                  repairs=_reference_repairs, settings_hash=settings.input_hash,
+                                  mesher_offsets=mesher_offsets)
         self._mesh_details_record_id = record.id
         self._meshes[record.id] = created_mesh
         if inspection_only:
@@ -869,8 +875,26 @@ class WorkbenchWorkflow:
         self.refresh_panels()
         return created_mesh
 
+    def _refuse_regional_parent(self, parent_id=None):
+        """Offset-rule and changed-offset refusals of the Update mesh parent.
+
+        Called before the publication ticket, which reads retained meshes.
+        """
+        if parent_id is None:
+            numbering = self.project.mesh_numbering
+            parent_id = (numbering.active_mesh_id if numbering.generation
+                         else getattr(self, "mesh_record_id", None))
+        record = self.project.mesh_records.get(parent_id)
+        from ..beam_offset_rule import REFUSAL, has_rule_stale_records, is_rule_stale
+        if (record is None and has_rule_stale_records(self.project)) or (
+                record is not None and is_rule_stale(record)):
+            raise ValueError(REFUSAL)
+        from .mesh_publication import require_regional_parent
+        require_regional_parent(self.project, record)
+        return record
+
     def _regional_parent(self, ticket):
-        record = self.project.mesh_records.get(ticket.parent_id)
+        record = self._refuse_regional_parent(ticket.parent_id)
         baseline = record.summary.get("regional_baseline") if record else None
         if baseline is None:
             if record is not None and record.summary.get("regional_refusal"):
@@ -967,6 +991,7 @@ class WorkbenchWorkflow:
         )
         if _preview_update:
             from ..regional_dispatch import plan_regional_update
+            self._refuse_regional_parent()
             ticket = publication_ticket(self)
             parent_mesh, baseline = self._regional_parent(ticket)
             plan = plan_regional_update(self.project, settings, baseline)
@@ -999,6 +1024,8 @@ class WorkbenchWorkflow:
         effective_native_backend = (
             None if settings.strategy == "mapped" else requested_backend
         )
+        if _regional_update:
+            self._refuse_regional_parent()
         ticket = publication_ticket(self)
         if _regional_update:
             from ..mesh_jobs import RegionalJobInput
@@ -1015,6 +1042,8 @@ class WorkbenchWorkflow:
         else:
             settings = replace(settings, publication_allocation=ticket.allocation)
         snapshot = self.session.snapshot()
+        from .mesh_publication import require_snapshot_of_ticket
+        require_snapshot_of_ticket(snapshot, ticket)
         record = MeshRecord(
             name=f"Mesh {len(self.project.mesh_records) + 1}",
             source_model_hash=snapshot.revision.model_hash,
@@ -1107,13 +1136,47 @@ class WorkbenchWorkflow:
     def mesh_record_state(self, record: MeshRecord) -> str:
         """Return persisted state with revision-based staleness applied."""
 
+        session = self.session
+        # The project equals its committed revision outside a transaction and
+        # while the revision is being published.  Inside an open transaction
+        # the state is computed against the live model and nothing is cached.
+        cacheable = (not getattr(session, "_transaction_depth", 0)
+                     or getattr(session, "_publishing_revision", False))
+        live = None
+        if not cacheable and record.status in ("completed", "inspection_only", "stale"):
+            from .mesh_publication import current_mesh_sources
+            live = current_mesh_sources(self.project)
+        reference = live[0] if live is not None else session.revision.model_hash
         if record.status in ("completed", "inspection_only", "stale") and (
             record.source_model_hash
-            and record.source_model_hash != self.session.revision.model_hash
+            and record.source_model_hash != reference
         ):
-            if record.summary.get("mesh_sources") is not None:
-                from .mesh_publication import changed_mesh_sources
-                if not changed_mesh_sources(self.project, record):
+            sources = record.summary.get("mesh_sources")
+            if sources is not None:
+                from copy import deepcopy
+                from .mesh_publication import BEAM_OFFSETS_KEY, changed_mesh_sources, current_mesh_sources
+                # Outside a transaction the current sources are computed once
+                # per revision and each record's verdict is cached against
+                # copies of its own inputs, so a tree refresh pays the
+                # comparison once per edit, not per record per paint.
+                revision = session.revision.model_hash
+                offsets = record.summary.get(BEAM_OFFSETS_KEY)
+                if cacheable:
+                    memo = self.__dict__.get("_mesh_source_memo")
+                    if memo is None or memo[0] != revision:
+                        memo = self.__dict__["_mesh_source_memo"] = (revision, current_mesh_sources(self.project), {})
+                    current, verdicts = memo[1], memo[2]
+                    hit = verdicts.get(record.id)
+                    if (hit is not None and hit[1] == record.source_model_hash and hit[4] == record.kind
+                            and hit[2] == sources and hit[3] == offsets):
+                        changed = hit[0]
+                    else:
+                        changed = bool(changed_mesh_sources(self.project, record, current))
+                        verdicts[record.id] = (changed, record.source_model_hash,
+                                               deepcopy(sources), deepcopy(offsets), record.kind)
+                else:
+                    changed = bool(changed_mesh_sources(self.project, record, live))
+                if not changed:
                     return str(record.status)
             return "stale"
         return str(record.status)
@@ -1377,6 +1440,11 @@ class WorkbenchWorkflow:
         if self.mesh is None:
             if self._inspection_mesh is not None:
                 raise ValueError("inspection-only mesh cannot be solved; generate an admitted mesh first")
+            from ..beam_offset_rule import REFUSAL, is_rule_stale
+            for shown in (self.project.mesh_numbering.active_mesh_id, getattr(self, "_mesh_details_record_id", None)):
+                record = self.project.mesh_records.get(shown or "")
+                if record is not None and is_rule_stale(record):
+                    raise ValueError(REFUSAL)
             if self.project.mesh_numbering.active_mesh_id:
                 raise ValueError("the published mesh is stale after a model edit; update or rebuild the mesh before solving")
             raise ValueError("generate a mesh first")
@@ -1469,6 +1537,7 @@ class WorkbenchWorkflow:
         )
         if mesh_record is not None:
             mesh_hash = mesh_record.mesh_hash
+        request_flags = _requested_recovery(output_scopes)
         record = self.job_manager.submit(
             definition,
             self.session.snapshot(),
@@ -1478,22 +1547,10 @@ class WorkbenchWorkflow:
                 "solver_function": function,
                 "analysis_name": analysis,
                 "options": job_options,
-                "requested_stress": any(
-                    key.startswith("stress")
-                    for scope in output_scopes for key in scope["request"]["quantity_keys"]
-                ),
-                "requested_global_stress": any(
-                    scope["request"]["basis"] == "global" and scope["request"]["recovery"] != "patch" and
-                    any(key.startswith("stress") for key in scope["request"]["quantity_keys"])
-                    for scope in output_scopes
-                ),
-                "requested_patch_stress": any(
-                    scope["request"]["recovery"] == "patch" and
-                    any(key.startswith("stress") for key in scope["request"]["quantity_keys"])
-                    for scope in output_scopes
-                ),
+                **request_flags,
             },
             name=definition.name,
+            **_job_submit_options(request_flags),
         )
         self.active_job_id = record.id
         input_report = _submitted_input_report(
@@ -1898,6 +1955,9 @@ class WorkbenchWorkflow:
         )
         cached = self._geometry_scene_cache
         if cached is None or cached[0] != cache_key:
+            # trimmed cylinder/cone faces are tessellated once and shared by both scenes
+            ownership = display_ownership(self.project.geometry, entity_owners)
+            trimmed_faces = trimmed_face_meshes(self.project.geometry, ownership=ownership)
             scene = build_geometry_scene(
                 self.project,
                 divisions=resolution.divisions,
@@ -1906,6 +1966,8 @@ class WorkbenchWorkflow:
                 entity_owners=entity_owners,
                 exposed_feature_ids=exposed_features,
                 plate_edges=plate_edges,
+                trimmed_faces=trimmed_faces,
+                ownership=ownership,
             )
             interaction_scene = build_geometry_scene(
                 self.project,
@@ -1915,10 +1977,12 @@ class WorkbenchWorkflow:
                 entity_owners=entity_owners,
                 exposed_feature_ids=exposed_features,
                 plate_edges=plate_edges,
+                trimmed_faces=trimmed_faces,
+                ownership=ownership,
             )
-            self._geometry_scene_cache = (cache_key, scene, interaction_scene)
+            self._geometry_scene_cache = (cache_key, scene, interaction_scene, trimmed_faces, ownership)
         else:
-            _key, scene, interaction_scene = cached
+            _key, scene, interaction_scene, _trimmed, _ownership = cached
         self.viewport.show(
             self._with_attributes(self._colour_model_scene(scene)),
             interaction_scene=self._with_attributes(self._colour_model_scene(interaction_scene)),
@@ -2318,6 +2382,17 @@ class WorkbenchWorkflow:
 
 
 
+    def _cached_trim_display(self, project):
+        """The geometry scene's trimmed meshes and ownership for ``project``'s overlay: ``{}`` when there are none.
+
+        Both are used only while the geometry object and revision are unchanged (they check that themselves).
+        """
+
+        cached = self._geometry_scene_cache
+        if cached is None or project is not self.project:
+            return {}
+        return {"trimmed_faces": cached[3], "ownership": cached[4]}
+
     def _with_attributes(
         self,
         scene,
@@ -2343,6 +2418,7 @@ class WorkbenchWorkflow:
                 show_loads=show_loads,
                 show_masses=show_masses,
                 show_imperfections=show_imperfections,
+                **self._cached_trim_display(self.project if project is None else project),
             )
         )
 
@@ -4584,6 +4660,44 @@ def _submitted_input_report(
     return json.dumps(payload, indent=2, sort_keys=True, allow_nan=False)
 
 
+def _job_submit_options(request_flags):
+    """Extra ``JobManager.submit`` options of an analysis job: a shell result-axes
+    request runs the analysis worker contained, so it may start the axes step's
+    contained child jobs (D2-1 PR 2); every other job is submitted as before."""
+
+    return {"containment": True} if request_flags.get("requested_shell_axes") else {}
+
+
+def _requested_recovery(output_scopes):
+    """The ``requested_*`` keyword flags of :func:`_execute_analysis_job`
+    implied by the frozen output requests.
+
+    Only an ``axes_*`` request adds anything beyond the three stress flags:
+    ``requested_shell_axes``, plus both ``requested_stress`` and
+    ``requested_global_stress`` (design D2 rev 4, section 5: the global
+    surface tensors stay available next to the station records).  Without
+    one, the flags are exactly what they were before D2-1.
+    """
+
+    keys = [(scope, key) for scope in output_scopes for key in scope["request"]["quantity_keys"]]
+    flags = {
+        "requested_stress": any(key.startswith("stress") for _scope, key in keys),
+        "requested_global_stress": any(
+            scope["request"]["basis"] == "global" and scope["request"]["recovery"] != "patch" and
+            any(key.startswith("stress") for key in scope["request"]["quantity_keys"])
+            for scope in output_scopes
+        ),
+        "requested_patch_stress": any(
+            scope["request"]["recovery"] == "patch" and
+            any(key.startswith("stress") for key in scope["request"]["quantity_keys"])
+            for scope in output_scopes
+        ),
+    }
+    if any(key.strip().lower().startswith("axes") for _scope, key in keys):
+        return {**flags, "requested_stress": True, "requested_global_stress": True, "requested_shell_axes": True}
+    return flags
+
+
 def _execute_analysis_job(
     *,
     project: Project,
@@ -4595,6 +4709,7 @@ def _execute_analysis_job(
     requested_stress=False,
     requested_global_stress=False,
     requested_patch_stress=False,
+    requested_shell_axes=False,
 ):
     """Build, preflight and solve one immutable JobManager request."""
 
@@ -4667,6 +4782,30 @@ def _execute_analysis_job(
     if cancellation_token is not None and "cancellation_token" in inspect.signature(solver_function).parameters:
         resolved["cancellation_token"] = cancellation_token
     solution = solver_function(**resolved)
+    axes = None
+    if requested_shell_axes:
+        # Started before the ordinary recoveries (owner decisions 2026-11-27
+        # D2-1 (b) and 2026-11-28 route A): admission, digests and the
+        # transported copy are taken on the pre-recovery model; the child jobs
+        # (or, where they are unavailable, the serial step, done here) run
+        # while the worker does the ordinary recoveries below.
+        axes = _start_shell_axes_records(solution, progress, cancellation_token)
+    try:
+        _ordinary_recoveries(solution, progress, cancellation_token, requested_stress,
+                             requested_global_stress, requested_patch_stress)
+    except BaseException:
+        if axes is not None:
+            axes.abort()
+        raise
+    if axes is not None:
+        axes.finish()
+    return solution
+
+
+def _ordinary_recoveries(solution, progress, cancellation_token, requested_stress,
+                         requested_global_stress, requested_patch_stress):
+    """The requested ordinary stress recoveries of a solved analysis job."""
+
     if requested_stress:
         from ..post.results import LinearBatchSolution, NonlinearSolution, TransientSolution
         recovery_solutions = (solution,)
@@ -4705,7 +4844,43 @@ def _execute_analysis_job(
                 case_solution._requested_patch_stress = recovery(patch_config=PatchRecoveryConfig())
                 if cancellation_token is not None:
                     cancellation_token.raise_if_cancelled("requested patch stress recovery")
-    return solution
+
+
+def _start_shell_axes_records(solution, progress, cancellation_token=None):
+    """Start the shell result-axes station records of a linear static run (D2-1).
+
+    Only on an ``axes_*`` request, in the analysis worker.  Linear static and
+    batch linear static are the qualified analyses (the request gate refuses
+    the others before submission); any other result type is refused here too,
+    so an ungated caller cannot attach records built from the wrong model.
+    Returns the running fan-out (``finish`` after the ordinary recoveries,
+    ``abort`` on failure) or None when the records are already attached.
+    """
+
+    from ..post.results import LinearBatchSolution, LinearSolution
+    from ..post.shell_axes_parallel import ShellAxesFanOut
+
+    if type(solution) is LinearBatchSolution:
+        cases = tuple(solution.shapes)
+        analysis = "batch_linear_static"
+        if not all(type(case) is LinearSolution for case in cases):
+            raise ValueError("[AXES_ANALYSIS_NOT_QUALIFIED] a batch case is not a linear static solution")
+        names = tuple(str(name) for name in solution.case_names)
+        if len(names) != len(cases):
+            raise ValueError("linear batch case names do not match its shapes")
+    elif type(solution) is LinearSolution:
+        cases = (solution,)
+        analysis = "linear_static"
+        names = None
+    else:
+        raise ValueError(f"[AXES_ANALYSIS_NOT_QUALIFIED] shell result axes are qualified for linear "
+                         f"static analyses only, not {type(solution).__name__}")
+    provenances = []
+    for index, case_solution in enumerate(cases):
+        label = str(getattr(case_solution, "label", "") or "")
+        provenances.append({"analysis": analysis, "case_index": index, "case_label": label,
+                            **({} if names is None else {"case_name": names[index]})})
+    return ShellAxesFanOut.start(cases, provenances, progress, cancellation_token, owner=solution)
 
 
 def _format_preflight_errors(errors) -> str:

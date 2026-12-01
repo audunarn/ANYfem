@@ -44,9 +44,11 @@ that file compatibility does not qualify older installed package generations.
 ANYtimeseries remains independent of this release graph.
 
 Current development requires ANYfeSolver 0.5.x and ANYfeSolver-results 2.2 or later in major version 2. CI and the solver installation
-command below pin `f54e3cde5abf70cb8c989eb106119eedd3e33025`, which includes
-the Q4 assumed-strain plastic route, unified Q4 elastic response and S3 von
-Karman response. A package version alone does not identify these law updates.
+command below pin `3bb126075561f7fc3ff4eb3c238723d21b2bd25c`, which includes
+the Q4 assumed-strain plastic route, unified Q4 elastic response, S3 von
+Karman response and the opt-in shell result-axes module
+(`anyfesolver.shell_axes_outputs`, ANYfeSolver#94) with its public admission
+gate `admit_shell_axes` and the admitted recovery caches (ANYfeSolver#98). A package version alone does not identify these law updates.
 The application integration regressions exercise public build, nonlinear solve,
 committed recovery, cancellation and S3 admission; they do not extend the
 qualified release graph above. Solver capability and material-domain refusals
@@ -163,21 +165,22 @@ python -m anyfem.ui.qt
 
 The default PySide6 workbench uses the shared workflow and the Qt host in the updated
 ANY3dView checkout at candidate commit
-[`d8b82686e477920cb485a7d32e6f04699b6f4d6f`](https://github.com/audunarn/ANY3dView/commit/d8b82686e477920cb485a7d32e6f04699b6f4d6f).
+[`6fa628bc3a9e1c74548901678ff2ee8033e6c5dc`](https://github.com/audunarn/ANY3dView/commit/6fa628bc3a9e1c74548901678ff2ee8033e6c5dc).
 Install this exact source candidate before the ANYfem GUI extra:
 
 ```bash
-python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@f54e3cde5abf70cb8c989eb106119eedd3e33025" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@660430a5041a8315c523bdb542d64271f9445f7a" "ANYmesher @ git+https://github.com/audunarn/ANYmesh.git@b9814874c692bc675306c90176c03c5fbd05c5a0"
-python -m pip install "ANY3dView[gpu,qt] @ git+https://github.com/audunarn/ANY3dView.git@d8b82686e477920cb485a7d32e6f04699b6f4d6f"
+python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@3bb126075561f7fc3ff4eb3c238723d21b2bd25c" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@3f1db903f5321f56c22f12422aa8cbf64612904a" "ANYmesher @ git+https://github.com/audunarn/ANYmesh.git@a3a43786b2de15f94dd09722b4a670ffeab9328f"
+python -m pip install "ANY3dView[gpu,qt] @ git+https://github.com/audunarn/ANY3dView.git@6fa628bc3a9e1c74548901678ff2ee8033e6c5dc"
 python -m pip install -e ".[gui]"
 ```
 
-The published ANY3dView 0.5.5 wheel does not supply its Qt host; the `gui` extra
-therefore pins the published viewer source commit above until an owner release
-provides it. The GUI extra also pins the coordinated ANYmesher source because
-the published 0.5.0 wheel lacks the workbench's meshing-control APIs.
-The committed owner snapshots above match the candidate
-CI inputs; they do not change the qualified release graph. In that environment,
+The `gui` extra requires `ANY3dView[gpu,qt]>=0.5.6,<0.6` with its Qt host; the source commit
+above (ANY3dView 0.5.6, the one CI checks out) provides it. The GUI extra also pins
+the coordinated ANYmesher source because the published 0.5.0 wheel lacks the
+workbench's meshing-control APIs. The ANYfeSolver, ANYgeometry, ANYmesher and ANY3dView
+revisions above are the ones CI checks out; the application lane
+(`.github/workflows/application-lane.yml`) lists the full dependency set. They do not
+change the qualified release graph. In that environment,
 launch with `anyfem`, `anyfem-qt`, `python -m anyfem.ui.qt`, or
 `python run_gui.py` (also accepts `--qt`). Qt is the default frontend.
 For the retained legacy frontend, install `.[tk]` and use `anyfem-tk`,
@@ -195,9 +198,8 @@ mesh size and thickness layers can be edited. Replacing or deleting a solid keep
 earlier runs available under **Results**.
 
 Current main requires ANYgeometry's batch-intersection API for mesh preparation.
-ANYgeometry 0.4.5 now publishes that API. The coordinated pins above match merged
-PR10 and its paired mesher/solver inputs; package version numbers alone do not
-identify this candidate. The scientific matrix and full Qt acceptance remain
+ANYgeometry 0.4.5 now publishes that API. CI checks out the four revisions above; the `gui` extra pins only ANYgeometry and ANYmesher
+by commit. Package version numbers alone do not identify this candidate. The scientific matrix and full Qt acceptance remain
 separate gates; merging the owner integration does not establish either passed.
 See [the living conversion record](docs/QT_CONVERSION.md) for tested capabilities
 and remaining acceptance work.
@@ -678,15 +680,15 @@ For the barge example, `floating_barge_section("distributing")` applies the end 
 at the centre of the deck and bottom end lines; it reproduces the two-line-load result
 (200.000 MPa peak, the same displacement field) because both put the same nodal forces on
 the model. `floating_barge_section("rigid")` is the same moment on a rigid end section; on
-the default 700 mm mesh it measures a 213.6 MPa peak and a 5.4 mm maximum displacement
-(against 200.0 MPa and 18.7 mm), because holding the deck and bottom end lines plane stops
+the default 700 mm mesh it measures a 192.2 MPa peak and a 7.5 mm maximum displacement
+(against 200.0 MPa and 26.0 mm), because holding the deck and bottom end lines plane stops
 their local end deformation.
 
 `floating_barge_large()` is the same barge at three times the length (15 m) with two bulkheads, three
 access openings with rounded corners in each, a flat bar FB 120×10 on every opening edge and vertical
 T-bar stiffeners on the bulkheads between the openings; `floating_barge_section` takes `length`,
 `bulkheads`, `girders`, `openings` (`BulkheadOpening`, with a corner `radius`) and `bulkhead_stiffener`
-to build other variants. Its default mesh target is 250 mm (about 15 500 elements; meshing takes a
+to build other variants. Its default mesh target is 250 mm (about 10 500 elements; meshing takes a
 couple of minutes) because the mesher's divisions per stiffener bay depend on the model size.
 
 `floating_barge_seaway()` is the expanded example, built on a load series (below): the barge in a

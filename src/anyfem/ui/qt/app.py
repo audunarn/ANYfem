@@ -661,7 +661,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         action.setToolTip("The barge in a travelling wave: wave pressure on the hull and a time-varying moment on a rigid end connection, 600 load cases over 60 s")
         action.setStatusTip(action.toolTip())
         action=self._action(examples,"Floating barge section — 15 m with bulkhead openings…",lambda:self.open_barge_example("large"))
-        action.setToolTip("Three times the length: two bulkheads with three access openings each, a flat bar FB 120×10 along every opening edge, same bending load")
+        action.setToolTip("Three times the length: two bulkheads with three access openings each, a flat bar FB 120×10 along every opening edge, bending load calibrated to the same 200 MPa peak")
         action.setStatusTip(action.toolTip())
         action=self._action(examples,"Drawing barge — 60 m structural example…",lambda:self.open_barge_example("drawing60"))
         action.setToolTip("60 m hull with centreline and transverse bulkheads, framed end structures to 6 m, and an illustrative linear-static load")
@@ -1105,7 +1105,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         self.set_status("60 m drawing barge: illustrative geometry and load; generate mesh, then solve linear static" if drawing
                         else "S355 barge in a seaway: 600 load cases over 60 s; generate mesh, then Batch linear static" if end_loading=="seaway"
                         else "S355 barge, 15 m: bulkhead openings with FB 120×10 edges; fixed X=0; My at X=15; generate mesh (250 mm), then solve" if large
-                        else "S355 barge: plates 12/10/8 mm; fixed X=0; My≈41.46 MN·m at X=5; generate mesh, then solve")
+                        else "S355 barge: plates 12/10/8 mm; fixed X=0; My≈58.47 MN·m at X=5; generate mesh, then solve")
         self._schedule_autosave()
 
     def open_tripod_example(self):

@@ -2,6 +2,142 @@
 
 ## Unreleased
 
+- Pin ANYmesh a3a4378 (ANYmesh #28). Generate mesh in the GUI now meshes the floating tripod with the panel defaults
+  (method quad_first, size 0.5, method recovery on). Recovery used to put a native frontal recipe in front of the
+  explicit quad_first request; on one 0.319 m x 19 m web strip it published zero-area triangles and the job failed
+  after about 975 s. ANYmesh now attempts the explicit request first (speculatively; outcomes otherwise unchanged)
+  and its frontal refinement refuses near-duplicate points. Tripod GUI route: 470.6 s, quad_first, qualified S3
+  ADMITTED, mesh digest identical to the same settings without recovery. Method auto on the tripod still tries
+  native frontal first and does not finish within 2 h (stretched-chart refinement; open, separate decision).
+  New opt-in test `test_tripod_example_meshes_through_the_gui_route_with_method_recovery_on`
+  (ANYFEM_RUN_TRIPOD_MESH=1, machine slot).
+
+- The barge example stress scales are refitted to the CI pins (ANYfeSolver 3bb126075, ANYgeometry 3f1db903f,
+  ANYmesh b16ac98d2), with the same method as before: the end moment is scaled so the recovered maximum |von Mises|
+  over all elements of the linear run on the example's default mesh is 200 MPa. The shipped constants, fitted on
+  ANYsolver 0.4.6 and an older mesh, had drifted to 141.545 MPa (5 m section) and 186.811 MPa (15 m barge).
+  Changed results: `BARGE_LINEAR_STRESS_SCALE` 0.548295 to 0.774728 (+41.30 %), so the 5 m end couple goes from
+  41.382 to 58.472 MN m and the 5 m example's displacements, stresses and reactions scale by 1.41298 (energies by
+  its square, 1.9965) (peak 200.000 MPa on Q4 shell 302; the 700 mm mesh is
+  now 846 nodes, 434 shells, 344 beams, where the first fit had a 4,348-node mesh governed by a beam);
+  `BARGE_LARGE_STRESS_SCALE` 0.586822 to 0.628254 (+7.06 %), end couple 44.290 to 47.417 MN m (peak 200.000 MPa on
+  beam 10381, a side girder near X = 12 m). The rigid-end 5 m variant now peaks at 192.2 MPa with 7.5 mm maximum
+  displacement (line loads: 200.0 MPa, 26.0 mm). `floating_barge_seaway()` uses the 5 m couple, so its moment terms
+  scale by 1.41298 too; its wave pressure is unchanged. The barge fatigue example keeps its frozen 41.382 MN m reference couple: its loads, bundled
+  project and results are unchanged. New tests pin both calibrated peaks (relative tolerance 1e-6).
+- Trimmed cylinder and cone faces are drawn from their trim (display tessellation N5). A face on an exact Cylinder or
+  Cone support, without an explicit parameterization and with corners, used to be drawn as its support's whole
+  parameter box; the floating tripod's skins (full-turn supports with a 7 m overrun) therefore stuck out past their
+  ends. Such a face is now drawn from ANYgeometry's certified display mesh
+  (`anygeometry.display_tessellation.face_display_mesh`); a typed refusal keeps the old route.
+  Contract B (owner): the old route stays only for a face owned by a feature that writes its support as the face's box
+  - any `generator.*` feature, `geometry.extrude` or `geometry.sketch.extrude` - AND structurally a box (four sides
+  alternating straight and arc, corners (0, 1, 2, 3), no holes); decided without any numeric tolerance.
+  One display angle of 22.5 degrees for the full and the interaction scene (owner). Where a skin meets a planar
+  neighbour whose old route samples the same arc more finely, the drawn chords can differ by up to about 1.9 % of the
+  radius (r (1 - cos 11.25 deg)).
+  Changed results: the tripod's 18 skins (36-, 48- and 60-web variants); every face of the barge examples, the saved
+  Drawing barge 60 m / Floating barge 15 m / Barge5Fatigue projects, generated cylinders and command-made extrusions is
+  drawn bit-identically. A face made by calling `GeometryModel.extrude` directly (scripts) records no feature, so it has
+  no provenance and is drawn from its trim: a quarter-turn arc extrusion goes from 64 quads to 8 triangles
+  (tests/test_scene.py::test_curved_geometry_keeps_display_tessellation, count changed, setup unchanged).
+  The skins are tessellated once per geometry refresh and shared (bound to geometry object, revision and angle) by the
+  full and interaction scenes, the wet-surface overlay and result playback; a trimmed wet face's outline is its
+  boundary, without the cross.
+- Pins ANYgeometry 3f1db90 (ANYgeometry #55, #56, #59: display tessellation N1-N3; #57 cache census; #52 thread
+  ident reuse; #53/#60/#61 release tooling). No intended result change for meshing or analysis.
+
+- Pins ANYmesh b16ac98 (ANYmesh #24, #25, #26, #27), all stated as results unchanged: value-safe floating-point build
+  options for the native extension (#24); a native port of the finite-hull triangulation fallback (#25); a
+  ghost-vertex Delaunay seed that completes most incomplete super-triangle seeds before that fallback runs (#27); CI
+  only (#26). Measured on the bench PC against ANYmesh a3458b0 (which already has #24, #26 and #27; ANYgeometry
+  5f68177): the floating tripod example meshes 14.0 % faster (729.6 -> 627.7 s) and the N2c owner model 15.9 % faster
+  (973.4 -> 818.9 s), with identical mesh digests.
+
+- Pins ANYmesh e889e62 (ANYmesh #23): quad-first planar seeding's Python finite-hull triangulation fallback is faster,
+  with results unchanged. Measured on the bench PC, the floating tripod example meshes 9.4 % faster (999.9 -> 906.4 s)
+  and the N2c owner model 9.5 % faster (1260.1 -> 1140.9 s), with identical meshes.
+
+- The bundled barge fatigue example is rebuilt once more so its mesh record carries the beam offsets it was generated
+  with (#43). The example rebuilt in #41 had none, so its mesh record went stale after the first model edit. Now its
+  record stays current (state "completed", not stale) after an edit that changes neither a mesh input nor a beam
+  offset, such as adding an unused section. An edit that changes an offset or another mesh input still makes it
+  stale. The workbench, as for any generated mesh, drops the loaded mesh after a model edit and asks for a mesh
+  before the next solve. Undoing the edit restores it. The example generator records no regional baseline, so
+  remeshing this bundle after an edit is Generate mesh (a full rebuild), not Update mesh. Results are
+  unchanged from #41: same mesh, same saved fields and the same four governing damages.
+
+- Pins ANYgeometry 5f68177 (ANYgeometry #51): the intersection arrangement no longer splits a transition skin/web contact
+  curve where no other path meets it, so the floating tripod's 36- and 60-web variants no longer get a short artificial
+  segment at the upper mitre of their transition web roots.
+  The bundled 48-web tripod example meshes differently because its transition web roots are no longer split either:
+  Q4 83,755 (unchanged), T3 2,535 to 2,553, qualified S3 still admitted.
+- Saved shell surface directors are complete on mixed triangle/quad meshes (owner decision A, 2026-11-25). The
+  solver reports `physical_director` for Q4 shells but not for the S3 triangle, so the result writer saved a partial
+  `shell_surface_directors` table and ANYfatigue refused it ("the saved shell surface directors are incomplete"):
+  fatigue on any mixed mesh failed. The writer now fills each shell without a solver director from its built element,
+  `director_polarity * reference_normal` (the S3 element's own "top" side). Linear static, linear batch and transient
+  results saved with requested global shell surface stresses now carry the table, a single static result included
+  (before: batch and transient only, and only when some shell had a solver director); committed nonlinear histories
+  do not, and ANYfatigue does not admit those. A shell with neither a solver director nor a valid reference
+  normal is left out, and the table is written even when empty, so ANYfatigue refuses instead of guessing the side
+  from the corner order. Changed behaviour: fatigue on legacy shell formulations (`legacy` Q4, `legacy-s3`), which
+  used the corner order before, is now refused with "the saved shell surface directors are incomplete".
+- The bundled barge fatigue example is regenerated with the foot-on-plate-surface offsets and the live 41.382 MN m
+  couple, so it opens without stale marks. Same mesh size (6995 nodes, 8147 elements), same governing elements and
+  frames. Governing Miner damage for the 25-year illustration, old to new: Port deck toe 75.406 to 76.307 (+1.2 %),
+  Starboard deck toe 96.534 to 97.626 (+1.1 %), Port bulkhead toe 0.25469 to 0.30187 (+18.5 %), Starboard bulkhead toe
+  0.0052119 to 0.0075067 (+44 %; small damages near the S-N knee magnify the stress-range change, Port bulkhead toe
+  range 28.95 to 29.95 MPa, +3.4 %). The saved directors equal the corner-order normals on this mesh (none flipped), so
+  these changes come from the model, not the directors. Maximum displacement -0.31 %. `examples/build_barge_fatigue.py`
+  runs again: it passed a keyword `Project.generate_mesh` does not take, and it now resolves its output folder.
+
+- Automatic stiffener offset: the profile foot now stands on the attached plate's surface, not on its mid-surface
+  (owner decision 2026-11-24). With `offset_mode="automatic"` the neutral-axis offset is the profile centroid plus half
+  the plate's thickness along the plate normal at the line, on the stiffener side. The plate is named by topology or a
+  declaration only: a face that uses the line as an edge (the face that also sets the default web direction), else a
+  `member_on_face` declaration with exact evidence, connect intent and the whole member range (lowest face ID if
+  several). A free, undeclared line, or a plate without a section, gets nothing added; declare the attachment to get
+  the surface offset. The side follows the web; a web in the plate's plane takes Front (+normal) or Back (-normal);
+  with `rotation_deg` the half thickness still goes along the plate normal. A plate normal that cannot be evaluated at
+  the line raises an error naming a manual or centerline offset; today that is a NURBS plate reached by a section-trim
+  curve or by a declared interior line (ANYgeometry cannot yet locate a point on a NURBS face), where such models need
+  a manual offset until ANYgeometry supports it. Manual and centerline offsets are unchanged. This changes results of every model
+  with automatic offsets once its mesh is generated again, including saved projects and the examples; there is no switch
+  for the old behaviour.
+  Example: a T 250x8 + 100x12 on a 10 mm plate moves from 0.17413 m to 0.17913 m and a 5 m strip deflects 3.8 % less,
+  now within 0.03 % of transformed-section theory. The 5 m barge example's computed end couple falls 0.18 %
+  (41.456941 to 41.382418 MN m), and the barge fatigue example follows it: its reference couple and the magnitude of every
+  nonzero end load fall 0.18 % (zero steps stay zero). A fatigue project rebuilt from the example generator therefore has 0.18 % lower nominal stress ranges from the load
+  (about 0.54 % less damage at S-N slope 3, 0.90 % at slope 5), on top of the offset change itself; the bundled
+  example project keeps its saved loads, mesh and results (41.457 MN m, mid-surface offsets); regenerating only its
+  mesh applies the new offsets but keeps its saved 41.457 MN m loads.
+  **Regenerate saved meshes.** A mesh carries the offsets it was generated with, and its model hash does not change
+  with this rule, so a mesh saved before this change is still shown as current and solves with mid-surface offsets
+  until it is regenerated. This applies to every saved project with automatic-offset stiffeners on a plate,
+  including the bundled barge fatigue example. Detecting such meshes automatically is a separate follow-up.
+
+- Meshes saved before the foot-on-plate-surface offset rule open as stale (owner decision B, 2026-11-25). The project
+  file header now names the rule (`"beam_offset_rule": "foot_on_plate_surface"`), written only when the project defines
+  a beam section, so documents without beams keep their exact bytes. A document that defines a beam section and does
+  not name this rule opens, in the workbench, a headless `ProjectMeshSession`, `load_project` or a submodel parent, with
+  every saved generated mesh marked stale: it is not adopted, not reused by Update mesh (which refuses and asks for a
+  full rebuild), not admitted by `build_fe_model`, and a submodel source or run from it is refused or reported stale.
+  Generating the mesh again clears it; saving without regenerating keeps the stale marks. Results solved on such a
+  mesh normally show as stale in the workbench through its existing job check, which is not part of this guarantee.
+  Imported meshes are unchanged.
+  Limits (owner decisions B and B1): the check is by document, not by offset values, so it also marks meshes whose
+  offsets did not change (for example explicit-only offsets, or a document saved by ANYfem between the offset change
+  and this one). It follows the document link: the active published mesh of a numbered document and a mesh read from
+  its saved artifact record. Not checked: identifying an untagged mesh copy (a decoded mesh dictionary, a worker
+  transport, a read by bare URI string) by its content, which is refused only when its numbered document's active
+  published mesh is stale; a direct call of a regional-update backend with a baseline and mesh supplied by the caller, and
+  a hand-assembled `BuiltModel`. The workbench does not adopt a stale mesh, so it never hands one to a worker. Legacy
+  pressure recovery on open still reads a stale mesh's shell cells, which do not depend on the beam offset rule.
+  Opening a document costs one header check and one pass over its mesh records. The
+  bundled barge fatigue example now opens with its mesh and results stale (they were made with mid-surface offsets);
+  its fatigue assessment still opens from the saved result.
+
 - A quad-first face refusal now names the working face, a location near the failing cell or lost segments, the
   source face(s) through the preparation lineage and their builder groups, for example
   `[quad-first face 794 near (-22.54, 29.57, -16); source face 302; groups: Arm 2 - heave plate]` (rendered at

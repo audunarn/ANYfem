@@ -260,7 +260,9 @@ def test_back_side_axial_rotation_offsets_from_plate_intersection(plate_project)
     offset = np.asarray(project.beam_offset_vector(edges[0]))
     assert offset[0] == pytest.approx(0.0, abs=1.0e-12)
     assert offset[1] > 0.0
-    assert offset[2] == pytest.approx(0.0, abs=1.0e-12)
+    # The web lies in the plate plane; the foot stands on the back surface,
+    # so half the 10 mm plate goes along the plate normal on the back side.
+    assert offset[2] == pytest.approx(-0.005, abs=1.0e-12)
 
 
 @pytest.mark.parametrize("automatic", (False, True))
@@ -566,7 +568,10 @@ def test_curved_geometry_keeps_display_tessellation():
 
     patch = next(item for item in scene.faces if item.ref.id == face)
     curve = next(item for item in scene.lines if item.ref.id == arc)
-    assert len(patch.polygons) == 8 * 8
+    # A raw GeometryModel.extrude records no feature, so the face has no provenance and is drawn
+    # from ANYgeometry's display tessellation at 22.5 degrees (N5 contract B, owner 2026-11-28):
+    # 4 segments over the quarter turn, 2 triangles each (was 8 x 8 on the support-box route).
+    assert len(patch.polygons) == 8
     assert len(curve.points) == 24
 
 
