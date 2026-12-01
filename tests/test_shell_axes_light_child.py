@@ -56,6 +56,16 @@ def test_light_worker_imports_only_the_audited_solver_modules(containment):
     assert report["modules"] < 60
 
 
+def test_light_worker_job_without_its_own_token_refuses():
+    """anyfem.jobs falls back to a local token on ImportError; the solver's
+    refusal is a BaseException, so a light worker that would take that
+    fallback stops with the typed refusal instead."""
+
+    with pytest.raises(WorkerProcessError) as info:
+        _run(helpers.child_without_token, solver_import="light-axes")
+    assert info.value.remote_type == "LightImportRefusal"
+
+
 def test_light_worker_refuses_an_unaudited_module_with_a_typed_error():
     with pytest.raises(WorkerProcessError) as info:
         _run(helpers.import_unaudited, solver_import="light-axes")

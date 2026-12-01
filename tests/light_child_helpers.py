@@ -24,3 +24,19 @@ def import_unaudited(*, project=None, progress=None, cancellation_token=None):
     import anyfesolver.prepared_static  # noqa: F401
 
     return "imported"
+
+
+def child_without_token(*, project=None, progress=None, cancellation_token=None):
+    return "ran"
+
+
+def _token():
+    from anyfem.post.shell_axes_parallel import _ChildToken
+
+    return _ChildToken()
+
+
+# like the shell-axes child: the job brings its own token, so the worker never
+# imports anyfem.jobs (whose token comes from the full solver import)
+import_report.cancellation_token_factory = _token
+import_unaudited.cancellation_token_factory = _token
