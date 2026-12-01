@@ -1658,6 +1658,9 @@ def run_in_worker_process(
         ) from error
 
     context = multiprocessing.get_context("spawn")
+    # Allocated before any OS resource: nothing may be allocated between the
+    # owning tree's construction and the teardown scope below.
+    incoming = _IncomingMessage()
     receiver, sender = context.Pipe(duplex=False)
     try:
         # Allocated before any containment resource, so every refusal below
@@ -1721,7 +1724,6 @@ def run_in_worker_process(
             _close_job_handle_quietly(job)
         raise
     started = False
-    incoming = _IncomingMessage()
     partial_stream = False
     try:
         try:
