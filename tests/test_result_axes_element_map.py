@@ -32,15 +32,16 @@ THIN, THICK = 0.008, 0.012
 FLAGS = dict(requested_stress=True, requested_global_stress=True)  # what an axes request sets
 
 
-def _two_plates(policy=None):
-    """Two separate unit squares, face A (thin) and face B (thick)."""
+def _two_plates(policy=None, equal=False):
+    """Two separate unit squares, face A (thin) and face B (thick, or thin
+    too with ``equal``)."""
 
     project = Project(name="element map")
     project.add_material(steel("S355", THIN))
     project.add_plate_section("thin", thickness=THIN, material="S355")
     project.add_plate_section("thick", thickness=THICK, material="S355")
     faces = []
-    for x0, section in ((0.0, "thin"), (2.0, "thick")):
+    for x0, section in ((0.0, "thin"), (2.0, "thin" if equal else "thick")):
         ids = project.geometry.add_points([(x0, 0.0, 0.0), (x0 + 1.0, 0.0, 0.0), (x0 + 1.0, 1.0, 0.0),
                                            (x0, 1.0, 0.0)])
         edges = project.geometry.add_polyline(ids, close=True)
@@ -183,8 +184,8 @@ def test_the_map_face_must_list_the_element_and_set_its_thickness(mapped):
     bind_shell_axes_record(record, mesh, policy, thickness)
     row = record["element_ids"].tolist().index(first)
     other = copy.deepcopy(record)
-    other["build_face"][row] = faces[0]  # listed there too, but thin: the stored thickness disagrees
-    assert _refused(other, mesh, policy, thickness).reason == "branch_metadata"
+    other["build_face"][row] = faces[0]  # listed there too, but added before B
+    assert _refused(other, mesh, policy, thickness).reason == "element_map"
     unlisted = copy.deepcopy(record)
     unlisted["build_face"][row] = max(mesh.elements_of_face) + 7
     assert _refused(unlisted, mesh, policy, thickness).reason == "element_map"
@@ -256,8 +257,9 @@ def _without_row(record, row):
 
 
 def test_the_writer_refuses_a_map_it_cannot_derive_exactly():
-    """The map is derived from the model as built and cross-checked against
-    the final elements: a shell on no face is refused, not guessed."""
+    """The map is the build's record, cross-checked against the final
+    elements and the mesh: a shell whose recorded face does not list it is
+    refused, not guessed."""
 
     from anyfem.post.shell_axes_record import build_element_map
 
@@ -268,8 +270,55 @@ def test_the_writer_refuses_a_map_it_cannot_derive_exactly():
     built.mesh = copy.copy(solution.built.mesh)
     built.mesh.elements_of_face = {face: [e for e in elements if e != int(record["element_ids"][0])]
                                    for face, elements in solution.built.mesh.elements_of_face.items()}
-    with pytest.raises(ValueError, match="on no face"):
+    with pytest.raises(ValueError, match="no recorded face"):
         build_element_map(built, record["element_ids"], record["thickness"])
+
+
+# ------------------------------------------------------------ Codex r1 fixes
+def test_the_writer_stores_the_face_the_build_used_not_a_replay(tmp_path):
+    """Codex item-5 r1 #1: equal thicknesses, a shell on A then B (B wins).
+    Reordering the retained mesh's faces after the solve must not change the
+    stored face: the build records it."""
+
+    project, faces = _two_plates(equal=True)
+    mesh, first = _ambiguous_mesh(project, faces, "two_faces")
+    solution = _solve(project, mesh)
+    assert solution.built.shell_faces[first] == faces[1]
+    solution.built.mesh.elements_of_face = dict(reversed(list(solution.built.mesh.elements_of_face.items())))
+    store, dataset, mesh_ref = _write(tmp_path, project, solution)
+    bound = bind_artifact_shell_axes(dataset, 0, store, mesh_ref)
+    row = bound.element_ids.tolist().index(first)
+    assert row == 0 and int(bound.record["build_face"][row]) == faces[1]
+
+
+def test_the_binder_refuses_a_map_face_the_row_order_contradicts(mapped):
+    """Codex item-5 r1 #1, binder side: rows [first, A..., B...] add B after
+    A, so A cannot be the last face listing ``first`` (equal thickness would
+    hide it from the thickness check)."""
+
+    record, mesh, policy, thickness, faces, first = mapped
+    row = record["element_ids"].tolist().index(first)
+    forged = copy.deepcopy(record)
+    forged["build_face"][row] = faces[0]
+    forged["thickness"][row] = THIN  # as if both faces were thin
+    refusal = _refused(forged, mesh, policy, thickness)
+    assert (refusal.reason, refusal.element_id) == ("element_map", first)
+    assert "not the last face" in refusal.detail
+
+
+def test_a_model_without_recorded_faces_is_stored_as_format_1(tmp_path):
+    """Codex item-5 r1 #2: an imported deck (SESAM: no face assignments, the
+    build records no faces) keeps the /1 record it had, not a refusal."""
+
+    from anyfem.post.shell_axes_record import RECORD_SCHEMA, read_shell_axes_meta
+
+    project, _faces = _two_plates()
+    solution = _solve(project, project.generate_mesh(0.5))
+    # as sesam.py builds it: no recorded faces, no face-to-section assignments
+    solution.built.shell_faces = None
+    project.face_sections.clear()
+    store, dataset, mesh_ref = _write(tmp_path, project, solution)
+    assert read_shell_axes_meta(dataset)["schema"] == RECORD_SCHEMA
 
 
 # ------------------------------------------------- stored format /1 artifacts
@@ -280,8 +329,7 @@ def _write_format_1(monkeypatch, tmp_path, project, solution):
     import anyfem.post.shell_axes_record as module
 
     with monkeypatch.context() as patch:
-        patch.setattr(module, "STORED_SCHEMA", module.RECORD_SCHEMA)
-        patch.setattr(module, "build_element_map", lambda *args: {})
+        patch.setattr(module, "build_element_map", lambda *args: None)
         return _write(tmp_path, project, solution, name="format1")
 
 

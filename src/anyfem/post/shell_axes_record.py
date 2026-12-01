@@ -1054,50 +1054,48 @@ def _check_map_rows(row: Mapping[str, Any], case: int, first: int = 0) -> None:
             raise ValueError(f"shell axes case {case}: build element map row {first + local} is malformed")
 
 
-def build_element_map(built: Any, element_ids: np.ndarray, thickness: np.ndarray) -> Dict[str, np.ndarray]:
-    """The build element map of the record rows ``element_ids`` (``MAP_COLUMNS``).
+def build_element_map(built: Any, element_ids: np.ndarray, thickness: np.ndarray) -> Optional[Dict[str, np.ndarray]]:
+    """The build element map of the record rows ``element_ids`` (``MAP_COLUMNS``),
+    or None for a model the build did not record faces for (``built.shell_faces``
+    None: imported decks), whose record is stored in format /1 as before.
 
-    Derived from the model the analysis built (``built``: ``fe_model``,
-    ``mesh`` in its build-time order, ``project``), in the analysis process,
-    before the mesh is stored (the mesh codec sorts face keys, so the build's
-    face order is lost afterwards).  The face is the one ``_add_shells``
-    (solve/build.py) built the surviving element with: it walks
-    ``mesh.elements_of_face`` in order and inserts each listed quad (else tri)
-    with that face's plate section, so the last face listing an id wins.  The
-    connectivity is the final element's own ``node_ids``.  Cross-checked, and
-    refused (ValueError) on any disagreement: the element is the shell of the
-    record row, its connectivity is the mesh table's (quads first), and an
-    admitted row's recovered thickness is that face's solved plate thickness
+    The face of each row is the one the build recorded (``_add_shells``: the
+    face whose plate section built the surviving element, the last face
+    listing it); the connectivity is the final element's own ``node_ids``.
+    Cross-checked, and refused (ValueError) on any disagreement: the element
+    is a shell of the built model with a recorded face, its connectivity is
+    the mesh table's (quads first, as the build), and an admitted row's
+    recovered thickness is that face's solved plate thickness
     (``submitted_plate_thicknesses``: the table the binding reads).
     """
 
     from .results import submitted_plate_thicknesses
 
+    recorded = getattr(built, "shell_faces", None)
+    if recorded is None:
+        return None
     mesh, model = built.mesh, built.fe_model
     face_thickness = submitted_plate_thicknesses(built)
-    face_of: Dict[int, int] = {}
-    for face, elements in mesh.elements_of_face.items():
-        for eid in elements:
-            if int(eid) in mesh.quads or int(eid) in mesh.tris:
-                face_of[int(eid)] = int(face)
     n_e = len(element_ids)
     faces = np.zeros(n_e, dtype=np.int64)
     counts = np.zeros(n_e, dtype=np.int64)
     nodes = np.zeros((n_e, MAP_MAX_NODES), dtype=np.int64)
     shell = _shell_class()
     elements = model.mesh.elements
+    listed: Dict[int, set] = {}
     for row, eid in enumerate(int(e) for e in element_ids):
         element = elements.get(eid)
         if element is None or shell not in type(element).__mro__:
             raise ValueError(f"build element map: element {eid} is not a shell of the built model")
         built_nodes = tuple(int(n) for n in vars(element).get("node_ids", ()))
         table = mesh.quads if eid in mesh.quads else mesh.tris
-        if eid not in table or built_nodes != tuple(int(n) for n in table[eid]) \
-                or len(built_nodes) not in MAP_NODE_COUNTS:
+        if eid not in table or built_nodes != tuple(int(n) for n in table[eid])                 or len(built_nodes) not in MAP_NODE_COUNTS:
             raise ValueError(f"build element map: element {eid} connectivity is not the mesh's")
-        if eid not in face_of:
-            raise ValueError(f"build element map: element {eid} is on no face")
-        face = face_of[eid]
+        face = recorded.get(eid)
+        if type(face) is int and face not in listed:
+            listed[face] = {int(e) for e in mesh.elements_of_face.get(face, ())}
+        if type(face) is not int or eid not in listed[face]:
+            raise ValueError(f"build element map: element {eid} has no recorded face that lists it")
         if math.isfinite(float(thickness[row])) and float(thickness[row]) != face_thickness.get(face):
             raise ValueError(f"build element map: element {eid} thickness is not that of face {face}")
         faces[row], counts[row] = face, len(built_nodes)

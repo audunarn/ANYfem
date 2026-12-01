@@ -983,16 +983,16 @@ def _add_shell_axes_records(builder, solution):
                 batch and (index >= len(names) or provenance.get("case_name") != names[index])):
             raise ValueError(f"shell result-axes record of case {index} does not name that case")
 
-    # The build element map (stored format /2, owner GO 2026-11-30): derived
-    # here, where the model as built is still held (the stored mesh loses the
-    # build's face order), and added to every case's record (one map: the
-    # record rows are the same shells in every case).
-    built = getattr(solution, "built", None)
-    if built is None:
-        raise ValueError("shell result-axes records without the built model; cannot store the build element map")
-    element_map = build_element_map(built, first["element_ids"], first["thickness"])
-    records = [{**record, **element_map} for record in records]
-    first = records[0]
+    # The build element map (stored format /2, owner GO 2026-11-30): taken
+    # here from the model as built (the build records each shell's face; the
+    # stored mesh keeps no face order) and added to every case's record (one
+    # map: the record rows are the same shells in every case).  A model the
+    # build recorded no faces for (an imported deck) is stored as /1.
+    element_map = build_element_map(getattr(solution, "built", None), first["element_ids"], first["thickness"])
+    schema = RECORD_SCHEMA if element_map is None else STORED_SCHEMA
+    if element_map is not None:
+        records = [{**record, **element_map} for record in records]
+        first = records[0]
 
     def same(a, b):
         if isinstance(a, np.ndarray):
@@ -1028,7 +1028,7 @@ def _add_shell_axes_records(builder, solution):
                 builder.tables[_safe_key(base + "__offsets")] = offsets
             entries[key] = {"layout": "shared" if shared else "per_case", "kind": "strings"}
     builder.tables[_safe_key("shell_axes_meta__bytes")] = encode_meta({
-        "schema": STORED_SCHEMA,
+        "schema": schema,
         "solver_module": SOLVER_MODULE,
         "cases": [dict(record["provenance"]) for record in records],
         "entries": entries,

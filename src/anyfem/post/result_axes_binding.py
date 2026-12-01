@@ -72,7 +72,11 @@ format ``/1`` record (no build element map) is refused ``mesh_ambiguous`` there
   a beam id (every beam replaces a shell of its id); every face-listed shell
   without a row is a beam or coupling id (a later element took its id); and
   per face, the rows of the ids listed on that face only follow its element
-  order.  Thickness is then that of the map's face.
+  order; and no face listing a shared id is added after the map's face by the
+  row order (the build adds face after face).  Thickness is then that of the
+  map's face.  Not re-derived (covered by A''): which coupling records the
+  build collapses (``_add_couplings``), so survival next to a coupling id is
+  taken from the map.
 
 The station rules are those of the pinned solver (ANYfeSolver 3bb126075):
 ``ShellElement.gauss_points`` (3: three interior points, 6: seven-point
@@ -555,6 +559,20 @@ def _mapped_shells(ids: np.ndarray, element_map: Tuple[np.ndarray, np.ndarray, n
         if bad is not None:
             raise ShellAxesBindingRefusal("row_order", f"rows of face {face} are not in its element order",
                                           int(ids[rows[bad]]))
+    # The build adds face after face, each face's new ids as one block of
+    # rows: a face whose own (single-face) rows come after those of the
+    # map's face for a shared id was added later, so the map's face cannot
+    # be the last one listing it (Codex item-5 r1 #1).
+    first_row: Dict[int, int] = {}
+    for eid, owners in listed.items():
+        if len(owners) == 1 and eid in position:
+            first_row[owners[0]] = min(first_row.get(owners[0], position[eid]), position[eid])
+    for eid, face in faces.items():
+        if len(listed[eid]) > 1 and face in first_row:
+            later = [other for other in listed[eid] if other != face and first_row.get(other, -1) > first_row[face]]
+            if later:
+                raise ShellAxesBindingRefusal("element_map", f"build element map face {face} is not the last face "
+                                              f"listing the element: the rows add face {later[0]} after it", eid)
     return shells, faces
 
 
