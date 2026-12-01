@@ -85,17 +85,28 @@ class CaseProcess:
             status = _ntdll.NtResumeProcess(int(self.proc._handle))
             if status != 0:
                 raise OSError(f"NtResumeProcess failed with status {status:#x}")
-        except BaseException:
+        except BaseException as start_error:
+            cleanup_error = None
             try:
                 if self.proc is not None and self.proc.poll() is None:
                     self.proc.kill()  # still suspended or unassigned: our own child, by handle
                     self.proc.wait(timeout=30)
-            except Exception as cleanup:  # reported, and the job cleanup below still runs
-                self.cleanup_error = f"{type(cleanup).__name__}: {cleanup}"
+            except Exception as cleanup:  # reported below; the job cleanup still runs
+                cleanup_error = cleanup
             finally:
                 _k32.TerminateJobObject(self.job, 1)
                 _k32.CloseHandle(self.job)
                 self.job = None
+            if self.proc is not None:
+                try:
+                    self.proc.wait(timeout=5)  # a killed child needs a moment to be reaped
+                except subprocess.TimeoutExpired:
+                    pass
+            if self.proc is not None and self.proc.poll() is None:
+                # The child's exit cannot be confirmed: say so, with its PID and the cleanup error (r4).
+                raise RuntimeError(f"case process {self.proc.pid} may still be running after a failed start "
+                                   f"({type(start_error).__name__}: {start_error}; cleanup: {cleanup_error!r})"
+                                   ) from start_error
             raise
 
     def _active(self):

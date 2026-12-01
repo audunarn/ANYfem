@@ -30,6 +30,7 @@ TIME_LIMIT = 0.10
 
 
 MIN_TIMING_RUNS = 3
+SCHEMA = "anyfem.meshability.case-record-v2"
 
 
 class GateError(Exception):
@@ -53,6 +54,8 @@ def load(run_dir):
         r = json.loads(f.read_text(encoding="utf-8"))
         if r.get("id") != f.stem:
             raise GateError(f"{f}: record id {r.get('id')!r} does not match its file name")
+        if r.get("schema") != SCHEMA:
+            raise GateError(f"{f}: record schema {r.get('schema')!r} is not {SCHEMA!r} (never reinterpreted)")
         recs[r["id"]] = r
     return recs, meta
 
@@ -80,15 +83,12 @@ def expected_ids(meta):
     return ids
 
 
-SCHEMA = "anyfem.meshability.case-record-v2"
-
-
 def schema_problems(*runs):
     """Records of another schema (e.g. v1 C1 records with MPa toes) are refused, never reinterpreted."""
 
     out = []
     for label, recs in runs:
-        bad = sorted(cid for cid, r in recs.items() if r.get("schema", SCHEMA) != SCHEMA)
+        bad = sorted(cid for cid, r in recs.items() if r.get("schema") != SCHEMA)  # explicit marker required
         if bad:
             out.append({"rule": "schema", "run": label, "cases": bad[:20], "count": len(bad),
                         "note": f"records must be {SCHEMA}"})
@@ -163,8 +163,11 @@ def compare(base, new, base_meta, new_meta, accept=None):
     failures += schema_problems(("BASE", base), ("NEW", new))
     if expected_ids(base_meta) != expected_ids(new_meta):
         failures.append({"rule": "coverage", "note": "BASE and NEW cover different case ids"})
+    foreign = {cid for recs in (base, new) for cid, r in recs.items() if r.get("schema") != SCHEMA}
     for cid in sorted(set(base) | set(new)):
         b, n = base.get(cid), new.get(cid)
+        if cid in foreign:
+            continue  # refused above by schema_problems; contents are never evaluated
         if b is None or n is None:
             failures.append({"rule": "coverage", "case": cid, "missing_in": "BASE" if b is None else "NEW"})
             continue
@@ -206,8 +209,11 @@ def determinism(first, second, first_meta, second_meta):
     problems += schema_problems(("first", first), ("second", second))
     if expected_ids(first_meta) != expected_ids(second_meta):
         problems.append({"rule": "coverage", "note": "the two runs cover different case ids"})
+    foreign = {cid for recs in (first, second) for cid, r in recs.items() if r.get("schema") != SCHEMA}
     for cid in sorted(set(first) | set(second)):
         a, b = first.get(cid), second.get(cid)
+        if cid in foreign:
+            continue  # refused above by schema_problems; contents are never evaluated
         if a is None or b is None:
             problems.append({"case": cid, "missing_in": "first" if a is None else "second"})
             continue

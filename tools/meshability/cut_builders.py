@@ -566,6 +566,7 @@ def run_confirm(name, **args):
         rec = run_c2(**args)
     else:
         raise KeyError(name)
+    rec["schema"] = run_case.RECORD_SCHEMA  # stamped by the writer (r4)
     rec["environment"] = run_case.environment()
     return _jsonable(rec)
 

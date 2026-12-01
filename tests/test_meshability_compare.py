@@ -11,7 +11,8 @@ from tools.meshability import compare as gate
 
 
 def rec(cid, outcome="OK", peak=100.0, zone=90.0, digest="d1", gate_id=None, reference=None):
-    r = {"id": cid, "outcome": outcome, "spec": {"id": cid, "product": True}, "timing_s": {"total": 1.0}}
+    r = {"id": cid, "outcome": outcome, "spec": {"id": cid, "product": True}, "timing_s": {"total": 1.0},
+         "schema": gate.SCHEMA}
     if outcome == "OK":
         r.update(solve_digest=digest, results={"peak_vm": peak, "zone_peak_vm": zone, "hotspot": None,
                                                 "reference": reference})
@@ -65,7 +66,7 @@ def test_missing_run_metadata_or_mismatched_record_refuses(tmp_path):
     with pytest.raises(gate.GateError):
         gate.load(tmp_path)
     (tmp_path / "run.json").write_text(json.dumps(meta("a")), encoding="utf-8")
-    (tmp_path / "cases" / "a.json").write_text(json.dumps(rec("b")), encoding="utf-8")
+    (tmp_path / "cases" / "a.json").write_text(json.dumps(rec("b")), encoding="utf-8")  # id mismatch
     with pytest.raises(gate.GateError):
         gate.load(tmp_path)
 
@@ -146,8 +147,8 @@ def _write_runs(parent, times_per_run):
         (d / "cases").mkdir(parents=True)
         (d / "run.json").write_text(json.dumps(meta(*sorted(times))), encoding="utf-8")
         for cid, t in times.items():
-            (d / "cases" / f"{cid}.json").write_text(json.dumps({"id": cid, "timing_s": {"total": t}}),
-                                                     encoding="utf-8")
+            (d / "cases" / f"{cid}.json").write_text(
+                json.dumps({"id": cid, "timing_s": {"total": t}, "schema": gate.SCHEMA}), encoding="utf-8")
         dirs.append(d)
     return dirs
 
@@ -175,7 +176,7 @@ def test_cut_writer_shaped_records_are_gated():
     """r2 item 3: the C1/C1F writer shape (numeric zone_peak_vm, per-side zone_peaks, per-toe MPa and Pa)."""
     def c1(zone_port, toe, digest):
         return {"id": "c", "outcome": "OK", "spec": {"id": "c", "product": False}, "timing_s": {"total": 1.0},
-                "solve_digest": digest,
+                "solve_digest": digest, "schema": gate.SCHEMA,
                 "results": {"peak_vm": 1.2e8, "zone_peak_vm": max(zone_port, 6.9e7),
                             "zone_peaks": {"Port": {"peak_vm": zone_port}, "Starboard": {"peak_vm": 6.9e7}},
                             "hotspot": {"Port deck": {"value_mpa": toe, "value_pa": toe * 1e6}}}}
@@ -200,8 +201,8 @@ def test_timing_repeat_with_an_extra_record_fails(tmp_path):
     """r3 P2: a stale extra record in one repeat is a coverage failure, not ignored."""
     b = _write_runs(tmp_path / "b", [{"x": 10.0}] * 3)
     n = _write_runs(tmp_path / "n", [{"x": 10.0}] * 3)
-    (n[1] / "cases" / "stale.json").write_text(json.dumps({"id": "stale", "timing_s": {"total": 1.0}}),
-                                                encoding="utf-8")
+    (n[1] / "cases" / "stale.json").write_text(
+        json.dumps({"id": "stale", "timing_s": {"total": 1.0}, "schema": gate.SCHEMA}), encoding="utf-8")
     assert gate.paired_time(b, n, expected={"x"})["pass"] is False
 
 
@@ -217,3 +218,24 @@ def test_runner_and_case_runner_agree_on_the_record_schema():
     from tools.meshability import run_case, runner
 
     assert runner.RECORD_SCHEMA == run_case.RECORD_SCHEMA == gate.SCHEMA
+
+
+def test_foreign_or_unversioned_records_are_never_evaluated(tmp_path):
+    """r4: explicit v2 required; a v1 or unversioned record is refused in compare, determinism and timing."""
+    for schema in ("anyfem.meshability.case-record-v1", None):
+        old = rec("a")
+        old.pop("schema")
+        if schema:
+            old["schema"] = schema
+        failures, _ = check(run(old), run(old))
+        assert rules(failures) == ["schema", "schema"]  # both sides refused; no drift computed from contents
+        problems = gate.determinism(run(old), run(rec("a")), meta("a"), meta("a"))
+        assert [p.get("rule") for p in problems] == ["schema"]
+    b = _write_runs(tmp_path / "b", [{"x": 10.0}] * 3)
+    n = _write_runs(tmp_path / "n", [{"x": 10.0}] * 3)
+    for d in n:
+        f = d / "cases" / "x.json"
+        r = json.loads(f.read_text(encoding="utf-8"))
+        r["schema"] = "anyfem.meshability.case-record-v1"
+        f.write_text(json.dumps(r), encoding="utf-8")
+    assert gate.paired_time(b, n, expected={"x"})["pass"] is False

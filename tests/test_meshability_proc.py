@@ -93,3 +93,18 @@ def test_job_cleanup_runs_even_when_killing_the_child_fails(tmp_path, monkeypatc
     with open(tmp_path / "log.txt", "w", encoding="utf-8") as log, pytest.raises(OSError):
         _proc.CaseProcess([sys.executable, "-c", "pass"], stdout=log, env=dict(os.environ), cwd=str(tmp_path))
     assert calls == ["terminate", "close"]
+
+
+def test_unconfirmed_child_exit_after_a_failed_start_is_reported(tmp_path, monkeypatch):
+    """r4: when assignment and the child kill both fail, the caller learns the PID may still run."""
+    import pytest
+
+    from tools.meshability import _proc
+
+    monkeypatch.setattr(_proc._k32, "AssignProcessToJobObject", lambda job, handle: 0)
+    monkeypatch.setattr(subprocess.Popen, "kill", lambda self: (_ for _ in ()).throw(OSError("kill failed")))
+    with open(tmp_path / "log.txt", "w", encoding="utf-8") as log, pytest.raises(RuntimeError) as raised:
+        _proc.CaseProcess([sys.executable, "-c", "pass"], stdout=log, env=dict(os.environ), cwd=str(tmp_path))
+    assert "may still be running" in str(raised.value)
+    pid = int(str(raised.value).split("case process ")[1].split()[0])
+    subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)  # our own suspended test child
