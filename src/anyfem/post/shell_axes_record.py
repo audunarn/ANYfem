@@ -70,8 +70,12 @@ import numpy as np
 
 __all__ = [
     "FAMILIES",
+    "MAP_COLUMNS",
     "RECORD_SCHEMA",
+    "STORED_SCHEMA",
+    "build_element_map",
     "read_shell_axes_meta",
+    "read_shell_axes_schema",
     "read_shell_axes_table",
     "recover_shell_axes_record",
     "check_record_columns",
@@ -82,6 +86,20 @@ __all__ = [
 ]
 
 RECORD_SCHEMA = "anyfem.shell_axes_record/1"
+#: The stored format (owner GO 2026-11-30, D2 item 5).  ``/1`` (written from
+#: 2026-11-27): the record columns.  ``/2``: the record columns plus the build
+#: element map (``MAP_COLUMNS``), one row per record shell.  The writer writes
+#: ``/2``; the reader reads both, a ``/1`` artifact without the map.  The
+#: in-memory record (``RECORD_SCHEMA``) is unchanged: the writer adds the map.
+_MAP_SCHEMA = "anyfem.shell_axes_record/2"
+#: The format the writer writes.
+STORED_SCHEMA = _MAP_SCHEMA
+#: The formats the reader reads (each held to exactly its own columns).
+STORED_SCHEMAS = (RECORD_SCHEMA, _MAP_SCHEMA)
+#: Largest shell node count (8-node quadrilateral); ``build_nodes`` rows are
+#: padded with 0 after ``build_node_count`` nodes.
+MAP_MAX_NODES = 8
+MAP_NODE_COUNTS = (3, 4, 6, 8)
 SOLVER_MODULE = "anyfesolver.shell_axes_outputs.recover_shell_axes"
 FAMILIES = ("membrane", "bending", "shear")
 _TENSOR_KEYS = {
@@ -515,9 +533,21 @@ _ANALYSES = {"linear_static": "static", "batch_linear_static": "load_case"}
 _SOLUTION_TYPES = {"linear_static": "LinearSolution", "batch_linear_static": "LinearBatchSolution"}
 
 
-def _record_columns() -> Dict[str, tuple]:
+#: The build element map columns of a ``/2`` artifact (shared by every case):
+#: per record row, the geometry face whose plate section built the shell (the
+#: last face listing it, as the build adds it), and the final element's
+#: connectivity.  The row order is the build's insertion order (the record's).
+MAP_COLUMNS: Dict[str, tuple] = {
+    "build_face": ("numeric", "<i8", "e", ()),
+    "build_node_count": ("numeric", "<i8", "e", ()),
+    "build_nodes": ("numeric", "<i8", "e", (MAP_MAX_NODES,)),
+}
+
+
+def _record_columns(schema: str = RECORD_SCHEMA) -> Dict[str, tuple]:
     """Every record entry: (kind, dtype, rows, trailing shape); rows is "e"
-    (one per shell), "e+1" (station offsets) or "s" (one per station)."""
+    (one per shell), "e+1" (station offsets) or "s" (one per station).  With
+    the ``/2`` stored format also the build element map columns."""
 
     columns: Dict[str, tuple] = {
         "element_ids": ("numeric", "<i8", "e", ()),
@@ -540,6 +570,8 @@ def _record_columns() -> Dict[str, tuple]:
         columns[f"{fam}_basis_normals"] = ("numeric", "<f8", "s", (3,))
         for suffix in ("refusal_reason", "refusal_detail", "convention"):
             columns[f"{fam}_{suffix}"] = ("strings", None, "e", ())
+    if schema == _MAP_SCHEMA:
+        columns.update(MAP_COLUMNS)
     return columns
 
 
@@ -658,8 +690,10 @@ class _Layout:
 
     def __init__(self, dataset: Any) -> None:
         meta = _read_meta(dataset)
-        if not isinstance(meta, Mapping) or meta.get("schema") != RECORD_SCHEMA:
+        if not isinstance(meta, Mapping) or meta.get("schema") not in STORED_SCHEMAS:
             raise ValueError("shell axes tables: unknown or missing schema")
+        self.schema = meta["schema"]
+        self.columns = _record_columns(self.schema)
         if meta.get("solver_module") != SOLVER_MODULE or set(meta) != {"schema", "solver_module", "cases", "entries"}:
             raise ValueError("shell axes tables: missing or unknown producer declaration")
         entries, cases = meta.get("entries"), meta.get("cases")
@@ -674,7 +708,7 @@ class _Layout:
                     or {"analysis", "case_index", "case_label"} - set(entry) \
                     or any(type(entry[key]) is not str for key in ("analysis", "case_label", "case_name") if key in entry):
                 raise ValueError("shell axes tables: malformed case metadata")
-        columns = _record_columns()
+        columns = self.columns
         if set(entries) != set(columns):
             raise ValueError(f"shell axes tables: entries differ from the record schema: missing "
                              f"{sorted(set(columns) - set(entries))}, unknown {sorted(set(entries) - set(columns))}")
@@ -689,8 +723,9 @@ class _Layout:
                 if layout.get("dtype") != np.dtype(columns[name][1]).str:
                     raise ValueError(f"shell axes tables: {name!r} declared dtype {layout.get('dtype')!r}")
                 _int_list(layout.get("shape"), f"{name!r} shape")
-        if entries["element_ids"]["layout"] != "shared":
-            raise ValueError("shell axes tables: element_ids must be shared")
+        for name in ("element_ids", *(MAP_COLUMNS if self.schema == _MAP_SCHEMA else ())):
+            if entries[name]["layout"] != "shared":
+                raise ValueError(f"shell axes tables: {name} must be shared")
         self.entries, self.cases, self.n_cases = entries, cases, len(cases)
         self._check_cases(dataset)
         shape = entries["element_ids"]["shape"]
@@ -743,7 +778,7 @@ class _Layout:
                     expected.update((base + "__bytes", base + "__offsets"))
             else:
                 expected.add(name)
-                if np.dtype(_record_columns()[key][1]).kind == "f":
+                if np.dtype(self.columns[key][1]).kind == "f":
                     expected.add(name + "_present")
         actual = {name for name in tuple(dataset.table_keys) if name.startswith("shell_axes_")}
         if actual != expected:
@@ -751,13 +786,13 @@ class _Layout:
                              f"surplus {sorted(actual - expected)}")
 
     def rows(self, key: str, n_s: int) -> int:
-        rows = _record_columns()[key][2]
+        rows = self.columns[key][2]
         return self.n_e if rows == "e" else self.n_e + 1 if rows == "e+1" else n_s
 
     def check_shape(self, dataset: Any, key: str, n_s_all: Sequence[int]) -> None:
         """Declared shape and stored flat length of a numeric entry."""
 
-        kind, dtype_str, rows, trailing = _record_columns()[key]
+        kind, dtype_str, rows, trailing = self.columns[key]
         layout = self.entries[key]
         per_case = layout["layout"] == "per_case"
         counts = [self.rows(key, n_s) for n_s in n_s_all]
@@ -774,7 +809,7 @@ class _Layout:
     def read_rows(self, dataset: Any, key: str, case: int, lo: int, hi: int, n_s: int) -> np.ndarray:
         """Rows [lo, hi) of a numeric entry for one case, with its mask applied."""
 
-        kind, dtype_str, rows, trailing = _record_columns()[key]
+        kind, dtype_str, rows, trailing = self.columns[key]
         per_case = self.entries[key]["layout"] == "per_case"
         width = math.prod(int(v) for v in trailing)
         inner = self.rows(key, n_s) * width
@@ -889,13 +924,13 @@ def _validated(dataset: Any) -> tuple:
     n_s = tuple(check_offsets(case) for case in (range(1) if offsets_shared else range(layout.n_cases)))
     if offsets_shared:
         n_s = n_s * layout.n_cases
-    for key, (kind, _dtype, _rows, _trailing) in _record_columns().items():
+    for key, (kind, _dtype, _rows, _trailing) in layout.columns.items():
         if kind == "numeric" and key != "station_offsets":
             layout.check_shape(dataset, key, n_s)
-    station_keys = [key for key, column in _record_columns().items() if column[0] == "numeric" and column[2] == "s"]
-    shell_keys = [key for key, column in _record_columns().items()
+    station_keys = [key for key, column in layout.columns.items() if column[0] == "numeric" and column[2] == "s"]
+    shell_keys = [key for key, column in layout.columns.items()
                   if column[0] == "numeric" and column[2] == "e" and key != "element_ids"]
-    string_keys = [key for key, column in _record_columns().items() if column[0] == "strings"]
+    string_keys = [key for key, column in layout.columns.items() if column[0] == "strings"]
     for case in range(layout.n_cases):
         # every stored column and mask is dtype-checked, also when it is empty
         for key in shell_keys + station_keys:
@@ -930,6 +965,8 @@ def _validated(dataset: Any) -> tuple:
             row.update({key: layout.read_strings(dataset, key, case, lo, hi) for key in string_keys})
             row["station_offsets"] = offsets - s_lo
             _check_consistency(row, case, lo)
+            if layout.schema == _MAP_SCHEMA:
+                _check_map_rows(row, case, lo)
             lo = hi
     result = (layout, n_s)
     try:
@@ -1003,6 +1040,75 @@ def _check_consistency(row: Mapping[str, Any], case: int, first: int = 0) -> Non
         if components is None or (components and not row["shear_certified"][local]):
             raise ValueError(f"shell axes case {case}: shear normal components of shell {index} are partial "
                              "or belong to a refused shear")
+
+
+def _check_map_rows(row: Mapping[str, Any], case: int, first: int = 0) -> None:
+    """Invariants of the build element map rows of one span: a shell node
+    count, that many node ids, the padding 0."""
+
+    counts = np.asarray(row["build_node_count"])
+    nodes = np.asarray(row["build_nodes"])
+    for local in range(len(counts)):
+        count = int(counts[local])
+        if count not in MAP_NODE_COUNTS or np.any(nodes[local, count:] != 0):
+            raise ValueError(f"shell axes case {case}: build element map row {first + local} is malformed")
+
+
+def build_element_map(built: Any, element_ids: np.ndarray, thickness: np.ndarray) -> Dict[str, np.ndarray]:
+    """The build element map of the record rows ``element_ids`` (``MAP_COLUMNS``).
+
+    Derived from the model the analysis built (``built``: ``fe_model``,
+    ``mesh`` in its build-time order, ``project``), in the analysis process,
+    before the mesh is stored (the mesh codec sorts face keys, so the build's
+    face order is lost afterwards).  The face is the one ``_add_shells``
+    (solve/build.py) built the surviving element with: it walks
+    ``mesh.elements_of_face`` in order and inserts each listed quad (else tri)
+    with that face's plate section, so the last face listing an id wins.  The
+    connectivity is the final element's own ``node_ids``.  Cross-checked, and
+    refused (ValueError) on any disagreement: the element is the shell of the
+    record row, its connectivity is the mesh table's (quads first), and an
+    admitted row's recovered thickness is that face's solved plate thickness
+    (``submitted_plate_thicknesses``: the table the binding reads).
+    """
+
+    from .results import submitted_plate_thicknesses
+
+    mesh, model = built.mesh, built.fe_model
+    face_thickness = submitted_plate_thicknesses(built)
+    face_of: Dict[int, int] = {}
+    for face, elements in mesh.elements_of_face.items():
+        for eid in elements:
+            if int(eid) in mesh.quads or int(eid) in mesh.tris:
+                face_of[int(eid)] = int(face)
+    n_e = len(element_ids)
+    faces = np.zeros(n_e, dtype=np.int64)
+    counts = np.zeros(n_e, dtype=np.int64)
+    nodes = np.zeros((n_e, MAP_MAX_NODES), dtype=np.int64)
+    shell = _shell_class()
+    elements = model.mesh.elements
+    for row, eid in enumerate(int(e) for e in element_ids):
+        element = elements.get(eid)
+        if element is None or shell not in type(element).__mro__:
+            raise ValueError(f"build element map: element {eid} is not a shell of the built model")
+        built_nodes = tuple(int(n) for n in vars(element).get("node_ids", ()))
+        table = mesh.quads if eid in mesh.quads else mesh.tris
+        if eid not in table or built_nodes != tuple(int(n) for n in table[eid]) \
+                or len(built_nodes) not in MAP_NODE_COUNTS:
+            raise ValueError(f"build element map: element {eid} connectivity is not the mesh's")
+        if eid not in face_of:
+            raise ValueError(f"build element map: element {eid} is on no face")
+        face = face_of[eid]
+        if math.isfinite(float(thickness[row])) and float(thickness[row]) != face_thickness.get(face):
+            raise ValueError(f"build element map: element {eid} thickness is not that of face {face}")
+        faces[row], counts[row] = face, len(built_nodes)
+        nodes[row, :len(built_nodes)] = built_nodes
+    return {"build_face": faces, "build_node_count": counts, "build_nodes": nodes}
+
+
+def read_shell_axes_schema(dataset: Any) -> str:
+    """The stored format of a validated artifact (``STORED_SCHEMAS``)."""
+
+    return _validated(dataset)[0].schema
 
 
 def read_shell_axes_table(dataset: Any, key: str, case: Optional[int] = None) -> Any:

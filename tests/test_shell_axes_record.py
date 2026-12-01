@@ -875,6 +875,12 @@ def test_reader_refuses_impossible_metadata_and_surplus_tables(damage):
     from result_transport_helpers import s3_linear_result
 
     v2d = s3_linear_result(project=None, progress=lambda message=None: None)
+    # the build lists every shell on a face with a plate section (the writer's
+    # build element map, stored format /2, refuses a shell on no face)
+    v2d.built.mesh.elements_of_face = {1: [101]}
+    v2d.built.project.add_material(steel("S355", 0.02))
+    v2d.built.project.add_plate_section("plate", thickness=0.02, material="S355")
+    v2d.built.project.face_sections[1] = "plate"
     v2d._requested_shell_axes = module.recover_shell_axes_record(
         v2d.built.fe_model, v2d.displacements,
         provenance={"analysis": "linear_static", "case_index": 0, "case_label": "static"})
