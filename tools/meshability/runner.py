@@ -26,7 +26,7 @@ import manifest  # noqa: E402
 
 RECORD_SCHEMA = "anyfem.meshability.case-record-v2"  # = run_case.RECORD_SCHEMA (checked in tests)
 
-THREAD_ENV = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
+THREAD_ENV = {"OMP_NUM_THREADS": "2", "OPENBLAS_NUM_THREADS": "2", "MKL_NUM_THREADS": "2",  # owner slot rule 2026-12-01
               "NUMEXPR_NUM_THREADS": "1", "VECLIB_MAXIMUM_THREADS": "1", "PYTHONHASHSEED": "0"}
 
 
