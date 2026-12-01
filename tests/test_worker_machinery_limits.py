@@ -170,7 +170,7 @@ def test_cleanup_worker_records_an_unprintable_exception():
     assert process.joined and tree.closed and control.closed
 
 
-def _pipe_recording_context(monkeypatch, fail_on_call=None):
+def _pipe_recording_context(monkeypatch, fail_on_call=None, process_error=None):
     import multiprocessing
 
     real_context = multiprocessing.get_context("spawn")
@@ -185,8 +185,8 @@ def _pipe_recording_context(monkeypatch, fail_on_call=None):
             pipes.extend(ends)
             return ends
 
-        def Process(self, *args, **kwargs):  # pragma: no cover - never reached
-            raise AssertionError("no worker may be created")
+        def Process(self, *args, **kwargs):
+            raise process_error or AssertionError("no worker may be created")
 
     monkeypatch.setattr(multiprocessing, "get_context", lambda method: ContextProxy())
     return pipes
@@ -210,6 +210,40 @@ def test_a_containment_refusal_closes_every_pipe(monkeypatch):
         _run(helpers.add, containment=True)
     assert error.value.remote_type == "ContainmentUnavailable"
     assert len(pipes) >= 4 and all(connection.closed for connection in pipes), "a pipe end leaked"
+
+
+def test_a_failing_control_pipe_allocation_releases_every_pipe(monkeypatch):
+    pipes = _pipe_recording_context(monkeypatch, fail_on_call=3)
+    with pytest.raises(OSError, match="pipe allocation failed"):
+        _run(helpers.add, containment=True)
+    assert len(pipes) == 4 and all(connection.closed for connection in pipes), "a pipe end leaked"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the job object is the Windows containment mechanism")
+def test_a_failing_process_construction_releases_the_job_object(monkeypatch):
+    closed_jobs = []
+
+    class RecordingTree(job_process.WorkerTree):
+        def close(self):
+            closed_jobs.append(self._job)
+            super().close()
+
+    monkeypatch.setattr(job_process, "WorkerTree", RecordingTree)
+    pipes = _pipe_recording_context(monkeypatch, process_error=RuntimeError("no process object"))
+    with pytest.raises(RuntimeError, match="no process object"):
+        _run(helpers.add, containment=True)
+    assert [job for job in closed_jobs if job is not None], "the allocated job object was not released"
+    assert len(pipes) == 6 and all(connection.closed for connection in pipes), "a pipe end leaked"
+
+
+def test_a_failing_note_never_replaces_the_in_flight_error():
+    class NoNotes(Exception):
+        def add_note(self, note):
+            raise TypeError("notes refused")
+
+    error = NoNotes("the original failure")
+    job_process._cleanup_note(error, ["the tree was not retired"])
+    assert error.cleanup_failures == ["the tree was not retired"]
 
 
 # ----------------------------------------------------------------------

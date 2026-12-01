@@ -1565,8 +1565,11 @@ def _cleanup_note(error: BaseException, failures: list[str]) -> None:
         pass
     try:
         error.add_note(details)
-    except AttributeError:  # pragma: no cover - pre-3.11 interpreters
-        error.args = (*error.args, f"[{details}]")
+    except Exception:  # noqa: BLE001 - the in-flight error must never be replaced
+        try:
+            error.args = (*error.args, f"[{details}]")
+        except Exception:  # noqa: BLE001 - pragma: no cover
+            pass
 
 
 def run_in_worker_process(
@@ -1658,55 +1661,55 @@ def run_in_worker_process(
     cancel_sent = False
     control_parent = control_child = None
     job = None
-    if containment:
-        # A contained worker must be able to create its own children, so it
-        # cannot be daemonic; the owned tree replaces the daemon guarantee.
-        control_parent, control_child = context.Pipe(duplex=True)
-        if os.name == "nt":
-            # Fail before anything is spawned when the platform cannot
-            # contain the tree at all: the caller then stays serial.
-            try:
-                job = _create_kill_on_close_job()
-            except OSError as error:
-                _close_quietly(control_parent)
-                _close_quietly(control_child)
-                _close_quietly(receiver)
-                _close_quietly(sender)
-                _close_quietly(cancel_receiver)
-                _close_quietly(cancel_sender)
+    tree: WorkerTree | None = None
+    try:
+        # Every resource allocated from here until the owning tree exists is
+        # released on ANY failure (a refusal, a failed allocation, a failed
+        # Process construction); from then on _cleanup_worker owns them.
+        if containment:
+            # A contained worker must be able to create its own children, so it
+            # cannot be daemonic; the owned tree replaces the daemon guarantee.
+            control_parent, control_child = context.Pipe(duplex=True)
+            if os.name == "nt":
+                # Fail before anything is spawned when the platform cannot
+                # contain the tree at all: the caller then stays serial.
+                try:
+                    job = _create_kill_on_close_job()
+                except OSError as error:
+                    raise WorkerProcessError(
+                        "parallel meshing needs a contained worker process tree, but "
+                        f"the process-tree containment is unavailable: {error}",
+                        remote_type="ContainmentUnavailable",
+                    ) from error
+            elif sys.platform not in ("linux", "darwin"):
+                # Unsupported POSIX containment safely declines: only Linux and
+                # macOS process groups (with their cleanup guardians) and the
+                # Windows job object are claimed.
                 raise WorkerProcessError(
                     "parallel meshing needs a contained worker process tree, but "
-                    f"the process-tree containment is unavailable: {error}",
+                    "process-tree containment is only supported on Linux, macOS and Windows",
                     remote_type="ContainmentUnavailable",
-                ) from error
-        elif sys.platform not in ("linux", "darwin"):
-            # Unsupported POSIX containment safely declines: only Linux and
-            # macOS process groups (with their cleanup guardians) and the
-            # Windows job object are claimed.
-            _close_quietly(control_parent)
-            _close_quietly(control_child)
-            _close_quietly(receiver)
-            _close_quietly(sender)
-            _close_quietly(cancel_receiver)
-            _close_quietly(cancel_sender)
-            raise WorkerProcessError(
-                "parallel meshing needs a contained worker process tree, but "
-                "process-tree containment is only supported on Linux, macOS and Windows",
-                remote_type="ContainmentUnavailable",
-            )
-    worker_arguments = (sender, cancel_receiver, payload, control_child)
-    if worker_priority == "normal":
-        worker_arguments += (worker_priority,)
-    process = context.Process(
-        target=_worker_main,
-        args=worker_arguments,
-        name="anyfem-mesh" if containment else "anyfem-solve",
-        daemon=not containment,
-    )
-    # Ownership exists before the start attempt: a start failure must not
-    # leak the allocated job object or either control pipe end, so the tree
-    # that owns them is constructed first and torn down on every path.
-    tree: WorkerTree | None = WorkerTree(process, job=job) if containment else None
+                )
+        worker_arguments = (sender, cancel_receiver, payload, control_child)
+        if worker_priority == "normal":
+            worker_arguments += (worker_priority,)
+        process = context.Process(
+            target=_worker_main,
+            args=worker_arguments,
+            name="anyfem-mesh" if containment else "anyfem-solve",
+            daemon=not containment,
+        )
+        # Ownership exists before the start attempt: a start failure must not
+        # leak the allocated job object or either control pipe end, so the tree
+        # that owns them is constructed first and torn down on every path.
+        tree = WorkerTree(process, job=job) if containment else None
+    except BaseException:
+        for handle in (control_parent, control_child, receiver, sender, cancel_receiver, cancel_sender):
+            _close_quietly(handle)
+        if job is not None and tree is None:
+            # The raw job handle has no owner yet: release it here.
+            WorkerTree(None, job=job).close()
+        raise
     started = False
     incoming = _IncomingMessage()
     partial_stream = False
