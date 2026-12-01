@@ -250,7 +250,7 @@ two faces, or in two element tables) to the map instead of refusing it
 `mesh_ambiguous`; on an unambiguous mesh the map must equal the
 reconstruction. The reader reads `/1` artifacts (2026-11-27 to item 5)
 without a map; they bind by reconstruction as before, ambiguous meshes still
-refused (option A; owner confirmation requested 2026-12-01).
+refused `mesh_ambiguous` (option A, DECIDED by the owner 2026-12-01: "A").
 
 ### Derived stress and resultant families
 
