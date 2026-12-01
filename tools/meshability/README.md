@@ -10,7 +10,8 @@ no product code is changed or patched; every route is run through public API cal
 | `cut_builders.py` | the confirmation cut models C1 (cut barge) and C2 (cut tripod) |
 | `manifest.py` | the versioned case list: `full`, `smoke`, `confirm` |
 | `run_case.py` | runs ONE case in-process and writes one JSON record (plan 2.4) |
-| `runner.py` | runs a profile: one process per case, hard timeout, own-process-tree kill, at most 16 workers |
+| `runner.py` | runs a profile: one process per case, hard timeout, at most 16 workers (8 by default, the owner's slot rule) |
+| `_proc.py` | the case process: Windows Job Object (created suspended, assigned, resumed; kill-on-close), POSIX process group; a timeout or any leftover descendant kills the case's own tree, never by image name |
 | `compare.py` | the regression gate `compare BASE NEW` (plan 2.5) |
 | `report.py` | Markdown report: outcomes per gate, success per axis, repair stop reasons, timings |
 | `cause.py` | sliver cause reproduction (plan 2.6 step 2), diagnostic only (G1 set to warning) |
@@ -22,11 +23,20 @@ no product code is changed or patched; every route is run through public API cal
 - Methods: auto (the public default route), quad_first, native, each with automation on
   (`MeshAutomationOptions()`, as the workbench supplies). Diagnostic method `qf_t3warn` (quad_first with the T3
   angle action set to warning) runs only in the census sub-matrix and is excluded from success rates.
-- Outcome: `OK`, `REFUSED` with a gate (G1 quad-first T3 publication, G2 S3 repair admission, G3 ANYfem build
-  admission, preparation, mesh_other, solve, post, other), `TIMEOUT` or `CRASHED`. An automation result with
-  status `inspection_only` is a refusal, never OK. For a refused case each route is then run alone with
-  `strict_method=True` and recorded (`routes`).
-- Success rates use a fixed denominator: product cases minus manifest-listed reserved refusals.
+- Outcome: `OK`; `REFUSED` with a gate (G1 quad-first T3 publication, G2 S3 repair admission, G3 ANYfem build
+  admission incl. its authority checks, preparation, mesh_other, solve, post, other); `TIMEOUT`; `CRASHED`
+  (a dead process, or gate `harness`: a builder failure or an exception raised in harness code, never counted
+  as a product refusal); `NOT_APPLICABLE` (the t-sized local zone is not finer than the level size, which the
+  mesher rejects by contract); `NOT_RUN` (C2 cut accepted but no driven run). An automation result with status
+  `inspection_only` is a refusal, never OK; missing or non-finite stress recovery is a `post` refusal.
+  For a product refusal on a non-reserved detail each route is then run alone with `strict_method=True` and
+  recorded (`routes`), within a separate 240 s allowance on top of the case timeout.
+- Solve digest: ANYfem's own canonical solver and load fingerprints (`anyfem.submodel`), read only. Ids are part
+  of the digest, so an equivalent renumbered model is held to the 1 % drift rule instead of 1e-9.
+- Success rates use a fixed denominator from the run's manifest ids: product cases minus manifest-listed reserved
+  refusals and NOT_APPLICABLE cases; a missing record counts as MISSING (non-OK). The gate refuses a run without
+  `run.json` or with a record whose id does not match its file; timing needs at least 3 runs per side and fails
+  on any missing or non-finite time.
 
 ## Use
 ```

@@ -32,7 +32,15 @@ GLOBAL = tuple(f"global_{a}_{s}" for s in ("top", "bot") for a in ("xx", "yy", "
 
 
 # ----------------------------------------------------------------------------------- outcomes
-class InspectionOnly(Exception):
+class TypedRefusal(Exception):
+    """A product outcome the harness detects itself (never a harness defect)."""
+
+
+class PostRefusal(TypedRefusal):
+    """Stress recovery returned no value or a non-finite value for a solved shell element."""
+
+
+class InspectionOnly(TypedRefusal):
     """Automation returned an inspection-only candidate: the mesh was refused for solving."""
 
     def __init__(self, reason, mesh):
@@ -48,6 +56,24 @@ def gate_of_reason(reason):
     if "qualified-S3" in text or "qualified S3" in text or "S3 admission" in text:
         return "G2"
     return "mesh_other"
+
+
+def raised_in_harness(error):
+    """True when the innermost frame of ``error`` is harness code (tools/meshability): a harness defect.
+
+    Product refusals are raised inside the product packages; deliberate typed refusals are TypedRefusal.
+    """
+    if isinstance(error, TypedRefusal):
+        return False
+    tb, last = error.__traceback__, None
+    while tb is not None:
+        last, tb = tb, tb.tb_next
+    if last is None:
+        return False
+    try:
+        return Path(last.tb_frame.f_code.co_filename).resolve().parent == HERE
+    except (OSError, ValueError):
+        return False
 
 
 def _chain(error):
@@ -66,13 +92,14 @@ def classify(error, stage):
     from anymesher.s3_quality import S3QualityError
     from anymesher.s3_repair import S3RepairError
     try:
-        from anymesher.quad.quality_gate import QuadQualityRejected
+        from anymesher.quad.validate import QuadQualityRejected
     except ImportError:  # pragma: no cover - older mesher
-        QuadQualityRejected = ()
+        from anymesher.quad.quality_gate import QuadQualityRejected
     chain = _chain(error)
     text = str(error)
     if stage == "solve":
-        if any(isinstance(e, S3QualityError) for e in chain) or "qualified S3 mesh admission failed" in text:
+        if (any(isinstance(e, S3QualityError) for e in chain) or "qualified S3 mesh admission failed" in text
+                or "qualified S3 mesh authority" in text):
             return "G3"
         return "solve"
     if stage == "post":
@@ -80,7 +107,7 @@ def classify(error, stage):
     if stage == "build":
         return "preparation"
     for e in chain:
-        if QuadQualityRejected and isinstance(e, QuadQualityRejected) and "T3 cell" in str(e):
+        if isinstance(e, QuadQualityRejected) and "T3 cell" in str(e):
             return "G1"
     for e in chain:
         if isinstance(e, S3RepairError):
@@ -214,39 +241,19 @@ def mesh_digest(mesh):
 
 
 def solve_digest(built):
-    """Canonical solve digest: nodes, elements with formulation and section data, constraints, loads."""
+    """Canonical solve digest: ANYfem's own complete fingerprints of what is solved.
+
+    ``_solver_fingerprint`` canonicalises every node, the public state of every element (formulation, section,
+    thickness, normals, offsets), every material, support and constraint equation, and refuses state it cannot
+    fingerprint; ``_load_fingerprint`` hashes the assembled load vector of the case. Both are read-only.
+    Limit: element and node ids are part of the digest, so an equivalent renumbered model gets a new digest and
+    is then held to the 1 % drift rule instead of 1e-9 (stricter-to-looser, never a silent pass).
+    """
+
+    from anyfem.submodel import _load_fingerprint, _solver_fingerprint
 
     fm = built.fe_model
-    mesh = fm.mesh
-    nodes = []
-    for nid in sorted(mesh.nodes):
-        n = mesh.nodes[nid]
-        xyz = [getattr(n, a) for a in ("x", "y", "z")] if hasattr(n, "x") else list(np.asarray(n, float))
-        nodes.append([int(nid), [float(v).hex() for v in xyz]])
-    elements = []
-    for eid in sorted(mesh.elements):
-        e = mesh.elements[eid]
-        row = [int(eid), type(e).__name__, [int(x) for x in e.node_ids]]
-        for attr in ("thickness", "material_name", "section_name", "reference_surface_offset", "reference_normal",
-                     "director_polarity", "material_angle_deg"):
-            if hasattr(e, attr):
-                v = getattr(e, attr)
-                if isinstance(v, float):
-                    v = float(v).hex()
-                elif isinstance(v, (tuple, list, np.ndarray)):
-                    v = [float(x).hex() for x in np.asarray(v, float).ravel()]
-                elif v is not None and not isinstance(v, (int, str)):
-                    v = repr(v)
-                row.append([attr, v])
-        elements.append(row)
-    extra = {}
-    for attr in ("boundary_conditions", "constraints", "mpcs", "couplings", "rigid_links"):
-        v = getattr(fm, attr, None)
-        if v is not None:
-            extra[attr] = repr(v)
-    case = getattr(built, "load_case", None)
-    extra["load_case"] = repr(case)
-    return _h({"nodes": nodes, "elements": elements, "extra": extra})
+    return _h({"solver": _solver_fingerprint(fm), "load": _load_fingerprint(fm, built.load_case)})
 
 
 # ----------------------------------------------------------------------------------- post
@@ -260,17 +267,23 @@ def element_peaks(solution, built):
     rec = solution.stresses(return_global=True, recovery_config=cfg)
     es = rec.element_stresses
     peaks = {}
+    missing = [e for e in shells if es.get(e) is None]
+    if missing:
+        raise PostRefusal(f"stress recovery returned nothing for {len(missing)} of {len(shells)} shell elements "
+                          f"(first {missing[:10]})")
     for e in shells:
-        d = es.get(e)
-        if d is None:
-            continue
-        best = -1.0
+        d = es[e]
+        best = -math.inf
         for sfx in ("top", "bot"):
             c = {a: np.atleast_1d(np.asarray(d[f"global_{a}_{sfx}"], float)) for a in ("xx", "yy", "zz", "xy", "yz", "xz")}
             vm = np.sqrt(0.5 * ((c["xx"] - c["yy"]) ** 2 + (c["yy"] - c["zz"]) ** 2 + (c["zz"] - c["xx"]) ** 2)
                          + 3.0 * (c["xy"] ** 2 + c["yz"] ** 2 + c["xz"] ** 2))
             best = max(best, float(np.max(vm)))
+        if not math.isfinite(best):
+            raise PostRefusal(f"stress recovery of element {e} is not finite")
         peaks[e] = best
+    if not peaks:
+        raise PostRefusal("the solved model has no shell elements to recover")
     return peaks
 
 
@@ -399,6 +412,12 @@ def run(spec):
         rec["outcome"] = "REFUSED"
         rec["stage"] = stage
         rec["gate"] = classify(error, stage)
+        if stage == "build" or raised_in_harness(error):
+            # A builder failure or an exception raised in harness code is a harness defect, never a refusal.
+            rec["outcome"] = "CRASHED"
+            rec["gate"] = "harness"
+        if isinstance(error, PostRefusal):
+            rec["gate"] = "post"
         if isinstance(error, InspectionOnly):
             rec["inspection_only"] = True
             rec["gate"] = gate_of_reason(error.reason)
@@ -418,10 +437,10 @@ def run(spec):
         rec["traceback_tail"] = traceback.format_exc().splitlines()[-6:]
         T.setdefault("mesh", time.perf_counter() - t0 - T.get("prepare", 0.0))
     T["total"] = time.perf_counter() - t0  # the case itself; route history is timed separately
-    # Route history: one strict run per route for mesh refusals and for G3 (the build admission), on details
-    # that are not manifest-listed reserved refusals (those are expected and their history adds only time).
-    if (rec["outcome"] != "OK" and (rec["stage"] == "mesh" or rec.get("gate") == "G3")
-            and spec.get("expected") != "reserved" and spec.get("route_history", True)):
+    # Route history: one strict run per route for every product refusal (mesh, preparation, solve, post), except
+    # on manifest-listed reserved details, whose refusals are expected (documented limit: their history adds
+    # only time). A harness CRASHED record gets none.
+    if rec["outcome"] == "REFUSED" and spec.get("expected") != "reserved" and spec.get("route_history", True):
         t = time.perf_counter()
         rec["routes"] = route_history(spec)
         T["routes"] = time.perf_counter() - t
@@ -441,11 +460,19 @@ def route_history(spec):
             status = ((getattr(mesh, "hybrid_diagnostics", {}) or {}).get("automation") or {}).get("status")
             item["status"] = status
             item["outcome"] = "REFUSED" if status == "inspection_only" else "OK"
+            if status == "inspection_only":
+                attempts = (mesh.hybrid_diagnostics.get("automation") or {}).get("attempts", ())
+                reason = next((a.get("reason") for a in reversed(attempts)
+                               if isinstance(a, dict) and a.get("status") == "inspection_only"), "") or ""
+                item["gate"] = gate_of_reason(reason)
+                item["message"] = str(reason)[:400]
             item["elements"] = len(mesh.quads) + len(mesh.tris)
             item["tris"] = len(mesh.tris)
         except Exception as error:
             item["outcome"] = "REFUSED"
             item["gate"] = classify(error, "mesh")
+            if raised_in_harness(error):
+                item["outcome"], item["gate"] = "CRASHED", "harness"
             item["exception"] = f"{type(error).__module__}.{type(error).__qualname__}"
             item["message"] = str(error)[:400]
         item["seconds"] = time.perf_counter() - t

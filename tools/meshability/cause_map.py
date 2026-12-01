@@ -129,7 +129,8 @@ def analyse(project, mesh, target, refinements):
         if len(nodes) < 2:
             continue
         pts = np.array([xyz[n] for n in nodes])
-        wfs = sorted(f for f in pair_faces.get(frozenset(nodes[:2]), ()) if f is not None)
+        wfs = sorted({f for a, b in zip(nodes, nodes[1:]) for f in pair_faces.get(frozenset((a, b)), ())
+                      if f is not None})
         fsz = [x for x in (size_of(f) for f in wfs) if x is not None]
         length = float(np.sum(np.linalg.norm(np.diff(pts, axis=0), axis=1)))
         edges[int(e)] = {"pts": pts, "faces": wfs, "source_faces": [source_of.get(f) for f in wfs], "sizes": fsz,
@@ -152,19 +153,23 @@ def analyse(project, mesh, target, refinements):
 
     def local_size(f, p):
         s_ = size_of(f)
-        s_ = target if s_ is None else s_
+        if s_ is None:
+            return None  # face not mapped to a source face: no size observation
         for c, r, sz in spheres:
             if np.linalg.norm(p - c) <= r:
                 s_ = min(s_, sz)
         return s_
 
-    rows = []
+    rows, unmapped_rows = [], []
     for e, conn in sorted(mesh.tris.items()):
         P = np.array([xyz[int(n)] for n in conn[:3]])
         amin, amax, ratio = tri_metrics(P)
         cen = P.mean(axis=0)
         f = face_of.get(int(e))
         h = local_size(f, cen)
+        if h is None:
+            unmapped_rows.append(int(e))
+            continue
         dt = segs_dist(cen, TA, TB)
         near = sorted(((poly_dist(cen, edges[x]["pts"]), x) for x in face_edges.get(f, ())))[:2]
         jump = max([max(edges[x]["sizes"]) / min(edges[x]["sizes"]) for d, x in near
@@ -185,7 +190,9 @@ def analyse(project, mesh, target, refinements):
                                         "source_faces_either_side": edges[x]["source_faces"],
                                         "transition": edges[x]["transition"]} for d, x in near]})
     return rows, {"transition_edges": len(transition), "edges": len(edges), "source_faces": len(sizes),
-                  "working_faces": len(source_of), "working_faces_unmapped": len(unmapped)}
+                  "working_faces": len(source_of), "working_faces_unmapped": len(unmapped),
+                  "triangles_unmapped_excluded": len(unmapped_rows),
+                  "unmapped_note": "mapping is a planar loop test (arcs as chords); unmapped triangles are excluded"}
 
 
 def summarise(rows):

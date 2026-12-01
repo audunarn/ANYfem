@@ -17,7 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from compare import load  # noqa: E402
+from compare import expected_ids, load  # noqa: E402
 
 LOCAL_REFINED = ("t1", "t2", "t4", "nc7071", "nc5")
 
@@ -34,7 +34,16 @@ def rate(recs):
 
 def build(run_dir):
     recs, meta = load(run_dir)
-    allr = list(recs.values())
+    # The denominator comes from the run's manifest ids: a missing record counts as MISSING, never as dropped.
+    ids = expected_ids(meta)
+    import manifest
+
+    specs = {x["id"]: x for x in manifest.cases(meta["profile"])} if meta.get("profile") else {}
+    for cid in sorted(ids - set(recs)):
+        recs[cid] = {"id": cid, "spec": specs.get(cid, {"product": True, "expected": "success", "local": "?",
+                                                         "method": "?", "level": "?", "detail": "?"}),
+                     "outcome": "MISSING", "timing_s": {}}
+    allr = [recs[cid] for cid in sorted(recs)]
     product = [r for r in allr if r["spec"].get("product")]
     not_applicable = [r for r in product if r["outcome"] == "NOT_APPLICABLE"]
     denom = [r for r in product if r["spec"].get("expected") != "reserved" and r["outcome"] != "NOT_APPLICABLE"]

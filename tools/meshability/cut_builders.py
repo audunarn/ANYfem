@@ -207,7 +207,8 @@ def hotspot(project, solution, data, face, edge, leg):
     signals = np.asarray([measure.signed_series(pt.tensors, pt.normal, pt.weld_direction)
                           for pt in extract(detail.source, detail.location)], float).reshape(-1)
     k = int(np.argmax(np.abs(signals)))
-    return {"value_mpa": float(signals[k]), "stations": int(signals.size), "station": k,
+    return {"value_mpa": float(signals[k]), "value_pa": float(signals[k]) * 1.0e6,
+            "stations": int(signals.size), "station": k,
             "min_mpa": float(signals.min()), "max_mpa": float(signals.max()),
             "element_id": int(element), "surface": surface, "thickness_mm": float(thickness)}
 
@@ -224,6 +225,11 @@ def _refused(rec, error, stage, mesh_like_stages=("mesh", "parent_mesh")):
     else:
         gate_stage = "build"
     rec["gate"] = run_case.classify(error, gate_stage)
+    if gate_stage == "build" or run_case.raised_in_harness(error):
+        rec["outcome"] = "CRASHED"
+        rec["gate"] = "harness"
+    if isinstance(error, run_case.PostRefusal):
+        rec["gate"] = "post"
     if isinstance(error, run_case.InspectionOnly):
         rec["inspection_only"] = True
         rec["gate"] = run_case.gate_of_reason(error.reason)
@@ -437,220 +443,6 @@ def run_c1(scale=1.0, size=None, boxes=None, policy="drive_all"):
 # the other two legs: the box spans the hub (its central planes reach x = -6.93 m) and cuts the
 # crossbeams of arms 2 and 3 at x = -9 m (about 18 m along their axes); y and z hold the rest.
 C2_BOX = ((-9.0, -30.0, -24.0), (60.0, 30.0, 24.0))
-C2_STUB = 12.0  # reduced model: crossbeam stub length of arms 2 and 3 from the hub centre (2 R)
-
-
-def reduced_tripod(stub=C2_STUB, d=None):
-    """Arm 1 of ``floating_tripod`` in full plus crossbeam stubs of arms 2 and 3 at the hub.
-
-    The construction is the example's own (``anyfem.application.tripod_example.floating_tripod``,
-    copied here and reduced): same rings, webs, hub planes and seams, sections, wet column
-    exteriors and mesh settings.  Arms 2 and 3 keep only their crossbeam, from a ring square to
-    the axis at ``stub`` metres from the hub centre to the hub seams.
-    Returns ``(project, stub_ring_edges, column_base_edges)``.
-    """
-
-    import math
-
-    from anygeometry.entities import EntityRef
-    from anygeometry.exact_curves import EllipticArc
-    from anygeometry.surfaces import Cylinder, Plane
-
-    from anyfem import commands
-    from anyfem.application import tripod_example as te
-    from anyfem.model.materials import steel
-    from anyfem.model.project import Project
-    from anyfem.model.sections import PlateSection
-    from anyfem.native_meshing import NativeMeshSettings
-
-    d = te.TRIPOD_DIMENSIONS if d is None else d
-    R, N, h = float(d.column_radius), int(d.webs_per_turn), float(d.web_depth)
-    zl = d.lower_mitre_inner_z + R * math.tan(math.pi / 8.)
-    zc = float(d.crossbeam_axis_z)
-    xc = float(d.column_centre_radius)
-    xu = xc - (zc - zl)
-    if not R / math.sin(math.pi / 3.) < stub < xu - R:
-        raise ValueError("the stub must end clear of the hub and of the upper mitre")
-    project = Project(name="Reduced tripod: arm 1 + hub stubs")
-    stack = commands.CommandStack(project)
-    thicknesses = {"Column": d.column_thickness, "Transition": d.transition_thickness,
-                   "Crossbeam": d.crossbeam_thickness, "Heave plate": d.heave_plate_thickness,
-                   "Longitudinal web": d.web_thickness}
-    stack.run(commands.AddMaterial(steel(d.steel_grade, max(thicknesses.values()))))
-    section = {kind: f"{kind} {t * 1000:g} mm" for kind, t in thicknesses.items()}
-    for kind, t in thicknesses.items():
-        stack.run(commands.AddPlateSection(PlateSection(section[kind], t, d.steel_grade)))
-    g = project.geometry
-
-    centres = [np.array(p, float) for p in ((xc, 0., -d.draft), (xc, 0., zl), (xu, 0., zc))]
-    ends = centres + [np.array((0., 0., zc))]
-    directions = [(b - a) / np.linalg.norm(b - a) for a, b in zip(ends, ends[1:])]
-    tangent = np.array((0., 1., 0.))
-    radials = [np.cross(tangent, a) for a in directions]
-    ring_normals = [directions[0], directions[0] + directions[1], directions[1] + directions[2]]
-
-    def ring_vectors(i, normal=None):
-        a, r = directions[i], radials[i]
-        n = ring_normals[i] if normal is None else normal
-        return R * (r - (n @ r) / (n @ a) * a), R * tangent
-
-    full_rings = [(centres[i],) + ring_vectors(i) for i in range(3)]
-    stub_ring = (np.array((stub, 0., zc)),) + ring_vectors(2, directions[2])
-    trig = []
-    for j in range(N):
-        m = min(j, N - j)
-        c, s = (1., 0.) if m == 0 else (-1., 0.) if 2 * m == N else (
-            (0., 1.) if 4 * m == N else (math.cos(2 * math.pi * m / N), math.sin(2 * math.pi * m / N)))
-        trig.append((c, s if j <= N // 2 else -s))
-
-    hub_centre = np.array((0., 0., zc))
-    top, bottom = g.add_points([hub_centre + (0., 0., R), hub_centre - (0., 0., R)])
-    stretch = R / math.sin(math.pi / 3.)
-
-    def hub_direction(p):
-        if p == 0:
-            return np.array((.5, math.sqrt(3.) / 2., 0.))
-        if p == 1:
-            return np.array((-1., 0., 0.))
-        return np.array((.5, -math.sqrt(3.) / 2., 0.))
-
-    hub_seams = [g.add_curve(top, bottom, EllipticArc(tuple(hub_centre), (0., 0., R),
-                                                       tuple(stretch * hub_direction(p)), 0., math.pi))
-                 for p in range(3)]
-    hub_points = {("axis", 0, False): top, ("axis", N // 2, False): bottom}
-
-    def hub_point(p, j, inner):
-        c, s = trig[j]
-        scale = (R - h) / R if inner else 1.
-        key = ("axis", j, inner) if s == 0. else (p, min(j, N - j), inner)
-        if key not in hub_points:
-            position = hub_centre + scale * (c * np.array((0., 0., R)) + abs(s) * stretch * hub_direction(p))
-            hub_points[key] = g.add_point(*position)
-        return hub_points[key]
-
-    hub_lines = {}
-
-    def hub_line(a, b):
-        key = (min(a, b), max(a, b))
-        if key not in hub_lines:
-            hub_lines[key] = g.add_line(a, b)
-        return hub_lines[key]
-
-    groups = {}
-
-    def group(name, faces):
-        groups.setdefault(name, []).extend(faces)
-
-    wet_faces, stub_edges, base_edges = [], [], []
-    for k in range(3):
-        at = te._arm_rotation(k)
-        arm = f"Arm {k + 1}"
-        plus_plane, minus_plane = k, (k + 2) % 3
-        rings = full_rings if k == 0 else [stub_ring]
-        segments = (0, 1, 2) if k == 0 else (2,)
-        ring_vertex, ring_arc = [], []
-        for centre, u, v in rings:
-            a, b = g.add_points([at(centre + u), at(centre - u)])
-            ring_vertex.append((a, b))
-            ring_arc.append((
-                g.add_curve(a, b, EllipticArc(tuple(at(centre)), tuple(at(u)), tuple(at(v)), 0., math.pi)),
-                g.add_curve(b, a, EllipticArc(tuple(at(centre)), tuple(at(u)), tuple(at(v)), math.pi, math.pi))))
-        (base_edges if k == 0 else stub_edges).extend(ring_arc[0])
-        ring_web = []
-        for i, (centre, u, v) in enumerate(rings):
-            ends_ = []
-            for j in range(N):
-                c, s = trig[j]
-                outer = ring_vertex[i][0 if c > 0 else 1] if s == 0. else g.add_point(*at(centre + c * u + s * v))
-                inner = g.add_point(*at(centre + (R - h) / R * (c * u + s * v)))
-                ends_.append((outer, inner, g.add_line(outer, inner)))
-            ring_web.append(ends_)
-        hub_web = []
-        for j in range(N):
-            c, s = trig[j]
-            p = plus_plane if s > 0. else minus_plane
-            outer, inner = hub_point(p, j, False), hub_point(p, j, True)
-            hub_web.append((outer, inner, hub_line(outer, inner)))
-        ends_by_station = ring_web + [hub_web]
-
-        for station, segment in enumerate(segments):
-            name = te._SEGMENTS[segment]
-            a0, a1 = ends_by_station[station], ends_by_station[station + 1]
-            seams = [g.add_line(a0[0][0], a1[0][0]), g.add_line(a0[N // 2][0], a1[N // 2][0])]
-            axis = at(directions[segment])
-            radial = at(radials[segment])
-            start = rings[station][0]
-            length = (float(np.linalg.norm(centres[segment + 1] - centres[segment])) if segment < 2
-                      else float(start[0]))
-            support = dict(origin=tuple(at(start - te._SUPPORT_OVERRUN * directions[segment])), axis=tuple(axis),
-                           radial_direction=tuple(radial), radius=R, height=length + 2. * te._SUPPORT_OVERRUN,
-                           sweep_angle=2. * math.pi)
-            far = ring_arc[station + 1] if segment < 2 else (hub_seams[plus_plane], hub_seams[minus_plane])
-            skins = []
-            for half in (0, 1):
-                loop = (ring_arc[station][half], seams[1 - half] if half == 0 else seams[0],
-                        far[half], seams[0] if half == 0 else seams[1])
-                surface = Cylinder(**{**support, "start_angle": half * math.pi - math.pi / N})
-                skins.append(g.add_face(loop, corners=(0, 1, 2, 3), surface=surface))
-            kind = ("Column", "Transition", "Crossbeam")[segment]
-            group(f"{arm} - {name} skin", skins)
-            group(f"_section {kind}", skins)
-            if segment == 0:
-                wet_faces.extend(skins)
-            webs = []
-            for j in range(N):
-                o0, i0, e0 = a0[j]
-                o1, i1, e1 = a1[j]
-                root = seams[0] if j == 0 else seams[1] if j == N // 2 else g.add_line(o0, o1)
-                origin = g.vertex_position(o0)
-                plane = Plane(tuple(origin), tuple(g.vertex_position(i0) - origin),
-                              tuple(g.vertex_position(o1) - origin))
-                webs.append(g.add_face((e0, g.add_line(i0, i1), e1, root), corners=(0, 1, 2, 3), surface=plane))
-            group(f"{arm} - {name} longitudinals", webs)
-            group("_section Longitudinal web", webs)
-        if k:
-            continue
-        Rh, rc = float(d.heave_plate_circumradius), float(d.heave_plate_corner_radius)
-        base = np.array((xc, 0., -d.draft))
-        corners = [base + Rh * np.array((math.cos(q * math.pi / 3.), math.sin(q * math.pi / 3.), 0.)) for q in range(6)]
-        edges, first, previous = [], None, None
-        for q in range(6):
-            corner = corners[q]
-            back = (corners[q - 1] - corner) / Rh
-            ahead = (corners[(q + 1) % 6] - corner) / Rh
-            run = rc / math.tan(math.pi / 3.)
-            t_in, t_out = corner + run * back, corner + run * ahead
-            bisector = back + ahead
-            centre = corner + rc / math.sin(math.pi / 3.) * bisector / np.linalg.norm(bisector)
-            a, b = g.add_points([at(t_in), at(t_out)])
-            u = t_in - centre
-            v = np.cross((0., 0., 1.), u)
-            edges.append(g.add_curve(a, b, EllipticArc(tuple(at(centre)), tuple(at(u)), tuple(at(v)), 0., math.pi / 3.)))
-            if previous is not None:
-                edges.append(g.add_line(previous, a))
-            first = a if first is None else first
-            previous = b
-        edges.append(g.add_line(previous, first))
-        plate = g.add_face(edges, surface=Plane(tuple(at(base)), tuple(at((1., 0., 0.))), tuple(at((0., 1., 0.)))))
-        group(f"{arm} - heave plate", [plate])
-        group("_section Heave plate", [plate])
-
-    for name, faces in groups.items():
-        if not name.startswith("_section "):
-            g.add_to_group(name, [EntityRef("face", f) for f in faces])
-    for kind in thicknesses:
-        if f"_section {kind}" in groups:
-            project.assign_plates(groups[f"_section {kind}"], section[kind])
-    project.target_size = te._MESH_SIZE
-    project.set_element_order("linear")
-    project.set_native_mesh_settings(NativeMeshSettings.create(
-        te._MESH_SIZE, element_order="linear", backend="quad_first", parameters={"seam_policy": te._SEAM_POLICY}))
-    for face in wet_faces:
-        stack.run(commands.AddWetSurface(EntityRef("face", face), name="Column exterior; clipped at SWL z=0",
-                                         fluid_side="positive_normal"))
-    return project, stub_edges, base_edges
-
-
 def _c2_cut_attempt(box):
     """``cut_submodel`` on the example tripod.  The example defines no supports or loads, so the
     cut is probed with a gravity case and a placeholder job record: ``cut_submodel`` only checks
@@ -691,96 +483,26 @@ def _c2_cut_attempt(box):
     return out
 
 
-def run_c2(scale=1.0, size=None, box=C2_BOX, stub=C2_STUB):
-    from anyfem import solve_linear_static
-    from anyfem.model import pinned
+def run_c2(scale=1.0, size=None, box=C2_BOX):
+    """C2 cut tripod: the cut attempt only. A refused cut is recorded typed. An accepted cut is NOT_RUN: the
+    example tripod has no supports or loads, so a driven run needs a real parent job, which M0 does not build.
+    (A reduced tripod built directly was probed and dropped: not a cut, 546 s; see the M0 report.)"""
 
-    rec = {"model": "C2", "args": {"scale": scale, "size": size, "box": [list(box[0]), list(box[1])], "stub": stub},
+    rec = {"model": "C2", "args": {"scale": scale, "size": size, "box": [list(box[0]), list(box[1])]},
            "timing_s": {}}
-    T = rec["timing_s"]
     t0 = time.perf_counter()
     cut = _c2_cut_attempt(box)
     rec["cut_attempt"] = cut
-    T["cut_attempt"] = cut["seconds"]
-    for key in ("outcome", "stage", "gate", "message", "exception"):
-        if key in cut:
-            rec[key] = cut[key]
-    # Reduced model (the brief's fallback): built directly, NOT a cut with transferred displacements.
-    red = {"kind": "reduced tripod built directly (arm 1 in full + crossbeam stubs of arms 2 and 3); "
-                   "pinned at the arm-1 column base ring and the two stub rings; gravity; not a cut",
-           "timing_s": {}}
-    rec["reduced_model"] = red
-    RT = red["timing_s"]
-    stage = "build"
-    t = time.perf_counter()
-    try:
-        project, stub_edges, base_edges = reduced_tripod(stub)
-        if scale != 1.0:
-            project.target_size *= scale
-            project.refinements[:] = [dataclasses.replace(r, size=r.size * scale) for r in project.refinements]
-        for e in stub_edges + base_edges:
-            project.add_support(pinned(project.geometry.entity_ref("edge", e), name=f"pinned ring edge {e}"))
-        case = project.load_case("default")
-        case.gravity = np.array((0., 0., -9.81))
-        red["faces"] = len(project.geometry.faces)
-        RT["build"] = time.perf_counter() - t
-        stage = "mesh"
-        t = time.perf_counter()
-        mesh = project.generate_mesh(project.target_size)
-        diag = getattr(mesh, "hybrid_diagnostics", {}) or {}
-        auto = diag.get("automation") if isinstance(diag.get("automation"), dict) else None
-        if (auto or {}).get("status") == "inspection_only":
-            reason = next((a.get("reason") for a in reversed(auto.get("attempts", ()))
-                           if isinstance(a, dict) and a.get("status") == "inspection_only"), "") or ""
-            raise run_case.InspectionOnly(reason, mesh)
-        RT["mesh"] = time.perf_counter() - t
-        red["mesh"] = {"nodes": len(mesh.nodes), "quads": len(mesh.quads), "tris": len(mesh.tris),
-                       "digest": run_case.mesh_digest(mesh), "selected_method": (auto or {}).get("selected_method"),
-                       "automation_status": (auto or {}).get("status")}
-        stage = "solve"
-        t = time.perf_counter()
-        try:
-            solution = solve_linear_static(project, mesh=mesh, load_case="default")
-        except Exception as error:
-            # The example's default policy (s3_reference_surface="source") refuses curved S3 cells
-            # in the solver ("S3 V2D reference normal is not facet-normal").  Record that typed, then
-            # re-solve the same mesh with the policy the fatigue barge example sets ("faceted").
-            first = {}
-            _refused(first, error, "solve")
-            red["solve_first_attempt"] = {k: first.get(k) for k in ("gate", "exception", "message")}
-            red["solve_first_attempt"]["policy"] = "s3_reference_surface=source (example default)"
-            RT["solve_first_attempt"] = time.perf_counter() - t
-            t = time.perf_counter()
-            project.shell_formulation_policy = dataclasses.replace(project.shell_formulation_policy,
-                                                                   s3_reference_surface="faceted")
-            red["solve_policy"] = "s3_reference_surface=faceted (as bracketed_barge_fatigue)"
-            solution = solve_linear_static(project, mesh=mesh, load_case="default")
-        RT["solve"] = time.perf_counter() - t
-        red["solve_digest"] = run_case.solve_digest(solution.built)
-        stage = "post"
-        t = time.perf_counter()
-        peaks = run_case.element_peaks(solution, solution.built)
-        fm = solution.built.fe_model.mesh
-        hub = np.array((0., 0., 14.0))
-        zone = {e: v for e, v in peaks.items() if np.linalg.norm(run_case.centroid(fm, e) - hub) <= 6.0}
-        gmax = max(peaks, key=peaks.get)
-        zmax = max(zone, key=zone.get) if zone else None
-        red["results"] = {"peak_vm": peaks[gmax], "peak_location": [float(v) for v in run_case.centroid(fm, gmax)],
-                          "zone": "hub, 6 m sphere about (0, 0, 14)", "zone_elements": len(zone),
-                          "zone_peak_vm": zone[zmax] if zmax is not None else None,
-                          "hotspot": None, "full_model": None, "relative_difference": {}}
-        RT["post"] = time.perf_counter() - t
-        red["outcome"] = "OK"
-    except Exception as error:
-        _refused(red, error, stage)
-    RT["total"] = sum(RT.values())
-    for key in ("mesh", "solve_digest"):
-        if key in red:
-            rec[key] = red[key]
-    rec["results"] = dict(red.get("results") or {})
-    rec["results"]["model"] = "reduced tripod (direct build, simple supports; not a cut)"
-    T["reduced_model"] = RT["total"]
-    T["total"] = time.perf_counter() - t0
+    rec["timing_s"]["cut_attempt"] = cut["seconds"]
+    if cut.get("outcome") == "OK":
+        rec["outcome"] = "NOT_RUN"
+        rec["gate"] = "no_driven_run"
+        rec["message"] = "the cut was accepted; a driven C2 run needs a real parent job (not built in M0)"
+    else:
+        for key in ("outcome", "stage", "gate", "message", "exception", "chain", "location"):
+            if key in cut:
+                rec[key] = cut[key]
+    rec["timing_s"]["total"] = time.perf_counter() - t0
     return rec
 
 

@@ -24,88 +24,148 @@ def run(*records):
     return {r["id"]: r for r in records}
 
 
+def meta(*ids):
+    return {"case_ids": list(ids)}
+
+
+def check(base, new, accept=None):
+    ids = sorted(set(base) | set(new))
+    return gate.compare(base, new, meta(*ids), meta(*ids), accept)
+
+
 def rules(failures):
     return sorted(f["rule"] for f in failures)
 
 
 def test_identical_runs_pass():
     base = run(rec("a"), rec("b", outcome="REFUSED", gate_id="G1"))
-    failures, _ = gate.compare(base, json.loads(json.dumps(base)))
+    failures, _ = check(base, json.loads(json.dumps(base)))
     assert failures == []
 
 
 def test_ok_case_may_not_become_refused_timed_out_or_missing():
     base = run(rec("a"), rec("b"), rec("c"))
     new = run(rec("a", outcome="REFUSED", gate_id="G2"), rec("b", outcome="TIMEOUT"))
-    failures, _ = gate.compare(base, new)
-    assert rules(failures) == ["coverage", "outcome", "outcome"]
+    failures, _ = check(base, new)
+    assert "coverage" in rules(failures) and rules(failures).count("outcome") == 2
+
+
+def test_coverage_is_never_skipped():
+    """r1 P1-1: an empty run, or one missing manifest cases, fails the gate."""
+    base = run(rec("a"), rec("b"))
+    failures, _ = gate.compare(base, {}, meta("a", "b"), meta("a", "b"))
+    assert rules(failures).count("coverage") >= 1
+    failures, _ = gate.compare({}, {}, meta("a"), meta("a"))
+    assert rules(failures).count("coverage") == 2
+    assert gate.determinism({}, {}, meta("a"), meta("a"))
+
+
+def test_missing_run_metadata_or_mismatched_record_refuses(tmp_path):
+    (tmp_path / "cases").mkdir()
+    with pytest.raises(gate.GateError):
+        gate.load(tmp_path)
+    (tmp_path / "run.json").write_text(json.dumps(meta("a")), encoding="utf-8")
+    (tmp_path / "cases" / "a.json").write_text(json.dumps(rec("b")), encoding="utf-8")
+    with pytest.raises(gate.GateError):
+        gate.load(tmp_path)
 
 
 def test_newly_ok_case_is_a_note_not_a_failure():
-    failures, notes = gate.compare(run(rec("a", outcome="REFUSED", gate_id="G1")), run(rec("a")))
+    failures, notes = check(run(rec("a", outcome="REFUSED", gate_id="G1")), run(rec("a")))
     assert failures == [] and notes[0]["note"] == "newly OK"
 
 
 def test_same_digest_allows_only_round_off():
     base = run(rec("a", peak=100.0))
-    assert gate.compare(base, run(rec("a", peak=100.0 * (1 + 5e-10))))[0] == []
-    failures, _ = gate.compare(base, run(rec("a", peak=100.0 * (1 + 1e-6))))
+    assert check(base, run(rec("a", peak=100.0 * (1 + 5e-10))))[0] == []
+    failures, _ = check(base, run(rec("a", peak=100.0 * (1 + 1e-6))))
     assert rules(failures) == ["drift_same_digest"]
 
 
 def test_changed_digest_drift_over_one_percent_fails_unless_accepted():
     base = run(rec("a", zone=90.0))
     new = run(rec("a", zone=90.0 * 1.02, digest="d2"))
-    failures, _ = gate.compare(base, new)
+    failures, _ = check(base, new)
     assert rules(failures) == ["drift"]
-    failures, notes = gate.compare(base, new, accept={"a": {"size": "+2 %", "reason": "test"}})
+    failures, notes = check(base, new, accept={"a": {"size": "+2 %", "reason": "test"}})
     assert failures == [] and notes[0]["accepted"]["size"] == "+2 %"
-    failures, notes = gate.compare(base, run(rec("a", zone=90.0 * 1.005, digest="d2")))
+    failures, notes = check(base, run(rec("a", zone=90.0 * 1.005, digest="d2")))
     assert failures == [] and "within 1 %" in notes[0]["note"]
 
 
 def test_finite_metric_must_stay_finite():
-    failures, _ = gate.compare(run(rec("a")), run(rec("a", zone=math.nan, digest="d2")))
+    failures, _ = check(run(rec("a")), run(rec("a", zone=math.nan, digest="d2")))
     assert rules(failures) == ["metric"]
 
 
 def test_drift_is_defined_at_zero_base():
     base = run(rec("a", peak=0.0, zone=0.0, reference=1.0e8))
-    failures, _ = gate.compare(base, run(rec("a", peak=0.0, zone=1.0, digest="d2")))
+    failures, _ = check(base, run(rec("a", peak=0.0, zone=1.0, digest="d2")))
     assert failures == []  # 1 Pa over the 1e-6 x 1e8 = 100 Pa floor is exactly 1 %: at the limit, not over
-    failures, _ = gate.compare(base, run(rec("a", peak=0.0, zone=1000.0, digest="d2")))
+    failures, _ = check(base, run(rec("a", peak=0.0, zone=1000.0, digest="d2")))
     assert rules(failures) == ["drift"]
 
 
-def test_paired_time_uses_medians_and_ten_percent(tmp_path):
-    def write(parent, name, times):
-        d = parent / name / "cases"
-        d.mkdir(parents=True)
-        for cid, t in times.items():
-            (d / f"{cid}.json").write_text(json.dumps({"id": cid, "timing_s": {"total": t}}), encoding="utf-8")
-        return d.parent
+def toe(cid, deck, digest="d1", zones=None):
+    r = rec(cid, peak=1.0e8, digest=digest)
+    r["results"]["hotspot"] = {"Port deck": {"value_mpa": deck}, "Port bulkhead": {"value_mpa": -17.0}}
+    if zones:
+        r["results"]["zone_peaks"] = {k: {"peak_vm": v} for k, v in zones.items()}
+    return r
 
-    b = [write(tmp_path / "b", f"r{i}", {"x": t}) for i, t in enumerate((10.0, 10.0, 50.0))]
-    n = [write(tmp_path / "n", f"r{i}", {"x": t}) for i, t in enumerate((10.9, 11.0, 1.0))]
-    out = gate.paired_time(b, n)
-    assert out["base_s"] == pytest.approx(10.0) and out["new_s"] == pytest.approx(10.9) and out["pass"] is True
-    n2 = [write(tmp_path / "n2", f"r{i}", {"x": 11.5}) for i in range(3)]
-    assert gate.paired_time(b, n2)["pass"] is False
+
+def test_multi_toe_hotspots_are_compared_per_toe_in_pascals():
+    assert check(run(toe("a", 67.7)), run(toe("a", 67.7)))[0] == []
+    failures, _ = check(run(toe("a", 67.7)), run(toe("a", 67.7 * (1 + 1e-6))))
+    assert [(f["rule"], f["metric"]) for f in failures] == [("drift_same_digest", "hotspot:Port deck")]
+    # r1 P1-3: a 1 -> 1.5 MPa toe change against a 100 MPa peak is 50 %, not 0.5 %
+    failures, _ = check(run(toe("a", 1.0)), run(toe("a", 1.5, digest="d2")))
+    assert [(f["rule"], f["metric"]) for f in failures] == [("drift", "hotspot:Port deck")]
+
+
+def test_zone_peaks_per_side_are_compared():
+    """r1 P1-3: dict-valued zone peaks are gated, not skipped."""
+    base = run(toe("a", 67.7, zones={"Port": 60.0e6, "Starboard": 69.0e6}))
+    new = run(toe("a", 67.7, digest="d2", zones={"Port": 60.0e6, "Starboard": 75.0e6}))
+    failures, _ = check(base, new)
+    assert [(f["rule"], f["metric"]) for f in failures] == [("drift", "zone_peak:Starboard")]
 
 
 def test_determinism_requires_identical_digests_and_values():
     a = run(rec("a"), rec("b", outcome="REFUSED", gate_id="G1"))
-    assert gate.determinism(a, json.loads(json.dumps(a))) == []
+    m = meta("a", "b")
+    assert gate.determinism(a, json.loads(json.dumps(a)), m, m) == []
     b = run(rec("a", digest="d2"), rec("b", outcome="REFUSED", gate_id="G2"))
-    assert sorted(p["field"] for p in gate.determinism(a, b)) == ["gate", "solve_digest"]
+    assert sorted(p["field"] for p in gate.determinism(a, b, m, m)) == ["gate", "solve_digest"]
 
 
-def test_multi_toe_hotspots_are_compared_per_toe():
-    def toe(cid, deck):
-        r = rec(cid)
-        r["results"]["hotspot"] = {"Port deck": {"value_mpa": deck}, "Port bulkhead": {"value_mpa": -17.0}}
-        return r
+def _write_runs(parent, times_per_run):
+    dirs = []
+    for i, times in enumerate(times_per_run):
+        d = parent / f"r{i}"
+        (d / "cases").mkdir(parents=True)
+        (d / "run.json").write_text(json.dumps(meta(*sorted(times))), encoding="utf-8")
+        for cid, t in times.items():
+            (d / "cases" / f"{cid}.json").write_text(json.dumps({"id": cid, "timing_s": {"total": t}}),
+                                                     encoding="utf-8")
+        dirs.append(d)
+    return dirs
 
-    assert gate.compare(run(toe("a", 67.7)), run(toe("a", 67.7)))[0] == []
-    failures, _ = gate.compare(run(toe("a", 67.7)), run(toe("a", 67.7 * (1 + 1e-6))))
-    assert [(f["rule"], f["metric"]) for f in failures] == [("drift_same_digest", "hotspot:Port deck")]
+
+def test_paired_time_uses_medians_and_ten_percent(tmp_path):
+    b = _write_runs(tmp_path / "b", [{"x": t} for t in (10.0, 10.0, 50.0)])
+    n = _write_runs(tmp_path / "n", [{"x": t} for t in (10.9, 11.0, 1.0)])
+    out = gate.paired_time(b, n)
+    assert out["base_s"] == pytest.approx(10.0) and out["new_s"] == pytest.approx(10.9) and out["pass"] is True
+    n2 = _write_runs(tmp_path / "n2", [{"x": 11.5}] * 3)
+    assert gate.paired_time(b, n2)["pass"] is False
+
+
+def test_paired_time_fails_closed(tmp_path):
+    """r1 P1-2: a missing or non-finite time, too few runs, or unpaired cases fail; none is dropped."""
+    b = _write_runs(tmp_path / "b", [{"x": 10.0, "y": 10.0}] * 3)
+    n = _write_runs(tmp_path / "n", [{"x": 10.0, "y": 10.0}, {"x": 10.0, "y": None}, {"x": 10.0, "y": 10.0}])
+    assert gate.paired_time(b, n)["pass"] is False
+    n2 = _write_runs(tmp_path / "n2", [{"x": 10.0}] * 3)
+    assert gate.paired_time(b, n2)["pass"] is False
+    assert gate.paired_time(b[:1], b[:1])["pass"] is False

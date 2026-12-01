@@ -88,9 +88,18 @@ def run(kind, args, sizing, out):
     candidate = None
     try:
         mesh = project.generate_mesh(target, automation=MeshAutomationOptions(strict_method=True), **common)
-        rec["strict_outcome"] = "OK"
-        candidate = mesh  # admitted: its triangles are measured as they are
-        rec["candidate_source"] = "admitted mesh"
+        auto = (getattr(mesh, "hybrid_diagnostics", {}) or {}).get("automation") or {}
+        candidate = mesh
+        if auto.get("status") == "inspection_only":  # published for inspection only: a refusal (r1 P2-10)
+            reason = next((a.get("reason") for a in reversed(auto.get("attempts", ()))
+                           if isinstance(a, dict) and a.get("status") == "inspection_only"), "") or ""
+            rec["strict_outcome"] = "REFUSED"
+            rec["strict_gate"] = run_case.gate_of_reason(reason)
+            rec["strict_error"] = f"inspection_only: {str(reason)[:300]}"
+            rec["candidate_source"] = "inspection_only result (refused candidate)"
+        else:
+            rec["strict_outcome"] = "OK"
+            rec["candidate_source"] = "admitted mesh"
     except Exception as error:
         rec["strict_outcome"] = "REFUSED"
         rec["strict_gate"] = run_case.classify(error, "mesh")

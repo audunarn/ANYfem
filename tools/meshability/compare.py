@@ -29,29 +29,64 @@ CHANGED_DRIFT = 0.01
 TIME_LIMIT = 0.10
 
 
+MIN_TIMING_RUNS = 3
+
+
+class GateError(Exception):
+    """A run directory that cannot be judged (missing metadata, mismatched records): the gate fails."""
+
+
 def load(run_dir):
+    """Records keyed by case id plus the run metadata; fails closed on anything inconsistent."""
+
     run_dir = Path(run_dir)
+    meta_path = run_dir / "run.json"
+    if not meta_path.exists():
+        raise GateError(f"{run_dir}: run.json is missing (an incomplete or foreign run)")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if not isinstance(meta.get("case_ids"), list) or not meta["case_ids"]:
+        raise GateError(f"{run_dir}: run.json has no case_ids list")
     recs = {}
     for f in sorted((run_dir / "cases").glob("*.json")):
         if f.name.endswith(".spec.json"):
             continue
         r = json.loads(f.read_text(encoding="utf-8"))
+        if r.get("id") != f.stem:
+            raise GateError(f"{f}: record id {r.get('id')!r} does not match its file name")
         recs[r["id"]] = r
-    meta = json.loads((run_dir / "run.json").read_text(encoding="utf-8")) if (run_dir / "run.json").exists() else {}
     return recs, meta
 
 
 def expected_ids(meta):
-    """The manifest's ids for this run (recomputed from the profile and filters)."""
+    """The run's case ids; when the run names a manifest profile they must equal that profile's ids."""
 
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import manifest
+    ids = set(meta["case_ids"])
+    if len(ids) != len(meta["case_ids"]):
+        raise GateError("run.json lists a case id twice")
+    if meta.get("profile"):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import manifest
 
-    specs = manifest.cases(meta["profile"])
-    only = meta.get("only") or []
-    if only:
-        specs = [s for s in specs if any(o in s["id"] for o in only)]
-    return {s["id"] for s in specs}
+        if meta.get("manifest") != manifest.MANIFEST_VERSION:
+            raise GateError(f"run manifest {meta.get('manifest')!r} is not {manifest.MANIFEST_VERSION!r}")
+        specs = manifest.cases(meta["profile"])
+        only = meta.get("only") or []
+        if only:
+            specs = [x for x in specs if any(o in x["id"] for o in only)]
+        if ids != {x["id"] for x in specs}:
+            raise GateError("run.json case_ids differ from the manifest profile")
+    return ids
+
+
+def coverage(label, recs, meta):
+    want = expected_ids(meta)
+    out = []
+    missing, extra = sorted(want - set(recs)), sorted(set(recs) - want)
+    if missing:
+        out.append({"rule": "coverage", "run": label, "missing": missing[:50], "count": len(missing)})
+    if extra:
+        out.append({"rule": "coverage", "run": label, "extra": extra[:50], "count": len(extra)})
+    return out
 
 
 def _finite(x):
@@ -67,10 +102,20 @@ def _scale(rec):
 
 
 def _metric(rec, name):
+    """A metric in pascals (the unit of the drift floor)."""
+
     res = rec.get("results") or {}
     if name.startswith("hotspot:"):  # one weld toe of a multi-toe hot-spot record
         v = (res.get("hotspot") or {}).get(name.split(":", 1)[1])
-        return v.get("value_mpa") if isinstance(v, dict) else v
+        if not isinstance(v, dict):
+            return v
+        if "value_pa" in v:
+            return v["value_pa"]
+        mpa = v.get("value_mpa")
+        return mpa * 1.0e6 if _finite(mpa) else mpa
+    if name.startswith("zone_peak:"):  # one zone of a multi-zone record
+        v = (res.get("zone_peaks") or {}).get(name.split(":", 1)[1])
+        return v.get("peak_vm") if isinstance(v, dict) else v
     v = res.get(name)
     if name == "hotspot" and isinstance(v, dict):
         v = v.get("value") if "value" in v else None
@@ -82,24 +127,24 @@ def metrics_of(*records):
 
     names = list(METRICS)
     for rec in records:
-        hs = (rec.get("results") or {}).get("hotspot")
+        res = rec.get("results") or {}
+        hs = res.get("hotspot")
         if isinstance(hs, dict) and "value" not in hs:
             names += [f"hotspot:{k}" for k in sorted(hs) if f"hotspot:{k}" not in names]
+        zones = res.get("zone_peaks")
+        if isinstance(zones, dict):
+            names += [f"zone_peak:{k}" for k in sorted(zones) if f"zone_peak:{k}" not in names]
     return names
 
 
-def compare(base, new, accept=None, base_meta=None, new_meta=None):
+def compare(base, new, base_meta, new_meta, accept=None):
+    """Plan 2.5 regression gate. Both runs' metadata are required: coverage is never skipped."""
+
     accept = accept or {}
     failures, notes = [], []
-    if base_meta and new_meta:
-        for label, recs, meta in (("BASE", base, base_meta), ("NEW", new, new_meta)):
-            want = expected_ids(meta)
-            missing = sorted(want - set(recs))
-            extra = sorted(set(recs) - want)
-            if missing:
-                failures.append({"rule": "coverage", "run": label, "missing": missing[:50], "count": len(missing)})
-            if extra:
-                failures.append({"rule": "coverage", "run": label, "extra": extra[:50], "count": len(extra)})
+    failures += coverage("BASE", base, base_meta) + coverage("NEW", new, new_meta)
+    if expected_ids(base_meta) != expected_ids(new_meta):
+        failures.append({"rule": "coverage", "note": "BASE and NEW cover different case ids"})
     for cid in sorted(set(base) | set(new)):
         b, n = base.get(cid), new.get(cid)
         if b is None or n is None:
@@ -136,10 +181,12 @@ def compare(base, new, accept=None, base_meta=None, new_meta=None):
     return failures, notes
 
 
-def determinism(first, second):
-    """Two runs of the same code: identical ids, outcomes, gates, digests and metric values."""
+def determinism(first, second, first_meta, second_meta):
+    """Two runs of the same code: identical ids, outcomes, gates, digests and metric values; full coverage."""
 
-    problems = []
+    problems = coverage("first", first, first_meta) + coverage("second", second, second_meta)
+    if expected_ids(first_meta) != expected_ids(second_meta):
+        problems.append({"rule": "coverage", "note": "the two runs cover different case ids"})
     for cid in sorted(set(first) | set(second)):
         a, b = first.get(cid), second.get(cid)
         if a is None or b is None:
@@ -161,23 +208,37 @@ def case_time(rec):
 
 
 def paired_time(base_dirs, new_dirs):
-    """Median per case over repeated runs, then the paired sum over cases present in all runs."""
+    """Median per case over at least three repeated runs per side, then the paired sum.
 
-    def medians(dirs):
+    Fails closed: fewer than three runs, runs covering different cases, or a missing or non-finite time in any
+    run is a failure (``pass`` False with a ``problems`` list), never a dropped case.
+    """
+
+    problems = []
+
+    def medians(label, dirs):
+        if len(dirs) < MIN_TIMING_RUNS:
+            problems.append(f"{label}: {len(dirs)} runs, at least {MIN_TIMING_RUNS} required")
+            return {}
         runs = [load(d)[0] for d in dirs]
-        ids = set.intersection(*(set(r) for r in runs))
+        ids = set.union(*(set(r) for r in runs))
         out = {}
-        for cid in ids:
-            vals = [case_time(r[cid]) for r in runs]
-            if all(_finite(v) for v in vals):
-                out[cid] = statistics.median(vals)
+        for cid in sorted(ids):
+            vals = [case_time(r[cid]) if cid in r else None for r in runs]
+            if not all(_finite(v) for v in vals):
+                problems.append(f"{label}: case {cid} has a missing or non-finite time in some run")
+                continue
+            out[cid] = statistics.median(vals)
         return out
 
-    b, n = medians(base_dirs), medians(new_dirs)
+    b, n = medians("BASE", base_dirs), medians("NEW", new_dirs)
+    if set(b) != set(n):
+        problems.append(f"paired cases differ: {len(set(b) ^ set(n))} unpaired")
     ids = sorted(set(b) & set(n))
     sb, sn = sum(b[i] for i in ids), sum(n[i] for i in ids)
-    return {"cases": len(ids), "base_s": sb, "new_s": sn, "ratio": sn / sb if sb else None,
-            "pass": (sn <= (1.0 + TIME_LIMIT) * sb) if sb else None}
+    ok = bool(ids) and sb > 0 and not problems and sn <= (1.0 + TIME_LIMIT) * sb
+    return {"cases": len(ids), "base_s": sb, "new_s": sn, "ratio": sn / sb if sb else None, "pass": ok,
+            "problems": problems[:50]}
 
 
 def main(argv=None):
@@ -191,10 +252,15 @@ def main(argv=None):
     ap.add_argument("--determinism", action="store_true",
                     help="BASE and NEW are two runs of the same code: require identical outcomes and digests")
     args = ap.parse_args(argv)
-    base, bmeta = load(args.base)
-    new, nmeta = load(args.new)
+    try:
+        base, bmeta = load(args.base)
+        new, nmeta = load(args.new)
+        expected_ids(bmeta), expected_ids(nmeta)
+    except GateError as error:
+        print(f"PASS=False gate error: {error}")
+        return 1
     if args.determinism:
-        problems = determinism(base, new)
+        problems = determinism(base, new, bmeta, nmeta)
         print(f"DETERMINISTIC={not problems} cases={len(base)}/{len(new)} differences={len(problems)}")
         for p in problems[:40]:
             print("DIFF", json.dumps(p, default=str)[:300])
@@ -203,14 +269,14 @@ def main(argv=None):
                                             default=str), encoding="utf-8")
         return 0 if not problems else 1
     accept = json.loads(args.accept.read_text(encoding="utf-8")) if args.accept else {}
-    failures, notes = compare(base, new, accept, bmeta or None, nmeta or None)
+    failures, notes = compare(base, new, bmeta, nmeta, accept)
     verdict = {"base": str(args.base), "new": str(args.new), "cases_base": len(base), "cases_new": len(new),
                "failures": failures, "notes": notes}
     if args.time:
         bd = sorted(p for p in Path(args.time[0]).iterdir() if (p / "cases").is_dir())
         nd = sorted(p for p in Path(args.time[1]).iterdir() if (p / "cases").is_dir())
         verdict["time"] = paired_time(bd, nd)
-        if verdict["time"]["pass"] is False:
+        if verdict["time"]["pass"] is not True:
             failures.append({"rule": "time", **verdict["time"]})
     verdict["pass"] = not failures
     if args.json:

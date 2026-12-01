@@ -1,0 +1,63 @@
+"""The meshability runner kills a case's whole process tree (tools/meshability/_proc.py)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import textwrap
+import time
+
+from tools.meshability._proc import CaseProcess
+
+GRANDCHILD = textwrap.dedent("""
+    import subprocess, sys, time
+    g = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    open(sys.argv[1], "w").write(str(g.pid))
+    time.sleep(float(sys.argv[2]))
+""")
+
+
+def _alive(pid):
+    if os.name == "nt":
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
+        return str(pid) in out
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def _start(tmp_path, child_sleep):
+    script = tmp_path / "child.py"
+    script.write_text(GRANDCHILD, encoding="utf-8")
+    pid_file = tmp_path / "grandchild.pid"
+    with open(tmp_path / "log.txt", "w", encoding="utf-8") as log:
+        proc = CaseProcess([sys.executable, str(script), str(pid_file), str(child_sleep)], stdout=log,
+                           env=dict(os.environ), cwd=str(tmp_path))
+    deadline = time.monotonic() + 30
+    while not (pid_file.exists() and pid_file.read_text()) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return proc, int(pid_file.read_text())
+
+
+def _gone(pid, seconds=10):
+    deadline = time.monotonic() + seconds
+    while _alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    return not _alive(pid)
+
+
+def test_timeout_kills_the_whole_tree(tmp_path):
+    proc, grandchild = _start(tmp_path, child_sleep=120)
+    assert proc.wait(2.0) == "timeout"
+    proc.close()
+    assert _gone(grandchild)
+
+
+def test_orphaned_descendant_is_killed_after_a_normal_exit(tmp_path):
+    proc, grandchild = _start(tmp_path, child_sleep=0)
+    assert proc.wait(60) == "exited"
+    assert proc.close() >= 1  # the sleeping grandchild was still in the case's tree
+    assert _gone(grandchild)

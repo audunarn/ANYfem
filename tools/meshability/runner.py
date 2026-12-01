@@ -28,69 +28,54 @@ THREAD_ENV = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THRE
               "NUMEXPR_NUM_THREADS": "1", "VECLIB_MAXIMUM_THREADS": "1", "PYTHONHASHSEED": "0"}
 
 
-def _kill_tree(proc):
-    """Kill this case's own process tree by PID."""
-
-    if proc.poll() is not None:
-        return
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, check=False)
-    else:
-        import signal
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-    try:
-        proc.wait(timeout=30)
-    except subprocess.TimeoutExpired:
-        pass
+ROUTE_ALLOWANCE_S = 240  # separate budget for the strict per-route runs after a refusal
 
 
 def run_one(spec, outdir, python, no_routes=False):
+    """Run one case in its own process tree with a hard deadline; return its record."""
+
+    from _proc import CaseProcess
+
     cases = outdir / "cases"
     spec = dict(spec)
     if no_routes:
         spec["route_history"] = False
     spec_path = cases / f"{spec['id']}.spec.json"
     out_path = cases / f"{spec['id']}.json"
+    out_path.unlink(missing_ok=True)  # never read a stale record of an earlier run
     spec_path.write_text(json.dumps(spec), encoding="utf-8")
     env = dict(os.environ, **THREAD_ENV)
-    kwargs = {}
-    if os.name == "nt":
-        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    if spec.get("h0") is None and spec["detail"].startswith("C"):  # confirmation model
+        command = [python, str(HERE / "cut_builders.py"), spec["detail"], spec["level"], str(out_path)]
     else:
-        kwargs["start_new_session"] = True
+        command = [python, str(HERE / "run_case.py"), str(spec_path), str(out_path)]
+    limit = spec["timeout_s"] + (0 if no_routes or not spec.get("route_history", True) else ROUTE_ALLOWANCE_S)
     started = time.perf_counter()
     log_path = cases / f"{spec['id']}.log"
     with open(log_path, "w", encoding="utf-8") as log:
-        if spec.get("h0") is None and spec["detail"].startswith("C"):  # confirmation cut model
-            command = [python, str(HERE / "cut_builders.py"), spec["detail"], spec["level"], str(out_path)]
-        else:
-            command = [python, str(HERE / "run_case.py"), str(spec_path), str(out_path)]
-        proc = subprocess.Popen(command,
-                                stdout=log, stderr=subprocess.STDOUT, env=env, cwd=str(HERE), **kwargs)
-        # Route history runs several extra meshes after a refusal; it shares the case's hard timeout.
-        limit = spec["timeout_s"] * (1 if no_routes else 3)
+        child = CaseProcess(command, stdout=log, env=env, cwd=str(HERE))
         try:
-            proc.wait(timeout=limit)
-            outcome = None
-        except subprocess.TimeoutExpired:
-            _kill_tree(proc)
-            outcome = "TIMEOUT"
+            state = child.wait(limit)
+        finally:
+            leftover = child.close()
     wall = time.perf_counter() - started
-    if outcome is None and (proc.returncode != 0 or not out_path.exists()):
+    outcome = None
+    if state == "timeout":
+        outcome = "TIMEOUT"
+    elif child.proc.returncode != 0 or not out_path.exists():
         outcome = "CRASHED"
     if outcome is not None:
         tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-8:]
         rec = {"schema": "anyfem.meshability.case-record-v1", "id": spec["id"], "spec": spec, "outcome": outcome,
-               "gate": outcome.lower(), "returncode": proc.returncode, "log_tail": tail, "timing_s": {}}
+               "gate": outcome.lower(), "returncode": child.proc.returncode, "log_tail": tail, "timing_s": {},
+               "deadline_s": limit}
         out_path.write_text(json.dumps(rec, indent=1), encoding="utf-8")
     rec = json.loads(out_path.read_text(encoding="utf-8"))
     rec.setdefault("schema", "anyfem.meshability.case-record-v1")
     rec.setdefault("id", spec["id"])
     rec.setdefault("spec", spec)
     rec.setdefault("timing_s", {})["process_wall"] = wall
+    rec["leftover_processes_killed"] = leftover
     out_path.write_text(json.dumps(rec, indent=1, default=str), encoding="utf-8")
     spec_path.unlink(missing_ok=True)
     return rec
@@ -127,7 +112,7 @@ def main(argv=None):
     ap.add_argument("--no-routes", action="store_true")
     ap.add_argument("--python", default=sys.executable)
     args = ap.parse_args(argv)
-    if args.workers < 1 or args.workers > 16:
+    if args.workers < 1 or args.workers > 16:  # hard ceiling; the owner's load rule grants 8 inside a slot
         ap.error("workers must be 1..16")
     specs = manifest.cases(args.profile)
     if args.only:
@@ -155,6 +140,7 @@ def main(argv=None):
         list(pool.map(task, order))
     wall = time.perf_counter() - started
     run = {"profile": args.profile, "manifest": manifest.MANIFEST_VERSION, "cases": len(specs),
+           "case_ids": [x["id"] for x in specs],
            "workers": args.workers, "wall_s": wall, "counts": dict(sorted(counts.items())), "pins": pins(),
            "python": args.python, "routes": not args.no_routes, "only": list(args.only)}
     (outdir / "run.json").write_text(json.dumps(run, indent=1), encoding="utf-8")
