@@ -252,3 +252,27 @@ def test_runner_never_stamps_a_schema_on_a_childs_record():
         assert checked["outcome"] == "CRASHED" and checked["schema"] == gate.SCHEMA
     good = {"id": "a", "outcome": "OK", "schema": gate.SCHEMA}
     assert runner.checked_record(good, spec, 120) is good
+
+
+def test_non_object_or_malformed_case_file_is_a_typed_refusal(tmp_path):
+    """m0b: a case file holding `[]` or broken JSON is a GateError / CRASHED record, never AttributeError."""
+    import pytest
+
+    from tools.meshability import runner
+
+    d = tmp_path / "run"
+    (d / "cases").mkdir(parents=True)
+    (d / "run.json").write_text(json.dumps({"case_ids": ["a"], "synthetic": True}), encoding="utf-8")
+    for text in ("[]", "{broken"):
+        (d / "cases" / "a.json").write_text(text, encoding="utf-8")
+        with pytest.raises(gate.GateError):
+            gate.load(d)
+    checked = runner.checked_record([], {"id": "a"}, 120)
+    assert checked["outcome"] == "CRASHED" and checked["gate"] == "harness"
+
+
+def test_v2_record_without_an_id_is_refused_not_assigned_the_requested_id():
+    from tools.meshability import runner
+
+    checked = runner.checked_record({"outcome": "OK", "schema": gate.SCHEMA}, {"id": "a"}, 120)
+    assert checked["outcome"] == "CRASHED" and checked["gate"] == "harness"

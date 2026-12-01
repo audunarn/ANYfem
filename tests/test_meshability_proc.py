@@ -101,10 +101,69 @@ def test_unconfirmed_child_exit_after_a_failed_start_is_reported(tmp_path, monke
 
     from tools.meshability import _proc
 
+    children = []
+    real_init, real_kill = subprocess.Popen.__init__, subprocess.Popen.kill
+
+    def capture(self, *a, **k):
+        real_init(self, *a, **k)
+        children.append(self)
+
+    monkeypatch.setattr(subprocess.Popen, "__init__", capture)
     monkeypatch.setattr(_proc._k32, "AssignProcessToJobObject", lambda job, handle: 0)
     monkeypatch.setattr(subprocess.Popen, "kill", lambda self: (_ for _ in ()).throw(OSError("kill failed")))
-    with open(tmp_path / "log.txt", "w", encoding="utf-8") as log, pytest.raises(RuntimeError) as raised:
+    try:
+        with open(tmp_path / "log.txt", "w", encoding="utf-8") as log, pytest.raises(RuntimeError) as raised:
+            _proc.CaseProcess([sys.executable, "-c", "pass"], stdout=log, env=dict(os.environ), cwd=str(tmp_path))
+        assert "may still be running" in str(raised.value)
+        assert str(children[0].pid) in str(raised.value)
+    finally:  # never leave our own suspended test child, whatever the assertions did
+        for child in children:
+            if child.poll() is None:
+                real_kill(child)
+                child.wait(timeout=30)
+
+
+def test_failed_start_terminates_the_job_before_any_wait(tmp_path, monkeypatch):
+    """m0b: cleanup never waits (30 s) before the job is terminated."""
+    import pytest
+
+    from tools.meshability import _proc
+
+    events = []
+    real_terminate, real_wait = _proc._k32.TerminateJobObject, subprocess.Popen.wait
+    monkeypatch.setattr(_proc._k32, "AssignProcessToJobObject", lambda job, handle: 0)
+    monkeypatch.setattr(_proc._k32, "TerminateJobObject", lambda job, code: events.append("terminate")
+                        or real_terminate(job, code))
+    monkeypatch.setattr(subprocess.Popen, "wait", lambda self, timeout=None: events.append(("wait", timeout))
+                        or real_wait(self, timeout))
+    with open(tmp_path / "log.txt", "w", encoding="utf-8") as log, pytest.raises(OSError):
         _proc.CaseProcess([sys.executable, "-c", "pass"], stdout=log, env=dict(os.environ), cwd=str(tmp_path))
-    assert "may still be running" in str(raised.value)
-    pid = int(str(raised.value).split("case process ")[1].split()[0])
-    subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)  # our own suspended test child
+    assert events[0] == "terminate"
+    assert all(e[1] is not None and e[1] <= 5 for e in events if isinstance(e, tuple))
+
+
+def test_oserror_while_reaping_the_killed_child_carries_the_pid(tmp_path, monkeypatch):
+    import pytest
+
+    from tools.meshability import _proc
+
+    children = []
+    real_init, real_kill, real_wait = subprocess.Popen.__init__, subprocess.Popen.kill, subprocess.Popen.wait
+
+    def capture(self, *a, **k):
+        real_init(self, *a, **k)
+        children.append(self)
+
+    monkeypatch.setattr(subprocess.Popen, "__init__", capture)
+    monkeypatch.setattr(_proc._k32, "AssignProcessToJobObject", lambda job, handle: 0)
+    monkeypatch.setattr(subprocess.Popen, "wait", lambda self, timeout=None: (_ for _ in ()).throw(OSError("reap")))
+    try:
+        with open(tmp_path / "log.txt", "w", encoding="utf-8") as log, pytest.raises(RuntimeError) as raised:
+            _proc.CaseProcess([sys.executable, "-c", "pass"], stdout=log, env=dict(os.environ), cwd=str(tmp_path))
+        assert str(children[0].pid) in str(raised.value) and "reaping failed" in str(raised.value)
+    finally:
+        monkeypatch.undo()
+        for child in children:
+            if child.poll() is None:
+                real_kill(child)
+            real_wait(child, timeout=30)

@@ -33,9 +33,10 @@ THREAD_ENV = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THRE
 def checked_record(rec, spec, limit):
     """The child's writer must stamp the current schema and this case's id; it is never stamped on its behalf."""
 
-    if rec.get("schema") != RECORD_SCHEMA or rec.get("id", spec["id"]) != spec["id"]:
+    if not isinstance(rec, dict) or rec.get("schema") != RECORD_SCHEMA or rec.get("id") != spec["id"]:
+        shown = (rec.get("schema"), rec.get("id")) if isinstance(rec, dict) else (type(rec).__name__, None)
         return {"schema": RECORD_SCHEMA, "id": spec["id"], "spec": spec, "outcome": "CRASHED", "gate": "harness",
-                "message": f"record writer produced schema {rec.get('schema')!r} / id {rec.get('id')!r}",
+                "message": f"record writer produced schema/id {shown[0]!r} / {shown[1]!r}",
                 "timing_s": {}, "deadline_s": limit}
     return rec
 
@@ -85,8 +86,11 @@ def run_one(spec, outdir, python, no_routes=False):
                "gate": outcome.lower(), "returncode": child.proc.returncode, "log_tail": tail, "timing_s": {},
                "deadline_s": limit}
         out_path.write_text(json.dumps(rec, indent=1), encoding="utf-8")
-    rec = checked_record(json.loads(out_path.read_text(encoding="utf-8")), spec, limit)
-    rec.setdefault("id", spec["id"])
+    try:
+        written = json.loads(out_path.read_text(encoding="utf-8"))
+    except ValueError:  # malformed JSON from the child: a harness defect, never an exception out of the runner
+        written = None
+    rec = checked_record(written, spec, limit)
     rec.setdefault("spec", spec)
     rec.setdefault("timing_s", {})["process_wall"] = wall
     rec["leftover_processes_killed"] = leftover

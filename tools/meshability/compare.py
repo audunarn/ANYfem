@@ -51,7 +51,12 @@ def load(run_dir):
     for f in sorted((run_dir / "cases").glob("*.json")):
         if f.name.endswith(".spec.json"):
             continue
-        r = json.loads(f.read_text(encoding="utf-8"))
+        try:
+            r = json.loads(f.read_text(encoding="utf-8"))
+        except ValueError as error:
+            raise GateError(f"{f}: record is not valid JSON ({error})") from error
+        if not isinstance(r, dict):
+            raise GateError(f"{f}: record is a {type(r).__name__}, not an object")
         if r.get("id") != f.stem:
             raise GateError(f"{f}: record id {r.get('id')!r} does not match its file name")
         if r.get("schema") != SCHEMA:

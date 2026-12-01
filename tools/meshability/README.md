@@ -16,6 +16,13 @@ no product code is changed or patched; every route is run through public API cal
 | `report.py` | Markdown report: outcomes per gate, success per axis, repair stop reasons, timings |
 | `cause.py` | sliver cause reproduction (plan 2.6 step 2), diagnostic only (G1 set to warning) |
 
+## Record contract (owner decision 2026-12-01)
+Harness records are its own writer's files. Only records written by the harness's own case processes and runner are
+in contract, as with the owner's rule (b) for ANYfem's own files. Foreign, hand-crafted or malformed record files are
+out of contract: they are never admitted (v2 schema and id are checked, never stamped), but detection is not
+guaranteed. Double-fault process starts (the job assignment AND the kill both fail) are in contract only to the
+extent of "never report success": the start raises with the child's PID.
+
 ## Matrix
 - Global density L0-L3: h0, h0/sqrt2, h0/2, h0/(2 sqrt2); h0 per detail in the builders' `H0`.
 - Local refinement at the peak: none; t, t/2, t/4 within 4t of the peak point (`refine_at`); plus the

@@ -88,13 +88,12 @@ class CaseProcess:
         except BaseException as start_error:
             cleanup_error = None
             try:
+                _k32.TerminateJobObject(self.job, 1)  # first: no wait precedes the job's termination
                 if self.proc is not None and self.proc.poll() is None:
                     self.proc.kill()  # still suspended or unassigned: our own child, by handle
-                    self.proc.wait(timeout=30)
-            except Exception as cleanup:  # reported below; the job cleanup still runs
+            except Exception as cleanup:  # reported below; the job is closed regardless
                 cleanup_error = cleanup
             finally:
-                _k32.TerminateJobObject(self.job, 1)
                 _k32.CloseHandle(self.job)
                 self.job = None
             if self.proc is not None:
@@ -102,6 +101,10 @@ class CaseProcess:
                     self.proc.wait(timeout=5)  # a killed child needs a moment to be reaped
                 except subprocess.TimeoutExpired:
                     pass
+                except OSError as reap_error:
+                    raise RuntimeError(f"case process {self.proc.pid} may still be running after a failed start "
+                                       f"(reaping failed: {reap_error!r}; start: {type(start_error).__name__}: "
+                                       f"{start_error}; cleanup: {cleanup_error!r})") from start_error
             if self.proc is not None and self.proc.poll() is None:
                 # The child's exit cannot be confirmed: say so, with its PID and the cleanup error (r4).
                 raise RuntimeError(f"case process {self.proc.pid} may still be running after a failed start "
@@ -128,6 +131,9 @@ class CaseProcess:
                 self.proc.wait(timeout=60)
             except subprocess.TimeoutExpired as error:
                 raise RuntimeError(f"case process {self.proc.pid} survived termination") from error
+            except OSError as error:
+                raise RuntimeError(f"case process {self.proc.pid}: reaping the killed child failed: {error!r}"
+                                   ) from error
             return "timeout"
 
     def close(self):
