@@ -131,3 +131,66 @@ def test_acceptance_mirror_agrees_with_the_solver_at_the_tolerance_boundary():
             raw = max(abs((corners[1] - corners[0]) @ normal), abs((corners[2] - corners[0]) @ normal))
             disagreements_without_normalising += (raw <= threshold) != solver
     assert disagreements_without_normalising > 0
+
+
+def test_curved_source_v2d_axes_record_binds():
+    """Codex r4 P2: the D2-2 binder reconstructs the director the build gave.
+
+    Under the default ``source`` policy a curved-face triangle gets the
+    source-oriented facet normal (above); the binder must reconstruct that
+    same reference, or a genuine record of the solve is refused on reopen.
+    """
+
+    from anyfem.post.result_axes_binding import bind_shell_axes_record
+    from anyfem.post.shell_axes_record import recover_shell_axes_record
+
+    project, mesh = _loaded('nurbs', .125)
+    assert project.shell_formulation_policy.s3_reference_surface == 'source'
+    solved = solve_linear_static(built=build_fe_model(project, mesh))
+    record = recover_shell_axes_record(solved.built.fe_model, np.asarray(solved.displacements, float))
+    assert set(record["branch"]) == {"v2d"}
+    faces = {int(face): .01 for face in mesh.elements_of_face}
+    bound = bind_shell_axes_record(record, mesh, project.shell_formulation_policy, faces)
+    assert set(bound.rules) == {"v2d"} and set(bound.row_refusals) == {""}
+
+
+def test_accepted_source_normals_keep_their_bytes_on_a_tilted_flat_sheet():
+    """Codex r4 P3: an accepted triangle stores its own normalised source normal,
+    byte for byte, even where that differs in the last bits from the facet normal."""
+
+    from anyfem import Project, steel
+    from anyfem.model.formulations import ShellFormulationPolicy
+    from anyfem.native_meshing import NativeMeshSettings
+
+    project = Project(name="tilted flat sheet")
+    project.add_material(steel("S355", .01))
+    project.add_plate_section("plate", thickness=.01, material="S355")
+    # z = 0.3 x + 0.2 y: flat, but no facet normal is axis-aligned
+    ids = project.geometry.add_points([(0., 0., 0.), (1., 0., .3), (1., 1., .5), (0., 1., .2)])
+    edges = project.geometry.add_polyline(ids, close=True)
+    face = project.geometry.add_face(edges)
+    project.geometry.add_sheet((face,), name="plate")
+    project.native_mesh_settings = NativeMeshSettings.create(.4, backend="native", parameters={"recombine": False})
+    project.assign_plate(face, "plate")
+    project.shell_formulation_policy = ShellFormulationPolicy.current_default()
+    assert project.shell_formulation_policy.s3_reference_surface == 'source'
+    for edge in edges:
+        project.add_support(pinned(project.edge(edge)))
+    project.load_case().add_pressure(project.face(face), 1.e4)
+    mesh = project.generate_mesh()
+    assert mesh.tris
+    built = build_fe_model(project, mesh)
+    sources = mesh.structural_preparation['qualified_s3']['element_owner_normals']
+    differ = accepted = 0
+    for eid, nodes in mesh.tris.items():
+        source = np.asarray(sources[str(eid)], dtype=float)
+        corners = [np.asarray(mesh.nodes[n], dtype=float) for n in nodes]
+        if not _accepted_by_solver(corners, source):
+            # The mesher's flat-face source normals are exact only to ~2e-10, so some
+            # triangles of this flat sheet exceed the solver's 1e-10 tangency and switch.
+            continue
+        accepted += 1
+        stored = np.asarray(built.fe_model.mesh.elements[eid].physical_reference_director, dtype=np.float64)
+        assert stored.tobytes() == (source / float(np.linalg.norm(source))).tobytes()
+        differ += stored.tobytes() != _facet(mesh, nodes).tobytes()
+    assert accepted > 0 and differ > 0, "fixture no longer separates source and facet bytes"
