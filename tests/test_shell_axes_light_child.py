@@ -86,6 +86,15 @@ def test_contained_worker_names_a_refusal_while_loading_the_job():
     assert "anyfesolver.prepared_static" in str(info.value)
 
 
+def test_startup_refusal_frame_is_bounded():
+    """Codex r5 of 2026-12-01: the type field of the startup refusal is capped too."""
+
+    with pytest.raises(WorkerProcessError) as info:
+        _run(helpers.UnloadableJob(), containment=True, terminate_on_cancel=True)
+    assert info.value.remote_type == "X" * 200
+    assert "refused while loading" in str(info.value)
+
+
 def test_axes_children_ask_for_the_light_import(monkeypatch):
     from anyfem.post import shell_axes_parallel
 

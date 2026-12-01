@@ -40,3 +40,21 @@ def _token():
 # imports anyfem.jobs (whose token comes from the full solver import)
 import_report.cancellation_token_factory = _token
 import_unaudited.cancellation_token_factory = _token
+
+
+class _LongNamed(Exception):
+    remote_type = "X" * 65536
+
+
+def _refuse_on_load():
+    raise _LongNamed("refused while loading")
+
+
+class UnloadableJob:
+    """Pickles fine, fails while the worker unpickles it (before the handshake)."""
+
+    def __reduce__(self):
+        return (_refuse_on_load, ())
+
+    def __call__(self, **kwargs):  # pragma: no cover - never reached
+        return None

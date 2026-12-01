@@ -1160,9 +1160,11 @@ def _worker_main(
                 # on the result pipe: name the real cause there (for example
                 # the light solver import refusing a module the job needs).
                 try:
-                    control.send(("refused", (getattr(error, "remote_type", None) or type(error).__name__,
-                                              " ".join(str(error).split())[:2000])))
-                except Exception:  # noqa: BLE001 - the generic error path still runs
+                    kind = getattr(error, "remote_type", None)
+                    if type(kind) is not str or not kind:
+                        kind = type(error).__name__
+                    control.send(("refused", (str(kind)[:200], " ".join(str(error).split())[:2000])))
+                except BaseException:  # noqa: BLE001 - the generic error path still runs
                     pass
             raise
         if not spec.get("containment"):
