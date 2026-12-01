@@ -1162,8 +1162,15 @@ def _worker_main(
                 try:
                     kind = getattr(error, "remote_type", None)
                     if type(kind) is not str or not kind:
-                        kind = type(error).__name__
-                    control.send(("refused", (str(kind)[:200], " ".join(str(error).split())[:2000])))
+                        # the class name from type's own slot, exact str only
+                        kind = type.__dict__["__name__"].__get__(type(error), type)
+                        if type(kind) is not str:
+                            kind = "Exception"
+                    message = str(error)
+                    if type(message) is not str:
+                        message = ""
+                    control.send(("refused", (str.__getitem__(kind, slice(0, 200)),
+                                              " ".join(message.split())[:2000])))
                 except BaseException:  # noqa: BLE001 - the generic error path still runs
                     pass
             raise
