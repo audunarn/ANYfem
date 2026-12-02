@@ -676,7 +676,13 @@ def _v2d_reference(owner_normals: Mapping[str, Any], eid: int, coords: np.ndarra
     if owner.shape != (3,) or not np.all(np.isfinite(owner)):
         raise ShellAxesBindingRefusal("v2d_owner_normals", "no finite owner normal", eid)
     reference = owner
-    if policy.s3_reference_surface == "faceted":
+    # build.py also uses the facet under the default ``source`` policy where the
+    # solver would refuse the owner normal (a curved face); same decision, same code.
+    from anyfem.solve.build import _source_normal_is_facet_normal
+
+    if policy.s3_reference_surface == "faceted" or not _source_normal_is_facet_normal(
+        [np.asarray(point, dtype=float) for point in coords], owner
+    ):
         a, b, c = coords
         facet = np.cross(b - a, c - a)
         length = np.linalg.norm(facet)
