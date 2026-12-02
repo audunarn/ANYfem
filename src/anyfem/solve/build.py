@@ -16,7 +16,7 @@ import types
 from dataclasses import dataclass, field, replace
 from itertools import permutations
 import warnings
-from typing import Any, Dict, Iterable, List, Mapping, Sequence
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 import numpy as np
 from anygeometry.entities import EntityRef
@@ -74,6 +74,12 @@ class BuiltModel:
     )
     # Reference point of each connection, by connection id.
     connections: Dict[str, "ResolvedConnection"] = field(default_factory=dict)
+    # The face whose plate section built each shell, by element id, as
+    # ``_add_shells`` inserted it (the last face listing an id wins); None for
+    # a model not built from faces (imported decks).  The D2-1 writer stores
+    # it as the build element map (stored format /2): the mesh store keeps no
+    # face order, so it cannot be recovered after the build.
+    shell_faces: Optional[Dict[int, int]] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         policy = getattr(self.project, "shell_formulation_policy", None)
@@ -146,7 +152,7 @@ def build_fe_model(
         x, y, z = mesh.nodes[node_id]
         fe_model.add_node(node_id, float(x), float(y), float(z))
 
-    _add_shells(project, mesh, fe_model)
+    shell_faces = _add_shells(project, mesh, fe_model)
     _add_beams(project, mesh, fe_model)
     _add_couplings(project, mesh, fe_model)
     _add_supports(project, mesh, fe_model)
@@ -168,6 +174,7 @@ def build_fe_model(
             project=project,
             combination=combination,
             connections=connections,
+            shell_faces=shell_faces,
         )
 
     # A load-free build is used for deck handoff, neutral-mesh inspection, and
@@ -208,6 +215,7 @@ def build_fe_model(
         mesh=mesh,
         project=project,
         connections=connections,
+        shell_faces=shell_faces,
     )
 
 
@@ -293,7 +301,11 @@ def _refuse_orthotropic_shell_material(
         )
 
 
-def _add_shells(project: Project, mesh: Mesh, fe_model: FEModel) -> None:
+def _add_shells(project: Project, mesh: Mesh, fe_model: FEModel) -> Dict[int, int]:
+    """Add every face's shells; returns the face that built each shell id
+    (the last face listing it: a later insertion replaces the element)."""
+
+    shell_faces: Dict[int, int] = {}
     qualified_ids: list[int] = []
     owner_normals: dict[int, np.ndarray] = {}
     if project.shell_formulation_policy.s3 == "e4-pl-s3-v2d":
@@ -370,6 +382,8 @@ def _add_shells(project: Project, mesh: Mesh, fe_model: FEModel) -> None:
                     "persisted legacy identity"
                 )
             fe_model.add_element(element_id, element)
+            shell_faces[int(element_id)] = int(face_id)
+    return shell_faces
 
 
 # ANYfeSolver's S3 V2D element accepts a reference normal only when it is the

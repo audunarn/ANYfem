@@ -57,10 +57,31 @@ review (Codex r4-r6) and how each is handled:
    refused ``mesh_ambiguous``;
 6. a shell listed on more than one face: refused ``mesh_ambiguous``.
 
-Cases 5 and 6 are a deliberate limit (owner decision 2026-11-29): the face
-(thickness), position and survival the build gave such an id depend on
-build-time order the mesh store does not keep.  Recorded follow-up: persist the
-build's element map with the record (D2-1 writer), which would lift the limit.
+Cases 5 and 6 depend on build-time order the mesh store does not keep: the
+face (thickness), position and survival the build gave such an id.  A stored
+format ``/1`` record (no build element map) is refused ``mesh_ambiguous`` there
+(owner decision 2026-11-29).  A ``/2`` record carries the build element map
+(``shell_axes_record.MAP_COLUMNS``, owner GO 2026-11-30), and binds to it:
+
+* on a mesh without cases 5 and 6, the map must equal the reconstruction
+  exactly (face and connectivity of every row), and everything else binds as
+  above;
+* on a mesh with them, the map decides face and survival, within what the
+  mesh admits: every row is a face-listed quad or tri with the mesh table's
+  connectivity (quads first, as the build), on a face that lists it, and not
+  a beam id (every beam replaces a shell of its id); every face-listed shell
+  without a row is a beam or coupling id (a later element took its id); and
+  per face, the rows of the ids listed on that face only follow its element
+  order; and no face listing a shared id is added after the map's face by the
+  row order (the build adds face after face).  Thickness is then that of the
+  map's face.  These are necessary conditions, not a full re-derivation:
+  the build's face order is checked only where faces keep rows of their own
+  (a face whose ids all survive elsewhere, or were first added by an earlier
+  face, has no position the stored rows fix; Codex item-5 r2, P3), and which
+  coupling records the build collapses (``_add_couplings``) is not
+  re-derived, so survival next to a coupling id is taken from the map.  The
+  map is written from the build's own record (``BuiltModel.shell_faces``);
+  an altered map is out of contract (A'').
 
 The station rules are those of the pinned solver (ANYfeSolver 3bb126075):
 ``ShellElement.gauss_points`` (3: three interior points, 6: seven-point
@@ -410,8 +431,8 @@ def _built_shells(mesh: Any) -> Tuple[Dict[int, Tuple[int, ...]], Dict[int, int]
     element table (quads, tris, beams, couplings), is refused ``mesh_ambiguous``: which
     face (thickness) and position the build gave it, and whether a later
     element replaced it, depend on build-time order that the mesh store does
-    not keep.  Persisting the build's element map with the record (D2-1
-    writer) is the recorded follow-up that would lift it.
+    not keep.  A stored format /2 record binds through its build element map
+    there instead (``_mapped_shells``).
     """
 
     shells: Dict[int, Tuple[int, ...]] = {}
@@ -430,6 +451,134 @@ def _built_shells(mesh: Any) -> Tuple[Dict[int, Tuple[int, ...]], Dict[int, int]
             if owners and owners[0] in ("quads", "tris"):
                 shells[eid] = tuple(int(n) for n in tables[owners[0]][eid])
                 faces[eid] = int(face)
+    return shells, faces
+
+
+def _check_shells(ids: np.ndarray, shells: Mapping[int, Tuple[int, ...]], mesh: Any) -> None:
+    """The record rows are exactly the reconstructed shells, in build order."""
+
+    n_e = int(ids.size)
+    for row in range(n_e):
+        eid = int(ids[row])
+        if eid not in shells:
+            raise ShellAxesBindingRefusal("unknown_element", "not a shell element of the solved mesh", eid)
+    if len(shells) != n_e:
+        missing = sorted(set(shells) - set(int(e) for e in ids))
+        raise ShellAxesBindingRefusal("missing_element", f"{len(missing)} solved shells have no record row, "
+                                      f"e.g. {missing[:5]}")
+    # the recovery emits rows in the model's element order, the build's: the
+    # elements of one face in their face-list order (the order of the faces
+    # themselves is not kept by the mesh codec, which sorts face keys)
+    position = {int(e): k for k, e in enumerate(ids)}
+    for face, elements in mesh.elements_of_face.items():
+        rows = [position[e] for e in dict.fromkeys(int(e) for e in elements) if e in position]
+        # each face is one contiguous block of rows in its element order
+        bad = next((k for k in range(1, len(rows)) if rows[k] != rows[k - 1] + 1), None)
+        if bad is not None:
+            raise ShellAxesBindingRefusal("row_order", f"rows of face {face} are not in its element order",
+                                          int(ids[rows[bad]]))
+
+
+#: Shell node counts the build element map admits (``MAP_NODE_COUNTS``).
+_MAP_NODE_COUNTS = (3, 4, 6, 8)
+
+
+def _element_map(record: Mapping[str, Any], n_e: int) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """The record's build element map (faces, node counts, padded nodes), or
+    None for a stored format /1 record; refused if partial or malformed."""
+
+    keys = ("build_face", "build_node_count", "build_nodes")
+    present = [key in record for key in keys]
+    if not any(present):
+        return None
+    if not all(present):
+        raise ShellAxesBindingRefusal("element_map", "the build element map is partial")
+    faces = np.asarray(record["build_face"])
+    counts = np.asarray(record["build_node_count"])
+    nodes = np.asarray(record["build_nodes"])
+    if faces.shape != (n_e,) or counts.shape != (n_e,) or nodes.ndim != 2 or nodes.shape[0] != n_e \
+            or nodes.shape[1] < max(_MAP_NODE_COUNTS) or any(a.dtype.kind != "i" for a in (faces, counts, nodes)):
+        raise ShellAxesBindingRefusal("element_map", "the build element map does not have one row per shell")
+    width = np.arange(nodes.shape[1])[None, :]
+    bad = ~np.isin(counts, _MAP_NODE_COUNTS) | np.any((width >= counts[:, None]) & (nodes != 0), axis=1)
+    if np.any(bad):
+        raise ShellAxesBindingRefusal("element_map", "malformed build element map row", None)
+    return faces, counts, nodes
+
+
+def _map_row(element_map: Tuple[np.ndarray, np.ndarray, np.ndarray], row: int) -> Tuple[int, Tuple[int, ...]]:
+    faces, counts, nodes = element_map
+    return int(faces[row]), tuple(int(n) for n in nodes[row, :int(counts[row])])
+
+
+def _check_map_equals(ids: np.ndarray, element_map: Tuple[np.ndarray, np.ndarray, np.ndarray],
+                      shells: Mapping[int, Tuple[int, ...]], faces: Mapping[int, int]) -> None:
+    """On an unambiguous mesh the stored map is the reconstruction, exactly."""
+
+    # whole columns to Python ints at once: per-row numpy scalar conversion
+    # was a measurable part of the bind
+    for eid, face, count, padded in zip(map(int, ids.tolist()), *(column.tolist() for column in element_map)):
+        nodes = tuple(padded[:count])
+        if face != faces[eid] or nodes != shells[eid]:
+            raise ShellAxesBindingRefusal("element_map", f"build element map row (face {face}, nodes {nodes}) is "
+                                          f"not the mesh's (face {faces[eid]}, nodes {shells[eid]})", eid)
+
+
+def _mapped_shells(ids: np.ndarray, element_map: Tuple[np.ndarray, np.ndarray, np.ndarray],
+                   mesh: Any) -> Tuple[Dict[int, Tuple[int, ...]], Dict[int, int]]:
+    """Shells and faces of an ambiguous mesh from the stored build element
+    map, within what the mesh admits (see the module docstring)."""
+
+    beams = getattr(mesh, "beams", {}) or {}
+    couplings = getattr(mesh, "couplings", {}) or {}
+    listed: Dict[int, list] = {}
+    for face, elements in mesh.elements_of_face.items():
+        for eid in dict.fromkeys(int(e) for e in elements):
+            if eid in mesh.quads or eid in mesh.tris:
+                listed.setdefault(eid, []).append(int(face))
+    shells: Dict[int, Tuple[int, ...]] = {}
+    faces: Dict[int, int] = {}
+    for row in range(int(ids.size)):
+        eid = int(ids[row])
+        if eid not in listed:
+            raise ShellAxesBindingRefusal("unknown_element", "not a shell element of the solved mesh", eid)
+        face, nodes = _map_row(element_map, row)
+        table = mesh.quads if eid in mesh.quads else mesh.tris
+        if nodes != tuple(int(n) for n in table[eid]):
+            raise ShellAxesBindingRefusal("element_map", f"build element map nodes {nodes} are not the mesh's "
+                                          f"{tuple(table[eid])}", eid)
+        if face not in listed[eid]:
+            raise ShellAxesBindingRefusal("element_map", f"build element map face {face} does not list the "
+                                          f"element (faces {listed[eid]})", eid)
+        if eid in beams:
+            raise ShellAxesBindingRefusal("element_map", "a beam of this id replaces the shell in the build", eid)
+        shells[eid], faces[eid] = nodes, face
+    missing = sorted(eid for eid in listed if eid not in shells and eid not in beams and eid not in couplings)
+    if missing:
+        raise ShellAxesBindingRefusal("missing_element", f"{len(missing)} solved shells have no record row, "
+                                      f"e.g. {missing[:5]}")
+    position = {int(e): k for k, e in enumerate(ids)}
+    for face, elements in mesh.elements_of_face.items():
+        rows = [position[e] for e in dict.fromkeys(int(e) for e in elements)
+                if e in position and listed[e] == [int(face)]]
+        bad = next((k for k in range(1, len(rows)) if rows[k] <= rows[k - 1]), None)
+        if bad is not None:
+            raise ShellAxesBindingRefusal("row_order", f"rows of face {face} are not in its element order",
+                                          int(ids[rows[bad]]))
+    # The build adds face after face, each face's new ids as one block of
+    # rows: a face whose own (single-face) rows come after those of the
+    # map's face for a shared id was added later, so the map's face cannot
+    # be the last one listing it (Codex item-5 r1 #1).
+    first_row: Dict[int, int] = {}
+    for eid, owners in listed.items():
+        if len(owners) == 1 and eid in position:
+            first_row[owners[0]] = min(first_row.get(owners[0], position[eid]), position[eid])
+    for eid, face in faces.items():
+        if len(listed[eid]) > 1 and face in first_row:
+            later = [other for other in listed[eid] if other != face and first_row.get(other, -1) > first_row[face]]
+            if later:
+                raise ShellAxesBindingRefusal("element_map", f"build element map face {face} is not the last face "
+                                              f"listing the element: the rows add face {later[0]} after it", eid)
     return shells, faces
 
 
@@ -458,26 +607,17 @@ def bind_shell_axes_record(record: Mapping[str, Any], mesh: Any, policy: Any,
     if len(set(ids.tolist())) != n_e:
         raise ShellAxesBindingRefusal("duplicate_element", "element ids are not unique")
 
-    shells, faces = _built_shells(mesh)
-    for row in range(n_e):
-        eid = int(ids[row])
-        if eid not in shells:
-            raise ShellAxesBindingRefusal("unknown_element", "not a shell element of the solved mesh", eid)
-    if len(shells) != n_e:
-        missing = sorted(set(shells) - set(int(e) for e in ids))
-        raise ShellAxesBindingRefusal("missing_element", f"{len(missing)} solved shells have no record row, "
-                                      f"e.g. {missing[:5]}")
-    # the recovery emits rows in the model's element order, the build's: the
-    # elements of one face in their face-list order (the order of the faces
-    # themselves is not kept by the mesh codec, which sorts face keys)
-    position = {int(e): k for k, e in enumerate(ids)}
-    for face, elements in mesh.elements_of_face.items():
-        rows = [position[e] for e in dict.fromkeys(int(e) for e in elements) if e in position]
-        # each face is one contiguous block of rows in its element order
-        bad = next((k for k in range(1, len(rows)) if rows[k] != rows[k - 1] + 1), None)
-        if bad is not None:
-            raise ShellAxesBindingRefusal("row_order", f"rows of face {face} are not in its element order",
-                                          int(ids[rows[bad]]))
+    element_map = _element_map(record, n_e)
+    try:
+        shells, faces = _built_shells(mesh)
+    except ShellAxesBindingRefusal as refusal:
+        if element_map is None or refusal.reason != "mesh_ambiguous":
+            raise
+        shells, faces = _mapped_shells(ids, element_map, mesh)
+    else:
+        _check_shells(ids, shells, mesh)
+        if element_map is not None:
+            _check_map_equals(ids, element_map, shells, faces)
 
     refusal = record["element_refusal"]
     branch = record["branch"]
@@ -756,12 +896,13 @@ def _check_metadata(record: Mapping[str, Any], row: int, eid: int, branch: str,
 
 # ------------------------------------------------------------ from artifacts
 def read_shell_axes_case(dataset: Any, case: int) -> Dict[str, Any]:
-    """Every record column of one case, read through the D2-1 reader."""
+    """Every record column of one case, read through the D2-1 reader (with
+    the build element map for a stored format /2 artifact)."""
 
-    from .shell_axes_record import _record_columns, read_shell_axes_table
+    from .shell_axes_record import _record_columns, read_shell_axes_schema, read_shell_axes_table
 
     record: Dict[str, Any] = {}
-    for key in _record_columns():
+    for key in _record_columns(read_shell_axes_schema(dataset)):
         record[key] = read_shell_axes_table(dataset, key, case)
     return record
 
