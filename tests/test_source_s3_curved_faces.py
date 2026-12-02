@@ -192,5 +192,7 @@ def test_accepted_source_normals_keep_their_bytes_on_a_tilted_flat_sheet():
         accepted += 1
         stored = np.asarray(built.fe_model.mesh.elements[eid].physical_reference_director, dtype=np.float64)
         assert stored.tobytes() == (source / float(np.linalg.norm(source))).tobytes()
-        differ += stored.tobytes() != _facet(mesh, nodes).tobytes()
+        # Normalised once more, as the element does with any reference it is given.
+        facet = _facet(mesh, nodes)
+        differ += stored.tobytes() != (facet / float(np.linalg.norm(facet))).tobytes()
     assert accepted > 0 and differ > 0, "fixture no longer separates source and facet bytes"
