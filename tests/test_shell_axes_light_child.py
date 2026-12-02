@@ -112,3 +112,23 @@ def test_axes_children_ask_for_the_light_import(monkeypatch):
     assert fan._errors == [None], fan._errors
     assert seen and seen[0]["solver_import"] == "light-axes"
     assert seen[0]["containment"] is True
+
+
+def test_refusal_wins_when_the_worker_exits_before_job_assignment(monkeypatch):
+    """Codex r8 of 2026-12-01: a worker that refuses and exits before the parent
+    assigns it to the job object must still report its typed refusal, not
+    ContainmentUnavailable from the failed assignment."""
+
+    import time
+
+    if job_process.os.name != "nt":
+        pytest.skip("job-object assignment is Windows-only")
+
+    def late_assign(job, pid):
+        time.sleep(8.0)  # the child has refused and exited by now
+        raise OSError(5, "Access is denied (the worker already exited)")
+
+    monkeypatch.setattr(job_process, "_assign_process_to_job", late_assign)
+    with pytest.raises(WorkerProcessError) as info:
+        _run(helpers.UnloadableJob(), containment=True, terminate_on_cancel=True)
+    assert info.value.remote_type == "X" * 200, info.value.remote_type

@@ -1624,6 +1624,23 @@ def _cleanup_note(error: BaseException, failures: list[str]) -> None:
             pass
 
 
+def _queued_startup_refusal(control_parent):
+    """The typed refusal the worker already queued on the control pipe, else None."""
+
+    try:
+        if not control_parent.poll(0):
+            return None
+        ready = control_parent.recv()
+    except (OSError, EOFError, ValueError):
+        return None
+    if type(ready) is tuple and len(ready) == 2 and ready[0] == "refused" and type(ready[1]) is tuple and len(ready[1]) == 2:
+        return WorkerProcessError(
+            f"the contained worker could not load the job: {ready[1][1]}",
+            remote_type=str(ready[1][0]),
+        )
+    return None
+
+
 def run_in_worker_process(
     *,
     function: Callable[..., Any],
@@ -1810,6 +1827,11 @@ def run_in_worker_process(
                 try:
                     _assign_process_to_job(job, process.pid)
                 except OSError as error:
+                    # A worker that already refused its job (e.g. a light-import
+                    # refusal) and exited cannot be assigned: report what it sent.
+                    refused = _queued_startup_refusal(control_parent)
+                    if refused is not None:
+                        raise refused from error
                     raise WorkerProcessError(
                         "parallel meshing needs a contained worker process tree, but "
                         f"the worker could not be assigned to it: {error}",
