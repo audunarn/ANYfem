@@ -9,6 +9,23 @@ from ...model.sections import PlateSection
 from .editors import CommandEditor
 
 
+def section_library_unavailable():
+    """Why the ANYsection section library browser cannot open here, or ``""`` when it can.
+
+    ANYsection releases without the ``anysection.gui`` browser exist (the 0.1.0 property catalogue),
+    so the package being importable is not enough: the button would stay enabled and a click would
+    only report an import error in the status bar.
+    """
+    if importlib.util.find_spec("anysection") is None:
+        return "Install ANYsection (pip install ANYsection[gui]) to browse standard beam sections."
+    try:browser=importlib.util.find_spec("anysection.gui")
+    except (ImportError,ValueError):browser=None
+    if browser is None:
+        return ("The installed ANYsection has no section library browser (anysection.gui); "
+                "install an ANYsection with the beam catalogue and GUI (ANYsection[gui]) to browse standard beam sections.")
+    return ""
+
+
 class SectionTask(CommandEditor):
     def __init__(self,app):
         super().__init__(app,["AddMaterial","AddPlateSection","AddBeamSection","AssignPlate","AssignBeam","AddImperfection","AddCoordinateSystem","AddRegion"])
@@ -22,9 +39,10 @@ class SectionTask(CommandEditor):
         # Standard beam sections come from ANYsection, an optional sibling that is imported lazily
         # so ANYfem starts and works without it.
         self.library_button=QPushButton("Browse section library…");self.library_button.clicked.connect(app.guarded(self.browse_library));layout.addWidget(self.library_button)
-        if importlib.util.find_spec("anysection") is None:
+        unavailable=section_library_unavailable()
+        if unavailable:
             self.library_button.setEnabled(False)
-            self.library_button.setToolTip("Install ANYsection (pip install ANYsection[gui]) to browse standard beam sections.")
+            self.library_button.setToolTip(unavailable)
 
     def browse_library(self):
         """Pick a standard beam section and load it into the beam form for review."""

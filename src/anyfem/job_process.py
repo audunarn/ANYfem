@@ -72,6 +72,11 @@ _CLEANUP_JOIN_SECONDS = 5.0
 _RETIRED_POLL_SECONDS = 0.05
 _GUARDIAN_POLL_SECONDS = 0.1
 _GUARDIAN_ACK_SECONDS = 5.0
+# The cancellation is one tiny message on a one-way pipe (never a shared
+# multiprocessing Event: a worker hard-stopped while it slept in Event.wait()
+# made the parent's later Event.set() wait forever for the dead sleeper).
+_CANCEL_MESSAGE = b"cancel"
+_CANCEL_MESSAGE_MAX_BYTES = 64
 
 
 class WorkerProcessError(RuntimeError):
@@ -1108,7 +1113,7 @@ def _exit_with_parent() -> None:
 
 def _worker_main(
     connection: Any,
-    cancel_event: Any,
+    cancel_connection: Any,
     payload: bytes,
     control: Any = None,
     worker_priority: str = "background",
@@ -1192,7 +1197,12 @@ def _worker_main(
         token = token_factory()
 
         def forward_cancellation() -> None:
-            cancel_event.wait()
+            # One message on a one-way pipe means "cancel"; end of stream
+            # (the parent closed its end during teardown) means nothing.
+            try:
+                cancel_connection.recv_bytes(_CANCEL_MESSAGE_MAX_BYTES)
+            except (EOFError, OSError):
+                return
             token.cancel("cancelled by caller")
 
         threading.Thread(target=forward_cancellation, name="anyfem-cancel", daemon=True).start()
@@ -1394,8 +1404,15 @@ def _cleanup_worker(
     control_parent: Any,
     control_child: Any,
     started: bool,
+    cancel_sender: Any = None,
+    cancel_receiver: Any = None,
 ) -> list[str]:
     """Bounded teardown on every path: allocation, start, handshake, run.
+
+    Never raises (for an ``Exception``): every teardown step runs even when
+    an earlier one failed, and a raising step is itself a recorded cleanup
+    failure, so the caller fails closed and an in-flight error keeps its
+    identity.
 
     One shared 5 s deadline covers termination, the retirement verification,
     the join and every handle close (there is no second 5 s join).  The owned
@@ -1413,52 +1430,139 @@ def _cleanup_worker(
 
     deadline = time.monotonic() + _CLEANUP_JOIN_SECONDS
     failures: list[str] = []
-    _close_quietly(sender)
-    _close_quietly(receiver)
-    _close_quietly(control_child)
+    try:
+        _teardown_steps(
+            failures, deadline, process, tree, started,
+            (sender, receiver, control_child, cancel_sender, cancel_receiver),
+        )
+    except Exception as error:  # noqa: BLE001 - defensive: recorded, never raised
+        failures.append(f"worker teardown failed: {_describe(error)}")
+    _close_quietly(control_parent)
+    return failures
+
+
+def _attempt(failures: list[str], what: str, action: Callable[..., Any], *args: Any) -> tuple[Any, bool]:
+    """Run one teardown step; a raising step is recorded, never propagated."""
+
+    try:
+        return action(*args), True
+    except Exception as error:  # noqa: BLE001 - recorded, never raised
+        failures.append(f"{what} failed: {_describe(error)}")
+        return None, False
+
+
+def _describe(error: BaseException) -> str:
+    """Format an exception for a cleanup record; never raises."""
+
+    try:
+        name = type(error).__name__
+    except Exception:  # noqa: BLE001 - pragma: no cover
+        name = "exception"
+    try:
+        return f"{name}: {error}"
+    except Exception:  # noqa: BLE001 - an unprintable exception is still recorded
+        return f"{name} (unprintable)"
+
+
+def _teardown_steps(
+    failures: list[str],
+    deadline: float,
+    process: Any,
+    tree: WorkerTree | None,
+    started: bool,
+    handles: tuple,
+) -> None:
+    for handle in handles:
+        _close_quietly(handle)
     if tree is not None:
         # The owned tree dies first: a stuck worker and any pool children it
         # created are killed now, not after a full join timeout.  Bounded and
         # idempotent; never an unowned PID or group.
-        tree.terminate()
+        _attempt(failures, "terminating the owned worker tree", tree.terminate)
     if started:
         if tree is None:
-            process.join(_remaining(deadline))
-        elif not tree.terminated or not tree.owns_worker:
-            # The owned group could not be proven (the worker never became
-            # its leader), the native stop failed, or the worker was never
-            # placed inside the owned tree (a predispatch refusal, e.g. a
-            # failed job-object assignment): no descendant can have been
-            # dispatched, so stop the created worker itself immediately,
-            # before any waiting.  A failed stop is already recorded as a
-            # cleanup failure, and a vacuous tree stop must never read as
-            # the worker's retirement.
-            if process.is_alive():
-                process.terminate()
+            _attempt(failures, "joining the worker process", process.join, _remaining(deadline))
         else:
-            # The native stop succeeding is not yet retirement: verify the
-            # WHOLE owned tree (the pool children included) retired BEFORE
-            # the join below reaps the outer worker, which anchors the
-            # ownership while it is unreaped.  Bounded by the same shared
-            # deadline; an unverified tree is a structured cleanup failure
-            # and the caller discards the result.
-            unretired = tree.confirm_retirement(deadline)
-            if unretired is not None:
-                failures.append(unretired)
-        process.join(_remaining(deadline))
-        if process.is_alive():
-            process.terminate()
-            process.join(_remaining(deadline))
-        if process.is_alive():
+            stop_confirmed, known = _attempt(
+                failures, "reading the owned worker tree's stop",
+                lambda: bool(tree.terminated and tree.owns_worker),
+            )
+            _stop_or_verify(failures, deadline, process, tree, bool(known and stop_confirmed))
+        _attempt(failures, "joining the worker process", process.join, _remaining(deadline))
+        alive, known = _attempt(failures, "checking the worker process", process.is_alive)
+        if alive or not known:
+            _attempt(failures, "stopping the worker process", process.terminate)
+            _attempt(failures, "joining the worker process", process.join, _remaining(deadline))
+            alive, known = _attempt(failures, "checking the worker process", process.is_alive)
+        if alive:
             failures.append(
-                f"the worker process (pid {process.pid}) did not exit within "
+                f"the worker process (pid {getattr(process, 'pid', None)}) did not exit within "
                 f"{_CLEANUP_JOIN_SECONDS:.0f} s"
             )
+        elif not known:
+            failures.append("the worker process's exit could not be confirmed")
     if tree is not None:
-        tree.close()
-        failures.extend(tree.cleanup_failures)
-    _close_quietly(control_parent)
-    return failures
+        _attempt(failures, "closing the owned worker tree", tree.close)
+        recorded, _ = _attempt(failures, "reading the tree's cleanup failures", lambda: list(tree.cleanup_failures))
+        failures.extend(recorded or ())
+
+
+def _stop_or_verify(
+    failures: list[str], deadline: float, process: Any, tree: WorkerTree, stop_confirmed: bool
+) -> None:
+    if not stop_confirmed:
+        # The owned group could not be proven (the worker never became its
+        # leader), the native stop failed, or the worker was never placed
+        # inside the owned tree (a predispatch refusal, e.g. a failed
+        # job-object assignment): no descendant can have been dispatched, so
+        # stop the created worker itself immediately, before any waiting.  A
+        # failed stop is already recorded as a cleanup failure, and a vacuous
+        # tree stop must never read as the worker's retirement.
+        alive, known = _attempt(failures, "checking the worker process", process.is_alive)
+        if alive or not known:
+            _attempt(failures, "stopping the worker process", process.terminate)
+        return
+    # The native stop succeeding is not yet retirement: verify the WHOLE owned
+    # tree (the pool children included) retired BEFORE the caller's join reaps
+    # the outer worker, which anchors the ownership while it is unreaped.
+    # Bounded by the same shared deadline; an unverified tree (or a raising
+    # verification) is a structured cleanup failure and the caller discards
+    # the result.
+    unretired, _ = _attempt(
+        failures, "verifying the owned worker tree retirement", tree.confirm_retirement, deadline
+    )
+    if unretired is not None:
+        failures.append(unretired)
+
+
+def _close_job_handle_quietly(job: Any) -> None:
+    """Close a Windows job handle that no WorkerTree owns; never raises.
+
+    Known limit (decided 2026-12-01): when this release step itself cannot
+    allocate (a MemoryError while binding CloseHandle), the handle is not
+    released.  No process is assigned to the job at that point, so the cost
+    is one handle at worst, never an orphan process or a hang.
+    """
+
+    try:
+        _windows_kernel32().CloseHandle(job)
+    except Exception:  # noqa: BLE001 - a startup failure is already propagating
+        pass
+
+
+def _send_cancellation(connection: Any) -> None:
+    """Forward a cancellation to the worker; never blocks on its state.
+
+    One tiny message on a one-way pipe (well under any pipe buffer): it is
+    delivered, or -- when the worker is already gone (a shutdown that
+    hard-stopped it) -- the write fails at once.  Either way the job thread
+    goes on to observe the worker's end through its result pipe.
+    """
+
+    try:
+        connection.send_bytes(_CANCEL_MESSAGE)
+    except (OSError, ValueError):
+        pass  # the worker is gone: there is nothing left to cancel
 
 
 def _cleanup_note(error: BaseException, failures: list[str]) -> None:
@@ -1476,8 +1580,11 @@ def _cleanup_note(error: BaseException, failures: list[str]) -> None:
         pass
     try:
         error.add_note(details)
-    except AttributeError:  # pragma: no cover - pre-3.11 interpreters
-        error.args = (*error.args, f"[{details}]")
+    except Exception:  # noqa: BLE001 - the in-flight error must never be replaced
+        try:
+            error.args = (*error.args, f"[{details}]")
+        except Exception:  # noqa: BLE001 - pragma: no cover
+            pass
 
 
 def run_in_worker_process(
@@ -1510,7 +1617,7 @@ def run_in_worker_process(
     so the caller can fall back to serial execution.
 
     ``terminate_on_cancel`` opts contained read-only work into immediate owned
-    tree retirement without touching a shared Event after external termination.
+    tree retirement instead of a cooperative cancellation.
     The default remains cooperative cancellation. ``worker_priority="normal"``
     preserves application priority during bootstrap; the default remains the
     existing background policy. No high or real-time priority is supported.
@@ -1557,57 +1664,72 @@ def run_in_worker_process(
         ) from error
 
     context = multiprocessing.get_context("spawn")
+    # Allocated before any OS resource: nothing may be allocated between the
+    # owning tree's construction and the teardown scope below.
+    incoming = _IncomingMessage()
     receiver, sender = context.Pipe(duplex=False)
-    cancel_event = context.Event()
+    try:
+        # Allocated before any containment resource, so every refusal below
+        # releases it with the result pipe; _cleanup_worker owns it later.
+        cancel_receiver, cancel_sender = context.Pipe(duplex=False)
+    except BaseException:
+        _close_quietly(receiver)
+        _close_quietly(sender)
+        raise
+    cancel_sent = False
     control_parent = control_child = None
     job = None
-    if containment:
-        # A contained worker must be able to create its own children, so it
-        # cannot be daemonic; the owned tree replaces the daemon guarantee.
-        control_parent, control_child = context.Pipe(duplex=True)
-        if os.name == "nt":
-            # Fail before anything is spawned when the platform cannot
-            # contain the tree at all: the caller then stays serial.
-            try:
-                job = _create_kill_on_close_job()
-            except OSError as error:
-                _close_quietly(control_parent)
-                _close_quietly(control_child)
-                _close_quietly(receiver)
-                _close_quietly(sender)
+    tree: WorkerTree | None = None
+    try:
+        # Every resource allocated from here until the owning tree exists is
+        # released on ANY failure (a refusal, a failed allocation, a failed
+        # Process construction); from then on _cleanup_worker owns them.
+        if containment:
+            # A contained worker must be able to create its own children, so it
+            # cannot be daemonic; the owned tree replaces the daemon guarantee.
+            control_parent, control_child = context.Pipe(duplex=True)
+            if os.name == "nt":
+                # Fail before anything is spawned when the platform cannot
+                # contain the tree at all: the caller then stays serial.
+                try:
+                    job = _create_kill_on_close_job()
+                except OSError as error:
+                    raise WorkerProcessError(
+                        "parallel meshing needs a contained worker process tree, but "
+                        f"the process-tree containment is unavailable: {error}",
+                        remote_type="ContainmentUnavailable",
+                    ) from error
+            elif sys.platform not in ("linux", "darwin"):
+                # Unsupported POSIX containment safely declines: only Linux and
+                # macOS process groups (with their cleanup guardians) and the
+                # Windows job object are claimed.
                 raise WorkerProcessError(
                     "parallel meshing needs a contained worker process tree, but "
-                    f"the process-tree containment is unavailable: {error}",
+                    "process-tree containment is only supported on Linux, macOS and Windows",
                     remote_type="ContainmentUnavailable",
-                ) from error
-        elif sys.platform not in ("linux", "darwin"):
-            # Unsupported POSIX containment safely declines: only Linux and
-            # macOS process groups (with their cleanup guardians) and the
-            # Windows job object are claimed.
-            _close_quietly(control_parent)
-            _close_quietly(control_child)
-            _close_quietly(receiver)
-            _close_quietly(sender)
-            raise WorkerProcessError(
-                "parallel meshing needs a contained worker process tree, but "
-                "process-tree containment is only supported on Linux, macOS and Windows",
-                remote_type="ContainmentUnavailable",
-            )
-    worker_arguments = (sender, cancel_event, payload, control_child)
-    if worker_priority == "normal":
-        worker_arguments += (worker_priority,)
-    process = context.Process(
-        target=_worker_main,
-        args=worker_arguments,
-        name="anyfem-mesh" if containment else "anyfem-solve",
-        daemon=not containment,
-    )
-    # Ownership exists before the start attempt: a start failure must not
-    # leak the allocated job object or either control pipe end, so the tree
-    # that owns them is constructed first and torn down on every path.
-    tree: WorkerTree | None = WorkerTree(process, job=job) if containment else None
+                )
+        worker_arguments = (sender, cancel_receiver, payload, control_child)
+        if worker_priority == "normal":
+            worker_arguments += (worker_priority,)
+        process = context.Process(
+            target=_worker_main,
+            args=worker_arguments,
+            name="anyfem-mesh" if containment else "anyfem-solve",
+            daemon=not containment,
+        )
+        # Ownership exists before the start attempt: a start failure must not
+        # leak the allocated job object or either control pipe end, so the tree
+        # that owns them is constructed first and torn down on every path.
+        tree = WorkerTree(process, job=job) if containment else None
+    except BaseException:
+        for handle in (control_parent, control_child, receiver, sender, cancel_receiver, cancel_sender):
+            _close_quietly(handle)
+        if job is not None and tree is None:
+            # The raw job handle has no owner yet: release it here, directly
+            # (no allocation that could fail the same way again).
+            _close_job_handle_quietly(job)
+        raise
     started = False
-    incoming = _IncomingMessage()
     partial_stream = False
     try:
         try:
@@ -1622,6 +1744,13 @@ def run_in_worker_process(
             ) from error
         started = True
         sender.close()  # the worker owns its end; EOF here then means the worker is gone
+        # Only the worker reads cancellations: with no reader left in this
+        # process, a cancellation sent to a stopped worker fails at once
+        # instead of waiting on anything.  (Known limit shared with the
+        # result pipe's sender: on Windows a worker that dies before it
+        # unpickles its pipe ends leaves the spawn-duplicated handles open
+        # in this process; a handle, never a process or a hang.)
+        cancel_receiver.close()
         if control_child is not None:
             control_child.close()
         if containment:
@@ -1678,15 +1807,15 @@ def run_in_worker_process(
         connection_error = None
         while outcome is None:
             if _is_cancelled(token):
-                # A hard-stopped child may have held the shared Event lock.
-                # Contained read-only jobs retire without touching that Event.
+                # Contained read-only jobs retire their owned tree at once.
                 if terminate_on_cancel:
                     raise WorkerProcessError(
                         "the contained computation was cancelled; retiring its owned process tree",
                         remote_type="CancelledByCaller",
                     )
-                if not cancel_event.is_set():
-                    cancel_event.set()
+                if not cancel_sent:
+                    cancel_sent = True
+                    _send_cancellation(cancel_sender)
             if incoming.buffer is not None and incoming.kind in ("result","encoded_result") and _is_cancelled(token):
                 raise WorkerProcessError("cancelled during worker result transfer; nothing attached", remote_type="CancelledDuringTransfer")
             try:
@@ -1724,7 +1853,8 @@ def run_in_worker_process(
         received_bytes = incoming.received
         incoming.close()
         cleanup_failures = _cleanup_worker(
-            process, receiver, sender, tree, control_parent, control_child, started
+            process, receiver, sender, tree, control_parent, control_child, started,
+            cancel_sender=cancel_sender, cancel_receiver=cancel_receiver,
         )
         if cleanup_failures:
             # An exception is already propagating: keep its identity and add

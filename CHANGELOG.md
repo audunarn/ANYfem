@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Pin ANYmesh e7262e5 (ANYmesh #29). Qualified-S3 preparation checks quad owner authority after repair: the pass
+  before repair evaluates only the triangles' owner normals. Meshes and S3 records are bit-identical for library
+  inputs; refusals keep type, message and element but a quad without owner authority is refused after the repair
+  request instead of before it (contract P1b, owner 2026-11-28/29; caller hooks not defended). Bench job 12 (quiet
+  bench PC, interleaved A/B, identical digests): tripod 603.6 -> 552.9 s (-8.4 %), N2c 798.8 -> 734.1 s (-8.1 %; the
+  interleaved pair alone -11.8 %).
 - Pin ANYmesh a3a4378 (ANYmesh #28). Generate mesh in the GUI now meshes the floating tripod with the panel defaults
   (method quad_first, size 0.5, method recovery on). Recovery used to put a native frontal recipe in front of the
   explicit quad_first request; on one 0.319 m x 19 m web strip it published zero-area triangles and the job failed
