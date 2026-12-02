@@ -515,9 +515,10 @@ def _check_map_equals(ids: np.ndarray, element_map: Tuple[np.ndarray, np.ndarray
                       shells: Mapping[int, Tuple[int, ...]], faces: Mapping[int, int]) -> None:
     """On an unambiguous mesh the stored map is the reconstruction, exactly."""
 
-    for row in range(int(ids.size)):
-        eid = int(ids[row])
-        face, nodes = _map_row(element_map, row)
+    # whole columns to Python ints at once: per-row numpy scalar conversion
+    # was a measurable part of the bind
+    for eid, face, count, padded in zip(ids.tolist(), *(column.tolist() for column in element_map)):
+        nodes = tuple(padded[:count])
         if face != faces[eid] or nodes != shells[eid]:
             raise ShellAxesBindingRefusal("element_map", f"build element map row (face {face}, nodes {nodes}) is "
                                           f"not the mesh's (face {faces[eid]}, nodes {shells[eid]})", eid)
