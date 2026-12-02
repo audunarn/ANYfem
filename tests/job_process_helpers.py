@@ -186,3 +186,42 @@ def _gated_error_diagnostic(error):
 
 
 gated_mesh_job_entry.error_diagnostic = _gated_error_diagnostic
+
+
+def park_then_sleep(*, project, progress, cancellation_token=None, settle=0.5):
+    """Give the worker's cancellation watcher time to block, then report and sleep.
+
+    The cancel-then-shutdown regression test hard-stops the worker after the
+    "parked" progress, while the watcher thread is still waiting for a
+    cancellation that has not been sent yet.
+    """
+    time.sleep(settle)
+    _wait_for_cancel_watcher_to_block()
+    progress("parked")
+    time.sleep(60)
+    return "never cancelled"
+
+
+def _wait_for_cancel_watcher_to_block(timeout=10.0):
+    """Return once the worker's cancellation watcher sits at one blocking point.
+
+    The watcher thread ("anyfem-cancel") is sampled until its innermost frame
+    stays at the same code location for several consecutive samples: it is
+    then blocked waiting for a cancellation (in whichever primitive the
+    implementation uses), which is the precondition of the hard-stop test.
+    """
+    import sys
+    import threading
+
+    deadline = time.monotonic() + timeout
+    last, stable = None, 0
+    while time.monotonic() < deadline:
+        watcher = next((t for t in threading.enumerate() if t.name == "anyfem-cancel"), None)
+        frame = sys._current_frames().get(watcher.ident) if watcher is not None else None
+        here = None if frame is None else (frame.f_code.co_filename, frame.f_code.co_name, frame.f_lineno)
+        stable = stable + 1 if here is not None and here == last else 0
+        if stable >= 3:
+            return
+        last = here
+        time.sleep(0.05)
+    raise RuntimeError("the cancellation watcher never blocked")
