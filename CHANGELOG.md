@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Pin ANYgeometry ab47744 (ANYgeometry #62). Exact pi, sin/cos and atan enclosures are reused between interval
-  engines; meshes are identical. Bench job 13 (2+2 runs, identical digests): tripod ring_split 102.1 -> 69.7 s,
+  engines; meshes of both reference models are identical. Bench job 13 (2+2 runs, identical digests): tripod ring_split 102.1 -> 69.7 s,
   wall 696.3 -> 667.9 s; N2c essentially unchanged (wall 902.4 -> 900.9 s).
 - Pin ANYmesh e7262e5 (ANYmesh #29). Qualified-S3 preparation checks quad owner authority after repair: the pass
   before repair evaluates only the triangles' owner normals. Meshes and S3 records are bit-identical for library
