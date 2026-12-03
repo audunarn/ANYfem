@@ -1111,13 +1111,29 @@ def _exit_with_parent() -> None:
     threading.Thread(target=watch, name="anyfem-parent-watch", daemon=True).start()
 
 
+#: ANYfeSolver's opt-in light package import (``anyfesolver._light_import``):
+#: the exact environment value, set in a worker before its first solver import.
+SOLVER_LIGHT_IMPORT_ENV = "ANYFESOLVER_LIGHT_IMPORT"
+SOLVER_LIGHT_IMPORT_VALUE = "axes-child-v1"
+
+
 def _worker_main(
     connection: Any,
     cancel_connection: Any,
     payload: bytes,
     control: Any = None,
     worker_priority: str = "background",
+    solver_import: str | None = None,
 ) -> None:
+    if solver_import == "light-axes":
+        # Before the job spec is unpickled: its function's module chain imports
+        # anyfesolver, and the solver reads the opt-in at its first import
+        # (when spawn's replay of the parent's main module already imported
+        # it, the full import stays: complete, only slower).  The light solver
+        # refuses every module outside its audited shell-axes set with the
+        # typed LightImportRefusal, so a job that needs more fails (and the
+        # shell-axes fan-out recovers that child's shells serially).
+        os.environ[SOLVER_LIGHT_IMPORT_ENV] = SOLVER_LIGHT_IMPORT_VALUE
     if worker_priority == "background":
         _lower_priority()
 
@@ -1136,7 +1152,28 @@ def _worker_main(
     spec = None
     guardian: tuple[int, int] | None = None
     try:
-        spec = loads(payload)
+        try:
+            spec = loads(payload)
+        except BaseException as error:  # noqa: BLE001 - re-raised below
+            if control is not None:
+                # A contained parent is waiting on the startup handshake, not
+                # on the result pipe: name the real cause there (for example
+                # the light solver import refusing a module the job needs).
+                try:
+                    kind = getattr(error, "remote_type", None)
+                    if type(kind) is not str or not kind:
+                        # the class name from type's own slot, exact str only
+                        kind = type.__dict__["__name__"].__get__(type(error), type)
+                        if type(kind) is not str:
+                            kind = "Exception"
+                    message = str(error)
+                    if type(message) is not str:
+                        message = ""
+                    control.send(("refused", (str.__getitem__(kind, slice(0, 200)),
+                                              " ".join(message.split())[:2000])))
+                except BaseException:  # noqa: BLE001 - the generic error path still runs
+                    pass
+            raise
         if not spec.get("containment"):
             # Solve workers keep the historical daemon behaviour: a watch
             # thread exits when the GUI disappears.  A contained worker must
@@ -1587,6 +1624,23 @@ def _cleanup_note(error: BaseException, failures: list[str]) -> None:
             pass
 
 
+def _queued_startup_refusal(control_parent):
+    """The typed refusal the worker already queued on the control pipe, else None."""
+
+    try:
+        if not control_parent.poll(0):
+            return None
+        ready = control_parent.recv()
+    except (OSError, EOFError, ValueError):
+        return None
+    if type(ready) is tuple and len(ready) == 2 and ready[0] == "refused" and type(ready[1]) is tuple and len(ready[1]) == 2:
+        return WorkerProcessError(
+            f"the contained worker could not load the job: {ready[1][1]}",
+            remote_type=str(ready[1][0]),
+        )
+    return None
+
+
 def run_in_worker_process(
     *,
     function: Callable[..., Any],
@@ -1600,6 +1654,7 @@ def run_in_worker_process(
     on_tree: Callable[[Any, Any], None] | None = None,
     terminate_on_cancel: bool = False,
     worker_priority: str = "background",
+    solver_import: str | None = None,
 ) -> Any:
     """Run ``function`` in a fresh worker process and return its result.
 
@@ -1621,12 +1676,22 @@ def run_in_worker_process(
     The default remains cooperative cancellation. ``worker_priority="normal"``
     preserves application priority during bootstrap; the default remains the
     existing background policy. No high or real-time priority is supported.
+    ``solver_import="light-axes"`` starts the worker with ANYfeSolver's light
+    package import (only the audited shell-axes child modules; any other
+    solver module is refused with the typed ``LightImportRefusal``, reported
+    here as ``WorkerProcessError(remote_type="LightImportRefusal")``); the
+    default is the full import.  The opt-in takes effect only if nothing in
+    the worker imported the solver before ``_worker_main`` (spawn replays the
+    parent's main module first): otherwise the worker keeps the full import,
+    which is complete and only slower.
     """
 
     if terminate_on_cancel and not containment:
         raise ValueError("terminate_on_cancel requires an owned contained process tree")
     if worker_priority not in ("background", "normal"):
         raise ValueError("worker_priority must be 'background' or 'normal'")
+    if solver_import is not None and not (type(solver_import) is str and solver_import == "light-axes"):
+        raise ValueError("solver_import must be None or 'light-axes'")
     if containment and os.name != "nt" and sys.platform == "darwin":
         # Refuse BEFORE any multiprocessing object exists AND before the job is
         # pickled (a caller __reduce__ may create an Event): Pipe/Event register
@@ -1709,8 +1774,10 @@ def run_in_worker_process(
                     remote_type="ContainmentUnavailable",
                 )
         worker_arguments = (sender, cancel_receiver, payload, control_child)
-        if worker_priority == "normal":
+        if worker_priority == "normal" or solver_import is not None:
             worker_arguments += (worker_priority,)
+        if solver_import is not None:
+            worker_arguments += ("light-axes",)
         process = context.Process(
             target=_worker_main,
             args=worker_arguments,
@@ -1760,6 +1827,11 @@ def run_in_worker_process(
                 try:
                     _assign_process_to_job(job, process.pid)
                 except OSError as error:
+                    # A worker that already refused its job (e.g. a light-import
+                    # refusal) and exited cannot be assigned: report what it sent.
+                    refused = _queued_startup_refusal(control_parent)
+                    if refused is not None:
+                        raise refused from error
                     raise WorkerProcessError(
                         "parallel meshing needs a contained worker process tree, but "
                         f"the worker could not be assigned to it: {error}",
@@ -1775,6 +1847,11 @@ def run_in_worker_process(
                 # worker, which has no children before "go".
                 on_process(process)
             ready = _await_startup(control_parent, token)
+            if ready[0] == "refused" and type(ready[1]) is tuple and len(ready[1]) == 2:
+                raise WorkerProcessError(
+                    f"the contained worker could not load the job: {ready[1][1]}",
+                    remote_type=str(ready[1][0]),
+                )
             if ready[0] != "ready":
                 raise WorkerProcessError(
                     f"the contained mesh worker refused to start: {ready[1]}",
