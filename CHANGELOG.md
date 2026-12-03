@@ -2,9 +2,11 @@
 
 ## Unreleased
 
-- Pin ANYgeometry ab47744 (ANYgeometry #62). Exact pi, sin/cos and atan enclosures are reused between interval
+- Pin ANYgeometry 601baa9 (ANYgeometry #62, #63, #64). Exact pi, sin/cos and atan enclosures are reused between interval
   engines; meshes of both reference models are identical. Bench job 13 (2+2 runs, identical digests): tripod ring_split 102.1 -> 69.7 s,
   wall 696.3 -> 667.9 s; N2c essentially unchanged (wall 902.4 -> 900.9 s).
+  These timings were measured on ab47744. 601baa9 adds the fix that lets qualified Windows installs plan
+  intersections in parallel again (ab47744 declined it and fell back to serial) and display-lift test fixes.
 - Pin ANYmesh e7262e5 (ANYmesh #29). Qualified-S3 preparation checks quad owner authority after repair: the pass
   before repair evaluates only the triangles' owner normals. Meshes and S3 records are bit-identical for library
   inputs; refusals keep type, message and element but a quad without owner authority is refused after the repair
