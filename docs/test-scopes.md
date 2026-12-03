@@ -93,7 +93,8 @@ Measured 2026-12-03 on a 16-core Windows PC with other test runs active:
 
 | Tree and pins | Workers | Wall time | Peak private memory, process tree |
 |---|---|---|---|
-| 84fb5b0 plus the Qt test isolation (commit 3c2fc62) | 8 | 16 min 52 s | 12.9 GB |
+| 84fb5b0 plus the Qt test isolation (commit 7a9294a) | 8 | 17 min 01 s | 13.0 GB |
+| 84fb5b0 plus an earlier version (commit 3c2fc62) | 8 | 16 min 52 s | 12.9 GB |
 | 893f114 plus its first version | 8 | 16 min 35 s | 12.4 GB |
 | 893f114 plus its first version | 4 | 39 min 40 s | 9.8 GB |
 
@@ -115,6 +116,7 @@ attributing a failure to a change:
 - `test_qt_pressure_scope_acceptance.py::test_hover_preview_matches_the_whole_collapsed_plate_scope`
 - `test_qt_geometry_cleaner.py::test_background_diagnosis_keeps_events_alive_and_exports_all_pages` (bounded wait)
 - `test_native_meshing_cache_reuse.py::test_serial_and_concurrent_component_meshing_publish_identical_meshes` (bounded wait)
+- `test_qt_geometry_cleaner.py::test_changed_document_discards_background_result` (also fails when run alone, with or without the isolation)
 - `test_drawing_thickness_side.py::test_command_line_takes_representation_and_repeatable_side_overrides` (Windows access denied on rename)
 
 The native Windows Qt platform has not been measured with this command.
