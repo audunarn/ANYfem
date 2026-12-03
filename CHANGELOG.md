@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Pin ANYmesh 7539043 (ANYmesh #30). Native meshing no longer fails with "native point location did not converge" or
+  "left the super-triangle" on almost collinear stations: the compiled in-circle and orientation filters bound
+  roundoff before cancellation. In the 928-case meshability matrix (ANYmesh 7539043 code against a3a4378) no OK case became non-OK, and the 603 cases OK
+  before and after have identical mesh and solve digests. New typed refusal (owner 2026-12-02): the native predicates
+  and triangulator raise `CoordinateRangeError` for finite `|x| > 2**200` or `0 < |x| < 2**-200`; zero stays allowed.
 - Pin ANYgeometry 601baa9 (ANYgeometry #62, #63, #64). Exact pi, sin/cos and atan enclosures are reused between interval
   engines; meshes of both reference models are identical. Bench job 13 (2+2 runs, identical digests): tripod ring_split 102.1 -> 69.7 s,
   wall 696.3 -> 667.9 s; N2c essentially unchanged (wall 902.4 -> 900.9 s).

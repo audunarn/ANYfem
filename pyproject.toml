@@ -47,7 +47,7 @@ dependencies = [
 
 [project.optional-dependencies]
 orcawave = [
-  "ANYmesher @ git+https://github.com/audunarn/ANYmesh.git@e7262e5bb2493e9772d5b9f43cf5c5fd199c7a29",
+  "ANYmesher @ git+https://github.com/audunarn/ANYmesh.git@7539043a502d9912b2cdc88e9dc4ae24f5fb5834",
   "ANYloads @ git+https://github.com/audunarn/ANYloads.git@0a671a30bfd213c30df16bb7142cfe4fa8e1fece",
   "ANYhydro[orcawave] @ git+https://github.com/audunarn/ANYhydro.git@05758642b29aa492d9f983de11301df91b197c39",
 ]
@@ -60,7 +60,7 @@ post = ["ANYpost[results]>=0.1.3,<0.2"]
 gui = [
   "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@601baa99734ffe015813737100f857efaa2b06d6",
   "ANY3dView[gpu,qt]>=0.5.6,<0.6",
-  "ANYmesher @ git+https://github.com/audunarn/ANYmesh.git@e7262e5bb2493e9772d5b9f43cf5c5fd199c7a29",
+  "ANYmesher @ git+https://github.com/audunarn/ANYmesh.git@7539043a502d9912b2cdc88e9dc4ae24f5fb5834",
   "Pillow>=10,<13",
   "PySide6>=6.10.1,<6.11",
 ]
