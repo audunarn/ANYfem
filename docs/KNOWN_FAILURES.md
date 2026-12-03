@@ -1,7 +1,8 @@
 # Known test failures
 
-List: [`tests/known_failures.tsv`](../tests/known_failures.tsv). Gate:
-[`tools/known_failures.py`](../tools/known_failures.py).
+List: [`tests/known_failures.tsv`](../tests/known_failures.tsv) (59 entries).
+Gate: [`tools/known_failures.py`](../tools/known_failures.py), run through
+[`tools/known_failures_run.py`](../tools/known_failures_run.py).
 
 Rules: every entry has test id, reason, owner and date. The list may only
 shrink. A new failure, or a listed id that passes, is skipped or does not run,
@@ -11,7 +12,8 @@ fails the gate. Nothing is deselected or retried.
 
 The list holds for this environment only; it is not a hosted-CI list.
 
-- ANYfem tree `3bd1604cb9a9acceb60a0a8f802eae2700a3e229` (main `84fb5b0`)
+- Measured commit `8b7cc2e1c15b794862fec59583b61dcc08cc5e00`
+  (tree `6ab762655640297618831802189505f29156cf81`): main `850e11b` plus the gate
 - CPython 3.14.2, numpy 2.4.6, scipy 1.17.1, pytest 9.2.0, pytest-xdist 3.8.0,
   PySide6 6.10.3, h5py 3.16.0, shapely 2.2.0, ezdxf 1.4.5, scikit-fem 12.0.2,
   Pillow 12.3.0, wgpu 0.32.0, moderngl 5.13.0
@@ -23,60 +25,66 @@ The list holds for this environment only; it is not a hosted-CI list.
   `eab0737`, ANYloads `0a671a3`, ANYfileIO `500b336`, ANY3dView `6fa628b`,
   ANYtk3D `2caa923`, ANYsection `940fe01`, ANYsolid `06f3276`, ANYfatigue
   `cbe4bb5`
-- `OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1`
-  `ANYFEM_QT_TEST_BACKEND=software ANYFEM_RUN_QT_TESTS=1`, `QT_QPA_PLATFORM`
-  unset (native Windows platform), `PYTEST_ADDOPTS` unset
+- The checkout was a git worktree with no sibling source checkouts beside it.
+  The launcher preflight tests look for such siblings, so their results may
+  differ in a checkout that has them.
 
 ## Commands
 
-Put the source trees above on `PYTHONPATH` (this repository's `src` and `tests`,
-then the sibling `src` directories; the others installed at their pins). From the
-repository root:
+Put this repository's `src` and `tests` and the ANYgeometry, ANYfeSolver and
+ANYmesh `src` directories on `PYTHONPATH` (the others installed at their pins),
+fetch `origin`, and from the repository root:
 
 ```powershell
 python tools/known_failures_run.py C:\anyfem-run
 ```
 
-The directory must be new. The script runs all `tests/**/test_*.py`, sorted, in
-four chunks one after another, each `pytest -n 4` with a 2700 s limit, then runs
-the gate against the list on `origin/main`. Add `--first-list` only while
-`origin/main` has no list. Native Qt tests write `HKCU\Software\ANY\ANYfem-Qt`;
-save and restore those settings if they matter.
+The directory must be new. Add `--first-list` only while `origin/main` has no
+list; the script refuses it afterwards. It runs the parallel command of
+[`test-scopes.md`](test-scopes.md):
 
-This script is new: its chunking reproduces the chunks of the run below, but it
-has not itself been used for a full run.
+```text
+ANYFEM_RUN_QT_TESTS=1 ANYFEM_REQUIRE_SOLID_STACK=1 ANYMESHER_REQUIRE_NATIVE=1
+QT_QPA_PLATFORM=offscreen ANYFEM_TEST_THREADS=1
+python -m pytest tests -q -rfE -n 8 --dist loadfile --continue-on-collection-errors --maxfail=0 -p no:cacheprovider
+```
+
+with a 2700 s limit, then runs the gate against the list on `origin/main`.
+`tests/conftest.py` gives each test its own Qt settings; subprocesses started by
+a test are not covered.
+
+A file that only skips at collection can be missing from the parallel report
+(xdist reports one such skip per reason). The script runs each absent file
+alone and accepts it only if it just skips; today that is
+`tests/test_qt_geometry_schema6_consumer.py`.
 
 ## What the gate does not check
 
-Matching is by test id. A listed id that starts failing for a different reason
-(a teardown error, another subtest, another import error) still passes.
+- Matching is by test id. A listed id that starts failing for a different reason
+  (another assertion, subtest or import error) still passes. A crashed worker, a
+  strict XPASS, or a failure mixed with a pass or skip of the same id does not.
+- Offscreen Qt has no OpenGL context, so GPU-backed behaviour is not tested.
+  The native Windows platform was not measured.
+- The standalone checker trusts its `--base-list` argument; use the run script.
 
-## How the first list was built (2026-12-03)
+## How the list was built (2026-12-03)
 
-1. A full run of this tree with the pins above (two such runs side by side, base
-   and head, each `-n 4`): 6548 ids, 87 failed, 2 collection errors, 220 skipped.
-2. The 63 failures not already known as parallel-only were run again, serially,
-   one process per file, twice, with QSettings redirected to an ini file seeded from
-   the registry (the full run did not redirect it). 60 failed both times and are listed, with the two
-   collection errors: **62 entries**. Reasons quote the error seen in the serial
-   run (the parallel run can stop at another assertion); where no
-   cause was checked they say "unclassified".
+1. One full run of the measured commit with the command above (without
+   `--maxfail=0`, added afterwards; the repository sets no `maxfail`): 18 min,
+   61 failed, 6295 passed, 219 skipped, 2 collection errors. The
+   `HKCU\Software\ANY` registry keys were identical before and after.
+2. The failing ids were run again, one process per file, twice. 59 failed both
+   times and are listed. Reasons quote the error of the first serial run; where
+   no cause was checked they say "unclassified".
 
-The gate applied to the run in step 1 reports exactly the 27 ids below as new.
+The gate applied to the run in step 1 reports exactly the 4 ids below as new.
+The run script's added steps (`--maxfail=0`, the absent-file check, the
+`--first-list` refusal) have not been through a full run; the absent-file check
+was applied to the step 1 report.
 
 ## Not listed: the gate fails on these until explained
 
-- 24 ids that failed only in the parallel run and, per a separate
-  investigation the same day, passed 3 of 3 serial runs (camera, edge and member picking, bulk edit, plate edge, sketch coordinates,
-  sketch external references, workbench waits). Mechanism not established.
-- `test_qt_fatigue_picking.py::test_actual_hover_shift_capture_and_reference_filter`
-  and `test_qt_tree_locations.py::test_location_reprojects_arrow_with_device_pixel_ratio`:
-  failed in the parallel run, passed both serial runs.
-- `test_qt_geometry_cleaner.py::test_background_diagnosis_keeps_events_alive_and_exports_all_pages`:
-  failed in the parallel run, passed once and failed once serially (timeout wait).
-
-So a run of the commands above is expected to fail the gate on some of these
-today. Work on Qt settings isolation (branch `claude/fast-test-suite-20261203`,
-not merged) reports that 23 of the 24 pass with it; not verified here. Merging it
-may change which Qt tests fail, and listed ids that start passing must then be
-removed.
+`test_qt_pressure_highlight_scope.py::test_hover_only_previews_visible_group_yellow_before_and_after_pressure`,
+all four cases: failed in the parallel run, passed both serial runs.
+`test-scopes.md` records them as intermittent (fixed 160 ms hover wait). It
+names further intermittent tests; any of them failing also fails the gate.
