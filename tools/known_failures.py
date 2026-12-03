@@ -16,8 +16,8 @@ so does a listed id that passed, xpassed, was skipped or did not run, and a list
 that gained ids over ``--base-list``. ``--first-list`` is only for the commit
 that introduces the list. Only a plain failure can match a listed id: a crashed
 worker, a strict XPASS, a failure combined with a skip, or a test without all
-its phases cannot. Every collected test must have been run, except ids under a
-``--deselected`` prefix, and every file in ``--modules`` must appear. Nothing is
+its phases cannot. Every collected test must have been run, except ids named in
+``--deselected``, and every file in ``--modules`` must appear. Nothing is
 deselected, skipped or retried here.
 
 Matching is by test id: a listed id that now fails for another reason still
@@ -153,8 +153,10 @@ def read_record(path, deselected=()):
         raise ValueError(f"{path}: pytest ended with exit status {status}")
     if not results:
         raise ValueError(f"{path}: no test results")
+    # Exact id, its parameters or its members: stricter than --deselect's plain prefix.
+    allowed = tuple(prefix + suffix for prefix in deselected for suffix in ("[", "::"))
     unrun = sorted(node for node in collected - set(by_id)
-                   if not any(node.startswith(prefix) for prefix in deselected))
+                   if node not in deselected and not node.startswith(allowed))
     if unrun:
         raise ValueError(f"{path}: {len(unrun)} collected tests did not run, e.g. {unrun[0]}")
     files = {node.split("::", 1)[0] for node in collected | set(results)}
@@ -181,7 +183,7 @@ def main(argv=None):
     base_group.add_argument("--base-list", help="the list as it is on the base branch")
     base_group.add_argument("--first-list", action="store_true", help="the base branch has no list yet")
     parser.add_argument("--modules", required=True, help="file naming every test file that must appear")
-    parser.add_argument("--deselected", help="file of node id prefixes allowed not to run")
+    parser.add_argument("--deselected", help="file of node ids allowed not to run")
     parser.add_argument("records", nargs="+")
     options = parser.parse_args(argv)
     try:

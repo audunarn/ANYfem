@@ -50,7 +50,8 @@ def project(tmp_path, *options, **files):
         (tmp_path / f"{name}.py").write_text(text, encoding="utf-8")
     record = tmp_path / "record.json"
     environment = dict(os.environ, PYTHONPATH=str(ROOT / "tools"))
-    environment.pop("PYTEST_ADDOPTS", None)
+    for name in ("PYTEST_ADDOPTS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD"):  # a portable CI worker sets both
+        environment.pop(name, None)
     subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "known_failures",
                     f"--known-failures-record={record}", f"--basetemp={tmp_path / 'bt'}", *options],
                    cwd=tmp_path, env=environment, capture_output=True, timeout=300)
@@ -99,8 +100,14 @@ def test_a_collected_test_that_did_not_run_is_refused(tmp_path, options):
 
 def test_declared_deselection_is_accepted(tmp_path):
     record = project(tmp_path, "--deselect", "test_cases.py::test_fail", test_cases=CASES)
-    results, _ = gate.read_record(record, ["test_cases.py::test_fail"])
+    results, _ = gate.read_record(record, ["test_cases.py::test_fail", "test_cases.py::test_fail_then_skip"])
     assert "test_cases.py::test_fail" not in results
+
+
+def test_declared_deselection_is_not_a_plain_prefix(tmp_path):
+    record = project(tmp_path, "--deselect", "test_cases.py::test_fail", test_cases=CASES)
+    with pytest.raises(ValueError):  # test_fail_then_skip was dropped too
+        gate.read_record(record, ["test_cases.py::test_fail"])
 
 
 def write(path, text):
