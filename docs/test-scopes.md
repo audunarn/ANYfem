@@ -108,9 +108,10 @@ the other explicitly gated cases. The hardware and release lanes are separate.
 
 Offscreen Qt has no OpenGL context: GPU-backed cases skip or fail (one orbit
 case in `test_qt_camera_responsiveness.py` fails).
-The parallel command is not equivalent to a serial run. These cases have
-failed in a parallel run and passed alone; rerun them serially before
-attributing a failure to a change:
+The parallel command is not equivalent to a serial run. These cases are
+intermittent. Each has failed in a parallel run, and a single failure is not
+evidence of a regression; rerun alone, more than once, before attributing it to
+a change:
 
 - `test_qt_pressure_highlight_scope.py::test_hover_only_previews_visible_group_yellow_before_and_after_pressure` (all four; fixed 160 ms hover wait)
 - `test_qt_pressure_scope_acceptance.py::test_hover_preview_matches_the_whole_collapsed_plate_scope`
