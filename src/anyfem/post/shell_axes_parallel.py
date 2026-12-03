@@ -353,7 +353,7 @@ class ShellAxesFanOut:
             self._results[j] = run_in_worker_process(
                 function=_child, kwargs={"payload": payload, "parts": parts},
                 snapshot=None, project_override={}, progress=_ignore, token=self._stop,
-                containment=True, terminate_on_cancel=True,
+                containment=True, terminate_on_cancel=True, solver_import="light-axes",
             )
         except BaseException as error:  # noqa: BLE001 - reported by finish(), never lost
             self._errors[j] = error
