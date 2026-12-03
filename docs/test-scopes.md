@@ -74,3 +74,32 @@ Emitted child rows must have matching identities/outcomes; skipped events requir
 a reasoned child row. Missing events, parent rows or inconsistent counters fail.
 The unchanged e8a54bf quick evidence demonstrated 383 parent rows, 24 passing
 subtest events and an aggregate tests count of 407; no child rows are invented.
+
+## During development and before merge (local)
+
+Quick tier, while working (unchanged `quick` profile; 429 tests, 3 min 21 s
+measured on a 16-core Windows PC):
+
+    python tools/test_anyfem.py --out <new-empty-folder>
+
+Full suite in parallel, before merge. Needs `pytest-xdist` (3.8 used) and, in
+PowerShell, from the repository root:
+
+    $env:ANYFEM_RUN_QT_TESTS="1"; $env:ANYFEM_REQUIRE_SOLID_STACK="1"; $env:ANYMESHER_REQUIRE_NATIVE="1"; $env:QT_QPA_PLATFORM="offscreen"
+    $env:OMP_NUM_THREADS="1"; $env:OPENBLAS_NUM_THREADS="1"; $env:MKL_NUM_THREADS="1"
+    python -m pytest tests -q -n 8 --dist loadfile --continue-on-collection-errors --junitxml=full.xml
+
+Measured 2026-12-03 at ANYfem 893f114 with its pins, other test runs active:
+`-n 8` 16 min 35 s, 12.4 GB peak private memory of the process tree;
+`-n 4` 39 min 40 s, 9.8 GB. Keep `--dist loadfile`: module fixtures and the
+tests within a file stay in one process. `--continue-on-collection-errors` keeps
+a module that cannot import from stopping the run; it is still reported as an
+error. This command is not the `full` profile and writes no manager receipt.
+
+Offscreen Qt has no OpenGL context, so GPU-backed cases fail rather than run.
+A few load-sensitive cases have failed once in a parallel run and passed alone;
+rerun a failure alone before attributing it to a change.
+
+With `ANYFEM_RUN_QT_TESTS=1`, `tests/conftest.py` gives every test an empty
+settings file instead of the user's ANYfem registry key, and destroys the main
+windows the test created. Subprocesses started by a test are not covered.
