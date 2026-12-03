@@ -12,8 +12,8 @@ fails the gate. Nothing is deselected or retried.
 
 The list holds for this environment only; it is not a hosted-CI list.
 
-- Measured commit `8b7cc2e1c15b794862fec59583b61dcc08cc5e00`
-  (tree `6ab762655640297618831802189505f29156cf81`): main `850e11b` plus the gate
+- Measured commit `1a97d9f`: main `850e11b` plus the gate and the two hover-wait
+  test fixes
 - CPython 3.14.2, numpy 2.4.6, scipy 1.17.1, pytest 9.2.0, pytest-xdist 3.8.0,
   PySide6 6.10.3, h5py 3.16.0, shapely 2.2.0, ezdxf 1.4.5, scikit-fem 12.0.2,
   Pillow 12.3.0, wgpu 0.32.0, moderngl 5.13.0
@@ -47,44 +47,59 @@ list; the script refuses it afterwards. It runs the parallel command of
 ANYFEM_RUN_QT_TESTS=1 ANYFEM_REQUIRE_SOLID_STACK=1 ANYMESHER_REQUIRE_NATIVE=1
 QT_QPA_PLATFORM=offscreen ANYFEM_TEST_THREADS=1
 python -m pytest tests -q -rfE -n 8 --dist loadfile --continue-on-collection-errors --maxfail=0 -p no:cacheprovider
+    -p known_failures --known-failures-record=<out>/record.json   (tools on PYTHONPATH)
 ```
 
 with a 2700 s limit, then runs the gate against the list on `origin/main`.
 `tests/conftest.py` gives each test its own Qt settings; subprocesses started by
 a test are not covered.
 
-A file that only skips at collection can be missing from the parallel report
-(xdist reports one such skip per reason). The script runs each absent file
-alone and accepts it only if it just skips; today that is
-`tests/test_qt_geometry_schema6_consumer.py`.
+## How the gate reads a run
+
+`tools/known_failures.py` is also a pytest plugin. It records every collected
+test before any deselection, every setup, call and teardown report, and every
+collection failure or skip. The gate refuses the record if pytest ended other
+than "passed" or "failed", if a collected test did not run, or if a test file
+does not appear.
 
 ## What the gate does not check
 
 - Matching is by test id. A listed id that starts failing for a different reason
   (another assertion, subtest or import error) still passes. A crashed worker, a
-  strict XPASS, or a failure mixed with a pass or skip of the same id does not.
+  strict XPASS, a failure combined with a skip, or a test without all its phases
+  does not.
+- Collection is what pytest collects: a change to collection settings
+  (`python_functions`, `collect_ignore`) that hides tests inside a file which
+  still appears is not detected.
 - Offscreen Qt has no OpenGL context, so GPU-backed behaviour is not tested.
   The native Windows platform was not measured.
 - The standalone checker trusts its `--base-list` argument; use the run script.
 
 ## How the list was built (2026-12-03)
 
-1. One full run of the measured commit with the command above (without
-   `--maxfail=0`, added afterwards; the repository sets no `maxfail`): 18 min,
-   61 failed, 6295 passed, 219 skipped, 2 collection errors. The
+1. A full run of main `850e11b` plus the first version of the gate with the
+   command above (before the plugin), then the 63 failing ids again, one process
+   per file, twice. 59 failed both times and are listed. Reasons give the error
+   of the first serial run, the two collection errors in summary form; where no
+   cause was checked they say "unclassified".
+2. A full run of `1a97d9f` through the run script (16 min): all 59 listed ids
+   failed, no other listed state, and two unlisted tests failed (below). The
    `HKCU\Software\ANY` registry keys were identical before and after.
-2. The failing ids were run again, one process per file, twice. 59 failed both
-   times and are listed. Reasons quote the error of the first serial run; where
-   no cause was checked they say "unclassified".
 
-The gate applied to the run in step 1 reports exactly the 4 ids below as new.
-The run script's added steps (`--maxfail=0`, the absent-file check, the
-`--first-list` refusal) have not been through a full run; the absent-file check
-was applied to the step 1 report.
+The four pressure-highlight hover cases that failed in run 1 had a test cause: a
+fixed 160 ms wait for hover that the viewer delivers from a 120 ms timer.
+Delaying delivery reproduced their error; the tests now wait, at most 5 s, until
+hover is delivered. All four passed in run 2.
 
-## Not listed: the gate fails on these until explained
+## Not listed: the gate fails when these fail
 
-`test_qt_pressure_highlight_scope.py::test_hover_only_previews_visible_group_yellow_before_and_after_pressure`,
-all four cases: failed in the parallel run, passed both serial runs.
-`test-scopes.md` records them as intermittent (fixed 160 ms hover wait). It
-names further intermittent tests; any of them failing also fails the gate.
+Intermittent bounded waits, also recorded in `test-scopes.md`. Both failed in run
+2 and passed three times when run alone:
+
+- `test_qt_geometry_cleaner.py::test_background_diagnosis_keeps_events_alive_and_exports_all_pages`
+  (20 s export wait)
+- `test_native_meshing_cache_reuse.py::test_serial_and_concurrent_component_meshing_publish_identical_meshes`
+  (5 s idle wait)
+
+`test-scopes.md` names further intermittent tests; any of them failing also fails
+the gate.
