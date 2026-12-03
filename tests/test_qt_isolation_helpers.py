@@ -20,6 +20,7 @@ class _Session:
 
 
 class _RefusingWindow:
+    tree = object()
     _closing = False
     session = _Session()
     deleted = False
@@ -73,3 +74,59 @@ def test_the_two_product_settings_identities_use_separate_stores():
     named = QtCore.QSettings("ANY", "ANYfem-Qt")
     assert default.fileName() != named.fileName()
     assert str(_qt_isolation._directory.name) in named.fileName()
+
+
+def test_a_test_double_application_is_not_scanned(monkeypatch):
+    import types
+
+    class QApplication:
+        @staticmethod
+        def instance():
+            return object()
+
+    monkeypatch.setitem(sys.modules, "anyfem.ui.qt.app", types.SimpleNamespace(QtFemWindow=object))
+    monkeypatch.setitem(sys.modules, "PySide6.QtWidgets", types.SimpleNamespace(QApplication=QApplication))
+    assert _qt_isolation.main_windows() == []
+
+
+class _UnbuiltWindow:
+    """Construction failed before the widgets that closing needs existed."""
+
+    _closing = False
+    deleted = False
+
+    def close(self):
+        raise AssertionError("an unbuilt window cannot run its close handler")
+
+    def deleteLater(self):
+        self.deleted = True
+
+
+def test_a_window_that_never_finished_construction_is_only_deleted():
+    pytest.importorskip("PySide6")
+    window = _UnbuiltWindow()
+    _qt_isolation.destroy_windows([window])
+    assert window.deleted
+
+
+def test_teardown_discards_even_when_the_test_declined_to():
+    pytest.importorskip("PySide6")
+
+    class Window:
+        _closing = False
+        session = _Session()
+        tree = object()
+        deleted = False
+
+        def _confirm_discard(self):
+            return False
+
+        def close(self):
+            return self._confirm_discard()
+
+        def deleteLater(self):
+            self.deleted = True
+
+    window = Window()
+    _qt_isolation.destroy_windows([window])
+    assert window.deleted

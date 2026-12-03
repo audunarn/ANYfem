@@ -80,7 +80,10 @@ def main_windows() -> list:
 
     application = sys.modules.get("anyfem.ui.qt.app")
     widgets = sys.modules.get("PySide6.QtWidgets")
-    if application is None or widgets is None or widgets.QApplication.instance() is None:
+    if (application is None or widgets is None
+            # A test's stand-in QApplication owns no real windows.
+            or not hasattr(widgets.QApplication, "topLevelWidgets")
+            or widgets.QApplication.instance() is None):
         return []
     return [
         widget for widget in widgets.QApplication.topLevelWidgets()
@@ -114,8 +117,12 @@ def destroy_windows(windows: list) -> None:
 
     problems = []
     for window in windows:
-        if not window._closing:
+        # ``tree`` is missing when construction failed part way; such a window
+        # cannot run its close handler.
+        if hasattr(window, "tree") and not window._closing:
             # Closing releases workers and file locks before the C++ object goes.
+            # The test is over, so discard whatever it declined to discard.
+            window._confirm_discard = lambda *_: True
             window.session.mark_saved()
             if not window.close():
                 problems.append("a test window refused to close")
