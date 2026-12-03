@@ -24,6 +24,9 @@ _WORK_TIMEOUT_MS = 10_000
 _counter = itertools.count()
 _directory: Path | None = None
 _current: dict[str, str] = {}
+# Windows that could not be shown to be idle and closed.  Holding them keeps the
+# garbage collector from destroying a QObject tree with work still running.
+_retained: list = []
 
 
 def install_settings_isolation() -> None:
@@ -39,15 +42,20 @@ def install_settings_isolation() -> None:
     _set_stores("session")
 
     class IsolatedSettings(native):
-        def __init__(self, *args):
+        def __init__(self, *args, **kwargs):
             # The application-identity store and the named store stay separate
             # files, as they are separate registry keys in the product.
-            if not args:
-                super().__init__(_current["application"], native.IniFormat)
+            parent = kwargs.get("parent")
+            if not args or (len(args) == 1 and isinstance(args[0], QtCore.QObject)):
+                store, parent = "application", args[0] if args else parent
             elif args[:2] == _NAMED_STORE:
-                super().__init__(_current["named"], native.IniFormat, *args[2:])
+                store, parent = "named", args[2] if len(args) > 2 else parent
             else:
-                super().__init__(*args)
+                super().__init__(*args, **kwargs)
+                return
+            super().__init__(_current[store], native.IniFormat)
+            if parent is not None:
+                self.setParent(parent)
 
     QtCore.QSettings = IsolatedSettings
     # A plugin may have imported product modules before this conftest.
@@ -88,11 +96,15 @@ def main_windows() -> list:
     return [
         widget for widget in widgets.QApplication.topLevelWidgets()
         if isinstance(widget, application.QtFemWindow) and widget.parentWidget() is None
+        and widget not in _retained
     ]
 
 
 def _running_work(window) -> list[str]:
-    """Wait, bounded, for window-owned threads and pools; name those still busy."""
+    """Wait, bounded, for the window's threads and pools; name those still busy.
+
+    The global pool is included: product jobs such as SAT import run there.
+    """
 
     from PySide6.QtCore import QThread, QThreadPool
 
@@ -102,7 +114,7 @@ def _running_work(window) -> list[str]:
             thread.requestInterruption()
             if not thread.wait(_WORK_TIMEOUT_MS):
                 busy.append(type(thread).__name__)
-    for pool in window.findChildren(QThreadPool):
+    for pool in [*window.findChildren(QThreadPool), QThreadPool.globalInstance()]:
         if not pool.waitForDone(_WORK_TIMEOUT_MS):
             busy.append(type(pool).__name__)
     return busy
@@ -117,19 +129,25 @@ def destroy_windows(windows: list) -> None:
 
     problems = []
     for window in windows:
-        # ``tree`` is missing when construction failed part way; such a window
-        # cannot run its close handler.
-        if hasattr(window, "tree") and not window._closing:
+        # ``button_help`` is assigned at the end of construction.  A window
+        # without it cannot run its close handler; leave it alone.
+        if not hasattr(window, "button_help"):
+            _retained.append(window)
+            continue
+        if not window._closing:
             # Closing releases workers and file locks before the C++ object goes.
-            # The test is over, so discard whatever it declined to discard.
+            # The test is over, so discard what it declined to discard; marking
+            # saved keeps recovery files out of the developer's profile.
             window._confirm_discard = lambda *_: True
             window.session.mark_saved()
             if not window.close():
+                _retained.append(window)
                 problems.append("a test window refused to close")
                 continue
         busy = _running_work(window) if isinstance(window, QObject) else []
         if busy:
             # Deleting a running QThread aborts the interpreter.
+            _retained.append(window)
             problems.append("window work still running: " + ", ".join(busy))
             continue
         window.deleteLater()
