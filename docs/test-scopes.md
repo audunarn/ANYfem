@@ -89,10 +89,15 @@ PowerShell, from the repository root:
     $env:ANYFEM_TEST_THREADS="1"
     python -m pytest tests -q -n 8 --dist loadfile --continue-on-collection-errors --junitxml=full.xml
 
-Measured 2026-12-03 on ANYfem 893f114 plus the first version of the Qt test
-isolation, with that commit's pins and other test runs active:
-`-n 8` 16 min 35 s, 12.4 GB peak private memory of the process tree;
-`-n 4` 39 min 40 s, 9.8 GB. Keep `--dist loadfile`: module fixtures and the
+Measured 2026-12-03 on a 16-core Windows PC with other test runs active:
+
+| Tree and pins | Workers | Wall time | Peak private memory, process tree |
+|---|---|---|---|
+| 84fb5b0 plus the Qt test isolation (commit 3c2fc62) | 8 | 16 min 52 s | 12.9 GB |
+| 893f114 plus its first version | 8 | 16 min 35 s | 12.4 GB |
+| 893f114 plus its first version | 4 | 39 min 40 s | 9.8 GB |
+
+Keep `--dist loadfile`: module fixtures and the
 tests within a file stay in one process. `--continue-on-collection-errors` keeps
 a module that cannot import from stopping the run; it is still reported as an
 error. This command is not the `full` profile and writes no manager receipt.
@@ -102,8 +107,17 @@ the other explicitly gated cases. The hardware and release lanes are separate.
 
 Offscreen Qt has no OpenGL context: GPU-backed cases skip or fail (one orbit
 case in `test_qt_camera_responsiveness.py` fails).
-A few load-sensitive cases have failed once in a parallel run and passed alone;
-rerun a failure alone before attributing it to a change.
+The parallel command is not equivalent to a serial run. These cases have
+failed in a parallel run and passed alone; rerun them serially before
+attributing a failure to a change:
+
+- `test_qt_pressure_highlight_scope.py::test_hover_only_previews_visible_group_yellow_before_and_after_pressure` (all four; fixed 160 ms hover wait)
+- `test_qt_pressure_scope_acceptance.py::test_hover_preview_matches_the_whole_collapsed_plate_scope`
+- `test_qt_geometry_cleaner.py::test_background_diagnosis_keeps_events_alive_and_exports_all_pages` (bounded wait)
+- `test_native_meshing_cache_reuse.py::test_serial_and_concurrent_component_meshing_publish_identical_meshes` (bounded wait)
+- `test_drawing_thickness_side.py::test_command_line_takes_representation_and_repeatable_side_overrides` (Windows access denied on rename)
+
+The native Windows Qt platform has not been measured with this command.
 
 With `ANYFEM_RUN_QT_TESTS=1`, `tests/conftest.py` gives every test an empty
 settings files instead of the user's ANYfem registry keys, and destroys the main
