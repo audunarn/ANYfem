@@ -29,42 +29,45 @@ The list holds for this environment only; it is not a hosted-CI list.
 
 ## Commands
 
-From the repository root in Git Bash, with the environment above. All test
-files, sorted, in four chunks, one chunk after another:
+Put the source trees above on `PYTHONPATH` (this repository's `src` and `tests`,
+then the sibling `src` directories; the others installed at their pins). From the
+repository root:
 
-```bash
-out=/c/anyfem-run; mkdir -p $out
-find tests -name 'test_*.py' | sort > $out/files
-split -n l/4 -d $out/files $out/chunk-
-for c in $out/chunk-0?; do
-  timeout -k 30 2700 python -m pytest $(cat $c) -n 4 -q -rfE -p no:cacheprovider \
-    --continue-on-collection-errors --basetemp=$out/bt-$(basename $c) \
-    --junitxml=$out/$(basename $c).xml
-done
-git show origin/main:tests/known_failures.tsv > $out/base.tsv
-python tools/known_failures.py --list tests/known_failures.tsv \
-  --base-list $out/base.tsv $out/chunk-0?.xml
+```powershell
+python tools/known_failures_run.py C:\anyfem-run
 ```
 
-Pass all four XML files. Leave `--base-list` out only when `origin/main` has no
-list yet. Native Qt tests write `HKCU\Software\ANY\ANYfem-Qt`; redirect or save
-those settings if they matter.
+The directory must be new. The script runs all `tests/**/test_*.py`, sorted, in
+four chunks one after another, each `pytest -n 4` with a 2700 s limit, then runs
+the gate against the list on `origin/main`. Add `--first-list` only while
+`origin/main` has no list. Native Qt tests write `HKCU\Software\ANY\ANYfem-Qt`;
+save and restore those settings if they matter.
+
+This script is new: its chunking reproduces the chunks of the run below, but it
+has not itself been used for a full run.
+
+## What the gate does not check
+
+Matching is by test id. A listed id that starts failing for a different reason
+(a teardown error, another subtest, another import error) still passes.
 
 ## How the first list was built (2026-12-03)
 
 1. A full run of this tree with the pins above (two such runs side by side, base
    and head, each `-n 4`): 6548 ids, 87 failed, 2 collection errors, 220 skipped.
 2. The 63 failures not already known as parallel-only were run again, serially,
-   one process per file, twice. 60 failed both times and are listed, with the two
-   collection errors: **62 entries**. Reasons quote the observed error; where no
+   one process per file, twice, with QSettings redirected to an ini file seeded from
+   the registry (the full run did not redirect it). 60 failed both times and are listed, with the two
+   collection errors: **62 entries**. Reasons quote the error seen in the serial
+   run (the parallel run can stop at another assertion); where no
    cause was checked they say "unclassified".
 
 The gate applied to the run in step 1 reports exactly the 27 ids below as new.
 
 ## Not listed: the gate fails on these until explained
 
-- 24 ids that failed only in the parallel run and passed 3 of 3 serial runs
-  (camera, edge and member picking, bulk edit, plate edge, sketch coordinates,
+- 24 ids that failed only in the parallel run and, per a separate
+  investigation the same day, passed 3 of 3 serial runs (camera, edge and member picking, bulk edit, plate edge, sketch coordinates,
   sketch external references, workbench waits). Mechanism not established.
 - `test_qt_fatigue_picking.py::test_actual_hover_shift_capture_and_reference_filter`
   and `test_qt_tree_locations.py::test_location_reprojects_arrow_with_device_pixel_ratio`:
