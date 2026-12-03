@@ -68,7 +68,7 @@ def main(argv):
         return 2
     return subprocess.run(
         [sys.executable, str(ROOT / "tools/known_failures.py"), "--list", str(ROOT / LIST),
-         "--modules", str(out / "modules.txt"), *base, str(record)], cwd=ROOT).returncode
+         "--skips", str(ROOT / "tests/known_skips.txt"), "--modules", str(out / "modules.txt"), *base, str(record)], cwd=ROOT).returncode
 
 
 if __name__ == "__main__":

@@ -8,6 +8,10 @@ Rules: every entry has test id, reason, owner and date. The list may only
 shrink. A new failure, or a listed id that passes, is skipped or does not run,
 fails the gate. Nothing is deselected or retried.
 
+A skip that is not recorded in [`tests/known_skips.txt`](../tests/known_skips.txt)
+also fails the gate. That file holds the skips of the measured run (opt-in and
+platform cases); adding a line to it is a reviewed change.
+
 ## Environment (Windows 11, one workstation)
 
 The list holds for this environment only; it is not a hosted-CI list.
@@ -59,15 +63,15 @@ a test are not covered.
 `tools/known_failures.py` is also a pytest plugin. It records every collected
 test before any deselection, every setup, call and teardown report, and every
 collection failure or skip. The gate refuses the record if pytest ended other
-than "passed" or "failed", if a collected test did not run, or if a test file
-does not appear.
+than "passed" or "failed", if a collected test did not run, if a test file does
+not appear, or if a worker went down without a crashed test.
 
 ## What the gate does not check
 
 - Matching is by test id. A listed id that starts failing for a different reason
   (another assertion, subtest or import error) still passes. A crashed worker, a
-  strict XPASS, a failure combined with a skip, or a test without all its phases
-  does not.
+  strict XPASS, a failure combined with a skip or XPASS, or a test without all its
+  phases does not. A non-strict XPASS alone counts as passed.
 - Collection is what pytest collects: a change to collection settings
   (`python_functions`, `collect_ignore`) that hides tests inside a file which
   still appears is not detected.
