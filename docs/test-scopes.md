@@ -119,7 +119,7 @@ attributing a failure to a change:
 
 The native Windows Qt platform has not been measured with this command.
 
-With `ANYFEM_RUN_QT_TESTS=1`, `tests/conftest.py` gives every test an empty
+Whenever PySide6 can be imported, `tests/conftest.py` gives every test empty
 settings files instead of the user's ANYfem registry keys, and destroys the main
 windows the test created. A window from a module-scoped fixture is kept and may
 keep the settings object it was built with. Subprocesses started by a test are

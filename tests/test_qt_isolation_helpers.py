@@ -71,8 +71,8 @@ def test_window_with_a_running_thread_is_reported_and_kept(monkeypatch):
 
 def test_the_two_product_settings_identities_use_separate_stores():
     QtCore = pytest.importorskip("PySide6.QtCore")
-    if _qt_isolation._directory is None:
-        pytest.skip("settings isolation is installed only with ANYFEM_RUN_QT_TESTS=1")
+    # Installed whenever Qt can be imported: some window tests need no opt-in flag.
+    assert _qt_isolation._directory is not None
     default = QtCore.QSettings()
     named = QtCore.QSettings("ANY", "ANYfem-Qt")
     assert default.fileName() != named.fileName()
@@ -163,8 +163,8 @@ def test_a_busy_global_pool_keeps_the_window(monkeypatch):
 
 def test_settings_built_with_only_a_parent_are_redirected():
     QtCore = pytest.importorskip("PySide6.QtCore")
-    if _qt_isolation._directory is None:
-        pytest.skip("settings isolation is installed only with ANYFEM_RUN_QT_TESTS=1")
+    # Installed whenever Qt can be imported: some window tests need no opt-in flag.
+    assert _qt_isolation._directory is not None
     parent = QtCore.QObject()
     for settings in (QtCore.QSettings(parent), QtCore.QSettings(parent=parent),
                      QtCore.QSettings("ANY", "ANYfem-Qt", parent=parent)):

@@ -43,9 +43,13 @@ _RUN_GUI_TESTS = os.environ.get("ANYFEM_RUN_GUI_TESTS", "").casefold() in {
 }
 
 
-_RUN_QT_TESTS = os.environ.get("ANYFEM_RUN_QT_TESTS") == "1"
-if _RUN_QT_TESTS and importlib.util.find_spec("PySide6") is not None:
-    _qt_isolation.install_settings_isolation()
+# Not tied to ANYFEM_RUN_QT_TESTS: some tests build real windows without it, and
+# closing one writes the layout to the settings store.
+if importlib.util.find_spec("PySide6") is not None:
+    try:
+        _qt_isolation.install_settings_isolation()
+    except ImportError:
+        pass  # Qt libraries missing: no test can build a window either.
 
 
 def pytest_unconfigure(config):
