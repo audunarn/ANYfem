@@ -24,6 +24,8 @@ from uuid import uuid4
 
 import pytest
 
+import _qt_isolation
+
 # Running locally, use the neighbouring ANYloads checkout when it is not
 # installed, as the launcher does; an installed or hosted copy still wins.
 if importlib.util.find_spec("anyloads") is None:
@@ -39,6 +41,15 @@ _RUN_GUI_TESTS = os.environ.get("ANYFEM_RUN_GUI_TESTS", "").casefold() in {
     "true",
     "yes",
 }
+
+
+_RUN_QT_TESTS = os.environ.get("ANYFEM_RUN_QT_TESTS") == "1"
+if _RUN_QT_TESTS and importlib.util.find_spec("PySide6") is not None:
+    _qt_isolation.install_settings_isolation()
+
+
+def pytest_unconfigure(config):
+    _qt_isolation.remove_settings_directory()
 
 
 def pytest_configure(config):
@@ -155,6 +166,18 @@ def _bound_native_thread_pools():
 def _collect_tk_objects_on_the_main_thread():
     yield
     gc.collect()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_qt_state():
+    """Defined after the collector so windows are destroyed before it runs."""
+    _qt_isolation.new_settings_store()
+    # Windows owned by a wider-scoped fixture already exist here and are kept.
+    existing = _qt_isolation.main_windows()
+    yield
+    _qt_isolation.destroy_windows(
+        [window for window in _qt_isolation.main_windows() if window not in existing]
+    )
 
 
 @pytest.fixture(scope="session", autouse=True)
