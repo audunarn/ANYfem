@@ -169,8 +169,12 @@ def _collect_tk_objects_on_the_main_thread():
 
 
 @pytest.fixture(autouse=True)
-def _isolate_qt_state():
-    """Defined after the collector so windows are destroyed before it runs."""
+def _isolate_qt_state(monkeypatch):
+    """Defined after the collector so windows are destroyed before it runs.
+
+    Requesting ``monkeypatch`` keeps a test's patches (recovery and settings
+    locations) in force while its leftover windows are closed.
+    """
     _qt_isolation.new_settings_store()
     # Windows owned by a wider-scoped fixture already exist here and are kept.
     existing = _qt_isolation.main_windows()

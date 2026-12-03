@@ -19,40 +19,53 @@ import sys
 from pathlib import Path
 from tempfile import mkdtemp
 
-_PRODUCT_STORES = ((), ("ANY", "ANYfem-Qt"))
+_NAMED_STORE = ("ANY", "ANYfem-Qt")
+_WORK_TIMEOUT_MS = 10_000
 _counter = itertools.count()
 _directory: Path | None = None
-_current: str | None = None
+_current: dict[str, str] = {}
 
 
 def install_settings_isolation() -> None:
     """Replace ``QSettings`` before any product module binds the name."""
 
-    global _directory, _current
+    global _directory
     from PySide6 import QtCore
 
     if _directory is not None:
         return
     native = QtCore.QSettings
     _directory = Path(mkdtemp(prefix="anyfem-test-settings-"))
-    _current = str(_directory / "session.ini")
+    _set_stores("session")
 
     class IsolatedSettings(native):
         def __init__(self, *args):
-            if args in _PRODUCT_STORES:
-                super().__init__(_current, native.IniFormat)
+            # The application-identity store and the named store stay separate
+            # files, as they are separate registry keys in the product.
+            if not args:
+                super().__init__(_current["application"], native.IniFormat)
+            elif args[:2] == _NAMED_STORE:
+                super().__init__(_current["named"], native.IniFormat, *args[2:])
             else:
                 super().__init__(*args)
 
     QtCore.QSettings = IsolatedSettings
+    # A plugin may have imported product modules before this conftest.
+    for name, module in list(sys.modules.items()):
+        if name.startswith("anyfem.") and getattr(module, "QSettings", None) is native:
+            module.QSettings = IsolatedSettings
+
+
+def _set_stores(stem: str) -> None:
+    for identity in ("application", "named"):
+        _current[identity] = str(_directory / f"{stem}-{identity}.ini")
 
 
 def new_settings_store() -> None:
-    """Give the next test an empty settings store."""
+    """Give the next test empty settings stores."""
 
-    global _current
     if _directory is not None:
-        _current = str(_directory / f"{next(_counter)}.ini")
+        _set_stores(str(next(_counter)))
 
 
 def remove_settings_directory() -> None:
@@ -75,14 +88,45 @@ def main_windows() -> list:
     ]
 
 
-def destroy_windows(windows: list) -> None:
-    from PySide6.QtCore import QCoreApplication, QEvent
+def _running_work(window) -> list[str]:
+    """Wait, bounded, for window-owned threads and pools; name those still busy."""
 
+    from PySide6.QtCore import QThread, QThreadPool
+
+    busy = []
+    for thread in window.findChildren(QThread):
+        if thread.isRunning():
+            thread.requestInterruption()
+            if not thread.wait(_WORK_TIMEOUT_MS):
+                busy.append(type(thread).__name__)
+    for pool in window.findChildren(QThreadPool):
+        if not pool.waitForDone(_WORK_TIMEOUT_MS):
+            busy.append(type(pool).__name__)
+    return busy
+
+
+def destroy_windows(windows: list) -> None:
+    """Close and delete ``windows``; keep and report any that cannot be."""
+
+    if not windows:
+        return  # Must not import Qt: some lanes run without it.
+    from PySide6.QtCore import QCoreApplication, QEvent, QObject
+
+    problems = []
     for window in windows:
         if not window._closing:
             # Closing releases workers and file locks before the C++ object goes.
             window.session.mark_saved()
-            window.close()
+            if not window.close():
+                problems.append("a test window refused to close")
+                continue
+        busy = _running_work(window) if isinstance(window, QObject) else []
+        if busy:
+            # Deleting a running QThread aborts the interpreter.
+            problems.append("window work still running: " + ", ".join(busy))
+            continue
         window.deleteLater()
-    if windows:
-        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        if isinstance(window, QObject):
+            QCoreApplication.sendPostedEvents(window, QEvent.DeferredDelete)
+    if problems:
+        raise RuntimeError("; ".join(problems))

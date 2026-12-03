@@ -1,0 +1,75 @@
+"""The Qt teardown helpers must not need Qt when idle, nor hide a bad teardown."""
+
+import sys
+
+import pytest
+
+import _qt_isolation
+
+
+def test_nothing_to_destroy_does_not_import_qt(monkeypatch):
+    # The thread-route lane runs tests without the Qt extra installed.
+    for name in ("PySide6", "PySide6.QtCore"):
+        monkeypatch.setitem(sys.modules, name, None)
+    _qt_isolation.destroy_windows([])
+
+
+class _Session:
+    def mark_saved(self):
+        pass
+
+
+class _RefusingWindow:
+    _closing = False
+    session = _Session()
+    deleted = False
+
+    def close(self):
+        return False
+
+    def deleteLater(self):
+        self.deleted = True
+
+
+def test_refused_close_is_reported_and_the_window_is_kept():
+    pytest.importorskip("PySide6")
+    window = _RefusingWindow()
+    with pytest.raises(RuntimeError, match="refused to close"):
+        _qt_isolation.destroy_windows([window])
+    assert not window.deleted
+
+
+def test_window_with_a_running_thread_is_reported_and_kept(monkeypatch):
+    QtCore = pytest.importorskip("PySide6.QtCore")
+    release = QtCore.QSemaphore()
+
+    class Busy(QtCore.QThread):
+        def run(self):
+            release.acquire()
+
+    class Window(QtCore.QObject):
+        _closing = True
+
+    window = Window()
+    thread = Busy(window)
+    thread.start()
+    monkeypatch.setattr(_qt_isolation, "_WORK_TIMEOUT_MS", 50, raising=False)
+    deletions = []
+    monkeypatch.setattr(window, "deleteLater", lambda: deletions.append(True))
+    try:
+        with pytest.raises(RuntimeError, match="still running"):
+            _qt_isolation.destroy_windows([window])
+        assert not deletions
+    finally:
+        release.release()
+        thread.wait()
+
+
+def test_the_two_product_settings_identities_use_separate_stores():
+    QtCore = pytest.importorskip("PySide6.QtCore")
+    if _qt_isolation._directory is None:
+        pytest.skip("settings isolation is installed only with ANYFEM_RUN_QT_TESTS=1")
+    default = QtCore.QSettings()
+    named = QtCore.QSettings("ANY", "ANYfem-Qt")
+    assert default.fileName() != named.fileName()
+    assert str(_qt_isolation._directory.name) in named.fileName()
