@@ -2,6 +2,7 @@
 from copy import deepcopy
 import os
 from dataclasses import replace
+import subprocess
 import sys
 
 import numpy as np
@@ -26,8 +27,7 @@ from anyfem.prepared_reference_scope import _project_inputs, query_prepared_proj
 from prepared_mesh_remap_fixture import reopened_child_fixture
 
 
-@pytest.fixture(scope='module')
-def composed():
+def _compose():
     inputs, pressure, _ = reopened_child_fixture()
     project = inputs['project']
     project.add_material(steel('S355', .01))
@@ -41,6 +41,24 @@ def composed():
     artifact = preassemble_prepared_project_mesh(**inputs)
     assert _snapshot(inputs['mesh']) == before
     return inputs, pressure, artifact
+
+
+@pytest.fixture(scope='module')
+def composed():
+    return _compose()
+
+
+def test_live_composition_imports_no_gui_toolkit():
+    # A fresh interpreter: the pytest process itself may already hold PySide6.
+    child = (
+        "import sys; sys.path[:0] = sys.argv[1:]\n"
+        "import test_prepared_mesh_preassembly as module\n"
+        "module._compose()\n"
+        "assert not any(name == 'tkinter' or name.startswith(('PySide6', 'anyfem.ui')) for name in sys.modules)\n"
+    )
+    result = subprocess.run([sys.executable, '-c', child, *(entry for entry in sys.path if entry)],
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.fixture
@@ -78,7 +96,6 @@ def test_live_composition_preserves_26_cells_six_pressure_cells_and_owner_author
     for node, value in artifact.mesh.nodes.items():
         np.testing.assert_array_equal(value, inputs['mesh'].nodes[node])
         assert not np.shares_memory(value, inputs['mesh'].nodes[node])
-    assert not any(name == 'tkinter' or name.startswith(('PySide6', 'anyfem.ui')) for name in sys.modules)
 
 
 @pytest.mark.parametrize('phase', ['FEM prepared mesh preassembly start',

@@ -74,3 +74,56 @@ Emitted child rows must have matching identities/outcomes; skipped events requir
 a reasoned child row. Missing events, parent rows or inconsistent counters fail.
 The unchanged e8a54bf quick evidence demonstrated 383 parent rows, 24 passing
 subtest events and an aggregate tests count of 407; no child rows are invented.
+
+## During development and before merge (local)
+
+Quick tier, while working (unchanged `quick` profile; 429 tests, 3 min 21 s
+measured on a 16-core Windows PC):
+
+    python tools/test_anyfem.py --out <folder-that-does-not-exist-yet>
+
+Whole `tests/` folder in parallel (offscreen), before merge. Needs `pytest-xdist` (3.8 used) and, in
+PowerShell, from the repository root:
+
+    $env:ANYFEM_RUN_QT_TESTS="1"; $env:ANYFEM_REQUIRE_SOLID_STACK="1"; $env:ANYMESHER_REQUIRE_NATIVE="1"; $env:QT_QPA_PLATFORM="offscreen"
+    $env:ANYFEM_TEST_THREADS="1"
+    python -m pytest tests -q -n 8 --dist loadfile --continue-on-collection-errors --junitxml=full.xml
+
+Measured 2026-12-03 on a 16-core Windows PC with other test runs active:
+
+| Tree and pins | Workers | Wall time | Peak private memory, process tree |
+|---|---|---|---|
+| 84fb5b0 plus the Qt test isolation (commit 7a9294a) | 8 | 17 min 01 s | 13.0 GB |
+| 84fb5b0 plus an earlier version (commit 3c2fc62) | 8 | 16 min 52 s | 12.9 GB |
+| 893f114 plus its first version | 8 | 16 min 35 s | 12.4 GB |
+| 893f114 plus its first version | 4 | 39 min 40 s | 9.8 GB |
+
+Keep `--dist loadfile`: module fixtures and the
+tests within a file stay in one process. `--continue-on-collection-errors` keeps
+a module that cannot import from stopping the run; it is still reported as an
+error. This command is not the `full` profile and writes no manager receipt.
+Opt-in tests stay skipped: real Tk (`ANYFEM_RUN_GUI_TESTS`), real parallel
+meshing (`ANYFEM_RUN_PARALLEL_MESH_TESTS`), WebGPU (`ANYFEM_TEST_WEBGPU`) and
+the other explicitly gated cases. The hardware and release lanes are separate.
+
+Offscreen Qt has no OpenGL context: GPU-backed cases skip or fail (one orbit
+case in `test_qt_camera_responsiveness.py` fails).
+The parallel command is not equivalent to a serial run. These cases are
+intermittent. Each has failed in a parallel run, and a single failure is not
+evidence of a regression; rerun alone, more than once, before attributing it to
+a change:
+
+- `test_qt_pressure_highlight_scope.py::test_hover_only_previews_visible_group_yellow_before_and_after_pressure` (all four; fixed 160 ms hover wait)
+- `test_qt_pressure_scope_acceptance.py::test_hover_preview_matches_the_whole_collapsed_plate_scope`
+- `test_qt_geometry_cleaner.py::test_background_diagnosis_keeps_events_alive_and_exports_all_pages` (bounded wait)
+- `test_native_meshing_cache_reuse.py::test_serial_and_concurrent_component_meshing_publish_identical_meshes` (bounded wait)
+- `test_qt_geometry_cleaner.py::test_changed_document_discards_background_result` (also fails when run alone, with or without the isolation)
+- `test_drawing_thickness_side.py::test_command_line_takes_representation_and_repeatable_side_overrides` (Windows access denied on rename)
+
+The native Windows Qt platform has not been measured with this command.
+
+Whenever PySide6 can be imported, `tests/conftest.py` gives every test empty
+settings files instead of the user's ANYfem registry keys, and destroys the main
+windows the test created. A window from a module-scoped fixture is kept and may
+keep the settings object it was built with. Subprocesses started by a test are
+not covered.
