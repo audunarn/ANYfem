@@ -953,7 +953,8 @@ def _add_shell_axes_records(builder, solution):
         raise ValueError("shell result-axes records are missing (or None) for some cases; refusing a partial artifact")
 
     from ..post.shell_axes_record import (
-        RECORD_SCHEMA, SOLVER_MODULE, check_record_columns, encode_meta, encode_strings, validate_shell_axes_tables,
+        RECORD_SCHEMA, SOLVER_MODULE, STORED_SCHEMA, build_element_map, check_record_columns, encode_meta,
+        encode_strings, validate_shell_axes_tables,
     )
 
     # axes records exist only for qualified linear static results: exact classes
@@ -981,6 +982,17 @@ def _add_shell_axes_records(builder, solution):
         if not isinstance(provenance, Mapping) or type(provenance.get("case_index")) is not int                 or provenance["case_index"] != index or (
                 batch and (index >= len(names) or provenance.get("case_name") != names[index])):
             raise ValueError(f"shell result-axes record of case {index} does not name that case")
+
+    # The build element map (stored format /2, owner GO 2026-11-30): taken
+    # here from the model as built (the build records each shell's face; the
+    # stored mesh keeps no face order) and added to every case's record (one
+    # map: the record rows are the same shells in every case).  A model the
+    # build recorded no faces for (an imported deck) is stored as /1.
+    element_map = build_element_map(getattr(solution, "built", None), first["element_ids"], first["thickness"])
+    schema = RECORD_SCHEMA if element_map is None else STORED_SCHEMA
+    if element_map is not None:
+        records = [{**record, **element_map} for record in records]
+        first = records[0]
 
     def same(a, b):
         if isinstance(a, np.ndarray):
@@ -1016,7 +1028,7 @@ def _add_shell_axes_records(builder, solution):
                 builder.tables[_safe_key(base + "__offsets")] = offsets
             entries[key] = {"layout": "shared" if shared else "per_case", "kind": "strings"}
     builder.tables[_safe_key("shell_axes_meta__bytes")] = encode_meta({
-        "schema": RECORD_SCHEMA,
+        "schema": schema,
         "solver_module": SOLVER_MODULE,
         "cases": [dict(record["provenance"]) for record in records],
         "entries": entries,

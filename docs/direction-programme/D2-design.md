@@ -235,6 +235,23 @@ The S/ pointers in this document were read in the `C:\Github\ANYfeSolver`
 checkout under `src/anyfesolver/`; their line numbers are re-checked after the
 fast-forward, as part of D2-0.
 
+### Stored format and the build element map (D2 item 5, owner GO 2026-11-30)
+
+The station record is stored as `anyfem.shell_axes_record/2`: the record
+columns plus the build element map, three columns shared by every case, one row
+per record shell (`build_face`: the face whose plate section built the
+surviving element, the last face listing it; `build_node_count` and
+`build_nodes`: the final element's connectivity, padded with 0; the row order is
+the build's insertion order). The writer derives it in the analysis process
+from the model as built (the mesh codec sorts face keys, so the build's face
+order is lost once the mesh is stored) and refuses to publish where it
+disagrees with the final elements. D2-2 binds an ambiguous mesh (an id on
+two faces, or in two element tables) to the map instead of refusing it
+`mesh_ambiguous`; on an unambiguous mesh the map must equal the
+reconstruction. The reader reads `/1` artifacts (2026-11-27 to item 5)
+without a map; they bind by reconstruction as before, ambiguous meshes still
+refused `mesh_ambiguous` (option A, DECIDED by the owner 2026-12-01: "A").
+
 ### Derived stress and resultant families
 
 Result-axes keys are separate by physical meaning and unit:
