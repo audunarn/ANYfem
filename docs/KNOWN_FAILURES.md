@@ -16,7 +16,7 @@ platform cases); adding a line to it is a reviewed change.
 
 The list holds for this environment only; it is not a hosted-CI list.
 
-- Measured commit `1a97d9f`: main `850e11b` plus the gate and the two hover-wait
+- Measured commit `9369db2`: main `850e11b` plus the gate and the two hover-wait
   test fixes
 - CPython 3.14.2, numpy 2.4.6, scipy 1.17.1, pytest 9.2.0, pytest-xdist 3.8.0,
   PySide6 6.10.3, h5py 3.16.0, shapely 2.2.0, ezdxf 1.4.5, scikit-fem 12.0.2,
@@ -89,6 +89,10 @@ not appear, or if a worker went down without a crashed test.
 2. A full run of `1a97d9f` through the run script (16 min): all 59 listed ids
    failed, no other listed state, and two unlisted tests failed (below). The
    `HKCU\Software\ANY` registry keys were identical before and after.
+3. A full run of `9369db2`, the final gate code, through the run script (16 min):
+   gate exit 0; 59 listed ids failed, no new failure or new skip (6586 ids; 57
+   failed, 2 collection errors, 6307 passed, 219 skipped). Registry keys
+   unchanged.
 
 The four pressure-highlight hover cases that failed in run 1 had a test cause: a
 fixed 160 ms wait for hover that the viewer delivers from a 120 ms timer.
@@ -98,7 +102,7 @@ hover is delivered. All four passed in run 2.
 ## Not listed: the gate fails when these fail
 
 Intermittent bounded waits, also recorded in `test-scopes.md`. Both failed in run
-2 and passed three times when run alone:
+2, passed three times when run alone, and passed in run 3:
 
 - `test_qt_geometry_cleaner.py::test_background_diagnosis_keeps_events_alive_and_exports_all_pages`
   (20 s export wait)
