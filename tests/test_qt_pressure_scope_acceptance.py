@@ -1,5 +1,6 @@
 """The pressure assignment and its highlight describe the same plate bays."""
 import os
+import time
 
 import numpy as np
 import pytest
@@ -125,6 +126,10 @@ def test_hover_preview_matches_the_whole_collapsed_plate_scope(window, qapp):
     QTest.mouseMove(canvas.event_widget, QPoint(round(sx/ratio), round(sy/ratio)))
     # Software hit testing intentionally debounces hover for 120 ms.
     QTest.qWait(160)
+    deadline = time.monotonic() + 5  # the timer can be late on a loaded machine
+    while canvas._pending_hover is not None and time.monotonic() < deadline:
+        QTest.qWait(10)
+    assert canvas._pending_hover is None, 'hover was never delivered'
     qapp.processEvents()
     assert not window.selection.items
     after = bay_pixels(window, qapp)

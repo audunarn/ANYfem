@@ -1,5 +1,6 @@
 """Native grouped picking and exact record highlight scope on generated plates."""
 import os
+import time
 import numpy as np
 import pytest
 if os.environ.get('ANYFEM_RUN_QT_TESTS')!='1':pytest.skip('Qt tests disabled',allow_module_level=True)
@@ -79,7 +80,13 @@ def test_hover_only_previews_visible_group_yellow_before_and_after_pressure(wind
     canvas=window.viewport.canvas;surface=canvas.event_widget
     def hover():
         x,y,_=canvas.project_point((2,10.3,0));ratio=surface.devicePixelRatioF()
-        QTest.mouseMove(surface,QPoint(5,5));QTest.mouseMove(surface,QPoint(round(x/ratio),round(y/ratio)));QTest.qWait(160);qapp.processEvents()
+        QTest.mouseMove(surface,QPoint(5,5));QTest.mouseMove(surface,QPoint(round(x/ratio),round(y/ratio)));QTest.qWait(160)
+        # The viewer delivers hover from a 120 ms timer; on a loaded machine it can
+        # be later than the wait above, so wait (bounded) until it was delivered.
+        deadline=time.monotonic()+5
+        while canvas._pending_hover is not None and time.monotonic()<deadline:QTest.qWait(10)
+        assert canvas._pending_hover is None,'hover was never delivered'
+        qapp.processEvents()
         assert not window.selection.items
         assert canvas.preselected_key.startswith('anyfem:face-group:')
         pixels=np.asarray(canvas.capture_image().convert('RGB'),dtype=int)
