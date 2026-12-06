@@ -99,3 +99,14 @@ def test_installed_optional_dependency_wrong_license_still_fails(monkeypatch):
     monkeypatch.setattr(check_licenses.importlib_metadata,'distribution',lambda name:_Distribution({'License':'GPL-3.0-only'}))
     with pytest.raises(SystemExit,match='review-required'):
         check_licenses._check_installed([{'name':'pypardiso','scope':'optional:fast'}])
+
+
+def test_installed_optional_lookup_uses_normalized_name(monkeypatch):
+    from tools import check_licenses
+    def lookup(name):
+        if name!='pypardiso':
+            raise check_licenses.importlib_metadata.PackageNotFoundError(name)
+        return _Distribution({'License':'GPL-3.0-only'})
+    monkeypatch.setattr(check_licenses.importlib_metadata,'distribution',lookup)
+    with pytest.raises(SystemExit,match='review-required'):
+        check_licenses._check_installed([{'name':'pypardiso ','scope':'optional:fast'}])

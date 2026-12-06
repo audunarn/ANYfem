@@ -176,7 +176,7 @@ def _check_installed(rows: list[dict[str, object]]) -> None:
             continue  # a platform-only dependency that is inactive here
         name = _normalized_name(str(row["name"]))
         try:
-            distribution = importlib_metadata.distribution(str(row["name"]))
+            distribution = importlib_metadata.distribution(name)
         except importlib_metadata.PackageNotFoundError:
             scope = str(row["scope"])
             if scope.startswith("optional:"):
