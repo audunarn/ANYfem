@@ -49,6 +49,8 @@ distribution choice.
 
 Optional drawing exports use ezdxf (MIT) and Shapely (BSD-3-Clause), installed separately.
 
+The optional `pardiso` extra installs pypardiso (BSD-3-Clause) separately; pypardiso depends on the Intel MKL runtime, which has its own license terms and is not bundled with ANYfem.
+
 The optional fatigue workflow uses ANYfatigue (MPL-2.0), installed separately.
 
 ## Bundled free-threaded runtime (thread route, Windows x64)

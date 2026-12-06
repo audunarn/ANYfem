@@ -391,6 +391,14 @@
       "requirement": "ANYmesher @ git+https://github.com/audunarn/ANYmesh.git@12c318d614497342dcb32360d62f7c47b585d180",
       "scope": "optional:orcawave",
       "upstream": "https://github.com/audunarn/ANYmesh"
+    },
+    {
+      "bundled": false,
+      "license_expression": "BSD-3-Clause",
+      "name": "pypardiso",
+      "requirement": "pypardiso>=0.4",
+      "scope": "optional:pardiso",
+      "upstream": "https://github.com/haasad/PyPardisoProject"
     }
   ],
   "project": "ANYfem",

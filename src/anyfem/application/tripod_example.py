@@ -25,6 +25,7 @@ from anygeometry.surfaces import Cylinder, Plane
 from .. import commands
 from ..model.materials import steel
 from ..model.project import Project
+from ..model.records import AnalysisDefinition
 from ..model.sections import PlateSection
 from ..native_meshing import NativeMeshSettings
 
@@ -63,6 +64,9 @@ _SUPPORT_OVERRUN = 7.
 # Per-model seam policy and mesh settings of the example (set on the project, never through the environment).
 _SEAM_POLICY = "ring_split"  # an attempt per face: the owner may decline one; the acceptance test checks the result
 _MESH_SIZE = .5
+# The one illustrative load: a uniform global +Z traction on arm 1's heave plate, balanced by inertia relief.
+_UPLIFT_PA = 1.0e3
+_ANALYSIS_NAME = "Linear static - arm 1 heave plate uplift, inertia relief"
 
 
 def tripod_description(d: TripodDimensions = TRIPOD_DIMENSIONS) -> str:
@@ -81,7 +85,13 @@ def tripod_description(d: TripodDimensions = TRIPOD_DIMENSIONS) -> str:
         f"heave plates {d.heave_plate_thickness * 1000:g} mm. "
         "Column exteriors are marked wet (clipped at the waterline z = 0). "
         "Meshing is preset to quad-first, 0.5 m, linear elements, with the owner's ring-split seam placement requested for this model (attempted per face; the owner may decline one). "
-        "No supports or loads are defined; this example is for geometry, sections and meshing.")
+        f"One illustrative load: a uniform {_UPLIFT_PA / 1000:g} kPa upward (+Z) traction on the heave plate of arm 1 "
+        "(about 0.37 MN). There are no supports: the linear static analysis uses mass-based inertia relief, so the "
+        "inertia forces of the steel mass balance the load. Gravity, buoyancy and hydrodynamic loads are not included, "
+        "so this is not a floating equilibrium or a design load case. "
+        "On a model of this size the inertia-relief mechanism check needs the optional pypardiso extra "
+        "(pip install pypardiso) to finish in reasonable time; without it the solver runs its older check "
+        "unbudgeted, and a solve can take many hours.")
 
 
 def _arm_rotation(k: int):
@@ -196,6 +206,7 @@ def floating_tripod(d: TripodDimensions = TRIPOD_DIMENSIONS) -> Project:
         return hub_lines[key]
 
     groups = {}
+    heave_plates = []
 
     def group(name, faces):
         groups.setdefault(name, []).extend(faces)
@@ -300,6 +311,7 @@ def floating_tripod(d: TripodDimensions = TRIPOD_DIMENSIONS) -> Project:
         edges.append(g.add_line(previous, first))
         plate = g.add_face(edges, surface=Plane(tuple(at(base)), tuple(at((1., 0., 0.))), tuple(at((0., 1., 0.)))))
         group(f"{arm} - heave plate", [plate])
+        heave_plates.append(plate)
         group("_section Heave plate", [plate])
 
         # waterline reference curves on the column (half a web pitch off the web roots)
@@ -330,4 +342,6 @@ def floating_tripod(d: TripodDimensions = TRIPOD_DIMENSIONS) -> Project:
         stack.run(commands.AddWetSurface(EntityRef("face", face), name="Column exterior; clipped at SWL z=0",
                                          fluid_side="positive_normal"))
     g.add_to_group("Hydro - column exteriors (clip at z=0)", [EntityRef("face", f) for f in wet_faces])
+    stack.run(commands.AddSurfaceTraction(EntityRef("face", heave_plates[0]), (0., 0., _UPLIFT_PA)))
+    project.add_analysis(AnalysisDefinition(_ANALYSIS_NAME, settings={"constraint_mode": "nullspace", "inertia_relief": True}))
     return project

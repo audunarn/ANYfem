@@ -102,6 +102,10 @@ def test_examples_menu_creates_floating_tripod(window, qapp, monkeypatch, tmp_pa
     assert len(window.project.geometry.faces) == 453
     assert len(window.project.wet_surfaces) == 6
     assert window.session.dirty and window.viewport._scene.faces
+    solve = window.panels["Solve"]
+    assert solve.analysis.currentText() == "Linear static"
+    settings = solve.settings()
+    assert (settings["inertia_relief"], settings["constraint_mode"]) == (True, "nullspace")
     mesh = window.panels["Mesh"]
     assert (mesh.strategy_token(), mesh.size.text(), mesh.order.currentText()) == ("quad_first", "0.5", "linear")
     path = tmp_path/"tripod.anyfem"
