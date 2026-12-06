@@ -72,3 +72,41 @@ def test_ezdxf_installed_metadata_still_refuses_other_licenses(monkeypatch):
     monkeypatch.setattr(check_licenses.importlib_metadata,'distribution',lambda name:_Distribution({'License':'GPL-3.0-only'}))
     with pytest.raises(SystemExit,match='review-required'):
         check_licenses._check_installed([{'name':'ezdxf','scope':'optional:drawings'}])
+
+
+def _not_installed(name):
+    from tools import check_licenses
+    raise check_licenses.importlib_metadata.PackageNotFoundError(name)
+
+
+def test_missing_core_dependency_still_fails(monkeypatch):
+    from tools import check_licenses
+    monkeypatch.setattr(check_licenses.importlib_metadata,'distribution',_not_installed)
+    with pytest.raises(SystemExit,match='not installed'):
+        check_licenses._check_installed([{'name':'numpy','scope':'runtime'}])
+
+
+def test_missing_optional_extra_dependency_is_skipped_with_note(monkeypatch,capsys):
+    from tools import check_licenses
+    monkeypatch.setattr(check_licenses.importlib_metadata,'distribution',_not_installed)
+    check_licenses._check_installed([{'name':'pypardiso','scope':'optional:fast'}])
+    note=capsys.readouterr().out
+    assert 'pypardiso' in note and 'optional:fast' in note
+
+
+def test_installed_optional_dependency_wrong_license_still_fails(monkeypatch):
+    from tools import check_licenses
+    monkeypatch.setattr(check_licenses.importlib_metadata,'distribution',lambda name:_Distribution({'License':'GPL-3.0-only'}))
+    with pytest.raises(SystemExit,match='review-required'):
+        check_licenses._check_installed([{'name':'pypardiso','scope':'optional:fast'}])
+
+
+def test_installed_optional_lookup_uses_normalized_name(monkeypatch):
+    from tools import check_licenses
+    def lookup(name):
+        if name!='pypardiso':
+            raise check_licenses.importlib_metadata.PackageNotFoundError(name)
+        return _Distribution({'License':'GPL-3.0-only'})
+    monkeypatch.setattr(check_licenses.importlib_metadata,'distribution',lookup)
+    with pytest.raises(SystemExit,match='review-required'):
+        check_licenses._check_installed([{'name':'pypardiso ','scope':'optional:fast'}])

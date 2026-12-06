@@ -54,13 +54,13 @@ jobs:
         with:
           repository: audunarn/ANYfeSolver
           # Updated Q4/S3 owner laws, same as the headless matrix.
-          ref: 52c6e3dc9ffe281323ef05069ca2f84b11fcd34f
+          ref: 4e50aaf71638727813c625beaf098166ce6a8338
           path: .ecosystem/ANYfeSolver
       # Results-only API repair: preserve the physical solver revision above.
       - uses: actions/checkout@v4
         with:
           repository: audunarn/ANYfeSolver
-          ref: 52c6e3dc9ffe281323ef05069ca2f84b11fcd34f
+          ref: 4e50aaf71638727813c625beaf098166ce6a8338
           path: .ecosystem/ANYfeSolver-results
       - uses: actions/checkout@v4
         with:

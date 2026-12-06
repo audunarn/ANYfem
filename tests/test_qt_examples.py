@@ -102,6 +102,10 @@ def test_examples_menu_creates_floating_tripod(window, qapp, monkeypatch, tmp_pa
     assert len(window.project.geometry.faces) == 453
     assert len(window.project.wet_surfaces) == 6
     assert window.session.dirty and window.viewport._scene.faces
+    solve = window.panels["Solve"]
+    assert solve.analysis.currentText() == "Linear static"
+    settings = solve.settings()
+    assert (settings["inertia_relief"], settings["constraint_mode"]) == (True, "nullspace")
     mesh = window.panels["Mesh"]
     assert (mesh.strategy_token(), mesh.size.text(), mesh.order.currentText()) == ("quad_first", "0.5", "linear")
     path = tmp_path/"tripod.anyfem"
@@ -118,3 +122,34 @@ def test_tripod_example_cancel_keeps_project(window, monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Cancel)
     window.open_tripod_example()
     assert window.project is original
+
+
+def test_opening_another_project_restores_default_solve_controls(window, qapp, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Ok)
+    monkeypatch.setattr(window, "_confirm_discard", lambda: True)
+    window._actions["Floating tripod — 12 m columns, 16 m draft…"].trigger(); qapp.processEvents()
+    solve = window.panels["Solve"]
+    assert solve.settings()["inertia_relief"] is True
+    from anyfem.model.project import Project
+    window._set_project(Project()); qapp.processEvents()
+    settings = solve.settings()
+    assert settings["inertia_relief"] is False
+    assert settings["constraint_mode"] == "transformation"
+
+
+def test_failed_project_switch_keeps_the_solve_controls(window, qapp, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Ok)
+    monkeypatch.setattr(window, "_confirm_discard", lambda: True)
+    window._actions["Floating tripod — 12 m columns, 16 m draft…"].trigger(); qapp.processEvents()
+    solve = window.panels["Solve"]
+    before = solve.settings()
+    assert before["inertia_relief"] is True
+    base = type(window).__mro__[1]
+
+    def failing(self, *args, **kwargs):
+        raise OSError("recovery write failed")
+    monkeypatch.setattr(base, "_set_project", failing)
+    from anyfem.model.project import Project
+    with pytest.raises(OSError):
+        window._set_project(Project())
+    assert solve.settings() == before

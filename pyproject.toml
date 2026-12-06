@@ -51,6 +51,8 @@ orcawave = [
   "ANYloads @ git+https://github.com/audunarn/ANYloads.git@0a671a30bfd213c30df16bb7142cfe4fa8e1fece",
   "ANYhydro[orcawave] @ git+https://github.com/audunarn/ANYhydro.git@05758642b29aa492d9f983de11301df91b197c39",
 ]
+# Sparse direct solver for the inertia-relief mechanism check on large models (pulls in the Intel MKL runtime).
+pardiso = ["pypardiso>=0.4"]
 fatigue = ["ANYfatigue>=0.1,<0.2"]
 drawings = ["ezdxf>=1.4,<2", "shapely>=2,<3"]
 solid = ["ANYsolid[skfem]>=0.1,<0.2"]

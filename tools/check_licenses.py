@@ -53,6 +53,7 @@ INSTALLED_LICENSE_ALIASES = {
     "anyfatigue": {"MPL-2.0"},
     "ezdxf": {"MIT", "MIT License"},
     "shapely": {"BSD-3-Clause"},
+    "pypardiso": {"BSD-3-Clause", "BSD License"},
     "build": {"MIT"},
     "psutil": {"BSD-3-Clause", "BSD License"},
     "h5py": {"BSD-3-Clause", "BSD License"},
@@ -175,8 +176,12 @@ def _check_installed(rows: list[dict[str, object]]) -> None:
             continue  # a platform-only dependency that is inactive here
         name = _normalized_name(str(row["name"]))
         try:
-            distribution = importlib_metadata.distribution(str(row["name"]))
+            distribution = importlib_metadata.distribution(name)
         except importlib_metadata.PackageNotFoundError:
+            scope = str(row["scope"])
+            if scope.startswith("optional:"):
+                print(f"license check note: skipped {name!r} (scope {scope}), not installed")
+                continue
             _fail(f"declared dependency {name!r} is not installed")
         actual = _license_from_metadata(distribution, name=name)
         if not actual:

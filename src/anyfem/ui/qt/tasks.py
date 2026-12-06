@@ -774,6 +774,8 @@ class SolveTask(QWidget):
 
     def reset(self):
         self.graph_timer.stop()
+        # Back to the default controls: a project opened earlier must not leave inertia relief or its constraint mode on.
+        self.options.setPlainText("{}");self.rebuild_controls()
         self.progress.clear();self.transcript.clear()
         self.progress_data.clear();self.plot.show_series([])
         self.update_graph()
