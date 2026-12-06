@@ -122,3 +122,16 @@ def test_tripod_example_cancel_keeps_project(window, monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Cancel)
     window.open_tripod_example()
     assert window.project is original
+
+
+def test_opening_another_project_restores_default_solve_controls(window, qapp, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Ok)
+    monkeypatch.setattr(window, "_confirm_discard", lambda: True)
+    window._actions["Floating tripod — 12 m columns, 16 m draft…"].trigger(); qapp.processEvents()
+    solve = window.panels["Solve"]
+    assert solve.settings()["inertia_relief"] is True
+    from anyfem.model.project import Project
+    window._set_project(Project()); qapp.processEvents()
+    settings = solve.settings()
+    assert settings["inertia_relief"] is False
+    assert settings["constraint_mode"] == "transformation"

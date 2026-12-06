@@ -69,6 +69,12 @@ _UPLIFT_PA = 1.0e3
 _ANALYSIS_NAME = "Linear static - arm 1 heave plate uplift, inertia relief"
 
 
+def _heave_plate_area(d: TripodDimensions) -> float:
+    """Area of the rounded hexagon heave plate: the sharp hexagon less six corner fillets (120 degree corners)."""
+    R, r = float(d.heave_plate_circumradius), float(d.heave_plate_corner_radius)
+    return 1.5 * math.sqrt(3.) * R * R - 6. * r * r * (1. / math.sqrt(3.) - math.pi / 6.)
+
+
 def tripod_description(d: TripodDimensions = TRIPOD_DIMENSIONS) -> str:
     pitch = 360. / d.webs_per_turn
     return (
@@ -86,7 +92,7 @@ def tripod_description(d: TripodDimensions = TRIPOD_DIMENSIONS) -> str:
         "Column exteriors are marked wet (clipped at the waterline z = 0). "
         "Meshing is preset to quad-first, 0.5 m, linear elements, with the owner's ring-split seam placement requested for this model (attempted per face; the owner may decline one). "
         f"One illustrative load: a uniform {_UPLIFT_PA / 1000:g} kPa upward (+Z) traction on the heave plate of arm 1 "
-        "(about 0.37 MN). There are no supports: the linear static analysis uses mass-based inertia relief, so the "
+        f"(about {_UPLIFT_PA * _heave_plate_area(d) / 1e6:.2f} MN for these dimensions). There are no supports: the linear static analysis uses mass-based inertia relief, so the "
         "inertia forces of the steel mass balance the load. Gravity, buoyancy and hydrodynamic loads are not included, "
         "so this is not a floating equilibrium or a design load case. "
         "On a model of this size the inertia-relief mechanism check needs the optional pypardiso extra "

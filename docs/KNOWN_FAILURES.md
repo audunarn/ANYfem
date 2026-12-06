@@ -22,7 +22,8 @@ The list holds for this environment only; it is not a hosted-CI list.
   PySide6 6.10.3, h5py 3.16.0, shapely 2.2.0, ezdxf 1.4.5, scikit-fem 12.0.2,
   Pillow 12.3.0, wgpu 0.32.0, moderngl 5.13.0
 - ANYgeometry `601baa99734ffe015813737100f857efaa2b06d6`
-- ANYfeSolver and `packages/results` `4e50aaf71638727813c625beaf098166ce6a8338`
+- ANYfeSolver and `packages/results` `52c6e3dc9ffe281323ef05069ca2f84b11fcd34f`
+  (historical measured revision; the current CI pin is `4e50aaf71638727813c625beaf098166ce6a8338`)
 - ANYmesh `594e6ae5b4573a8ffa7d52bf3acb16fc4c93af4a`, native build (same tree as
   the pinned `7539043a502d9912b2cdc88e9dc4ae24f5fb5834`)
 - ANYpost `9eb9713`, ANYmaterial `d8a233e`, ANYhydro `0575864`, ANYstability

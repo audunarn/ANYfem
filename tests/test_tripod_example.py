@@ -59,7 +59,7 @@ def test_tripod_description_states_the_main_dimensions():
     text = tripod_description()
     for part in ("12 m diameter", "46 m radius", "draft 16 m", "z = 14 m", "48 longitudinal plate webs",
                  "300 × 14 mm", "S355", "columns 22 mm", "transitions 20 mm", "crossbeams 18 mm",
-                 "heave plates 25 mm", "1 kPa", "about 0.37 MN", "heave plate of arm 1", "no supports",
+                 "heave plates 25 mm", "1 kPa", "about 0.37 MN for these dimensions", "heave plate of arm 1", "no supports",
                  "mass-based inertia relief", "not included", "not a floating equilibrium or a design load case",
                  "pypardiso", "many hours"):
         assert part in text, part
@@ -266,6 +266,16 @@ def test_tripod_carries_one_uplift_traction_and_one_inertia_relief_analysis(trip
     analysis = next(iter(tripod.analyses.values()))
     assert (analysis.settings["constraint_mode"], analysis.settings["inertia_relief"]) == ("nullspace", True)
     restored = project_from_dict(project_to_dict(tripod))
+    for item in (tripod, restored):
+        assert [a.type for a in item.analyses.values()] == ["linear_static"]
+        assert [(a.target_kind, a.target_id) for a in item.analyses.values()] == [("load_case", "default")]
+        assert len(item.supports) == 0
     assert [(a.name, a.settings) for a in restored.analyses.values()] == [(a.name, a.settings) for a in tripod.analyses.values()]
     back = restored.load_case("default").surface_tractions
     assert [(t.ref, tuple(t.traction)) for t in back] == [(t.ref, tuple(t.traction)) for t in tractions]
+
+
+def test_uplift_force_in_the_description_follows_the_plate_area(tripod):
+    from anyfem.application.tripod_example import _heave_plate_area
+    assert 372.0 < _heave_plate_area(TRIPOD_DIMENSIONS) < 373.5
+    assert "about 0.37 MN for these dimensions" in tripod_description()

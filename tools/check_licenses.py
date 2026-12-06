@@ -53,6 +53,7 @@ INSTALLED_LICENSE_ALIASES = {
     "anyfatigue": {"MPL-2.0"},
     "ezdxf": {"MIT", "MIT License"},
     "shapely": {"BSD-3-Clause"},
+    "pypardiso": {"BSD-3-Clause", "BSD License"},
     "build": {"MIT"},
     "psutil": {"BSD-3-Clause", "BSD License"},
     "h5py": {"BSD-3-Clause", "BSD License"},
