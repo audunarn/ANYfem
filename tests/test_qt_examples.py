@@ -135,3 +135,21 @@ def test_opening_another_project_restores_default_solve_controls(window, qapp, m
     settings = solve.settings()
     assert settings["inertia_relief"] is False
     assert settings["constraint_mode"] == "transformation"
+
+
+def test_failed_project_switch_keeps_the_solve_controls(window, qapp, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Ok)
+    monkeypatch.setattr(window, "_confirm_discard", lambda: True)
+    window._actions["Floating tripod — 12 m columns, 16 m draft…"].trigger(); qapp.processEvents()
+    solve = window.panels["Solve"]
+    before = solve.settings()
+    assert before["inertia_relief"] is True
+    base = type(window).__mro__[1]
+
+    def failing(self, *args, **kwargs):
+        raise OSError("recovery write failed")
+    monkeypatch.setattr(base, "_set_project", failing)
+    from anyfem.model.project import Project
+    with pytest.raises(OSError):
+        window._set_project(Project())
+    assert solve.settings() == before

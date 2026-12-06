@@ -1180,8 +1180,8 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         self.viewport.cancel_plate()
         self.panels["Scripts"].reset()
         self.panels["Results"].reset()
-        self.panels["Solve"].reset()
         super()._set_project(*args,**kwargs)
+        self.panels["Solve"].reset()  # only after a successful replacement: a failed switch keeps the Solve controls
         self.panels["Visualization"].presentation_controls.reset_project()
         self.tree.cancel_pending_search()
         self.tree.search_edit.setText(self.tree.query)
