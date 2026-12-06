@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Pin ANYmesh 12c318d (ANYmesh #33, #34, #35, #36, #37). Changed results (owner decisions 2026-12-04): on the adaptive quad-first route with a uniform size, when every meshed face is quad-first and no beam edges or members are selected, cylinder strips with oblique trims share axial ring positions, so node numbering and mesh hashes of such models change (the tripod example meshes differently; no element-count figure is claimed here). Mapped-face seeding proven infeasible now refuses as `SeedingInfeasible`; eligible non-strict native requests retry once with planar faces released, and eligible non-strict linear Automatic requests try quad-first. Inspection-only meshes are checked against the requested quality policy. The planar parameter-chart fallback is skipped when it would subdivide the boundary. Limits are in the ANYmesh CHANGELOG.
 - Pin ANYmesh 7539043 (ANYmesh #30). Native meshing no longer fails with "native point location did not converge" or
   "left the super-triangle" on almost collinear stations: the compiled in-circle and orientation filters bound
   roundoff before cancellation. In the 928-case meshability matrix (ANYmesh 7539043 code against a3a4378) no OK case became non-OK, and the 603 cases OK
