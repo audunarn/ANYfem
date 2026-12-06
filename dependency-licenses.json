@@ -148,7 +148,7 @@
       "bundled": false,
       "license_expression": "MPL-2.0",
       "name": "ANYmesher",
-      "requirement": "ANYmesher @ git+https://github.com/audunarn/ANYmesh.git@7539043a502d9912b2cdc88e9dc4ae24f5fb5834",
+      "requirement": "ANYmesher @ git+https://github.com/audunarn/ANYmesh.git@12c318d614497342dcb32360d62f7c47b585d180",
       "scope": "optional:gui",
       "upstream": "https://github.com/audunarn/ANYmesh"
     },
@@ -388,7 +388,7 @@
       "bundled": false,
       "license_expression": "MPL-2.0",
       "name": "ANYmesher",
-      "requirement": "ANYmesher @ git+https://github.com/audunarn/ANYmesh.git@7539043a502d9912b2cdc88e9dc4ae24f5fb5834",
+      "requirement": "ANYmesher @ git+https://github.com/audunarn/ANYmesh.git@12c318d614497342dcb32360d62f7c47b585d180",
       "scope": "optional:orcawave",
       "upstream": "https://github.com/audunarn/ANYmesh"
     }

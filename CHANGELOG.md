@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Pin ANYmesh 12c318d (ANYmesh #33, #34, #35, #36, #37). Changed results, owner decisions 2026-12-04: cylinder strips with oblique trims share axial ring positions (node numbering and mesh hashes of such models change; the tripod example meshes with about 25 % fewer elements); mapped-face seeding proven infeasible now refuses as `SeedingInfeasible`, and non-strict native or Automatic requests retry once (planar faces released, or quad-first) where they refused before; inspection-only meshes are checked against the requested quality policy; the planar parameter-chart fallback is skipped when it would subdivide the boundary. See the ANYmesh CHANGELOG for the limits.
 - Pin ANYmesh 7539043 (ANYmesh #30). Native meshing no longer fails with "native point location did not converge" or
   "left the super-triangle" on almost collinear stations: the compiled in-circle and orientation filters bound
   roundoff before cancellation. In the 928-case meshability matrix (ANYmesh 7539043 code against a3a4378) no OK case became non-OK, and the 603 cases OK
