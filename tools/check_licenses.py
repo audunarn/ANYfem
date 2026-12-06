@@ -178,6 +178,10 @@ def _check_installed(rows: list[dict[str, object]]) -> None:
         try:
             distribution = importlib_metadata.distribution(str(row["name"]))
         except importlib_metadata.PackageNotFoundError:
+            scope = str(row["scope"])
+            if scope.startswith("optional:"):
+                print(f"license check note: skipped {name!r} (scope {scope}), not installed")
+                continue
             _fail(f"declared dependency {name!r} is not installed")
         actual = _license_from_metadata(distribution, name=name)
         if not actual:
