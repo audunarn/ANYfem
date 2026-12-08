@@ -1,6 +1,6 @@
 # Known test failures
 
-List: [`tests/known_failures.tsv`](../tests/known_failures.tsv) (58 entries).
+List: [`tests/known_failures.tsv`](../tests/known_failures.tsv) (57 entries).
 Gate: [`tools/known_failures.py`](../tools/known_failures.py), run through
 [`tools/known_failures_run.py`](../tools/known_failures_run.py).
 
@@ -115,6 +115,13 @@ export. The export thread was connected to its retirement before the dialog's
 `finished` handler, so it could be deleted before the dialog heard it finish (lost
 in 8 of 40 runs of an isolated probe, 0 of 400 with retirement connected last).
 Fixed, with a regression test in the same file.
+
+`test_floating_passivity.py` was removed from the suite and from this list on
+2026-12-08 by the owner's decision. It could not import: it needs
+`anymesher.floating_quad_source` and ANYfem source (`floating_source.quad_manifest`,
+the `source_profile` setting) that was never committed. It was the only record here of
+what that code should do; recover it with
+`git show 64974ac:tests/test_floating_passivity.py`.
 
 `test_qt_section_library.py` was removed from the list on 2026-12-08: the lane now
 pins ANYsection `fc76b02d`, which has `SectionChoice`. Use that revision, not the
