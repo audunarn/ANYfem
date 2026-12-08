@@ -26,6 +26,20 @@ on:
       require_macos_tests:
         type: boolean
         default: false
+      # Full profile only: run shard `shard` of `shard_count` (0 runs the whole profile).
+      shard:
+        type: number
+        default: 0
+      shard_count:
+        type: number
+        default: 0
+      # Full profile only: run no tests, check that the `shard_count` shards add up.
+      verify_shards:
+        type: boolean
+        default: false
+      shards_result:
+        type: string
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -141,6 +155,10 @@ jobs:
           python -m pip install -e .ecosystem/ANYmaterial -e .ecosystem/ANYhydro -e .ecosystem/ANYstability -e .ecosystem/ANYloads -e ".ecosystem/ANYgeometry[planar]" -e .ecosystem/ANYfileIO -e .ecosystem/ANYmesh -e .ecosystem/ANYfeSolver -e .ecosystem/ANYpost -e ".ecosystem/ANY3dView[gpu,qt]" -e .ecosystem/ANYtk3D -e .ecosystem/ANYsection
           python -c "import importlib.metadata,pathlib,json,anyfesolver_results; import anyfesolver_results.principals as principals; expected=pathlib.Path(importlib.metadata.distribution('anyfesolver-results').locate_file('anyfesolver_results/__init__.py')).resolve(); actual=pathlib.Path(anyfesolver_results.__file__).resolve(); assert actual==expected,(actual,expected); assert callable(principals.principal_axes); print(json.dumps(dict(results_origin=str(actual),principal_axes_origin=principals.__file__,results_version=importlib.metadata.version('anyfesolver-results'))))"
           python -m pip install -e ".[dev,qt,tk]" -e .ecosystem/ANYfatigue ".ecosystem/ANYsolid[skfem]" "ezdxf>=1.4,<2" "shapely>=2,<3"
+      # Without these the full suite skips its own known-failure gate and workflow tests.
+      - name: Full suite test packages
+        if: inputs.profile == 'full'
+        run: python -m pip install "pytest-xdist>=3.8,<4" "pyyaml>=6,<7"
       - name: Validate explicit qualification authority and frozen source
         if: inputs.profile == 'qualification'
         env:
@@ -170,11 +188,33 @@ jobs:
         run: |
           python -m pip install --force-reinstall --no-deps dist/*.whl
       - name: Run bounded application contracts
-        if: inputs.backend != 'gpu' && inputs.profile != 'focused'
+        if: inputs.backend != 'gpu' && inputs.profile != 'focused' && !inputs.verify_shards
         env:
           ANYGEOMETRY_REQUIRE_QUALIFIED_PLANNING_TESTS: ${{ inputs.profile == 'caller' && '1' || '0' }}
           ANYFEM_REQUIRE_INSTALLED_WHEEL: ${{ (inputs.profile == 'compatibility' || inputs.profile == 'full') && '1' || '0' }}
-        run: python tools/test_anyfem.py --profile ${{ inputs.profile }} --backend software --ci-diagnostics --out reports/application
+        run: python tools/test_anyfem.py --profile ${{ inputs.profile }} --backend software --ci-diagnostics --out reports/application ${{ inputs.shard > 0 && format('--shard {0}/{1}', inputs.shard, inputs.shard_count) || '' }}
+      - name: Record the unsharded collection
+        if: inputs.verify_shards
+        env:
+          ANYFEM_REQUIRE_INSTALLED_WHEEL: '1'
+        run: python tools/test_anyfem.py --profile full --collect-only --backend software --ci-diagnostics --out reports/inventory
+      - uses: actions/download-artifact@v4
+        if: inputs.verify_shards && !cancelled()
+        with:
+          pattern: application-full-*-shard-*
+          path: shards
+      - name: Check that the shards add up to one complete, passing full run
+        if: inputs.verify_shards && !cancelled()
+        run: python tools/full_shards.py shards --count ${{ inputs.shard_count }} --inventory reports/inventory
+      # The uploaded evidence alone cannot show that every shard job ended well.
+      - name: Require every shard job to have succeeded
+        if: inputs.verify_shards && !cancelled()
+        shell: bash
+        env:
+          SHARDS_RESULT: ${{ inputs.shards_result }}
+        run: |
+          echo "shard jobs: $SHARDS_RESULT"
+          test "$SHARDS_RESULT" = success
       - name: Run focused contracts
         if: inputs.backend != 'gpu' && inputs.profile == 'focused'
         shell: bash
@@ -199,5 +239,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: application-${{ inputs.profile }}-${{ inputs.os }}-${{ inputs.python }}-${{ inputs.backend }}
+          name: application-${{ inputs.profile }}-${{ inputs.os }}-${{ inputs.python }}-${{ inputs.backend }}${{ inputs.shard > 0 && format('-shard-{0}', inputs.shard) || '' }}${{ inputs.verify_shards && '-union' || '' }}
+          # Re-running a failed shard replaces its earlier evidence.
+          overwrite: ${{ inputs.shard > 0 || inputs.verify_shards }}
           path: reports/

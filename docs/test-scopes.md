@@ -4,7 +4,20 @@ The default `python tools/test_anyfem.py` runs `quick`: manager contracts,
 software Qt, pressure preparation/mapping/apply/undo, cancellation and stale
 callbacks, plus tiny real geometry/mesh/solve/project-reopen routes and shell/solid
 submodel dispatch. Its owned process-tree deadline is 600 seconds, excluding setup.
-`full` is the required ANYfem application suite on Ubuntu/Python 3.14 with 1200 seconds.
+`full` is the required ANYfem application suite on Ubuntu/Python 3.14. Hosted, it runs as
+12 shards (`--profile full --shard 3/12`), each with its own 1200 seconds, because one
+job cannot finish it. `tools/full_shards.py` gives every `tests/**/test_*.py` module to
+exactly one shard; `tools/full_shard_weights.json` only balances them. The `full_coverage`
+job collects the whole of `tests/` unsharded in the same environment and fails unless all
+12 shard jobs succeeded with the assigned modules, their tests are exactly that collection
+with none collected twice, every one has a result and the real software Qt smoke passed.
+Every skipped test, subtest or whole module must be listed in
+`tests/full_lane_expected_skips.tsv` (`ID<TAB>reason`, both exact; a module's ID is its
+path); any other skip fails the check, which prints the line to add. A deselected test,
+or a module that shows no test, skip or import error, also fails it. All shard evidence
+must come from the current run attempt: after a failure use "Re-run all jobs". A test that
+passes only after another module has run can behave differently when sharded. Without
+`--shard` the profile still runs the whole of `tests/` in one process.
 A test module that cannot import is reported as an error and fails the run, but no
 longer stops the other modules from running (`--continue-on-collection-errors`).
 Unknown ordinary tests remain in full. Manager/UI acceptance filenames confer no
@@ -32,7 +45,7 @@ owned Windows Jobs/POSIX process groups retire descendants before completion.
 Existing evidence directories are refused.
 
 Push/PR runs one Ubuntu/Python 3.14 quick lane including software Qt. Release/manual
-runs full once, all 3 compatibility lanes, small Windows/Ubuntu Qt checks on 3.14,
+runs full once (its 12 shards and their union check), all 3 compatibility lanes, small Windows/Ubuntu Qt checks on 3.14,
 one focused Linux GPU smoke and the separate exact caller lane. Licensing,
 distribution checks, dependency resolution and isolated installed-wheel checks
 remain required. Publishing retains its separate distribution gates.
@@ -45,8 +58,8 @@ A pass does not establish a shared-host or scientific qualification claim.
 
 Tag publication calls the application and Qt release workflows once and waits for
 both plus distribution build. Standalone manual release checks remain available;
-manual publish validation does not publish. The full suite must pass within
-1200 seconds, and all supported-platform gates must pass before release. No local check here
+manual publish validation does not publish. Every full shard must pass within
+1200 seconds and their union check must pass, and all supported-platform gates must pass before release. No local check here
 is attributed to that matrix.
 
 Release Qt additionally requires the two explicit real contained parallel mesh
