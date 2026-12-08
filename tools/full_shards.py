@@ -12,6 +12,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
+EXPECTED_SKIPS = "tests/full_lane_expected_skips.tsv"
 SMOKE = "tests/test_qt_workbench.py::test_real_qt_mesh_solve_save_reopen"
 # One test may have several rows (subtests): any failure wins, then any pass.
 _RANK = {"skipped": 0, "passed": 1, "failed": 2}
@@ -49,14 +50,35 @@ def shard_files(root, index, count):
     return files
 
 
+def expected_skips(root):
+    """Test IDs allowed to be skipped in the hosted full lane; no file allows none."""
+    path = Path(root) / EXPECTED_SKIPS
+    if not path.is_file():
+        return set()
+    return {line.split("\t", 1)[0] for line in path.read_text(encoding="utf-8").splitlines()
+            if line and not line.startswith("#")}
+
+
 def _rows(path):
-    """``(node or None, label, outcome)`` for every JUnit test case."""
+    """``(node or None, label, outcome, ordinary, reason)`` for every JUnit test case.
+
+    A row is ordinary when it is the test itself rather than one of its subtests; a
+    subtest is labelled with its parent ID followed by its description.
+    """
     for case in ET.parse(path).getroot().iter("testcase"):
         node = next((prop.get("value") for prop in case.findall("properties/property")
                      if prop.get("name") == "anyfem_original_nodeid"), None)
+        skip = case.find("skipped")
         outcome = ("failed" if case.find("failure") is not None or case.find("error") is not None
-                   else "skipped" if case.find("skipped") is not None else "passed")
-        yield node, node or "::".join(filter(None, (case.get("classname"), case.get("name")))), outcome
+                   else "skipped" if skip is not None else "passed")
+        name = case.get("name", "")
+        label = node or "::".join(filter(None, (case.get("classname"), name)))
+        ordinary = node is not None and node.endswith("::" + name)
+        if node is not None and not ordinary:
+            function = node[node.partition("[")[0].rfind("::") + 2:]  # keeps parameters
+            if name.startswith(function + " "):
+                label = node + name[len(function):]
+        yield node, label, outcome, ordinary, "" if skip is None else " ".join((skip.get("message") or "").split())
 
 
 def _load(path):
@@ -88,6 +110,7 @@ def verify(folder, root, count, inventory):
     outcomes = {}
     failed = []
     skipped_modules = set()
+    skips = {}
     for index in range(1, count + 1):
         label = f"shard {index}"
         if len(found.get(index, ())) != 1:
@@ -121,16 +144,28 @@ def verify(folder, root, count, inventory):
             problems.append(f"{label}: no pytest.xml (deadline or crash)")
             continue
         seen = set()
-        for node, name, outcome in _rows(output / "pytest.xml"):
+        collected = set(nodes)
+        for node, name, outcome, ordinary, reason in _rows(output / "pytest.xml"):
             if outcome == "failed":
                 failed.append(name)
             if node is None:
                 continue
-            seen.add(node)
+            if node not in collected:
+                problems.append(f"{label}: {node} reported but not collected")
+                continue
+            if ordinary:
+                if node in seen:
+                    problems.append(f"{label}: {node} reported twice")
+                seen.add(node)
+            if outcome == "skipped":
+                skips[name] = reason
             if _RANK[outcome] >= _RANK[outcomes.get(node, "skipped")]:
                 outcomes[node] = outcome
         problems.extend(f"{label}: {node} collected but not reported" for node in nodes if node not in seen)
     problems.extend(f"failed: {name}" for name in sorted(set(failed)))
+    # A skip is coverage not run; each one must be written down.
+    problems.extend(f"skipped but not in {EXPECTED_SKIPS}: {name}\t{skips[name]}"
+                    for name in sorted(set(skips) - expected_skips(root)))
     try:
         report = _load(Path(inventory) / "run.json")
         receipt = _load(Path(inventory) / "suite-collected.json")

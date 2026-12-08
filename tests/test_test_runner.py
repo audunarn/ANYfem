@@ -1144,12 +1144,49 @@ def test_shard_union_counts_a_passing_test_with_a_skipped_subtest_as_passed(tmp_
     shards, root, evidence = _shard_evidence(tmp_path)
     path = evidence / "application-full-2" / "application" / "pytest.xml"
     tree = ET.parse(path)
-    child = ET.fromstring(ET.tostring(next(tree.iter("testcase"))))
-    ET.SubElement(child, "skipped")
+    parent = next(tree.iter("testcase"))
+    node = parent.find("properties/property").get("value")
+    child = ET.fromstring(ET.tostring(parent))
+    child.set("name", child.get("name") + " (i=1)")
+    ET.SubElement(child, "skipped", message="needs hardware")
     tree.getroot().append(child)
     tree.write(path)
     summary, problems = _union(shards, root, evidence)
-    assert problems == [] and summary["passed"] == 2 and summary["skipped"] == 0
+    assert summary["passed"] == 2 and summary["skipped"] == 0
+    assert problems == [f"skipped but not in tests/full_lane_expected_skips.tsv: {node} (i=1)\tneeds hardware"]
+    (root / "tests/full_lane_expected_skips.tsv").write_text(f"# reason\n{node} (i=1)\tneeds hardware\n")
+    assert _union(shards, root, evidence)[1] == []
+
+
+def test_shard_union_refuses_an_unlisted_skip_of_a_whole_test(tmp_path):
+    import xml.etree.ElementTree as ET
+    shards, root, evidence = _shard_evidence(tmp_path)
+    path = next(path for path in evidence.rglob("pytest.xml") if "workbench" not in path.read_text())
+    tree = ET.parse(path)
+    case = next(tree.iter("testcase"))
+    node = case.find("properties/property").get("value")
+    ET.SubElement(case, "skipped", message="no triangles produced")
+    tree.write(path)
+    summary, problems = _union(shards, root, evidence)
+    assert problems == [f"skipped but not in tests/full_lane_expected_skips.tsv: {node}\tno triangles produced"]
+    (root / "tests/full_lane_expected_skips.tsv").write_text(node + "\tno triangles produced\n")
+    summary, problems = _union(shards, root, evidence)
+    assert problems == [] and summary["skipped"] == 1
+
+
+@pytest.mark.parametrize("damage,message", [("twice", "reported twice"), ("foreign", "reported but not collected")])
+def test_shard_union_refuses_rows_that_do_not_match_the_collection(tmp_path, damage, message):
+    import xml.etree.ElementTree as ET
+    shards, root, evidence = _shard_evidence(tmp_path)
+    path = evidence / "application-full-2" / "application" / "pytest.xml"
+    tree = ET.parse(path)
+    row = ET.fromstring(ET.tostring(next(tree.iter("testcase"))))
+    if damage == "foreign":
+        row.find("properties/property").set("value", "tests/test_one.py::test_never_collected")
+        row.set("name", "test_never_collected")
+    tree.getroot().append(row)
+    tree.write(path)
+    assert any(message in problem for problem in _union(shards, root, evidence)[1])
 
 
 @pytest.mark.parametrize("damage,message", [
@@ -1242,7 +1279,14 @@ def test_union_accepts_what_the_runner_really_writes(tmp_path):
         "__pycache__", "meshability", "prepared_candidate_controls"))
     (tree / "tools/full_shard_weights.json").write_text(json.dumps({"default_seconds": 3, "seconds": {}}))
     (tree / "pytest.ini").write_text("[pytest]\npython_files = test_*.py\n")
+    # The runner's owner preflight is not under test: give the synthetic checkout its own
+    # owners, so this test needs no particular installed geometry or mesher.
+    (tree / "tools/anygeometry.py").write_text(
+        "IntersectionBatchPolicy = plan_intersections = apply_intersections = print\n")
+    (tree / "tools/anymesher.py").write_text("MeshAutomationOptions = MeshRecoveryIncomplete = print\n")
     (tree / "tests").mkdir()
+    (tree / "tests/test_subtests.py").write_text(
+        "def test_s(subtests):\n    for value in (1, 2):\n        with subtests.test(i=value):\n            pass\n")
     (tree / "tests/test_plain.py").write_text(
         "import pytest\n@pytest.mark.parametrize('value', [1, 2])\ndef test_a(value):\n    pass\n")
     (tree / "tests/test_qt_workbench.py").write_text("def test_real_qt_mesh_solve_save_reopen():\n    pass\n")
@@ -1264,7 +1308,7 @@ def test_union_accepts_what_the_runner_really_writes(tmp_path):
     shards = _shards()
     summary, problems = shards.verify(tmp_path / "evidence", tree, 2, tmp_path / "inventory")
     assert problems == []
-    assert summary["collected"] == summary["unsharded"] == summary["passed"] == 3
+    assert summary["collected"] == summary["unsharded"] == summary["passed"] == 4
 
 
 @pytest.mark.parametrize("arguments", [["--profile", "quick"], ["--profile", "full", "--shard", "1/12"]])

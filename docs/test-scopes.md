@@ -10,7 +10,9 @@ job cannot finish it. `tools/full_shards.py` gives every `tests/**/test_*.py` mo
 exactly one shard; `tools/full_shard_weights.json` only balances them. The `full_coverage`
 job collects the whole of `tests/` unsharded in the same environment and fails unless all
 12 shard jobs succeeded with the assigned modules, their tests are exactly that collection
-with none collected twice, every one has a result and the real software Qt smoke passed. A test that
+with none collected twice, every one has a result and the real software Qt smoke passed.
+Every skipped test or subtest must be listed in `tests/full_lane_expected_skips.tsv`
+(`test ID<TAB>reason`); an unlisted skip fails the check, which prints the line to add. A test that
 passes only after another module has run can behave differently when sharded. Without
 `--shard` the profile still runs the whole of `tests/` in one process.
 A test module that cannot import is reported as an error and fails the run, but no
