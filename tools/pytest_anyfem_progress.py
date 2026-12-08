@@ -11,9 +11,10 @@ import pytest
 
 from tools._python_stack_watchdog import PassiveWatchdog
 
-# Bound at import: tests inject failures by patching os.replace, and the journal
+# Bound at import: tests inject failures by patching these, and the journal
 # writes while those patches are still active.
 _replace = os.replace
+_sleep = time.sleep
 
 
 class _Journal:
@@ -61,7 +62,7 @@ class _Journal:
                     with self.path.open('a',encoding='utf8') as stream:
                         stream.write(json.dumps(dict(event='current_snapshot_error',sequence=self.sequence,error=str(error)))+'\n')
                     break
-                time.sleep(.01)
+                _sleep(.01)
         if live:
             compact = {key: value for key, value in row.items()
                        if key not in {"longrepr", "captured_sections"}}

@@ -945,6 +945,23 @@ def test_after():pass
     assert json.loads((output/'pytest-current.json').read_text())['event']=='session_finish'
 
 
+def test_a_test_that_fakes_the_clock_does_not_break_the_passive_watchdog(tmp_path):
+    # The watchdog thread takes snapshots while a test's patches are active.
+    body="""import os,time
+def test_fake_clock_and_disk(monkeypatch):
+ sleep=time.sleep
+ def fail(*args):raise OSError('injected failure')
+ monkeypatch.setattr(os,'replace',fail)
+ monkeypatch.setattr(time,'monotonic',fail)
+ monkeypatch.setattr(time,'sleep',fail)
+ sleep(.4)
+"""
+    result,output=_scalar_diagnostic_pytest(tmp_path,body,'-o','anyfem_snapshot_timeout=0.05')
+    assert result.returncode==0,result.stdout+result.stderr
+    status=json.loads((output/'python-stack-watchdog-status.json').read_text())
+    assert status['snapshots']>0 and not status['error'] and not status['status_error'],status
+
+
 def test_reusable_lane_retains_named_diagnostics():
     text=(ROOT/'.github/workflows/application-lane.yml').read_text()
     assert '--ci-diagnostics' in text and '--out reports/application' in text

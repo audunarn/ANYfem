@@ -117,7 +117,7 @@ in 8 of 40 runs of an isolated probe, 0 of 400 with retirement connected last).
 Fixed, with a regression test in the same file.
 
 `test_qt_section_library.py` was removed from the list on 2026-12-08: the lane now
-pins ANYsection `fc76b02e`, which has `SectionChoice`. Use that revision, not the
+pins ANYsection `fc76b02d`, which has `SectionChoice`. Use that revision, not the
 measured `940fe01` above, to run the gate.
 
 The four `test_hover_only_previews_visible_group_yellow_before_and_after_pressure`
