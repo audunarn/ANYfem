@@ -115,7 +115,7 @@ intermittent. Each has failed in a parallel run, and a single failure is not
 evidence of a regression; rerun alone, more than once, before attributing it to
 a change:
 
-- `test_qt_pressure_highlight_scope.py::test_hover_only_previews_visible_group_yellow_before_and_after_pressure` (all four; fixed 160 ms hover wait)
+- `test_qt_pressure_highlight_scope.py::test_hover_only_previews_visible_group_yellow_before_and_after_pressure` (all four; hover dropped with no preselection, see `KNOWN_FAILURES.md`)
 - `test_qt_pressure_scope_acceptance.py::test_hover_preview_matches_the_whole_collapsed_plate_scope`
 - `test_native_meshing_cache_reuse.py::test_serial_and_concurrent_component_meshing_publish_identical_meshes` (bounded wait)
 - `test_qt_geometry_cleaner.py::test_changed_document_discards_background_result` (also fails when run alone, with or without the isolation)

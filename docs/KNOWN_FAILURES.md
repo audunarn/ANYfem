@@ -117,7 +117,18 @@ in 8 of 40 runs of an isolated probe, 0 of 400 with retirement connected last).
 Fixed, with a regression test in the same file.
 
 `test_qt_section_library.py` was removed from the list on 2026-12-08: the lane now
-pins an ANYsection that has `SectionChoice`.
+pins ANYsection `fc76b02e`, which has `SectionChoice`. Use that revision, not the
+measured `940fe01` above, to run the gate.
+
+The four `test_hover_only_previews_visible_group_yellow_before_and_after_pressure`
+cases failed once more on 2026-12-08 (one full run), after the hover wait fix, with
+no preselected key. They are not listed: they pass alone and normally pass in a
+full run. The viewer drops a hover without any error when its surface is not under
+the mouse or a button is held. A held button, an open popup or an application modal
+dialog left behind reproduces the exact error in all four, so state left by an
+earlier test in the same worker is the likely cause; which test is not established.
+A full run on 2026-12-08 that checked after every test found no such state and the
+four passed. The failure message now reports the state.
 
 `test-scopes.md` names further intermittent tests; any of them failing also fails
 the gate.

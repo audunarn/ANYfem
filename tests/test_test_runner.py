@@ -961,8 +961,19 @@ def test_full_profile_still_runs_the_other_modules_after_a_collection_error(monk
     monkeypatch.setattr(runner,'owner_capabilities',lambda:None)
     monkeypatch.setattr(runner,'execute',execute)
     assert runner.main(['--profile','full','--out',str(tmp_path/'full')])==1
-    assert '--continue-on-collection-errors' in seen[0]
     assert json.loads((tmp_path/'full'/'run.json').read_text())['status']=='failed'
+    # Run real pytest with the lane's own options over one broken and one good module.
+    modules=tmp_path/'modules';modules.mkdir()
+    (modules/'test_broken.py').write_text('import a_module_that_does_not_exist\n')
+    (modules/'test_good.py').write_text('def test_good():pass\n')
+    config=tmp_path/'pytest.ini';config.write_text('[pytest]\n')
+    options=[value for value in seen[0][3:] if value!='tests' and not value.startswith('--junitxml=')]
+    environment={key:value for key,value in os.environ.items() if key not in ('PYTEST_ADDOPTS','PYTEST_PLUGINS')}
+    environment['PYTEST_DISABLE_PLUGIN_AUTOLOAD']='1'
+    result=subprocess.run([sys.executable,'-m','pytest',str(modules),*options,'-c',str(config),'--confcutdir',str(tmp_path),
+                           '-p','no:cacheprovider'],cwd=tmp_path,env=environment,capture_output=True,text=True,timeout=60)
+    assert result.returncode==1,result.stdout+result.stderr
+    assert '1 passed, 1 error' in result.stdout,result.stdout+result.stderr
 
 
 def test_lane_pins_a_section_library_that_exports_the_browser_choice():
