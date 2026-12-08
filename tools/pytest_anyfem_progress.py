@@ -11,6 +11,10 @@ import pytest
 
 from tools._python_stack_watchdog import PassiveWatchdog
 
+# Bound at import: tests inject failures by patching os.replace, and the journal
+# writes while those patches are still active.
+_replace = os.replace
+
 
 class _Journal:
     def __init__(self, config):
@@ -50,7 +54,7 @@ class _Journal:
         # sharing. The append-only journal above remains the primary evidence.
         for attempt in range(26):
             try:
-                temporary.replace(current)
+                _replace(temporary, current)
                 break
             except PermissionError as error:
                 if attempt == 25:

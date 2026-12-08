@@ -6,10 +6,15 @@ Only strong-reference frame/code metadata is read, never locals or source text.
 from datetime import datetime, timezone
 import json
 import math
+import os
 from pathlib import Path
 import sys
 import threading
 import time
+
+
+# Bound at import: a running test may have patched os.replace.
+_replace = os.replace
 
 
 class PassiveWatchdog:
@@ -68,7 +73,7 @@ class PassiveWatchdog:
             limits=dict(max_threads=self.max_threads, max_frames=self.max_frames, max_bytes=self.max_bytes),
             limitations=['requires GIL scheduling; native GIL-held hangs may prevent snapshots',
                          'bounded thread/frame metadata only; no locals or source captured'])), encoding='utf-8')
-        temporary.replace(target)
+        _replace(temporary, target)
 
     def arm(self, nodeid, phase):
         try:

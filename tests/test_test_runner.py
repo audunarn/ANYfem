@@ -930,6 +930,21 @@ def test_standard_faulthandler_dump_does_not_abort_the_scalar_test(tmp_path):
     assert rows[-1]['exit_status']==0
 
 
+def test_a_test_that_fails_os_replace_does_not_break_the_diagnostics(tmp_path):
+    # The journal publishes its snapshot after each phase, while the test's own
+    # monkeypatch is still active. It crashed the whole hosted full lane.
+    body="""import os
+def test_injected_disk_failure(monkeypatch):
+ def fail(*args):raise OSError('injected disk failure')
+ monkeypatch.setattr(os,'replace',fail)
+def test_after():pass
+"""
+    result,output=_scalar_diagnostic_pytest(tmp_path,body)
+    assert result.returncode==0,result.stdout+result.stderr
+    assert '2 passed' in result.stdout
+    assert json.loads((output/'pytest-current.json').read_text())['event']=='session_finish'
+
+
 def test_reusable_lane_retains_named_diagnostics():
     text=(ROOT/'.github/workflows/application-lane.yml').read_text()
     assert '--ci-diagnostics' in text and '--out reports/application' in text
