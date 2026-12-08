@@ -6,7 +6,9 @@ folders of all shards, and the unsharded collection recorded in the same environ
 fails unless the shards together are one complete, passing run of that collection.
 """
 import argparse
+import ast
 import json
+import os
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
@@ -51,12 +53,25 @@ def shard_files(root, index, count):
 
 
 def expected_skips(root):
-    """Test IDs allowed to be skipped in the hosted full lane; no file allows none."""
+    """``(ID, reason)`` pairs allowed in the hosted full lane; no file allows none.
+
+    The ID is a test, ``test (subtest)`` or, for a module skipped as a whole, its path.
+    """
     path = Path(root) / EXPECTED_SKIPS
     if not path.is_file():
         return set()
-    return {line.split("\t", 1)[0] for line in path.read_text(encoding="utf-8").splitlines()
+    return {tuple(line.split("\t", 1)) for line in path.read_text(encoding="utf-8").splitlines()
             if line and not line.startswith("#")}
+
+
+def _module_skip(row):
+    """``(path, reason)`` from a receipt's ``[classname, name, repr of (file, line, reason)]``."""
+    name = ".".join(filter(None, row[:2]))
+    try:
+        reason = ast.literal_eval(row[2])[2]
+    except (ValueError, SyntaxError, IndexError, TypeError):
+        reason = row[2]
+    return name.replace(".", "/") + ".py", " ".join(str(reason).split())
 
 
 def _rows(path):
@@ -86,14 +101,16 @@ def _load(path):
 
 
 def _skips(receipt):
-    """Modules skipped as a whole, by JUnit identity; the reason text carries paths."""
-    return {tuple(row[:2]) for row in receipt.get("collection_skips", [])}
+    """Modules skipped as a whole, as ``(path, reason)``."""
+    return {_module_skip(row) for row in receipt.get("collection_skips", [])}
 
 
-def verify(folder, root, count, inventory):
+def verify(folder, root, count, inventory, *, attempt=None):
     """``(summary, problems)`` over every shard evidence folder below ``folder``.
 
-    ``inventory`` is the evidence folder of the unsharded ``--collect-only`` run.
+    ``inventory`` is the evidence folder of the unsharded ``--collect-only`` run.  With
+    ``attempt`` (the workflow run attempt) every shard must have run in that attempt, so
+    that evidence left by an earlier one is never counted.
     """
     found = {}
     problems = []
@@ -110,7 +127,7 @@ def verify(folder, root, count, inventory):
     outcomes = {}
     failed = []
     skipped_modules = set()
-    skips = {}
+    skips = set()
     for index in range(1, count + 1):
         label = f"shard {index}"
         if len(found.get(index, ())) != 1:
@@ -119,6 +136,9 @@ def verify(folder, root, count, inventory):
             continue
         output, report = found[index][0]
         files = shard_files(root, index, count)
+        if attempt is not None and report.get("run_attempt") != attempt:
+            problems.append(f"{label}: evidence of run attempt {report.get('run_attempt')}, not {attempt}; "
+                            "re-run all jobs")
         try:
             selectors = _load(output / "suite-plan.json")["command_selectors"]
         except (OSError, ValueError, KeyError):
@@ -158,14 +178,14 @@ def verify(folder, root, count, inventory):
                     problems.append(f"{label}: {node} reported twice")
                 seen.add(node)
             if outcome == "skipped":
-                skips[name] = reason
+                skips.add((name, reason))
             if _RANK[outcome] >= _RANK[outcomes.get(node, "skipped")]:
                 outcomes[node] = outcome
         problems.extend(f"{label}: {node} collected but not reported" for node in nodes if node not in seen)
     problems.extend(f"failed: {name}" for name in sorted(set(failed)))
     # A skip is coverage not run; each one must be written down.
-    problems.extend(f"skipped but not in {EXPECTED_SKIPS}: {name}\t{skips[name]}"
-                    for name in sorted(set(skips) - expected_skips(root)))
+    problems.extend(f"skipped but not in {EXPECTED_SKIPS}: {name}\t{reason}"
+                    for name, reason in sorted((skips | skipped_modules) - expected_skips(root)))
     try:
         report = _load(Path(inventory) / "run.json")
         receipt = _load(Path(inventory) / "suite-collected.json")
@@ -183,9 +203,9 @@ def verify(folder, root, count, inventory):
                         for node in sorted(expected - set(owners)))
         problems.extend(f"in a shard but not in the unsharded collection: {node}"
                         for node in sorted(set(owners) - expected))
-        for name in sorted(skipped_modules ^ _skips(receipt)):
+        for name, reason in sorted(skipped_modules ^ _skips(receipt)):
             problems.append("module skipped in only one of the shards and the unsharded collection: "
-                            + "::".join(filter(None, name)))
+                            f"{name} ({reason})")
     if outcomes.get(SMOKE) != "passed":
         problems.append(f"required real software Qt smoke did not pass: {SMOKE}")
     summary = {"shards": len(found), "modules": len(modules(root)), "collected": len(owners),
@@ -203,7 +223,8 @@ def main(argv=None):
                         help="evidence folder of the unsharded --collect-only run")
     parser.add_argument("--root", type=Path, default=ROOT)
     options = parser.parse_args(argv)
-    summary, problems = verify(options.folder, options.root, options.count, options.inventory)
+    summary, problems = verify(options.folder, options.root, options.count, options.inventory,
+                               attempt=os.environ.get("GITHUB_RUN_ATTEMPT"))
     print(json.dumps(summary))
     for problem in problems:
         print(problem)

@@ -1106,7 +1106,8 @@ def _shard_evidence(tmp_path):
         folder = evidence / f"application-full-{index}" / "application"
         folder.mkdir(parents=True)
         (folder / "run.json").write_text(json.dumps({
-            "profile": "full", "status": "passed", "shard": {"index": index, "count": 2}}))
+            "profile": "full", "status": "passed", "shard": {"index": index, "count": 2},
+            "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT")}))
         (folder / "suite-plan.json").write_text(json.dumps({"command_selectors": files}))
         (folder / "suite-collected.json").write_text(json.dumps({"selected": [node], "collection_skips": []}))
         suite = ET.Element("testsuite", tests="1")
@@ -1126,7 +1127,7 @@ def _shard_evidence(tmp_path):
 
 def _union(shards, root, evidence):
     inventory = evidence.parent / "inventory"
-    summary, problems = shards.verify(evidence, root, 2, inventory)
+    summary, problems = shards.verify(evidence, root, 2, inventory, attempt=os.environ.get("GITHUB_RUN_ATTEMPT"))
     code = shards.main([str(evidence), "--count", "2", "--root", str(root), "--inventory", str(inventory)])
     assert code == (1 if problems else 0)
     return summary, problems
@@ -1158,6 +1159,31 @@ def test_shard_union_counts_a_passing_test_with_a_skipped_subtest_as_passed(tmp_
     assert _union(shards, root, evidence)[1] == []
 
 
+def test_shard_union_refuses_evidence_left_by_an_earlier_run_attempt(tmp_path, monkeypatch):
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    shards, root, evidence = _shard_evidence(tmp_path)
+    assert _union(shards, root, evidence)[1] == []
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    problems = _union(shards, root, evidence)[1]
+    assert len(problems) == 2 and all("evidence of run attempt 1, not 2" in problem for problem in problems)
+
+
+def test_shard_union_requires_a_listed_reason_for_a_module_skipped_as_a_whole(tmp_path):
+    shards, root, evidence = _shard_evidence(tmp_path)
+    folder = evidence / "application-full-2" / "application"
+    module = shards.shard_files(root, 2, 2)[0]
+    row = ["", module[:-3].replace("/", "."),
+           "('/home/runner/x/" + module + "', 14, \"Skipped: could not import 'ezdxf'\")"]
+    for path in (folder / "suite-collected.json", tmp_path / "inventory" / "suite-collected.json"):
+        data = json.loads(path.read_text())
+        data["collection_skips"] = [row]
+        path.write_text(json.dumps(data))
+    line = f"{module}\tSkipped: could not import 'ezdxf'"
+    assert _union(shards, root, evidence)[1] == ["skipped but not in tests/full_lane_expected_skips.tsv: " + line]
+    (root / "tests/full_lane_expected_skips.tsv").write_text(line + "\n")
+    assert _union(shards, root, evidence)[1] == []
+
+
 def test_shard_union_refuses_an_unlisted_skip_of_a_whole_test(tmp_path):
     import xml.etree.ElementTree as ET
     shards, root, evidence = _shard_evidence(tmp_path)
@@ -1172,6 +1198,9 @@ def test_shard_union_refuses_an_unlisted_skip_of_a_whole_test(tmp_path):
     (root / "tests/full_lane_expected_skips.tsv").write_text(node + "\tno triangles produced\n")
     summary, problems = _union(shards, root, evidence)
     assert problems == [] and summary["skipped"] == 1
+    # A listed test that is now skipped for another reason is a new, unlisted skip.
+    (root / "tests/full_lane_expected_skips.tsv").write_text(node + "\tneeds hardware\n")
+    assert _union(shards, root, evidence)[1] != []
 
 
 @pytest.mark.parametrize("damage,message", [("twice", "reported twice"), ("foreign", "reported but not collected")])
@@ -1285,8 +1314,11 @@ def test_union_accepts_what_the_runner_really_writes(tmp_path):
         "IntersectionBatchPolicy = plan_intersections = apply_intersections = print\n")
     (tree / "tools/anymesher.py").write_text("MeshAutomationOptions = MeshRecoveryIncomplete = print\n")
     (tree / "tests").mkdir()
-    (tree / "tests/test_subtests.py").write_text(
-        "def test_s(subtests):\n    for value in (1, 2):\n        with subtests.test(i=value):\n            pass\n")
+    # The native subtests fixture arrived in pytest 9; pytest 8 is still allowed.
+    native_subtests = int(pytest.__version__.split(".")[0]) >= 9
+    if native_subtests:
+        (tree / "tests/test_subtests.py").write_text(
+            "def test_s(subtests):\n    for value in (1, 2):\n        with subtests.test(i=value):\n            pass\n")
     (tree / "tests/test_plain.py").write_text(
         "import pytest\n@pytest.mark.parametrize('value', [1, 2])\ndef test_a(value):\n    pass\n")
     (tree / "tests/test_qt_workbench.py").write_text("def test_real_qt_mesh_solve_save_reopen():\n    pass\n")
@@ -1306,9 +1338,11 @@ def test_union_accepts_what_the_runner_really_writes(tmp_path):
     for index in (1, 2):
         run(f"evidence/{index}", "--shard", f"{index}/2")
     shards = _shards()
-    summary, problems = shards.verify(tmp_path / "evidence", tree, 2, tmp_path / "inventory")
-    assert problems == []
-    assert summary["collected"] == summary["unsharded"] == summary["passed"] == 4
+    summary, problems = shards.verify(tmp_path / "evidence", tree, 2, tmp_path / "inventory",
+                                      attempt=environment.get("GITHUB_RUN_ATTEMPT"))
+    # The skipped module is reported with the reason the runner really recorded.
+    assert problems == ["skipped but not in tests/full_lane_expected_skips.tsv: tests/test_skipped.py\tSkipped: not here"]
+    assert summary["collected"] == summary["unsharded"] == summary["passed"] == 3 + native_subtests
 
 
 @pytest.mark.parametrize("arguments", [["--profile", "quick"], ["--profile", "full", "--shard", "1/12"]])

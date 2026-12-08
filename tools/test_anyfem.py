@@ -623,6 +623,7 @@ def main(argv=None):
               "acceptance": "not established", "status": "running"}
     if shard:
         report["shard"] = {"index": shard[0], "count": shard[1]}
+        report["run_attempt"] = environment.get("GITHUB_RUN_ATTEMPT")
         report["scope"] = (f"shard {shard[0]}/{shard[1]} of the required manager application suite; "
                            "acceptance needs the union check of every shard")
     if options.collect_only:
