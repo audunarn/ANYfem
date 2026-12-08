@@ -4,6 +4,10 @@ Use Ubuntu-24.04 with WSLg. This launcher uses installed packages in the existin
 `reports/qt/linux-env` Linux environment, independently of dirty source checkouts.
 Set `ANYFEM_LINUX_PYTHON` inside WSL to use another prepared Linux environment.
 
+ANYfem requires Python 3.14 or newer. Environments prepared earlier on an older
+Python (including the ones named here) cannot install current ANYfem and the
+launcher refuses them; prepare a new 3.14 environment first.
+
 The coordinated PR10/Qt integration environment is
 `reports/qt/integration-pr10/linux-env`. Launch that tested environment with:
 

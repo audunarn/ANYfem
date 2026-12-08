@@ -12,7 +12,8 @@ code is inert there and refuses cleanly.
 ## Install for development
 
 Install Python, Git and Apple's Command Line Tools (`xcode-select --install`).
-From the ANYfem checkout, use a **new directory outside all source trees**:
+ANYfem requires Python 3.14 or newer, so `python3` below must be such an
+interpreter. From the ANYfem checkout, use a **new directory outside all source trees**:
 
 ```sh
 python3 tools/bootstrap_macos.py --work-dir "$HOME/anyfem-mac-build-1"

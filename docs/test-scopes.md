@@ -7,7 +7,7 @@ submodel dispatch. Its owned process-tree deadline is 600 seconds, excluding set
 `full` is the required ANYfem application suite on Ubuntu/Python 3.14 with 1200 seconds.
 Unknown ordinary tests remain in full. Manager/UI acceptance filenames confer no
 exemption. `unit` (`fast`), `integration`, `focused` and `qt` remain available.
-`compatibility` has 300 seconds across each existing three OS/four Python combination;
+`compatibility` has 300 seconds across each of the three OS lanes on Python 3.14;
 its installed-wheel isolated build/mesh/solve/reopen smoke executes within the same owned test tree.
 
 Unmatched expensive scientific/refinement campaigns live in `diagnostics/`,

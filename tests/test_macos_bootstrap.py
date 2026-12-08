@@ -71,3 +71,19 @@ def test_macos_workflow_is_one_bounded_manual_or_scheduled_lane_call():
     assert "repository:" not in text and "ref:" not in text, "pins belong to the shared lane only"
     lane = (root / ".github/workflows/application-lane.yml").read_text(encoding="utf-8")
     assert re.search(r"timeout-minutes: \d+", lane), "the lane bounds every job it runs"
+
+
+def test_bootstrap_refuses_python_older_than_314_before_fetching(monkeypatch, tmp_path, capsys):
+    from tools import bootstrap_macos
+
+    def fetched():
+        raise AssertionError("pins were read before the Python version was refused")
+
+    monkeypatch.setattr(bootstrap_macos.sys, "platform", "darwin")
+    monkeypatch.setattr(bootstrap_macos.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(bootstrap_macos.sys, "version_info", (3, 13, 9, "final", 0))
+    monkeypatch.setattr(bootstrap_macos, "source_pins", fetched)
+    with pytest.raises(SystemExit):
+        bootstrap_macos.main(["--work-dir", str(tmp_path / "work")])
+    assert "Python 3.14" in capsys.readouterr().err
+    assert not (tmp_path / "work").exists()
