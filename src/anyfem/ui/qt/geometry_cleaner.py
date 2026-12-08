@@ -109,6 +109,8 @@ class ReportExportWorker(QThread):
 
 def _retain_worker(worker):
     # A running QThread must outlive its dialog, including application shutdown.
+    # Call this only after every other connection to ``finished``: slots queue in
+    # connection order, and deleting the thread first can drop the ones after it.
     _active_workers.add(worker)
     def release():
         _active_workers.discard(worker)
@@ -529,10 +531,10 @@ class GeometryCleanerDialog(QDialog):
         document["delivery_seconds"] = getattr(self, "delivery_seconds", None)
         worker = ReportExportWorker(self.report, path, document)
         self.exporter = worker
-        _retain_worker(worker)
         worker.completed.connect(lambda target: self.feedback.setText(f"Full diagnosis report saved: {target}"))
         worker.failed.connect(lambda message: self.feedback.setText(message))
         worker.finished.connect(lambda job=worker: self._export_finished(job))
+        _retain_worker(worker)
         self.export_button.setEnabled(False)
         worker.start()
         return worker

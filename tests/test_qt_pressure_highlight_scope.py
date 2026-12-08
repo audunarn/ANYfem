@@ -7,6 +7,7 @@ if os.environ.get('ANYFEM_RUN_QT_TESTS')!='1':pytest.skip('Qt tests disabled',al
 from PySide6.QtCore import QPoint,Qt
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 from anygeometry import EntityRef
 from anyfem import commands
 from anyfem.selection import entity_tag
@@ -88,6 +89,10 @@ def test_hover_only_previews_visible_group_yellow_before_and_after_pressure(wind
         assert canvas._pending_hover is None,'hover was never delivered'
         qapp.processEvents()
         assert not window.selection.items
+        # The viewer drops a hover silently; name the leftover input state that can cause it.
+        assert canvas.preselected_key is not None,(
+            f'hover dropped: under_mouse={surface.underMouse()} buttons={QApplication.mouseButtons()} '
+            f'popup={QApplication.activePopupWidget()} modal={QApplication.activeModalWidget()}')
         assert canvas.preselected_key.startswith('anyfem:face-group:')
         pixels=np.asarray(canvas.capture_image().convert('RGB'),dtype=int)
         expected=np.asarray(QColor('#ffd166').getRgb()[:3])

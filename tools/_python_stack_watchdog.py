@@ -6,10 +6,17 @@ Only strong-reference frame/code metadata is read, never locals or source text.
 from datetime import datetime, timezone
 import json
 import math
+import os
 from pathlib import Path
 import sys
 import threading
 import time
+
+
+# Bound at import: a running test may have patched these, and this thread runs
+# while its patches are active.
+_replace = os.replace
+_monotonic = time.monotonic
 
 
 class PassiveWatchdog:
@@ -68,7 +75,7 @@ class PassiveWatchdog:
             limits=dict(max_threads=self.max_threads, max_frames=self.max_frames, max_bytes=self.max_bytes),
             limitations=['requires GIL scheduling; native GIL-held hangs may prevent snapshots',
                          'bounded thread/frame metadata only; no locals or source captured'])), encoding='utf-8')
-        temporary.replace(target)
+        _replace(temporary, target)
 
     def arm(self, nodeid, phase):
         try:
@@ -77,7 +84,7 @@ class PassiveWatchdog:
                 if self._closed:
                     raise RuntimeError('passive snapshot observer already closed')
                 self._active = (str(nodeid)[:1024], phase, len(str(nodeid)) > 1024)
-                self._due = time.monotonic() + self.interval
+                self._due = _monotonic() + self.interval
                 if self._thread is None:
                     self._thread = threading.Thread(target=self._run, name='anyfem-python-snapshot', daemon=True)
                     self._thread.start()
@@ -180,12 +187,12 @@ class PassiveWatchdog:
                         if self._active is None or self._exhausted:
                             self._condition.wait()
                             continue
-                        remaining = self._due - time.monotonic()
+                        remaining = self._due - _monotonic()
                         if remaining > 0:
                             self._condition.wait(remaining)
                             continue
                         data = self._snapshot()
-                        self._due = time.monotonic() + self.interval
+                        self._due = _monotonic() + self.interval
                         break
                     if self._stop:
                         return

@@ -259,6 +259,31 @@ def test_background_diagnosis_keeps_events_alive_and_exports_all_pages(window, q
     dialog.reject()
 
 
+def test_export_worker_is_retired_only_after_the_dialog_heard_it_finish(window, qapp, tmp_path, monkeypatch):
+    # Retiring the thread before the dialog's queued ``finished`` handler could drop
+    # that handler, leaving "an export is already running" for the life of the dialog.
+    from PySide6.QtCore import SIGNAL
+    from anyfem.ui.qt import geometry_cleaner
+    install(window)
+    dialog = window.open_geometry_cleaner()
+    scan(dialog, qapp)
+    handlers_before_retention = []
+    retain = geometry_cleaner._retain_worker
+
+    def spy(worker):
+        handlers_before_retention.append(worker.receivers(SIGNAL("finished()")))
+        retain(worker)
+
+    monkeypatch.setattr(geometry_cleaner, "_retain_worker", spy)
+    # The loss was a race (about one export in five), so repeat it.
+    for index in range(30):
+        dialog.save_report(tmp_path / f"findings-{index}.json")
+        wait_until(lambda: dialog.exporter is None, timeout=5)
+        assert dialog.export_button.isEnabled()
+    assert handlers_before_retention == [1] * 30
+    dialog.reject()
+
+
 def test_cancel_and_close_retire_actual_worker_without_mutation(window, qapp):
     install(window)
     before = project_to_dict(window.project)

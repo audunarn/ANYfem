@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -929,6 +930,38 @@ def test_standard_faulthandler_dump_does_not_abort_the_scalar_test(tmp_path):
     assert rows[-1]['exit_status']==0
 
 
+def test_a_test_that_fails_os_replace_does_not_break_the_diagnostics(tmp_path):
+    # The journal publishes its snapshot after each phase, while the test's own
+    # monkeypatch is still active. It crashed the whole hosted full lane.
+    body="""import os
+def test_injected_disk_failure(monkeypatch):
+ def fail(*args):raise OSError('injected disk failure')
+ monkeypatch.setattr(os,'replace',fail)
+def test_after():pass
+"""
+    result,output=_scalar_diagnostic_pytest(tmp_path,body)
+    assert result.returncode==0,result.stdout+result.stderr
+    assert '2 passed' in result.stdout
+    assert json.loads((output/'pytest-current.json').read_text())['event']=='session_finish'
+
+
+def test_a_test_that_fakes_the_clock_does_not_break_the_passive_watchdog(tmp_path):
+    # The watchdog thread takes snapshots while a test's patches are active.
+    body="""import os,time
+def test_fake_clock_and_disk(monkeypatch):
+ sleep=time.sleep
+ def fail(*args):raise OSError('injected failure')
+ monkeypatch.setattr(os,'replace',fail)
+ monkeypatch.setattr(time,'monotonic',fail)
+ monkeypatch.setattr(time,'sleep',fail)
+ sleep(.4)
+"""
+    result,output=_scalar_diagnostic_pytest(tmp_path,body,'-o','anyfem_snapshot_timeout=0.05')
+    assert result.returncode==0,result.stdout+result.stderr
+    status=json.loads((output/'python-stack-watchdog-status.json').read_text())
+    assert status['snapshots']>0 and not status['error'] and not status['status_error'],status
+
+
 def test_reusable_lane_retains_named_diagnostics():
     text=(ROOT/'.github/workflows/application-lane.yml').read_text()
     assert '--ci-diagnostics' in text and '--out reports/application' in text
@@ -948,3 +981,42 @@ def test_canonical_results_runtime_install_does_not_share_editable_source_roots(
     assert '-e .ecosystem/ANYfeSolver-results/packages/results' not in text
     assert 'python -m pip install --no-deps .ecosystem/ANYfeSolver-results/packages/results' in text
     assert 'anyfesolver_results.principals' in text
+
+
+def test_full_profile_still_runs_the_other_modules_after_a_collection_error(monkeypatch,tmp_path):
+    # One module that cannot import used to interrupt pytest before any test ran.
+    seen=[]
+    def execute(command,log,environment):
+        seen.append(command)
+        log.write_text('failed')
+        return 1
+    monkeypatch.setattr(runner,'owner_capabilities',lambda:None)
+    monkeypatch.setattr(runner,'execute',execute)
+    assert runner.main(['--profile','full','--out',str(tmp_path/'full')])==1
+    assert json.loads((tmp_path/'full'/'run.json').read_text())['status']=='failed'
+    # Run real pytest with the lane's own options over one broken and one good module.
+    modules=tmp_path/'modules';modules.mkdir()
+    (modules/'test_broken.py').write_text('import a_module_that_does_not_exist\n')
+    (modules/'test_good.py').write_text('def test_good():pass\n')
+    config=tmp_path/'pytest.ini';config.write_text('[pytest]\n')
+    options=[value for value in seen[0][3:] if value!='tests' and not value.startswith('--junitxml=')]
+    environment={key:value for key,value in os.environ.items() if key not in ('PYTEST_ADDOPTS','PYTEST_PLUGINS')}
+    environment['PYTEST_DISABLE_PLUGIN_AUTOLOAD']='1'
+    result=subprocess.run([sys.executable,'-m','pytest',str(modules),*options,'-c',str(config),'--confcutdir',str(tmp_path),
+                           '-p','no:cacheprovider'],cwd=tmp_path,env=environment,capture_output=True,text=True,timeout=60)
+    assert result.returncode==1,result.stdout+result.stderr
+    assert '1 passed, 1 error' in result.stdout,result.stdout+result.stderr
+
+
+def test_lane_pins_a_section_library_that_exports_the_browser_choice():
+    # tests/test_qt_section_library.py imports anysection.SectionChoice, added after 940fe01.
+    text=(ROOT/'.github/workflows/application-lane.yml').read_text()
+    assert 'ref: fc76b02d7f2f456e52966dc28bc6779586614096' in text
+
+
+def test_known_failures_doc_names_the_solver_revision_the_lane_checks_out():
+    lane=(ROOT/'.github/workflows/application-lane.yml').read_text()
+    pins=set(re.findall(r'repository: audunarn/ANYfeSolver\s+(?:#[^\n]*\s+)?ref: ([0-9a-f]{40})',lane))
+    assert len(pins)==1
+    doc=(ROOT/'docs/KNOWN_FAILURES.md').read_text(encoding='utf-8')
+    assert re.findall(r'current CI pin is \x60([0-9a-f]{40})\x60',doc)==list(pins)

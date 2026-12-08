@@ -5,6 +5,8 @@ software Qt, pressure preparation/mapping/apply/undo, cancellation and stale
 callbacks, plus tiny real geometry/mesh/solve/project-reopen routes and shell/solid
 submodel dispatch. Its owned process-tree deadline is 600 seconds, excluding setup.
 `full` is the required ANYfem application suite on Ubuntu/Python 3.14 with 1200 seconds.
+A test module that cannot import is reported as an error and fails the run, but no
+longer stops the other modules from running (`--continue-on-collection-errors`).
 Unknown ordinary tests remain in full. Manager/UI acceptance filenames confer no
 exemption. `unit` (`fast`), `integration`, `focused` and `qt` remain available.
 `compatibility` has 300 seconds across each of the three OS lanes on Python 3.14;
@@ -113,9 +115,8 @@ intermittent. Each has failed in a parallel run, and a single failure is not
 evidence of a regression; rerun alone, more than once, before attributing it to
 a change:
 
-- `test_qt_pressure_highlight_scope.py::test_hover_only_previews_visible_group_yellow_before_and_after_pressure` (all four; fixed 160 ms hover wait)
+- `test_qt_pressure_highlight_scope.py::test_hover_only_previews_visible_group_yellow_before_and_after_pressure` (all four; hover dropped with no preselection, see `KNOWN_FAILURES.md`)
 - `test_qt_pressure_scope_acceptance.py::test_hover_preview_matches_the_whole_collapsed_plate_scope`
-- `test_qt_geometry_cleaner.py::test_background_diagnosis_keeps_events_alive_and_exports_all_pages` (bounded wait)
 - `test_native_meshing_cache_reuse.py::test_serial_and_concurrent_component_meshing_publish_identical_meshes` (bounded wait)
 - `test_qt_geometry_cleaner.py::test_changed_document_discards_background_result` (also fails when run alone, with or without the isolation)
 - `test_drawing_thickness_side.py::test_command_line_takes_representation_and_repeatable_side_overrides` (Windows access denied on rename)

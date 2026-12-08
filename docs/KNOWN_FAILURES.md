@@ -1,6 +1,6 @@
 # Known test failures
 
-List: [`tests/known_failures.tsv`](../tests/known_failures.tsv) (59 entries).
+List: [`tests/known_failures.tsv`](../tests/known_failures.tsv) (58 entries).
 Gate: [`tools/known_failures.py`](../tools/known_failures.py), run through
 [`tools/known_failures_run.py`](../tools/known_failures_run.py).
 
@@ -23,7 +23,7 @@ The list holds for this environment only; it is not a hosted-CI list.
   Pillow 12.3.0, wgpu 0.32.0, moderngl 5.13.0
 - ANYgeometry `601baa99734ffe015813737100f857efaa2b06d6`
 - ANYfeSolver and `packages/results` `52c6e3dc9ffe281323ef05069ca2f84b11fcd34f`
-  (historical measured revision; the current CI pin is `4e50aaf71638727813c625beaf098166ce6a8338`)
+  (historical measured revision; the current CI pin is `103aa92f1e5bef1054d767b26a39685f88391c9c`)
 - ANYmesh `594e6ae5b4573a8ffa7d52bf3acb16fc4c93af4a`, native build (same tree as
   the pinned `7539043a502d9912b2cdc88e9dc4ae24f5fb5834`)
 - ANYpost `9eb9713`, ANYmaterial `d8a233e`, ANYhydro `0575864`, ANYstability
@@ -102,13 +102,33 @@ hover is delivered. All four passed in run 2.
 
 ## Not listed: the gate fails when these fail
 
-Intermittent bounded waits, also recorded in `test-scopes.md`. Both failed in run
-2, passed three times when run alone, and passed in run 3:
+Intermittent bounded waits, also recorded in `test-scopes.md`. This one failed in
+run 2, passed three times when run alone, and passed in run 3:
 
-- `test_qt_geometry_cleaner.py::test_background_diagnosis_keeps_events_alive_and_exports_all_pages`
-  (20 s export wait)
 - `test_native_meshing_cache_reuse.py::test_serial_and_concurrent_component_meshing_publish_identical_meshes`
   (5 s idle wait)
+
+The 20 s export wait of
+`test_qt_geometry_cleaner.py::test_background_diagnosis_keeps_events_alive_and_exports_all_pages`
+failed in the same run. Cause, found 2026-12-08: an application defect, not slow
+export. The export thread was connected to its retirement before the dialog's
+`finished` handler, so it could be deleted before the dialog heard it finish (lost
+in 8 of 40 runs of an isolated probe, 0 of 400 with retirement connected last).
+Fixed, with a regression test in the same file.
+
+`test_qt_section_library.py` was removed from the list on 2026-12-08: the lane now
+pins ANYsection `fc76b02d`, which has `SectionChoice`. Use that revision, not the
+measured `940fe01` above, to run the gate.
+
+The four `test_hover_only_previews_visible_group_yellow_before_and_after_pressure`
+cases failed once more on 2026-12-08 (one full run), after the hover wait fix, with
+no preselected key. They are not listed: they pass alone and normally pass in a
+full run. The viewer drops a hover without any error when its surface is not under
+the mouse or a button is held. A held button, an open popup or an application modal
+dialog left behind reproduces the exact error in all four, so state left by an
+earlier test in the same worker is the likely cause; which test is not established.
+A full run on 2026-12-08 that checked after every test found no such state and the
+four passed. The failure message now reports the state.
 
 `test-scopes.md` names further intermittent tests; any of them failing also fails
 the gate.
