@@ -27,9 +27,9 @@ receipt, preserves logs and JUnit, and fails on deadline with owned descendant
 cleanup. Inherited pytest filtering/plugins cannot narrow the scope. Static
 inventory exclusions have reasons and hashes; actual collection records selected
 node identities, collection errors and original outcomes. Release/manual retains
-all twelve supported OS/Python compatibility lanes with 300 seconds per test lane,
+all three supported OS compatibility lanes (Python 3.14) with 300 seconds per test lane,
 installed-wheel checks, licensing and distribution gates. Setup/build time is
-separate. Full is one Ubuntu/Python 3.13application lane. Exact caller positives
+separate. Full is one Ubuntu/Python 3.14 application lane. Exact caller positives
 have their own fresh-interpreter lane and four-case union.
 
 These profiles do not establish scientific, installed-artifact, physical GPU,

@@ -4,10 +4,10 @@ The default `python tools/test_anyfem.py` runs `quick`: manager contracts,
 software Qt, pressure preparation/mapping/apply/undo, cancellation and stale
 callbacks, plus tiny real geometry/mesh/solve/project-reopen routes and shell/solid
 submodel dispatch. Its owned process-tree deadline is 600 seconds, excluding setup.
-`full` is the required ANYfem application suite on Ubuntu/Python 3.13 with 1200 seconds.
+`full` is the required ANYfem application suite on Ubuntu/Python 3.14 with 1200 seconds.
 Unknown ordinary tests remain in full. Manager/UI acceptance filenames confer no
 exemption. `unit` (`fast`), `integration`, `focused` and `qt` remain available.
-`compatibility` has 300 seconds across each existing three OS/four Python combination;
+`compatibility` has 300 seconds across each of the three OS lanes on Python 3.14;
 its installed-wheel isolated build/mesh/solve/reopen smoke executes within the same owned test tree.
 
 Unmatched expensive scientific/refinement campaigns live in `diagnostics/`,
@@ -29,8 +29,8 @@ and plugin lists are removed and recorded. Timeout is failure 124 with partial l
 owned Windows Jobs/POSIX process groups retire descendants before completion.
 Existing evidence directories are refused.
 
-Push/PR runs one Ubuntu/Python 3.13 quick lane including software Qt. Release/manual
-runs full once, all 12 compatibility lanes, small Windows/Ubuntu Qt checks on 3.11/3.14,
+Push/PR runs one Ubuntu/Python 3.14 quick lane including software Qt. Release/manual
+runs full once, all 3 compatibility lanes, small Windows/Ubuntu Qt checks on 3.14,
 one focused Linux GPU smoke and the separate exact caller lane. Licensing,
 distribution checks, dependency resolution and isolated installed-wheel checks
 remain required. Publishing retains its separate distribution gates.

@@ -66,9 +66,9 @@ on:
 permissions:
   contents: read
 env:
-  # The ANYgeometry source pinned in pyproject.toml (601baa9 of ANYgeometry main; the route tests were last run
+  # The ANYgeometry source pinned in pyproject.toml (82b8e1b of ANYgeometry main; the route tests were last run
   # locally against an earlier pin, 5f68177).
-  ANYGEOMETRY_REF: 601baa99734ffe015813737100f857efaa2b06d6
+  ANYGEOMETRY_REF: 82b8e1b718f7d128d665c8e91b897cd1a3f2055b
 # Superseded pull-request runs are cancelled.  A re-run attempt and every other run (main pushes, tags, schedules,
 # dispatches) gets a group of its own, so it is never cancelled or replaced by a newer run.
 concurrency:

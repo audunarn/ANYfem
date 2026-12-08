@@ -17,12 +17,12 @@ QT = WORKFLOWS / 'qt-tests.yml'
 HEADLESS = WORKFLOWS / 'tests.yml'
 LANE = WORKFLOWS / 'application-lane.yml'
 LANE_USE = './.github/workflows/application-lane.yml'
-PHYSICAL_SOLVER = '4e50aaf71638727813c625beaf098166ce6a8338'
-RESULTS_SOLVER = '4e50aaf71638727813c625beaf098166ce6a8338'
+PHYSICAL_SOLVER = '103aa92f1e5bef1054d767b26a39685f88391c9c'
+RESULTS_SOLVER = '103aa92f1e5bef1054d767b26a39685f88391c9c'
 POST = '9eb9713b92c1b3a476301150b5e89e350d515844'
-VIEWER = '6fa628bc3a9e1c74548901678ff2ee8033e6c5dc'
-GEOMETRY = '601baa99734ffe015813737100f857efaa2b06d6'
-MESHER = '12c318d614497342dcb32360d62f7c47b585d180'
+VIEWER = '9f88d1aff6ee26d100829c89b0a22104c3eebb5d'
+GEOMETRY = '82b8e1b718f7d128d665c8e91b897cd1a3f2055b'
+MESHER = '2de542515ec61b6c228c5874576c86a7f2f25508'
 
 
 def _checkouts(text):
@@ -96,7 +96,7 @@ def test_qt_keeps_viewer_runtime_matrix_and_native_mesher_gates():
     jobs = _jobs(qt)
     assert set(jobs) == {'qt', 'gpu'}
     assert 'os: [windows-latest, ubuntu-latest]' in jobs['qt']
-    assert "python: ['3.11', '3.14']" in jobs['qt']
+    assert "python: ['3.14']" in jobs['qt']
     for job in jobs.values():
         assert re.search(r'^      profile: qt$', job, re.M)
     assert re.search(r'^      backend: gpu$', jobs['gpu'], re.M)

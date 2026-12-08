@@ -10,13 +10,13 @@ on:
         default: ubuntu-latest
       python:
         type: string
-        default: '3.13'
+        default: '3.14'
       qualification_case:
         type: string
         default: all
       mesher_ref:
         type: string
-        default: '12c318d614497342dcb32360d62f7c47b585d180'
+        default: '2de542515ec61b6c228c5874576c86a7f2f25508'
       backend:
         type: string
         default: software
@@ -44,7 +44,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: audunarn/ANY3dView
-          ref: 6fa628bc3a9e1c74548901678ff2ee8033e6c5dc
+          ref: 9f88d1aff6ee26d100829c89b0a22104c3eebb5d
           path: .ecosystem/ANY3dView
       # ANYfeSolver carries qualification paths near the Windows MAX_PATH limit.
       - name: Allow long paths on Windows
@@ -54,13 +54,13 @@ jobs:
         with:
           repository: audunarn/ANYfeSolver
           # Updated Q4/S3 owner laws, same as the headless matrix.
-          ref: 4e50aaf71638727813c625beaf098166ce6a8338
+          ref: 103aa92f1e5bef1054d767b26a39685f88391c9c
           path: .ecosystem/ANYfeSolver
       # Results-only API repair: preserve the physical solver revision above.
       - uses: actions/checkout@v4
         with:
           repository: audunarn/ANYfeSolver
-          ref: 4e50aaf71638727813c625beaf098166ce6a8338
+          ref: 103aa92f1e5bef1054d767b26a39685f88391c9c
           path: .ecosystem/ANYfeSolver-results
       - uses: actions/checkout@v4
         with:
@@ -90,7 +90,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: audunarn/ANYgeometry
-          ref: 601baa99734ffe015813737100f857efaa2b06d6
+          ref: 82b8e1b718f7d128d665c8e91b897cd1a3f2055b
           path: .ecosystem/ANYgeometry
       - uses: actions/checkout@v4
         with:

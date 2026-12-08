@@ -16,7 +16,7 @@ on:
         options: [all, reported-spline-four-face]
       mesher_ref:
         type: string
-        default: '12c318d614497342dcb32360d62f7c47b585d180'
+        default: '2de542515ec61b6c228c5874576c86a7f2f25508'
 permissions:
   contents: read
 # Superseded pull-request runs are cancelled.  A re-run attempt and every other run (main pushes, tags, schedules,
@@ -42,7 +42,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ['3.11', '3.12', '3.13', '3.14']
+        python: ['3.14']
     uses: ./.github/workflows/application-lane.yml
     with:
       profile: compatibility

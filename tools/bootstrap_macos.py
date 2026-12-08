@@ -139,6 +139,8 @@ def main(argv=None):
     mac = sys.platform == "darwin" and platform.machine() == "arm64"
     if not mac:
         parser.error("this bootstrap targets a native Apple Silicon macOS Python")
+    if sys.version_info < (3, 14):
+        parser.error("ANYfem requires Python 3.14 or newer; run this bootstrap with a 3.14 interpreter")
     pins = source_pins()
     work = fresh_work_directory(options.work_dir)
     runner = Commands(work)

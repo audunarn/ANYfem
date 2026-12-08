@@ -1,32 +1,30 @@
 # Qt on WSL
 
-Use Ubuntu-24.04 with WSLg. This launcher uses installed packages in the existing
-`reports/qt/linux-env` Linux environment, independently of dirty source checkouts.
-Set `ANYFEM_LINUX_PYTHON` inside WSL to use another prepared Linux environment.
+Use Ubuntu-24.04 with WSLg. This launcher uses installed packages in a prepared
+Linux environment, independently of dirty source checkouts.
 
-The coordinated PR10/Qt integration environment is
-`reports/qt/integration-pr10/linux-env`. Launch that tested environment with:
-
-```powershell
-wsl -d Ubuntu-24.04 -- env ANYFEM_LINUX_PYTHON=/mnt/c/Github/ANYfem/reports/qt/integration-pr10/linux-env/bin/python bash /mnt/c/Github/ANYfem/tools/run_qt_wsl.sh launch
-```
+ANYfem requires Python 3.14 or newer, and the launcher refuses an older
+environment. Environments prepared earlier (`reports/qt/linux-env`,
+`reports/qt/integration-pr10/linux-env`) used an older Python: prepare a new
+3.14 environment and name its interpreter in `ANYFEM_LINUX_PYTHON`. In the
+commands below, replace `/path/to/env314` with that environment.
 
 From PowerShell, start the workbench:
 
 ```powershell
-wsl -d Ubuntu-24.04 -- bash /mnt/c/Github/ANYfem/tools/run_qt_wsl.sh launch
+wsl -d Ubuntu-24.04 -- env ANYFEM_LINUX_PYTHON=/path/to/env314/bin/python bash /mnt/c/Github/ANYfem/tools/run_qt_wsl.sh launch
 ```
 
 Check OpenGL startup, viewport capture and shutdown:
 
 ```powershell
-wsl -d Ubuntu-24.04 -- bash /mnt/c/Github/ANYfem/tools/run_qt_wsl.sh smoke gpu
+wsl -d Ubuntu-24.04 -- env ANYFEM_LINUX_PYTHON=/path/to/env314/bin/python bash /mnt/c/Github/ANYfem/tools/run_qt_wsl.sh smoke gpu
 ```
 
 Check the independent Qt software viewer:
 
 ```powershell
-wsl -d Ubuntu-24.04 -- bash /mnt/c/Github/ANYfem/tools/run_qt_wsl.sh smoke software
+wsl -d Ubuntu-24.04 -- env ANYFEM_LINUX_PYTHON=/path/to/env314/bin/python bash /mnt/c/Github/ANYfem/tools/run_qt_wsl.sh smoke software
 ```
 
 Each run writes package versions/origins, effective Qt platform, backend diagnostics
