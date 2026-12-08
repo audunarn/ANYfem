@@ -1402,3 +1402,18 @@ def test_collect_only_is_only_the_unsharded_full_inventory(arguments, capsys):
         runner.main([*arguments, "--collect-only", "--dry-run"])
     assert refusal.value.code == 2
     assert "inventory" in capsys.readouterr().err
+
+
+def test_pytest_discovery_settings_stay_the_ones_the_full_lane_assumes():
+    # The union compares shards with an unsharded collection from the same checkout, so a
+    # setting that narrows discovery would narrow both alike.  Change these deliberately.
+    import tomllib
+    with (ROOT / "pyproject.toml").open("rb") as stream:
+        options = tomllib.load(stream)["tool"]["pytest"]["ini_options"]
+    assert options["testpaths"] == ["tests"] and options["python_files"] == ["test_*.py"]
+    assert options["addopts"] == ["-ra", "-p", "no:cacheprovider"]
+    narrowing = {"python_functions", "python_classes", "norecursedirs", "collect_ignore"}
+    assert not narrowing & set(options)
+    assert not [name for name in ("pytest.ini", ".pytest.ini", "pytest.toml", "tox.ini", "setup.cfg")
+                if (ROOT / name).exists()]
+    assert "collect_ignore" not in (ROOT / "tests/conftest.py").read_text(encoding="utf-8")
