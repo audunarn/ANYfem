@@ -218,7 +218,7 @@ class SuitePlanTests(unittest.TestCase):
         self.assertIn('profile: compatibility',text)
         self.assertIn('profile: caller',text)
         self.assertIn('os: [ubuntu-latest, windows-latest, macos-latest]',text)
-        self.assertIn("python: ['3.11', '3.12', '3.13', '3.14']",text)
+        self.assertIn("python: ['3.14']",text)
         self.assertIn("python: '3.14.2'",text)
 
 
