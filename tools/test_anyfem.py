@@ -538,6 +538,9 @@ def main(argv=None):
     parser.add_argument("--shard", metavar="INDEX/COUNT",
                         help="full profile only: run one shard of the test modules; "
                              "tools/full_shards.py checks that all shards add up")
+    parser.add_argument("--collect-only", action="store_true",
+                        help="full profile only: record the unsharded collection that the "
+                             "shards are checked against; runs no test")
     parser.add_argument("tests", nargs="*")
     options = parser.parse_args(argv)
     try:
@@ -546,6 +549,8 @@ def main(argv=None):
         if options.shard is not None:
             shard = parse_shard(options.profile, options.shard)
             selected = _full_shards().shard_files(ROOT, *shard)
+        if options.collect_only and (options.profile != "full" or shard):
+            raise ValueError("--collect-only is the unsharded full profile's inventory")
         required = load_required_ids(options.require_passed) if options.require_passed else []
     except (ValueError, OSError) as error:
         parser.error(str(error))
@@ -557,6 +562,8 @@ def main(argv=None):
     if options.profile == "full":
         # A module that cannot import stays an error, but no longer stops every other test.
         command += ["--continue-on-collection-errors"]
+    if options.collect_only:
+        command += ["--collect-only"]
     if options.fail_fast:
         command += ["--maxfail=1"]
     if options.dry_run:
@@ -618,6 +625,9 @@ def main(argv=None):
         report["shard"] = {"index": shard[0], "count": shard[1]}
         report["scope"] = (f"shard {shard[0]}/{shard[1]} of the required manager application suite; "
                            "acceptance needs the union check of every shard")
+    if options.collect_only:
+        report["collect_only"] = True
+        report["scope"] = "collection inventory only; no test was run"
     start = time.monotonic()
     code = 2
     try:
@@ -645,7 +655,7 @@ def main(argv=None):
             report["required_tests"] = statuses
             if problems and code == 0:
                 raise RuntimeError("required tests did not pass: " + "; ".join(problems))
-        if code == 0:
+        if code == 0 and not options.collect_only:
             report['validated_union']=validate_run_receipt(
                 output,options.profile,qt_smoke=not shard or 'tests/test_qt_workbench.py' in selected)
             counts = report.get("counts", {})

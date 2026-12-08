@@ -1106,23 +1106,50 @@ def _shard_evidence(tmp_path):
         folder = evidence / f"application-full-{index}" / "application"
         folder.mkdir(parents=True)
         (folder / "run.json").write_text(json.dumps({
-            "profile": "full", "status": "passed", "shard": {"index": index, "count": 2},
-            "command_selectors": files}))
-        (folder / "suite-collected.json").write_text(json.dumps({"selected": [node]}))
+            "profile": "full", "status": "passed", "shard": {"index": index, "count": 2}}))
+        (folder / "suite-plan.json").write_text(json.dumps({"command_selectors": files}))
+        (folder / "suite-collected.json").write_text(json.dumps({"selected": [node], "collection_skips": []}))
         suite = ET.Element("testsuite", tests="1")
         path, name = node.split("::")
         case = ET.SubElement(suite, "testcase", classname=path[:-3].replace("/", "."), name=name)
         ET.SubElement(ET.SubElement(case, "properties"), "property", name="anyfem_original_nodeid", value=node)
         ET.ElementTree(suite).write(folder / "pytest.xml")
+    inventory = tmp_path / "inventory"
+    inventory.mkdir()
+    (inventory / "run.json").write_text(json.dumps({"profile": "full", "status": "passed", "collect_only": True}))
+    (inventory / "suite-plan.json").write_text(json.dumps({"command_selectors": ["tests"]}))
+    (inventory / "suite-collected.json").write_text(json.dumps({"selected": [
+        node for path in sorted(evidence.rglob("suite-collected.json"))
+        for node in json.loads(path.read_text())["selected"]], "collection_skips": []}))
     return shards, root, evidence
+
+
+def _union(shards, root, evidence):
+    inventory = evidence.parent / "inventory"
+    summary, problems = shards.verify(evidence, root, 2, inventory)
+    code = shards.main([str(evidence), "--count", "2", "--root", str(root), "--inventory", str(inventory)])
+    assert code == (1 if problems else 0)
+    return summary, problems
 
 
 def test_shard_union_accepts_the_complete_set(tmp_path, capsys):
     shards, root, evidence = _shard_evidence(tmp_path)
-    summary, problems = shards.verify(evidence, root, 2)
+    summary, problems = _union(shards, root, evidence)
     assert problems == []
-    assert summary["collected"] == 2 and summary["passed"] == 2
-    assert shards.main([str(evidence), "--count", "2", "--root", str(root)]) == 0
+    assert summary["collected"] == summary["unsharded"] == summary["passed"] == 2
+
+
+def test_shard_union_counts_a_passing_test_with_a_skipped_subtest_as_passed(tmp_path):
+    import xml.etree.ElementTree as ET
+    shards, root, evidence = _shard_evidence(tmp_path)
+    path = evidence / "application-full-2" / "application" / "pytest.xml"
+    tree = ET.parse(path)
+    child = ET.fromstring(ET.tostring(next(tree.iter("testcase"))))
+    ET.SubElement(child, "skipped")
+    tree.getroot().append(child)
+    tree.write(path)
+    summary, problems = _union(shards, root, evidence)
+    assert problems == [] and summary["passed"] == 2 and summary["skipped"] == 0
 
 
 @pytest.mark.parametrize("damage,message", [
@@ -1131,6 +1158,10 @@ def test_shard_union_accepts_the_complete_set(tmp_path, capsys):
     ("no_row", "collected but not reported"), ("selectors", "shard 2: ran other modules"),
     ("failure", "failed"), ("foreign_node", "outside its modules"),
     ("smoke_skipped", "Qt smoke"), ("new_module", "ran other modules"),
+    ("lost_case", "in the unsharded collection but in no shard"),
+    ("extra_case", "in a shard but not in the unsharded collection"),
+    ("module_skip", "module skipped in only one"), ("no_inventory", "no unsharded collection"),
+    ("inventory_error", "inventory: status failed"), ("narrow_inventory", "not an unsharded collection"),
 ])
 def test_shard_union_refuses_incomplete_or_failing_evidence(tmp_path, damage, message):
     import shutil
@@ -1146,13 +1177,30 @@ def test_shard_union_refuses_incomplete_or_failing_evidence(tmp_path, damage, me
     elif damage == "failed_status":
         report["status"] = "timeout"
     elif damage == "selectors":
-        report["command_selectors"] = []
+        (second / "suite-plan.json").write_text(json.dumps({"command_selectors": []}))
     elif damage == "no_junit":
         (second / "pytest.xml").unlink()
     elif damage == "no_row":
         ET.ElementTree(ET.Element("testsuite", tests="0")).write(second / "pytest.xml")
     elif damage == "foreign_node":
         (second / "suite-collected.json").write_text(json.dumps({"selected": ["tests/test_other.py::test_a"]}))
+    elif damage in ("lost_case", "extra_case", "module_skip"):
+        path = tmp_path / "inventory" / "suite-collected.json"
+        data = json.loads(path.read_text())
+        if damage == "lost_case":
+            data["selected"].append("tests/test_one.py::test_a[only-unsharded]")
+        elif damage == "extra_case":
+            data["selected"].pop()
+        else:
+            data["collection_skips"] = [["", "tests.test_one", "skip reason"]]
+        path.write_text(json.dumps(data))
+    elif damage == "no_inventory":
+        shutil.rmtree(tmp_path / "inventory")
+    elif damage in ("inventory_error", "narrow_inventory"):
+        path = tmp_path / "inventory" / ("run.json" if damage == "inventory_error" else "suite-plan.json")
+        data = json.loads(path.read_text())
+        data.update({"status": "failed"} if damage == "inventory_error" else {"command_selectors": ["tests/test_one.py"]})
+        path.write_text(json.dumps(data))
     elif damage in ("failure", "smoke_skipped"):
         folder = second if damage == "failure" else smoke_folder
         tree = ET.parse(folder / "pytest.xml")
@@ -1163,9 +1211,8 @@ def test_shard_union_refuses_incomplete_or_failing_evidence(tmp_path, damage, me
             (root / "tests" / name).write_text("")
     if second.exists():
         (second / "run.json").write_text(json.dumps(report))
-    summary, problems = shards.verify(evidence, root, 2)
+    summary, problems = _union(shards, root, evidence)
     assert any(message in problem for problem in problems), problems
-    assert shards.main([str(evidence), "--count", "2", "--root", str(root)]) == 1
 
 
 def test_workflow_runs_every_shard_and_then_checks_the_union():
@@ -1173,9 +1220,56 @@ def test_workflow_runs_every_shard_and_then_checks_the_union():
     lane = (ROOT / ".github/workflows/application-lane.yml").read_text()
     matrix = re.search(r"shard: \[([0-9, ]+)\]", caller)
     assert matrix and [int(value) for value in matrix.group(1).split(",")] == list(range(1, SHARDS + 1))
-    assert f"shard_count: {SHARDS}" in caller and "shard: ${{ matrix.shard }}" in caller
-    assert f"python tools/full_shards.py shards --count {SHARDS}" in caller
-    assert "needs: full" in caller and "pattern: application-full-*" in caller
+    assert caller.count(f"shard_count: {SHARDS}") == 2 and "shard: ${{ matrix.shard }}" in caller
+    check = caller.split("\n  full_coverage:\n", 1)[1].split("\n  compatibility:\n", 1)[0]
+    required = re.search(r"\n  full:\n    if: (.+)\n", caller).group(1)
+    assert f'if: "!cancelled() && ({required})"' in check
+    for line in ("needs: full", "verify_shards: true", "shards_result: ${{ needs.full.result }}"):
+        assert line in check
     assert "format('--shard {0}/{1}', inputs.shard, inputs.shard_count)" in lane
-    assert "format('-shard-{0}', inputs.shard)" in lane
-    assert "timeout-minutes: 45" in lane
+    assert "format('-shard-{0}', inputs.shard)" in lane and "pattern: application-full-*-shard-*" in lane
+    assert "--profile full --collect-only" in lane and "--inventory reports/inventory" in lane
+    assert 'test "$SHARDS_RESULT" = success' in lane
+    assert "overwrite: ${{ inputs.shard > 0 || inputs.verify_shards }}" in lane
+    assert "!inputs.verify_shards" in lane and "timeout-minutes: 45" in lane
+
+
+def test_union_accepts_what_the_runner_really_writes(tmp_path):
+    # Receipts invented by a test hid that the checker read a field the runner never wrote.
+    import shutil
+    tree = tmp_path / "checkout"
+    shutil.copytree(ROOT / "tools", tree / "tools", ignore=shutil.ignore_patterns(
+        "__pycache__", "meshability", "prepared_candidate_controls"))
+    (tree / "tools/full_shard_weights.json").write_text(json.dumps({"default_seconds": 3, "seconds": {}}))
+    (tree / "pytest.ini").write_text("[pytest]\npython_files = test_*.py\n")
+    (tree / "tests").mkdir()
+    (tree / "tests/test_plain.py").write_text(
+        "import pytest\n@pytest.mark.parametrize('value', [1, 2])\ndef test_a(value):\n    pass\n")
+    (tree / "tests/test_qt_workbench.py").write_text("def test_real_qt_mesh_solve_save_reopen():\n    pass\n")
+    (tree / "tests/test_skipped.py").write_text(
+        "import pytest\npytest.skip('not here', allow_module_level=True)\n")
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.startswith(("PYTEST_", "ANYFEM_SUITE_", "ANYFEM_CI_"))}
+
+    def run(out, *arguments):
+        result = subprocess.run(
+            [sys.executable, "tools/test_anyfem.py", "--profile", "full", "--ci-diagnostics",
+             "--out", str(tmp_path / out), *arguments],
+            cwd=tree, env=environment, capture_output=True, text=True, timeout=120)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    run("inventory", "--collect-only")
+    for index in (1, 2):
+        run(f"evidence/{index}", "--shard", f"{index}/2")
+    shards = _shards()
+    summary, problems = shards.verify(tmp_path / "evidence", tree, 2, tmp_path / "inventory")
+    assert problems == []
+    assert summary["collected"] == summary["unsharded"] == summary["passed"] == 3
+
+
+@pytest.mark.parametrize("arguments", [["--profile", "quick"], ["--profile", "full", "--shard", "1/12"]])
+def test_collect_only_is_only_the_unsharded_full_inventory(arguments, capsys):
+    with pytest.raises(SystemExit) as refusal:
+        runner.main([*arguments, "--collect-only", "--dry-run"])
+    assert refusal.value.code == 2
+    assert "inventory" in capsys.readouterr().err

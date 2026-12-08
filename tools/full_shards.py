@@ -2,8 +2,8 @@
 
 Every ``tests/**/test_*.py`` module is given to exactly one shard.  Recorded times only
 balance the shards; a module without one is still assigned.  ``main`` reads the evidence
-folders of all shards and fails unless together they are one complete, passing full run.
-It uses only the standard library, so the checking job installs nothing.
+folders of all shards, and the unsharded collection recorded in the same environment, and
+fails unless the shards together are one complete, passing run of that collection.
 """
 import argparse
 import json
@@ -13,7 +13,8 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 SMOKE = "tests/test_qt_workbench.py::test_real_qt_mesh_solve_save_reopen"
-_RANK = {"passed": 0, "skipped": 1, "failed": 2}
+# One test may have several rows (subtests): any failure wins, then any pass.
+_RANK = {"skipped": 0, "passed": 1, "failed": 2}
 
 
 def modules(root):
@@ -58,8 +59,20 @@ def _rows(path):
         yield node, node or "::".join(filter(None, (case.get("classname"), case.get("name")))), outcome
 
 
-def verify(folder, root, count):
-    """``(summary, problems)`` over every shard evidence folder below ``folder``."""
+def _load(path):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def _skips(receipt):
+    """Modules skipped as a whole, by JUnit identity; the reason text carries paths."""
+    return {tuple(row[:2]) for row in receipt.get("collection_skips", [])}
+
+
+def verify(folder, root, count, inventory):
+    """``(summary, problems)`` over every shard evidence folder below ``folder``.
+
+    ``inventory`` is the evidence folder of the unsharded ``--collect-only`` run.
+    """
     found = {}
     problems = []
     for path in sorted(Path(folder).rglob("run.json")):
@@ -74,6 +87,7 @@ def verify(folder, root, count):
     owners = {}
     outcomes = {}
     failed = []
+    skipped_modules = set()
     for index in range(1, count + 1):
         label = f"shard {index}"
         if len(found.get(index, ())) != 1:
@@ -82,15 +96,21 @@ def verify(folder, root, count):
             continue
         output, report = found[index][0]
         files = shard_files(root, index, count)
-        if report.get("command_selectors") != files:
+        try:
+            selectors = _load(output / "suite-plan.json")["command_selectors"]
+        except (OSError, ValueError, KeyError):
+            selectors = None
+        if selectors != files:
             problems.append(f"{label}: ran other modules than this checkout assigns to it")
         if report.get("status") != "passed":
             problems.append(f"{label}: status {report.get('status')}")
         try:
-            nodes = json.loads((output / "suite-collected.json").read_text(encoding="utf-8"))["selected"]
+            receipt = _load(output / "suite-collected.json")
+            nodes = receipt["selected"]
         except (OSError, ValueError, KeyError):
             problems.append(f"{label}: no collection receipt")
             continue
+        skipped_modules |= _skips(receipt)
         for node in nodes:
             if node.split("::", 1)[0] not in files:
                 problems.append(f"{label}: collected {node} outside its modules")
@@ -107,13 +127,34 @@ def verify(folder, root, count):
             if node is None:
                 continue
             seen.add(node)
-            if _RANK[outcome] >= _RANK[outcomes.get(node, "passed")]:
+            if _RANK[outcome] >= _RANK[outcomes.get(node, "skipped")]:
                 outcomes[node] = outcome
         problems.extend(f"{label}: {node} collected but not reported" for node in nodes if node not in seen)
     problems.extend(f"failed: {name}" for name in sorted(set(failed)))
+    try:
+        report = _load(Path(inventory) / "run.json")
+        receipt = _load(Path(inventory) / "suite-collected.json")
+        expected = set(receipt["selected"])
+        selectors = _load(Path(inventory) / "suite-plan.json")["command_selectors"]
+    except (OSError, ValueError, KeyError):
+        expected = None
+        problems.append("inventory: no unsharded collection evidence")
+    if expected is not None:
+        if report.get("collect_only") is not True or selectors != ["tests"]:
+            problems.append("inventory: not an unsharded collection of tests")
+        if report.get("status") != "passed" or not expected:
+            problems.append(f"inventory: status {report.get('status')}, {len(expected)} tests")
+        problems.extend(f"in the unsharded collection but in no shard: {node}"
+                        for node in sorted(expected - set(owners)))
+        problems.extend(f"in a shard but not in the unsharded collection: {node}"
+                        for node in sorted(set(owners) - expected))
+        for name in sorted(skipped_modules ^ _skips(receipt)):
+            problems.append("module skipped in only one of the shards and the unsharded collection: "
+                            + "::".join(filter(None, name)))
     if outcomes.get(SMOKE) != "passed":
         problems.append(f"required real software Qt smoke did not pass: {SMOKE}")
     summary = {"shards": len(found), "modules": len(modules(root)), "collected": len(owners),
+               "unsharded": None if expected is None else len(expected),
                **{key: sum(value == key for value in outcomes.values()) for key in _RANK},
                "failed_or_error_rows": len(set(failed))}
     return summary, problems
@@ -123,9 +164,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="folder holding every shard's uploaded reports")
     parser.add_argument("--count", type=int, required=True)
+    parser.add_argument("--inventory", type=Path, required=True,
+                        help="evidence folder of the unsharded --collect-only run")
     parser.add_argument("--root", type=Path, default=ROOT)
     options = parser.parse_args(argv)
-    summary, problems = verify(options.folder, options.root, options.count)
+    summary, problems = verify(options.folder, options.root, options.count, options.inventory)
     print(json.dumps(summary))
     for problem in problems:
         print(problem)

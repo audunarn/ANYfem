@@ -7,9 +7,10 @@ submodel dispatch. Its owned process-tree deadline is 600 seconds, excluding set
 `full` is the required ANYfem application suite on Ubuntu/Python 3.14. Hosted, it runs as
 12 shards (`--profile full --shard 3/12`), each with its own 1200 seconds, because one
 job cannot finish it. `tools/full_shards.py` gives every `tests/**/test_*.py` module to
-exactly one shard; `tools/full_shard_weights.json` only balances them. The `full-coverage`
-job fails unless all 12 shards passed with the assigned modules, every collected test has
-a result, none was collected twice and the real software Qt smoke passed. A test that
+exactly one shard; `tools/full_shard_weights.json` only balances them. The `full_coverage`
+job collects the whole of `tests/` unsharded in the same environment and fails unless all
+12 shard jobs succeeded with the assigned modules, their tests are exactly that collection
+with none collected twice, every one has a result and the real software Qt smoke passed. A test that
 passes only after another module has run can behave differently when sharded. Without
 `--shard` the profile still runs the whole of `tests/` in one process.
 A test module that cannot import is reported as an error and fails the run, but no
