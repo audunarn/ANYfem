@@ -1404,6 +1404,14 @@ def test_collect_only_is_only_the_unsharded_full_inventory(arguments, capsys):
     assert "inventory" in capsys.readouterr().err
 
 
+def test_hosted_skip_list_is_well_formed_and_names_existing_modules():
+    shards = _shards()
+    rows = shards.expected_skips(ROOT)
+    assert rows and all(len(row) == 2 and all(row) for row in rows)
+    assert len({name for name, _ in rows}) == len(rows)
+    assert {name.split("::", 1)[0] for name, _ in rows} <= set(shards.modules(ROOT))
+
+
 def test_pytest_discovery_settings_stay_the_ones_the_full_lane_assumes():
     # The union compares shards with an unsharded collection from the same checkout, so a
     # setting that narrows discovery would narrow both alike.  Change these deliberately.
