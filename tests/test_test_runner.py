@@ -1159,6 +1159,27 @@ def test_shard_union_counts_a_passing_test_with_a_skipped_subtest_as_passed(tmp_
     assert _union(shards, root, evidence)[1] == []
 
 
+@pytest.mark.parametrize("where", ["shard", "inventory"])
+def test_shard_union_refuses_a_deselected_test(tmp_path, where):
+    shards, root, evidence = _shard_evidence(tmp_path)
+    folder = evidence / "application-full-2" / "application" if where == "shard" else tmp_path / "inventory"
+    data = json.loads((folder / "suite-collected.json").read_text())
+    data["deselected"] = ["tests/test_one.py::test_dropped"]
+    (folder / "suite-collected.json").write_text(json.dumps(data))
+    assert any("deselected tests/test_one.py::test_dropped" in problem for problem in _union(shards, root, evidence)[1])
+
+
+def test_shard_union_refuses_a_module_that_silently_contributes_nothing(tmp_path):
+    shards, root, evidence = _shard_evidence(tmp_path)
+    for name in ("test_three.py", "test_four.py"):
+        (root / "tests" / name).write_text("")
+    for index in (1, 2):
+        path = evidence / f"application-full-{index}" / "application" / "suite-plan.json"
+        path.write_text(json.dumps({"command_selectors": shards.shard_files(root, index, 2)}))
+    problems = _union(shards, root, evidence)[1]
+    assert any("contributed no test and was not skipped" in problem for problem in problems)
+
+
 def test_shard_union_refuses_evidence_left_by_an_earlier_run_attempt(tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
     shards, root, evidence = _shard_evidence(tmp_path)
@@ -1335,6 +1356,7 @@ def test_union_accepts_what_the_runner_really_writes(tmp_path):
         assert result.returncode == 0, result.stdout + result.stderr
 
     run("inventory", "--collect-only")
+    assert json.loads((tmp_path / "inventory" / "suite-collected.json").read_text())["deselected"] == []
     for index in (1, 2):
         run(f"evidence/{index}", "--shard", f"{index}/2")
     shards = _shards()
@@ -1343,6 +1365,35 @@ def test_union_accepts_what_the_runner_really_writes(tmp_path):
     # The skipped module is reported with the reason the runner really recorded.
     assert problems == ["skipped but not in tests/full_lane_expected_skips.tsv: tests/test_skipped.py\tSkipped: not here"]
     assert summary["collected"] == summary["unsharded"] == summary["passed"] == 3 + native_subtests
+
+
+def test_union_names_a_module_that_cannot_import_once_and_a_deselection(tmp_path):
+    import shutil
+    tree = tmp_path / "checkout"
+    shutil.copytree(ROOT / "tools", tree / "tools", ignore=shutil.ignore_patterns(
+        "__pycache__", "meshability", "prepared_candidate_controls"))
+    (tree / "tools/full_shard_weights.json").write_text(json.dumps({"default_seconds": 3, "seconds": {}}))
+    (tree / "tools/anygeometry.py").write_text(
+        "IntersectionBatchPolicy = plan_intersections = apply_intersections = print\n")
+    (tree / "tools/anymesher.py").write_text("MeshAutomationOptions = MeshRecoveryIncomplete = print\n")
+    (tree / "pytest.ini").write_text(
+        "[pytest]\npython_files = test_*.py\naddopts = --deselect=tests/test_dropped.py\n")
+    (tree / "tests").mkdir()
+    (tree / "tests/test_broken.py").write_text("import a_module_that_does_not_exist\n")
+    (tree / "tests/test_dropped.py").write_text("def test_a():\n    pass\n")
+    (tree / "tests/test_qt_workbench.py").write_text("def test_real_qt_mesh_solve_save_reopen():\n    pass\n")
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.startswith(("PYTEST_", "ANYFEM_SUITE_", "ANYFEM_CI_"))}
+    for out, arguments in (("inventory", ["--collect-only"]), ("evidence/1", ["--shard", "1/1"])):
+        subprocess.run([sys.executable, "tools/test_anyfem.py", "--profile", "full", "--out",
+                        str(tmp_path / out), *arguments],
+                       cwd=tree, env=environment, capture_output=True, text=True, timeout=120)
+    summary, problems = _shards().verify(tmp_path / "evidence", tree, 1, tmp_path / "inventory",
+                                         attempt=environment.get("GITHUB_RUN_ATTEMPT"))
+    assert "shard 1: deselected tests/test_dropped.py::test_a" in problems
+    assert "shard 1: tests/test_dropped.py contributed no test and was not skipped" in problems
+    assert not any("test_broken.py contributed no test" in problem for problem in problems), problems
+    assert any(problem.startswith("failed: ") and "test_broken" in problem for problem in problems), problems
 
 
 @pytest.mark.parametrize("arguments", [["--profile", "quick"], ["--profile", "full", "--shard", "1/12"]])

@@ -13,7 +13,8 @@ job collects the whole of `tests/` unsharded in the same environment and fails u
 with none collected twice, every one has a result and the real software Qt smoke passed.
 Every skipped test, subtest or whole module must be listed in
 `tests/full_lane_expected_skips.tsv` (`ID<TAB>reason`, both exact; a module's ID is its
-path); any other skip fails the check, which prints the line to add. All shard evidence
+path); any other skip fails the check, which prints the line to add. A deselected test,
+or a module that shows no test, skip or import error, also fails it. All shard evidence
 must come from the current run attempt: after a failure use "Re-run all jobs". A test that
 passes only after another module has run can behave differently when sharded. Without
 `--shard` the profile still runs the whole of `tests/` in one process.

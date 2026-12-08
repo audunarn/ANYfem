@@ -7,6 +7,11 @@ from tools.test_suite_plan import manifest
 
 _collection_skips = []
 _subtests = []
+_deselected = []
+
+
+def pytest_deselected(items):
+    _deselected.extend(item.nodeid for item in items)
 
 
 def pytest_runtest_logreport(report):
@@ -51,7 +56,8 @@ def pytest_collection_finish(session):
     profile = os.environ["ANYFEM_SUITE_PROFILE"]
     nodes = [item.nodeid for item in session.items]
     data = manifest(nodes, "full")
-    data.update(selected=nodes, excluded=[], excluded_reasons={}, collection_skips=list(_collection_skips))
+    data.update(selected=nodes, excluded=[], excluded_reasons={}, collection_skips=list(_collection_skips),
+                deselected=list(_deselected))
     for item in session.items:
         if hasattr(item, 'user_properties') and not any(key == 'anyfem_original_nodeid' for key, _ in item.user_properties):
             item.user_properties.append(('anyfem_original_nodeid', item.nodeid))

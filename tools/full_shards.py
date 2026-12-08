@@ -154,6 +154,9 @@ def verify(folder, root, count, inventory, *, attempt=None):
             problems.append(f"{label}: no collection receipt")
             continue
         skipped_modules |= _skips(receipt)
+        problems.extend(f"{label}: deselected {node}" for node in receipt.get("deselected", []))
+        # A module must show up: with tests, as skipped, or as a collection error.
+        shown = {node.split("::", 1)[0] for node in nodes} | {name for name, _ in _skips(receipt)}
         for node in nodes:
             if node.split("::", 1)[0] not in files:
                 problems.append(f"{label}: collected {node} outside its modules")
@@ -168,6 +171,8 @@ def verify(folder, root, count, inventory, *, attempt=None):
         for node, name, outcome, ordinary, reason in _rows(output / "pytest.xml"):
             if outcome == "failed":
                 failed.append(name)
+                if node is None:
+                    shown.add(name.rsplit("::", 1)[-1].replace(".", "/") + ".py")
             if node is None:
                 continue
             if node not in collected:
@@ -182,6 +187,8 @@ def verify(folder, root, count, inventory, *, attempt=None):
             if _RANK[outcome] >= _RANK[outcomes.get(node, "skipped")]:
                 outcomes[node] = outcome
         problems.extend(f"{label}: {node} collected but not reported" for node in nodes if node not in seen)
+        problems.extend(f"{label}: {name} contributed no test and was not skipped"
+                        for name in files if name not in shown)
     problems.extend(f"failed: {name}" for name in sorted(set(failed)))
     # A skip is coverage not run; each one must be written down.
     problems.extend(f"skipped but not in {EXPECTED_SKIPS}: {name}\t{reason}"
@@ -195,6 +202,7 @@ def verify(folder, root, count, inventory, *, attempt=None):
         expected = None
         problems.append("inventory: no unsharded collection evidence")
     if expected is not None:
+        problems.extend(f"inventory: deselected {node}" for node in receipt.get("deselected", []))
         if report.get("collect_only") is not True or selectors != ["tests"]:
             problems.append("inventory: not an unsharded collection of tests")
         if report.get("status") != "passed" or not expected:
