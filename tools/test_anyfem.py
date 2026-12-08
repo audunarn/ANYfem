@@ -75,6 +75,23 @@ def _suite_plan():
     return module
 
 
+def _full_shards():
+    spec = importlib.util.spec_from_file_location("_anyfem_full_shards", ROOT / "tools/full_shards.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def parse_shard(profile, value):
+    """``"3/12"`` as ``(3, 12)``; shards exist only for the full profile."""
+    if profile != "full":
+        raise ValueError("--shard is allowed only with --profile full")
+    index, separator, count = value.partition("/")
+    if not separator or not index.isdigit() or not count.isdigit():
+        raise ValueError("--shard expects INDEX/COUNT, for example 3/12")
+    return int(index), int(count)
+
+
 def owner_capabilities():
     missing = []
     for name, symbols in {
@@ -105,7 +122,7 @@ def validate_verification(path, expected):
         raise RuntimeError("verification counts do not match the complete case inventory")
 
 
-def validate_run_receipt(output, profile):
+def validate_run_receipt(output, profile, *, qt_smoke=True):
     """A passing exit must account for every original collected identity once."""
     data=json.loads((output/'suite-collected.json').read_text(encoding='utf8'))
     if (data.get('schema')!=_suite_plan().SCHEMA or data.get('suite_root')!=str(ROOT.resolve())
@@ -181,7 +198,7 @@ def validate_run_receipt(output, profile):
             or totals['skipped']!=ordinary_skipped+len(skips)+len(required_subtests)
             or totals['errors'] or totals['failures']):
         raise RuntimeError('JUnit aggregate counters differ from parent/subtest ledger')
-    if profile in {'quick','full','qt'}:
+    if profile in {'quick','full','qt'} and qt_smoke:
         smoke='tests/test_qt_workbench.py::test_real_qt_mesh_solve_save_reopen'
         if smoke not in positive:raise RuntimeError('required real software Qt smoke did not execute')
     if profile=='qt' and not set(PARALLEL_QT_POSITIVES)<=positive:
@@ -518,10 +535,17 @@ def main(argv=None):
     parser.add_argument("--require-passed", type=Path, metavar="FILE",
                         help="JSON list of exact pytest node IDs that must be reported passed "
                              "(missing, skipped, xfail, error or failed IDs fail the run)")
+    parser.add_argument("--shard", metavar="INDEX/COUNT",
+                        help="full profile only: run one shard of the test modules; "
+                             "tools/full_shards.py checks that all shards add up")
     parser.add_argument("tests", nargs="*")
     options = parser.parse_args(argv)
     try:
         selected = selectors(options.profile, options.tests)
+        shard = None
+        if options.shard is not None:
+            shard = parse_shard(options.profile, options.shard)
+            selected = _full_shards().shard_files(ROOT, *shard)
         required = load_required_ids(options.require_passed) if options.require_passed else []
     except (ValueError, OSError) as error:
         parser.error(str(error))
@@ -548,11 +572,12 @@ def main(argv=None):
         parser.error(str(error))
     planning_profile = options.profile if options.profile in {"unit", "fast", "integration", "qualification", "full"} else "full"
     plan = _suite_plan().module_plan(ROOT, planning_profile)
-    if options.profile in {"quick", "focused", "qt", "compatibility", "caller"}:
+    if shard or options.profile in {"quick", "focused", "qt", "compatibility", "caller"}:
         selected_files = {value.split("::", 1)[0] for value in selected}
         plan["selected"] = [value for value in plan["assignments"] if value in selected_files]
         plan["excluded"] = [value for value in plan["assignments"] if value not in selected_files]
-        plan['excluded_reasons'] = {value:'outside selected '+options.profile+' profile' for value in plan['excluded']}
+        label = f"shard {shard[0]}/{shard[1]}" if shard else 'selected ' + options.profile + ' profile'
+        plan['excluded_reasons'] = {value: 'outside ' + label for value in plan['excluded']}
         plan['selected_node_selectors'] = selected
         plan.update(profile=options.profile, scope="partial development only")
     plan.update(requested_profile=options.profile, command_selectors=selected)
@@ -589,6 +614,10 @@ def main(argv=None):
                   "ANYFEM_RUN_QT_TESTS", "ANYFEM_QT_TEST_BACKEND", "ANYFEM_RUN_GUI_TESTS",
                   "ANYFEM_RUN_SCALE_GATES", "ANYFEM_RUN_HARDWARE_GATES", "ANYFEM_TEST_THREADS")},
               "acceptance": "not established", "status": "running"}
+    if shard:
+        report["shard"] = {"index": shard[0], "count": shard[1]}
+        report["scope"] = (f"shard {shard[0]}/{shard[1]} of the required manager application suite; "
+                           "acceptance needs the union check of every shard")
     start = time.monotonic()
     code = 2
     try:
@@ -617,7 +646,8 @@ def main(argv=None):
             if problems and code == 0:
                 raise RuntimeError("required tests did not pass: " + "; ".join(problems))
         if code == 0:
-            report['validated_union']=validate_run_receipt(output,options.profile)
+            report['validated_union']=validate_run_receipt(
+                output,options.profile,qt_smoke=not shard or 'tests/test_qt_workbench.py' in selected)
             counts = report.get("counts", {})
             if counts.get("tests", 0) <= counts.get("skipped", 0):
                 raise RuntimeError("no executed tests were recorded")

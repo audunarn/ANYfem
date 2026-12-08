@@ -31,11 +31,35 @@ jobs:
     uses: ./.github/workflows/application-lane.yml
     with:
       profile: quick
+  # The full suite does not fit one job's 1200 s test deadline, so it runs as shards.
+  # Each shard keeps that deadline; full-coverage fails unless all of them add up.
   full:
     if: (github.event_name == 'workflow_dispatch' && inputs.scope == 'full') || startsWith(github.ref, 'refs/tags/')
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     uses: ./.github/workflows/application-lane.yml
     with:
       profile: full
+      shard: ${{ matrix.shard }}
+      shard_count: 12
+  full-coverage:
+    needs: full
+    if: always() && needs.full.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: application-full-*
+          path: shards
+      - name: Check that the shards add up to one complete, passing full run
+        run: python tools/full_shards.py shards --count 12
   compatibility:
     if: (github.event_name == 'workflow_dispatch' && inputs.scope == 'full') || startsWith(github.ref, 'refs/tags/')
     strategy:

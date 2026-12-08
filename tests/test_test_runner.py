@@ -1020,3 +1020,162 @@ def test_known_failures_doc_names_the_solver_revision_the_lane_checks_out():
     assert len(pins)==1
     doc=(ROOT/'docs/KNOWN_FAILURES.md').read_text(encoding='utf-8')
     assert re.findall(r'current CI pin is \x60([0-9a-f]{40})\x60',doc)==list(pins)
+
+
+SHARDS = 12
+
+
+def _shards():
+    spec = importlib.util.spec_from_file_location("test_full_shards_tool", ROOT / "tools/full_shards.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_shards_hold_every_full_suite_module_exactly_once():
+    shards = _shards()
+    expected = sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "tests").rglob("test_*.py"))
+    parts = [shards.shard_files(ROOT, index, SHARDS) for index in range(1, SHARDS + 1)]
+    assert all(parts)
+    assert sorted(name for part in parts for name in part) == expected
+    assert parts == [shards.shard_files(ROOT, index, SHARDS) for index in range(1, SHARDS + 1)]
+    # Balance only: the estimate must leave room under the unchanged 1200 s deadline.
+    seconds, default = shards.load_weights(ROOT)
+    assert max(sum(seconds.get(name, default) for name in part) for part in parts) <= 800
+
+
+def test_a_module_without_a_recorded_time_is_still_assigned_once():
+    names = ["tests/test_a.py", "tests/test_b.py", "tests/test_new.py"]
+    parts = _shards().partition(names, 2, {"tests/test_a.py": 100, "tests/test_gone.py": 500}, 3)
+    assert parts == [["tests/test_a.py"], ["tests/test_b.py", "tests/test_new.py"]]
+
+
+def test_runner_shard_selects_only_its_modules_and_keeps_the_full_options(capsys):
+    assert runner.main(["--profile", "full", "--shard", "2/12", "--dry-run"]) == 0
+    command = json.loads(capsys.readouterr().out)["command"]
+    expected = _shards().shard_files(ROOT, 2, 12)
+    assert command[3:3 + len(expected)] == expected and "tests" not in command
+    assert "--continue-on-collection-errors" in command
+
+
+@pytest.mark.parametrize("arguments", [["--profile", "quick", "--shard", "1/12"]] + [
+    ["--profile", "full", "--shard", value] for value in ("0/12", "13/12", "1", "a/b", "1/0")])
+def test_runner_refuses_a_shard_it_cannot_honour(arguments, capsys):
+    with pytest.raises(SystemExit) as refusal:
+        runner.main([*arguments, "--dry-run"])
+    assert refusal.value.code == 2
+    assert "shard" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("holds_smoke", [True, False])
+def test_shard_run_requires_the_qt_smoke_only_where_it_is_assigned(monkeypatch, tmp_path, holds_smoke):
+    smoke = "tests/test_qt_workbench.py"
+    index = next(i for i in range(1, SHARDS + 1) if (smoke in _shards().shard_files(ROOT, i, SHARDS)) is holds_smoke)
+    required = []
+
+    def execute(command, log, environment):
+        log.write_text("passed")
+        _completed_receipt(log, environment)
+        return 0
+
+    monkeypatch.setattr(runner, "owner_capabilities", lambda: None)
+    monkeypatch.setattr(runner, "execute", execute)
+    monkeypatch.setattr(runner, "validate_run_receipt",
+                        lambda output, profile, *, qt_smoke=True: required.append(qt_smoke) or {})
+    assert runner.main(["--profile", "full", "--shard", f"{index}/{SHARDS}", "--out", str(tmp_path / "run")]) == 0
+    assert required == [holds_smoke]
+    report = json.loads((tmp_path / "run" / "run.json").read_text())
+    assert report["shard"] == {"index": index, "count": SHARDS}
+    assert report["scope"].startswith(f"shard {index}/{SHARDS} ")
+
+
+def _shard_evidence(tmp_path):
+    """Two finished shards of a two-module tree, as the lane uploads them."""
+    import xml.etree.ElementTree as ET
+    shards = _shards()
+    root = tmp_path / "checkout"
+    (root / "tests").mkdir(parents=True)
+    (root / "tools").mkdir()
+    (root / "tools/full_shard_weights.json").write_text(json.dumps({"default_seconds": 3, "seconds": {}}))
+    for name in ("test_one.py", "test_qt_workbench.py"):
+        (root / "tests" / name).write_text("")
+    evidence = tmp_path / "evidence"
+    for index in (1, 2):
+        files = shards.shard_files(root, index, 2)
+        node = files[0] + ("::test_real_qt_mesh_solve_save_reopen" if "workbench" in files[0] else "::test_a")
+        folder = evidence / f"application-full-{index}" / "application"
+        folder.mkdir(parents=True)
+        (folder / "run.json").write_text(json.dumps({
+            "profile": "full", "status": "passed", "shard": {"index": index, "count": 2},
+            "command_selectors": files}))
+        (folder / "suite-collected.json").write_text(json.dumps({"selected": [node]}))
+        suite = ET.Element("testsuite", tests="1")
+        path, name = node.split("::")
+        case = ET.SubElement(suite, "testcase", classname=path[:-3].replace("/", "."), name=name)
+        ET.SubElement(ET.SubElement(case, "properties"), "property", name="anyfem_original_nodeid", value=node)
+        ET.ElementTree(suite).write(folder / "pytest.xml")
+    return shards, root, evidence
+
+
+def test_shard_union_accepts_the_complete_set(tmp_path, capsys):
+    shards, root, evidence = _shard_evidence(tmp_path)
+    summary, problems = shards.verify(evidence, root, 2)
+    assert problems == []
+    assert summary["collected"] == 2 and summary["passed"] == 2
+    assert shards.main([str(evidence), "--count", "2", "--root", str(root)]) == 0
+
+
+@pytest.mark.parametrize("damage,message", [
+    ("missing_shard", "shard 2: no evidence"), ("duplicate_shard", "shard 1: evidence found 2 times"),
+    ("failed_status", "shard 2: status timeout"), ("no_junit", "shard 2: no pytest.xml"),
+    ("no_row", "collected but not reported"), ("selectors", "shard 2: ran other modules"),
+    ("failure", "failed"), ("foreign_node", "outside its modules"),
+    ("smoke_skipped", "Qt smoke"), ("new_module", "ran other modules"),
+])
+def test_shard_union_refuses_incomplete_or_failing_evidence(tmp_path, damage, message):
+    import shutil
+    import xml.etree.ElementTree as ET
+    shards, root, evidence = _shard_evidence(tmp_path)
+    second = evidence / "application-full-2" / "application"
+    report = json.loads((second / "run.json").read_text())
+    smoke_folder = next(path.parent for path in evidence.rglob("pytest.xml") if "workbench" in path.read_text())
+    if damage == "missing_shard":
+        shutil.rmtree(second)
+    elif damage == "duplicate_shard":
+        shutil.copytree(evidence / "application-full-1", evidence / "application-full-1-again")
+    elif damage == "failed_status":
+        report["status"] = "timeout"
+    elif damage == "selectors":
+        report["command_selectors"] = []
+    elif damage == "no_junit":
+        (second / "pytest.xml").unlink()
+    elif damage == "no_row":
+        ET.ElementTree(ET.Element("testsuite", tests="0")).write(second / "pytest.xml")
+    elif damage == "foreign_node":
+        (second / "suite-collected.json").write_text(json.dumps({"selected": ["tests/test_other.py::test_a"]}))
+    elif damage in ("failure", "smoke_skipped"):
+        folder = second if damage == "failure" else smoke_folder
+        tree = ET.parse(folder / "pytest.xml")
+        ET.SubElement(next(tree.iter("testcase")), "failure" if damage == "failure" else "skipped")
+        tree.write(folder / "pytest.xml")
+    elif damage == "new_module":
+        for name in ("test_three.py", "test_four.py"):
+            (root / "tests" / name).write_text("")
+    if second.exists():
+        (second / "run.json").write_text(json.dumps(report))
+    summary, problems = shards.verify(evidence, root, 2)
+    assert any(message in problem for problem in problems), problems
+    assert shards.main([str(evidence), "--count", "2", "--root", str(root)]) == 1
+
+
+def test_workflow_runs_every_shard_and_then_checks_the_union():
+    caller = (ROOT / ".github/workflows/tests.yml").read_text()
+    lane = (ROOT / ".github/workflows/application-lane.yml").read_text()
+    matrix = re.search(r"shard: \[([0-9, ]+)\]", caller)
+    assert matrix and [int(value) for value in matrix.group(1).split(",")] == list(range(1, SHARDS + 1))
+    assert f"shard_count: {SHARDS}" in caller and "shard: ${{ matrix.shard }}" in caller
+    assert f"python tools/full_shards.py shards --count {SHARDS}" in caller
+    assert "needs: full" in caller and "pattern: application-full-*" in caller
+    assert "format('--shard {0}/{1}', inputs.shard, inputs.shard_count)" in lane
+    assert "format('-shard-{0}', inputs.shard)" in lane
+    assert "timeout-minutes: 45" in lane

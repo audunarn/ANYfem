@@ -26,6 +26,13 @@ on:
       require_macos_tests:
         type: boolean
         default: false
+      # Full profile only: run shard `shard` of `shard_count` (0 runs the whole profile).
+      shard:
+        type: number
+        default: 0
+      shard_count:
+        type: number
+        default: 0
 permissions:
   contents: read
 jobs:
@@ -174,7 +181,7 @@ jobs:
         env:
           ANYGEOMETRY_REQUIRE_QUALIFIED_PLANNING_TESTS: ${{ inputs.profile == 'caller' && '1' || '0' }}
           ANYFEM_REQUIRE_INSTALLED_WHEEL: ${{ (inputs.profile == 'compatibility' || inputs.profile == 'full') && '1' || '0' }}
-        run: python tools/test_anyfem.py --profile ${{ inputs.profile }} --backend software --ci-diagnostics --out reports/application
+        run: python tools/test_anyfem.py --profile ${{ inputs.profile }} --backend software --ci-diagnostics --out reports/application ${{ inputs.shard > 0 && format('--shard {0}/{1}', inputs.shard, inputs.shard_count) || '' }}
       - name: Run focused contracts
         if: inputs.backend != 'gpu' && inputs.profile == 'focused'
         shell: bash
@@ -199,5 +206,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: application-${{ inputs.profile }}-${{ inputs.os }}-${{ inputs.python }}-${{ inputs.backend }}
+          name: application-${{ inputs.profile }}-${{ inputs.os }}-${{ inputs.python }}-${{ inputs.backend }}${{ inputs.shard > 0 && format('-shard-{0}', inputs.shard) || '' }}
           path: reports/
