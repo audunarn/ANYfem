@@ -155,6 +155,10 @@ jobs:
           python -m pip install -e .ecosystem/ANYmaterial -e .ecosystem/ANYhydro -e .ecosystem/ANYstability -e .ecosystem/ANYloads -e ".ecosystem/ANYgeometry[planar]" -e .ecosystem/ANYfileIO -e .ecosystem/ANYmesh -e .ecosystem/ANYfeSolver -e .ecosystem/ANYpost -e ".ecosystem/ANY3dView[gpu,qt]" -e .ecosystem/ANYtk3D -e .ecosystem/ANYsection
           python -c "import importlib.metadata,pathlib,json,anyfesolver_results; import anyfesolver_results.principals as principals; expected=pathlib.Path(importlib.metadata.distribution('anyfesolver-results').locate_file('anyfesolver_results/__init__.py')).resolve(); actual=pathlib.Path(anyfesolver_results.__file__).resolve(); assert actual==expected,(actual,expected); assert callable(principals.principal_axes); print(json.dumps(dict(results_origin=str(actual),principal_axes_origin=principals.__file__,results_version=importlib.metadata.version('anyfesolver-results'))))"
           python -m pip install -e ".[dev,qt,tk]" -e .ecosystem/ANYfatigue ".ecosystem/ANYsolid[skfem]" "ezdxf>=1.4,<2" "shapely>=2,<3"
+      # Without these the full suite skips its own known-failure gate and workflow tests.
+      - name: Full suite test packages
+        if: inputs.profile == 'full'
+        run: python -m pip install "pytest-xdist>=3.8,<4" "pyyaml>=6,<7"
       - name: Validate explicit qualification authority and frozen source
         if: inputs.profile == 'qualification'
         env:

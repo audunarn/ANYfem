@@ -16,7 +16,6 @@ tests/test_ci_n2c_gate.py::test_saved_outputs_with_identical_digests_but_another
 tests/test_ci_n2c_gate.py::test_saved_outputs_with_identical_digests_but_another_kernel_fail[NEHALEM-Nehalem]	saved 2026-11-13 N2c outputs not on this machine (local-only test, set ANYFEM_N2C_SAVED)
 tests/test_ci_n2c_gate.py::test_saved_outputs_with_identical_digests_but_another_kernel_fail[SKYLAKEX-Haswell]	saved 2026-11-13 N2c outputs not on this machine (local-only test, set ANYFEM_N2C_SAVED)
 tests/test_ci_n2c_gate.py::test_saved_outputs_with_one_changed_byte_fail	saved 2026-11-13 N2c outputs not on this machine (local-only test, set ANYFEM_N2C_SAVED)
-tests/test_ci_n2c_gate.py::test_workflow_job_structure_parsed_every_validation_step_is_unconditional_and_exact	could not import 'yaml': No module named 'yaml'
 tests/test_ci_smoke_guard.py::test_an_ordinary_bundle_is_unaffected	the thread route is Windows only
 tests/test_ci_smoke_guard.py::test_application_check_refuses_a_marked_bundle_by_default	the thread route is Windows only
 tests/test_ci_smoke_guard.py::test_deleting_the_marker_is_a_bundle_change	the thread route is Windows only
@@ -35,10 +34,6 @@ tests/test_job_process_containment.py::test_an_assignment_failure_stops_the_owne
 tests/test_job_process_containment.py::test_terminate_records_a_failed_native_stop	the job object is the Windows containment mechanism
 tests/test_job_process_containment.py::test_unsupported_posix_containment_safely_declines	only a POSIX system other than Linux and macOS reaches the safe-decline branch
 tests/test_job_process_containment.py::test_windows_job_accounting_confirms_real_retirement	the job object is the Windows containment mechanism
-tests/test_known_failures.py::test_a_collected_test_that_did_not_run_is_refused[options3]	could not import 'xdist': No module named 'xdist'
-tests/test_known_failures.py::test_crashed_worker_is_never_the_known_failure[import os, pytest\n\n@pytest.fixture\ndef boom(): os._exit(3)\n\ndef test_crash_setup(boom): pass\n-test_c.py::test_crash_setup]	could not import 'xdist': No module named 'xdist'
-tests/test_known_failures.py::test_crashed_worker_is_never_the_known_failure[import os\n\ndef test_crash(): os._exit(3)\ndef test_after(): pass\n-test_c.py::test_crash]	could not import 'xdist': No module named 'xdist'
-tests/test_known_failures.py::test_real_outcomes[xdist]	could not import 'xdist': No module named 'xdist'
 tests/test_macos_containment.py::test_caller_cancellation_retires_the_tree	native macOS containment scenarios
 tests/test_macos_containment.py::test_completion_retires_the_owned_group	native macOS containment scenarios
 tests/test_macos_containment.py::test_diagnosis_worker_cancellation_retires_the_tree_without_result	native macOS containment scenarios

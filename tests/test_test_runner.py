@@ -1408,7 +1408,13 @@ def test_hosted_skip_list_is_well_formed_and_names_existing_modules():
     shards = _shards()
     rows = shards.expected_skips(ROOT)
     assert rows and all(len(row) == 2 and all(row) for row in rows)
-    assert len({name for name, _ in rows}) == len(rows)
+    lines = [line for line in (ROOT / shards.EXPECTED_SKIPS).read_text(encoding="utf-8").splitlines()
+             if line and not line.startswith("#")]
+    assert len({name for name, _ in rows}) == len(rows) == len(lines)
+    # These two were skips only because the lane did not install the packages.
+    assert not [reason for _, reason in rows if "'xdist'" in reason or "'yaml'" in reason]
+    lane = (ROOT / ".github/workflows/application-lane.yml").read_text()
+    assert 'python -m pip install "pytest-xdist>=3.8,<4" "pyyaml>=6,<7"' in lane
     assert {name.split("::", 1)[0] for name, _ in rows} <= set(shards.modules(ROOT))
 
 
