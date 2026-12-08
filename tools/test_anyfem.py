@@ -530,6 +530,9 @@ def main(argv=None):
     command = [sys.executable, "-m", "pytest", *selected, "-q"]
     if options.ci_diagnostics:
         command += ["-p", "tools.pytest_anyfem_progress", "-o", "anyfem_snapshot_timeout=60"]
+    if options.profile == "full":
+        # A module that cannot import stays an error, but no longer stops every other test.
+        command += ["--continue-on-collection-errors"]
     if options.fail_fast:
         command += ["--maxfail=1"]
     if options.dry_run:

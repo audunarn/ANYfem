@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -948,3 +949,31 @@ def test_canonical_results_runtime_install_does_not_share_editable_source_roots(
     assert '-e .ecosystem/ANYfeSolver-results/packages/results' not in text
     assert 'python -m pip install --no-deps .ecosystem/ANYfeSolver-results/packages/results' in text
     assert 'anyfesolver_results.principals' in text
+
+
+def test_full_profile_still_runs_the_other_modules_after_a_collection_error(monkeypatch,tmp_path):
+    # One module that cannot import used to interrupt pytest before any test ran.
+    seen=[]
+    def execute(command,log,environment):
+        seen.append(command)
+        log.write_text('failed')
+        return 1
+    monkeypatch.setattr(runner,'owner_capabilities',lambda:None)
+    monkeypatch.setattr(runner,'execute',execute)
+    assert runner.main(['--profile','full','--out',str(tmp_path/'full')])==1
+    assert '--continue-on-collection-errors' in seen[0]
+    assert json.loads((tmp_path/'full'/'run.json').read_text())['status']=='failed'
+
+
+def test_lane_pins_a_section_library_that_exports_the_browser_choice():
+    # tests/test_qt_section_library.py imports anysection.SectionChoice, added after 940fe01.
+    text=(ROOT/'.github/workflows/application-lane.yml').read_text()
+    assert 'ref: fc76b02d7f2f456e52966dc28bc6779586614096' in text
+
+
+def test_known_failures_doc_names_the_solver_revision_the_lane_checks_out():
+    lane=(ROOT/'.github/workflows/application-lane.yml').read_text()
+    pins=set(re.findall(r'repository: audunarn/ANYfeSolver\s+(?:#[^\n]*\s+)?ref: ([0-9a-f]{40})',lane))
+    assert len(pins)==1
+    doc=(ROOT/'docs/KNOWN_FAILURES.md').read_text(encoding='utf-8')
+    assert re.findall(r'current CI pin is \x60([0-9a-f]{40})\x60',doc)==list(pins)

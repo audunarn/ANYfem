@@ -110,7 +110,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: audunarn/ANYsection
-          ref: 940fe01ab15fb997e642aa7d6a3f0fa6e79f82eb
+          ref: fc76b02d7f2f456e52966dc28bc6779586614096
           path: .ecosystem/ANYsection
       - uses: actions/checkout@v4
         with:
