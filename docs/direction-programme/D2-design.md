@@ -486,7 +486,7 @@ in a slice gets a save, reopen and evaluate test that requests only `axes_*`
 fields. Solver: numerics untouched and every pinned file byte-identical; the B2 module is new and unpinned (revision 4).
 
 Rejected locations: solver recovery (needs sheets and geometry the solver must
-not know, and would change solver outputs); anypost (no geometry or sheet
+not know, and would change solver outputs); anypostfe (no geometry or sheet
 concept; a generic tensor-rotation helper could move there later).
 
 **Bit-identical guarantee for ordinary use.** With no `axes_*` request, every

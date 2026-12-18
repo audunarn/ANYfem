@@ -48,7 +48,7 @@ class ResultRequests:
                     if isinstance(value,CommittedResult):return Completion(value=value.value,committed=True,source=value.source)
                     return Completion(value=value,cancelled=event.is_set())
                 except BaseException as error:
-                    from anypost.errors import RequestCancelled
+                    from anypostfe.errors import RequestCancelled
                     return Completion(error=error,cancelled=isinstance(error,RequestCancelled) if ordered else event.is_set())
             future=self._executor.submit(run)
         def done(future):

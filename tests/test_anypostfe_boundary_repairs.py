@@ -6,7 +6,7 @@ import h5py,numpy as np,pytest
 from anyfem.post.access import LiveResultAccess,ShapeProvider,retained_recovery_bytes
 from anyfem.presentation import VisualizationStyle
 from anyfem.post.fields import Field
-from anypost.errors import RequestCancelled,WorkingSetError,ClosedReaderError
+from anypostfe.errors import RequestCancelled,WorkingSetError,ClosedReaderError
 
 def source():
     mesh=SimpleNamespace(nodes={17:(),91:()},shells={},beams={})
@@ -175,7 +175,7 @@ def test_publication_render_error_clears_pending_and_keeps_accepted_charge(monke
 
 def test_envelope_declares_nested_callback_allowance_and_uses_it(monkeypatch):
     from anyfem.post.access import EnvelopeProvider,WORKING_BYTES
-    from anypost import open_memory_results
+    from anypostfe import open_memory_results
     access=LiveResultAccess();provider=EnvelopeProvider([source()],'ux','mean',access=access)
     assert provider.provider_work_bytes==provider.inner_working+provider.conversion_reserved
     assert provider.provider_work_bytes+provider.outer_reserved==WORKING_BYTES
@@ -189,7 +189,7 @@ def test_envelope_declares_nested_callback_allowance_and_uses_it(monkeypatch):
 
 def test_envelope_insufficient_callback_allowance_refuses_before_nested_query(monkeypatch):
     import anyfem.post.access as module
-    from anypost import open_memory_results
+    from anypostfe import open_memory_results
     monkeypatch.setattr(module,'WORKING_BYTES',128*1024)
     value=source();value.built.mesh.nodes={i:() for i in range(300)}
     access=LiveResultAccess();provider=module.EnvelopeProvider([value],'ux','mean',access=access)

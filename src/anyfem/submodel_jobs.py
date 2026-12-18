@@ -219,7 +219,7 @@ def _field_vector(dataset: Any, fe_model: Any) -> np.ndarray:
         raise SubmodelError("SOURCE_FIELD", "the displacement field is not a global nodal field")
     if descriptor_.unit != _dof_unit("displacement", _DOF_COMPONENTS):
         raise SubmodelError("SOURCE_FIELD", f"the displacement field has unit {descriptor_.unit!r}")
-    from anypost import ResultsError
+    from anypostfe import ResultsError
 
     try:
         values = np.asarray(result_field.read(), dtype=float)

@@ -17,8 +17,8 @@ from anyfem.post.archive import ArchiveSession
 def backend(monkeypatch):
     readers = []
     views = []
-    package = ModuleType("anypost")
-    presentation = ModuleType("anypost.presentation")
+    package = ModuleType("anypostfe")
+    presentation = ModuleType("anypostfe.presentation")
 
     def open_results(path, **options):
         reader = SimpleNamespace(
@@ -60,8 +60,8 @@ def backend(monkeypatch):
     package.WorkingSetError = type("WorkingSetError", (RuntimeError,), {})
     package.UnavailableFieldError = type("UnavailableFieldError", (RuntimeError,), {})
     presentation.RetainedResultView = View
-    monkeypatch.setitem(sys.modules, "anypost", package)
-    monkeypatch.setitem(sys.modules, "anypost.presentation", presentation)
+    monkeypatch.setitem(sys.modules, "anypostfe", package)
+    monkeypatch.setitem(sys.modules, "anypostfe.presentation", presentation)
     queued = []
     viewer = SimpleNamespace(add_mesh_arrays=lambda *_: None, submit_update=queued.append)
     return SimpleNamespace(readers=readers, views=views, viewer=viewer, queued=queued)
@@ -161,7 +161,7 @@ def test_worker_preparation_owner_attachment_uses_snapshots_without_archive_read
     header = {"model_identity":"model-A","mesh_identity":"mesh-A",
               "cases":[{"case_id":"a"}],"descriptors":[{"quantity_id":"stress","component":"x","element_shapes":Shapes({"7":[7]})}]}
     geometry = {"positions":np.zeros((3,3)),"triangles":np.array([[0,1,2]])}
-    package = sys.modules["anypost"]
+    package = sys.modules["anypostfe"]
     original = package.open_results
     def open_results(*args, **options):
         reads.append(("open",get_ident()))
@@ -192,7 +192,7 @@ def test_worker_preparation_owner_attachment_uses_snapshots_without_archive_read
 
 
 def test_preparation_failure_mismatch_and_unused_discard_close_readers(backend, monkeypatch):
-    package = sys.modules["anypost"]
+    package = sys.modules["anypostfe"]
     original = package.open_results
     def open_results(*args, **options):
         reader = original(*args, **options)
@@ -288,7 +288,7 @@ def test_async_native_selection_reads_on_worker_and_publishes_range_on_owner(bac
 
 
 def test_native_vector_shape_refuses_before_io_and_cached_map_reuse(backend):
-    from anypost import UnavailableFieldError
+    from anypostfe import UnavailableFieldError
     owner = get_ident()
     metadata_reads, associations = [], []
     with ArchiveSession("archive.h5", backend.viewer) as session:
@@ -338,7 +338,7 @@ def test_latest_native_range_publication_and_exact_cross_component_reuse(backend
 
 
 def test_legacy_shape_proofs_copy_quantity_metadata_once_on_worker(backend):
-    from anypost import UnavailableFieldError
+    from anypostfe import UnavailableFieldError
     owner = get_ident()
     metadata_reads = []
     with ArchiveSession("archive.h5", backend.viewer) as session:
@@ -372,7 +372,7 @@ def test_100k_entity_header_shapes_proved_once_without_request_rescans(backend, 
             return super().values()
     shapes = ShapeTable({str(entity):[7] for entity in range(100_000)})
     descriptors = [{"quantity_id":"stress","component":f"c{index}","element_shapes":shapes} for index in range(9)]
-    package = sys.modules["anypost"]
+    package = sys.modules["anypostfe"]
     original = package.open_results
     metadata_calls = []
     def open_results(*args, **options):
@@ -428,7 +428,7 @@ def test_native_cancel_and_close_retire_worker_before_releasing_cached_tables(ba
 
 
 def test_real_archive_native_loader_cancels_stale_io_without_ui_reads(tmp_path):
-    anypost = pytest.importorskip("anypost")
+    anypostfe = pytest.importorskip("anypostfe")
     from any3dview import MeshHandle
 
     owner = get_ident()
@@ -441,7 +441,7 @@ def test_real_archive_native_loader_cancels_stale_io_without_ui_reads(tmp_path):
 
     descriptors = tuple(dict(key=key, quantity_id="stress", component=key, location="element", unit="Pa", basis="local", sampling="native", availability="stored") for key in ("x", "y"))
     capsule = dict(schema="anysolver.recovery_capsule", version=1, runtime="anysolver-results/1", model_identity="async-model", mesh_identity="async-mesh", solver_identity={}, geometry={"positions":np.array([[0.,0.,0.],[1.,0.,0.],[1.,1.,0.],[0.,1.,0.]]),"triangles":np.array([[0,1,2],[0,2,3]]),"triangle_to_element":np.array([0,1]),"element_ids":np.array([7,900])}, patterns=(), coefficients=np.zeros((1,0)), cases=({"case_id":"a","status":"converged","certified":True,"route":"stored"},), descriptors=descriptors, associations={"x":np.array([7,7,900]),"y":np.array([7,7,900])}, responses={}, derived={}, stored={"x":{"case_indices":np.array([0]),"values":np.array([[1.,2.,3.]])},"y":{"case_indices":np.array([0]),"values":np.array([[10.,20.,30.]])}})
-    path = anypost.write_results(tmp_path / "native.h5", capsule)
+    path = anypostfe.write_results(tmp_path / "native.h5", capsule)
     entered, release = Event(), Event()
     reads, options = [], []
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -485,7 +485,7 @@ def test_real_archive_native_loader_cancels_stale_io_without_ui_reads(tmp_path):
 
 
 def test_real_archive_vector_native_refusal_preserves_scalar_and_explicit_indices(tmp_path):
-    anypost = pytest.importorskip("anypost")
+    anypostfe = pytest.importorskip("anypostfe")
     from any3dview import MeshHandle
     queued = SimpleQueue()
     class Viewer:
@@ -493,7 +493,7 @@ def test_real_archive_vector_native_refusal_preserves_scalar_and_explicit_indice
         def add_mesh_arrays(self, mesh): return MeshHandle(mesh)
     descriptors = tuple(dict(key=key, quantity_id="stress", component=key, location="element", unit="Pa", basis="principal", sampling="native", availability="stored", element_shapes={"7":shape}) for key,shape in (("scalar",[7]),("vector",[7,3])))
     capsule = dict(schema="anysolver.recovery_capsule", version=1, runtime="anysolver-results/1", model_identity="shape-model", mesh_identity="shape-mesh", solver_identity={}, geometry={"positions":np.array([[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]]),"triangles":np.array([[0,1,2]]),"triangle_to_element":np.array([0]),"element_ids":np.array([7])}, patterns=(), coefficients=np.zeros((1,0)), cases=({"case_id":"a","status":"converged","certified":True,"route":"stored"},), descriptors=descriptors, associations={"scalar":np.repeat(7,7),"vector":np.repeat(7,21)}, responses={}, derived={}, stored={key:{"case_indices":np.array([0]),"values":np.arange(count,dtype=float).reshape(1,-1)} for key,count in (("scalar",7),("vector",21))})
-    path = anypost.write_results(tmp_path / "vector.h5", capsule)
+    path = anypostfe.write_results(tmp_path / "vector.h5", capsule)
     def drain_until(predicate):
         deadline = time.monotonic() + 5
         while not predicate() and time.monotonic() < deadline:
@@ -509,10 +509,10 @@ def test_real_archive_vector_native_refusal_preserves_scalar_and_explicit_indice
         session.reader.associations = lambda *args,**kwargs: (associations.append(args), original(*args,**kwargs))[1]
         session.request_native_sample("a", "stress", "vector", 1)
         drain_until(lambda: session.view.error is not None)
-        assert isinstance(session.view.error, anypost.UnavailableFieldError)
+        assert isinstance(session.view.error, anypostfe.UnavailableFieldError)
         assert associations == []
         np.testing.assert_array_equal(session.handle.mesh.element_scalars, [6.])
-        with pytest.raises(anypost.UnavailableFieldError): session.sample_selection("stress", "vector", 1)
+        with pytest.raises(anypostfe.UnavailableFieldError): session.sample_selection("stress", "vector", 1)
         session.request_component("a", "stress", "vector", [2])
         drain_until(lambda: session.view.error is None and np.array_equal(session.handle.mesh.element_scalars, [2.]))
 
@@ -578,9 +578,9 @@ def test_archive_cli_list_remains_headless_and_never_opens_viewer(monkeypatch, c
         def __exit__(self, *_):
             pass
 
-    package = ModuleType("anypost")
+    package = ModuleType("anypostfe")
     package.open_results = lambda *args, **options: ReaderContext()
-    monkeypatch.setitem(sys.modules, "anypost", package)
+    monkeypatch.setitem(sys.modules, "anypostfe", package)
     monkeypatch.setattr(archive, "_show_archive", lambda *_: pytest.fail("--list must not open a GUI"))
     assert archive.main(["results.h5", "--list"]) == 0
     payload = json.loads(capsys.readouterr().out)

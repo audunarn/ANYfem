@@ -1894,7 +1894,7 @@ def _is_stress_metadata(value: Any) -> bool:
     """Recovery flags (e.g. ``physical_stress_available``) are not stresses.
 
     Booleans pass the numeric dtype probe, so without this check they would be
-    persisted as Pa fields that ANYpost rightly rejects on reopen.
+    persisted as Pa fields that ANYpostFE rightly rejects on reopen.
     """
 
     if isinstance(value, (bool, np.bool_)):

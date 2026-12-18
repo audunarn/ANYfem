@@ -17,6 +17,28 @@ __all__ = ["call_naming_source_faces", "name_source_of_face_refusal"]
 T = TypeVar("T")
 
 
+_STAGE_PREFIX = "ANYfem mesh stage: "
+
+
+def refusal_stage(error: BaseException) -> str | None:
+    for note in getattr(error, "__notes__", ()):
+        if isinstance(note, str) and note.startswith(_STAGE_PREFIX):
+            return note.removeprefix(_STAGE_PREFIX)
+    return None
+
+
+def source_stage(stage, action, /, *args, **kwargs):
+    """Retain the original owner exception, including its diagnostic and type."""
+    from anygeometry import GeometryError
+    from .structural_preparation import StructuralPreparationError
+
+    try:
+        return action(*args, **kwargs)
+    except (GeometryError, MeshError, StructuralPreparationError) as error:
+        error.add_note(_STAGE_PREFIX + stage)
+        raise
+
+
 def _source_faces(working: int, source_to_working: Mapping[str, Iterable[str]]) -> tuple[int, ...]:
     label = f"face:{int(working)}"
     return tuple(sorted(

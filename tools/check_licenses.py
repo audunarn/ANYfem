@@ -47,7 +47,7 @@ INSTALLED_LICENSE_ALIASES = {
     "anysection": {"MPL-2.0"},
     "anyfesolver": {"MPL-2.0"},
     "anysolid": {"MPL-2.0"},
-    "anypost": {"MPL-2.0"},
+    "anypostfe": {"MPL-2.0"},
     "anyfesolver-results": {"MPL-2.0"},
     "anytk3d": {"MPL-2.0"},
     "anyfatigue": {"MPL-2.0"},

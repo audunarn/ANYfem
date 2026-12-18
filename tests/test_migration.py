@@ -102,7 +102,7 @@ def in_clean_interpreter(script: str) -> str:
         ecosystem / "ANYfeSolver" / "src",
         ecosystem / "ANYmaterial" / "src",
         ecosystem / "ANYgeometry" / "src",
-        ecosystem / "ANYmesh" / "src",
+        ecosystem / "ANYmesher" / "src",
         ecosystem / "ANYfileIO" / "src",
     ]
     environment = os.environ.copy()

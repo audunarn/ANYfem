@@ -14,7 +14,7 @@
       "runtime_budget_scope": "shared application route budget; not per-module authority"
     },
     {
-      "path": "tests/test_anypost_adoption.py",
+      "path": "tests/test_anypostfe_adoption.py",
       "disposition": "required application",
       "owner": "ANYfem",
       "purpose": "manager/application regression contracts",
@@ -24,7 +24,7 @@
       "runtime_budget_scope": "shared application route budget; not per-module authority"
     },
     {
-      "path": "tests/test_anypost_boundary_repairs.py",
+      "path": "tests/test_anypostfe_boundary_repairs.py",
       "disposition": "required application",
       "owner": "ANYfem",
       "purpose": "manager/application regression contracts",
@@ -34,7 +34,7 @@
       "runtime_budget_scope": "shared application route budget; not per-module authority"
     },
     {
-      "path": "tests/test_anypost_channels.py",
+      "path": "tests/test_anypostfe_channels.py",
       "disposition": "required application",
       "owner": "ANYfem",
       "purpose": "manager/application regression contracts",
@@ -44,7 +44,7 @@
       "runtime_budget_scope": "shared application route budget; not per-module authority"
     },
     {
-      "path": "tests/test_anypost_review_repairs.py",
+      "path": "tests/test_anypostfe_review_repairs.py",
       "disposition": "required application",
       "owner": "ANYfem",
       "purpose": "manager/application regression contracts",

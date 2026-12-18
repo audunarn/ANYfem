@@ -1,6 +1,12 @@
 # Automatic shell meshing: development scope
 
-Interactive mesh jobs treat the selected method as a preference. ANYfem sends
+For [source-backed shell requests](SHELL_MESHING.md), untouched controls
+can leave recovery to the surface mesher. Source qualification, clearance
+and transfer failures stop the request. The Project fallback to Quad-first
+applies only to the typed structured element limit on an eligible linear
+curved model, subject to the strict-method setting and remaining time.
+
+With method recovery enabled, interactive mesh jobs treat the selected method as a preference. ANYfem sends
 the prepared geometry, requested target size and selected element order to
 ANYmesher's `ANYMESHER_AUTOMATIC_RECOVERY_V1` controller. The controller tries
 at most three supported routes and records the attempted and selected routes.

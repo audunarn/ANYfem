@@ -257,7 +257,7 @@ def inspect_run(store: Any, project_artifacts: Mapping[str, Any], run: Any,
     except Exception as error:  # noqa: BLE001
         out["problems"].append(f"child result: {describe_error(error)}")
     finally:
-        if dataset is not None:  # the ANYpost reader holds the HDF5 file open (locks it on Windows)
+        if dataset is not None:  # the ANYpostFE reader holds the HDF5 file open (locks it on Windows)
             try:
                 dataset.close()
             except Exception:  # noqa: BLE001 - closing must not mask the inspection

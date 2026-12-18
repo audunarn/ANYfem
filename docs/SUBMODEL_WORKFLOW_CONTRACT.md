@@ -13,7 +13,7 @@ composition, attribute carry-over, staleness, persistence, jobs and reporting. M
 correspondence and geometry belong to their owners:
 
 - `C:/Github/ANYfeSolver/docs/SUBMODEL_TRANSFER_CONTRACT.md`
-- `C:/Github/ANYmesh/docs/SUBMODEL_CORRESPONDENCE_CONTRACT.md`
+- `C:/Github/ANYmesher/docs/SUBMODEL_CORRESPONDENCE_CONTRACT.md`
 - `C:/Github/ANYgeometry/docs/SUBMODEL_VOLUME_CUT_CONTRACT.md`
 
 Names below are proposals.

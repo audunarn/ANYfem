@@ -6,7 +6,7 @@ import pytest
 from anyfem.presentation import VisualizationStyle
 from anyfem.post.fields import Field
 from anyfem.post.access import LiveResultAccess,ShapeProvider,evaluate_envelope,source_case_metadata
-from anypost.errors import WorkingSetError,UnavailableFieldError,FailedCaseError
+from anypostfe.errors import WorkingSetError,UnavailableFieldError,FailedCaseError
 
 def shape(value=1.,status="completed"):
     mesh=SimpleNamespace(nodes={17:(),91:()},shells={},beams={})
@@ -95,7 +95,7 @@ def test_warm_refusal_tracks_or_closes_reader():
     service._publication_bytes=service.cache_bytes
     with pytest.raises(WorkingSetError):service.field(value,'ux')
     assert not service._readers
-    from anypost.errors import ClosedReaderError
+    from anypostfe.errors import ClosedReaderError
     with pytest.raises(ClosedReaderError):reader.read_stored_field('0','ux','ux')
     service.close()
 

@@ -23,7 +23,7 @@ __all__ = ["lazy_field_to_csv", "pillow_available", "save_gif", "save_png"]
 def write_client_export(path, text, cancel_event=None, *, source=''):
     """Atomic client transport; committed output survives later supersession."""
     from ..application.result_requests import CommittedResult
-    from anypost.errors import RequestCancelled
+    from anypostfe.errors import RequestCancelled
     def check():
         if cancel_event is not None and cancel_event.is_set():raise RequestCancelled('export cancelled before commit')
     destination=Path(path);check();destination.parent.mkdir(parents=True,exist_ok=True)

@@ -11,7 +11,7 @@ ANYfem owns the application layer across the focused ecosystem packages:
   serializable isotropic and orthotropic material specifications.
 - [**ANYgeometry**](https://github.com/audunarn/ANYgeometry) — the shared
   persistent-ID geometry model, curves, surfaces, topology and serialization.
-- [**ANYmesher**](https://github.com/audunarn/ANYmesh) — neutral meshes,
+- [**ANYmesher**](https://github.com/audunarn/ANYmesher) — neutral meshes,
   mapped decomposition and meshing, refinement and coupling records.
 - [**ANYfileio**](https://github.com/audunarn/ANYfileIO) — SESAM and CalculiX
   parsing/writing.
@@ -142,7 +142,7 @@ latest-only graph with one command.  The arguments are kept in dependency
 order so the same line is also printed by `run_gui.py` when metadata is stale:
 
 ```powershell
-python -m pip install --upgrade -e "C:\Github\ANYmaterial" -e "C:\Github\ANYgeometry[planar]" -e "C:\Github\ANYmesh" -e "C:\Github\ANYfileIO" -e "C:\Github\ANY3dView[gpu,qt]" -e "C:\Github\ANYtk3D" -e "C:\Github\ANYfeSolver" "C:\Github\ANYfeSolver\packages\results" -e "C:\Github\ANYpost" -e "C:\Github\ANYfem[qt,tk]"
+python -m pip install --upgrade -e "C:\Github\ANYmaterial" -e "C:\Github\ANYgeometry[planar]" -e "C:\Github\ANYmesher" -e "C:\Github\ANYfileIO" -e "C:\Github\ANY3dView[gpu,qt]" -e "C:\Github\ANYtk3D" -e "C:\Github\ANYfeSolver" "C:\Github\ANYfeSolver\packages\results" -e "C:\Github\ANYpostFE" -e "C:\Github\ANYfem[qt,tk]"
 ```
 
 The launcher uses the sibling ANY3dView and ANYtk3D 0.5 source trees directly,
@@ -151,8 +151,8 @@ implementations without mixing installed generations.
 Use the `qt` extra for editable source development: it accepts the sibling viewer.
 The `gui` extra instead pins its published viewer source for installed use.
 
-The ANYmesher source is selected the same way. The shared `ANYmesh` checkout
-is used whenever it declares version 0.5.0 or newer; newer compatible releases
+The ANYmesher source is selected the same way. The shared `ANYmesher` checkout
+is used whenever it declares version 0.5.1 or newer; newer compatible releases
 are not rejected by an obsolete upper version bound. `ANYMESHER_SOURCE` can
 name another compatible checkout. The historical `ANYMESHER_025_SOURCE`
 variable remains accepted for one compatibility cycle. Launcher compatibility
@@ -170,7 +170,7 @@ ANY3dView checkout at candidate commit
 Install this exact source candidate before the ANYfem GUI extra:
 
 ```bash
-python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@103aa92f1e5bef1054d767b26a39685f88391c9c" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@82b8e1b718f7d128d665c8e91b897cd1a3f2055b" "ANYmesher @ git+https://github.com/audunarn/ANYmesh.git@2de542515ec61b6c228c5874576c86a7f2f25508"
+python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@103aa92f1e5bef1054d767b26a39685f88391c9c" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@82b8e1b718f7d128d665c8e91b897cd1a3f2055b" "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@2de542515ec61b6c228c5874576c86a7f2f25508"
 python -m pip install "ANY3dView[gpu,qt] @ git+https://github.com/audunarn/ANY3dView.git@9f88d1aff6ee26d100829c89b0a22104c3eebb5d"
 python -m pip install -e ".[gui]"
 ```
@@ -198,9 +198,11 @@ full-thickness rectangular solid inside one selected planar plate. Its footprint
 mesh size and thickness layers can be edited. Replacing or deleting a solid keeps
 earlier runs available under **Results**.
 
-Current main requires ANYgeometry's batch-intersection API for mesh preparation.
-ANYgeometry 0.4.5 now publishes that API. CI checks out the four revisions above; the `gui` extra pins only ANYgeometry and ANYmesher
-by commit. Package version numbers alone do not identify this candidate. The scientific matrix and full Qt acceptance remain
+ANYmesher 0.5.1 requires ANYgeometry with the planar extra, version 0.4.7
+or later in the 0.4 series. Use the source revisions above for the coordinated
+application build. The `gui` extra pins ANYgeometry and ANYmesher by commit.
+See [shell meshing from the app and Python](docs/SHELL_MESHING.md) for
+Automatic settings, explicit error bounds and unsupported spline connections. The scientific matrix and full Qt acceptance remain
 separate gates; merging the owner integration does not establish either passed.
 See [the living conversion record](docs/QT_CONVERSION.md) for tested capabilities
 and remaining acceptance work.
@@ -1132,7 +1134,7 @@ third-party components retain their own terms as recorded in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 
-Native archive preparation prefers ANYpost's bounded `metadata_summary()` on its
+Native archive preparation prefers ANYpostFE's bounded `metadata_summary()` on its
 I/O worker. Small complete pool-free records remain prefetched; pooled records
 use summaries. `ArchiveSession.cases()` preserves detailed original values and
 loads them only when explicitly requested; `case_metadata(case_id)` loads one

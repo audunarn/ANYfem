@@ -32,6 +32,6 @@ and `glxinfo -B` output to a new `reports/qt/wsl` directory. Smoke runs also ret
 a viewport PNG and report shutdown. `gpu` means the OpenGL viewer path; inspect
 the recorded renderer to distinguish hardware acceleration from Mesa llvmpipe.
 These checks establish WSL startup, not physical Linux GPU acceptance or scientific
-qualification. ANYgeometry 0.4.5 now supplies the required batch API. Use the
+qualification. ANYmesher 0.5.1 requires ANYgeometry[planar] >=0.4.7,<0.5. Use the
 coordinated mesher/solver/viewer inputs in the README when preparing an environment;
 an older existing environment is not upgraded by starting this launcher.

@@ -6,7 +6,7 @@ from ...presentation.workspace import stable_sample_ids
 
 def _cancel(event):
     if event.is_set():
-        from anypost.errors import RequestCancelled
+        from anypostfe.errors import RequestCancelled
         raise RequestCancelled('glyph preparation cancelled')
 
 
@@ -70,7 +70,7 @@ def displayed_anchors(scene,kind,sample,cancel):
 def prepare_glyphs(dataset,mesh,scene,settings,cancel,working_bytes):
     """Read/derive only under the caller's existing serial-worker ceiling."""
     from ...ui.scene import _persisted_frame
-    from anypost.errors import WorkingSetError
+    from anypostfe.errors import WorkingSetError
     _cancel(cancel)
     mode=settings['mode'];name='displacement' if mode=='vector' else settings['field']
     if name not in dataset.field_keys:raise ValueError(f'This artifact has no {name} glyph field')
@@ -115,7 +115,7 @@ def prepare_glyphs(dataset,mesh,scene,settings,cancel,working_bytes):
         tensors=np.zeros((len(sample),3,3))
         for component,(i,j) in zip(('xx','yy','zz','xy','yz','xz'),((0,0),(1,1),(2,2),(0,1),(1,2),(0,2))):
             tensors[:,i,j]=tensors[:,j,i]=selected[:,labels.index(component)]
-        from anypost import principal_axes
+        from anypostfe import principal_axes
         axes=principal_axes(tensors,cancel_event=cancel,working_bytes=working_bytes-source_bytes)
         ranks=range(3) if settings['rank']=='All' else (int(settings['rank'])-1,)
         for rank in ranks:

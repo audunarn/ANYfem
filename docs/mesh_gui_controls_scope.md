@@ -101,7 +101,10 @@ discards a draft and reloads the exact saved Alpha settings.
 Real keyboard/focus, DPI/layout and accessibility were not exercised;
 there is no GUI runtime, algorithm, platform-scale or release qualification claim.
 
-## Local integration boundary
+## Historical integration boundary for 0.4.1
+
+For current installs use the [README](../README.md) and the
+[shell meshing guide](SHELL_MESHING.md). The versions below describe the earlier qualification.
 
 Version 0.4.1 is the qualified compatibility release. Source metadata and the
 launcher use the qualified graph floors: ANYmesher `>=0.5,<0.6`,

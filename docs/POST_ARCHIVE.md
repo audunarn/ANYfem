@@ -1,7 +1,7 @@
-# Native ANYpost archive viewing
+# Native ANYpostFE archive viewing
 
 Install `ANYfem[post,tk]` for the archive reader and standalone Tk GPU viewer.
-The `post` extra requests `ANYpost[results]`, including the lightweight
+The `post` extra requests `ANYpostFE[results]`, including the lightweight
 reconstruction runtime even when an existing full solver satisfies its version
 requirement. Compact reconstructable fields therefore have their runtime
 dependency installed; entirely stored archives remain supported too.
@@ -57,7 +57,7 @@ Supply current identities when attaching to a current engineering model. If
 the host exposes `model_identity` / `mesh_identity`, they are used by default.
 A standalone session validates and uses the archive identities. Mismatches
 close the reader before geometry attachment. Persistent node/element IDs,
-not row positions, govern association mapping in ANYpost's retained view.
+not row positions, govern association mapping in ANYpostFE's retained view.
 
 `PreparedArchive` is single-use and owns the reader until attachment. Preparation
 opens the archive and captures header, geometry, cases, descriptors and compact

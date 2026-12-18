@@ -19,7 +19,7 @@ LANE = WORKFLOWS / 'application-lane.yml'
 LANE_USE = './.github/workflows/application-lane.yml'
 PHYSICAL_SOLVER = '103aa92f1e5bef1054d767b26a39685f88391c9c'
 RESULTS_SOLVER = '103aa92f1e5bef1054d767b26a39685f88391c9c'
-POST = '9eb9713b92c1b3a476301150b5e89e350d515844'
+POST = '1a557db1eb66fe73aa4c073511b79ca607a896d1'
 VIEWER = '9f88d1aff6ee26d100829c89b0a22104c3eebb5d'
 GEOMETRY = '82b8e1b718f7d128d665c8e91b897cd1a3f2055b'
 MESHER = '2de542515ec61b6c228c5874576c86a7f2f25508'
@@ -63,7 +63,7 @@ def test_qt_default_and_automatic_owner_refs_match_headless():
     lane, headless = LANE.read_text(), HEADLESS.read_text()
     owners = _checkouts(lane)
     assert owners['.ecosystem/ANYgeometry'] == ('audunarn/ANYgeometry', GEOMETRY)
-    assert owners['.ecosystem/ANYmesh'] == ('audunarn/ANYmesh', '${{ inputs.mesher_ref }}')
+    assert owners['.ecosystem/ANYmesher'] == ('audunarn/ANYmesher', '${{ inputs.mesher_ref }}')
     assert _input_default(lane, 'mesher_ref') == MESHER
     # A manual development dispatch may override the mesher, but its default
     # is the same pin, and it is forwarded rather than dropped.
@@ -80,14 +80,14 @@ def test_qt_preserves_physical_solver_and_separates_results_owner():
     owners = _checkouts(lane)
     assert owners['.ecosystem/ANYfeSolver'] == ('audunarn/ANYfeSolver', PHYSICAL_SOLVER)
     assert owners['.ecosystem/ANYfeSolver-results'] == ('audunarn/ANYfeSolver', RESULTS_SOLVER)
-    assert '-e .ecosystem/ANYfeSolver -e .ecosystem/ANYpost' in lane
+    assert '-e .ecosystem/ANYfeSolver -e .ecosystem/ANYpostFE' in lane
     assert 'python -m pip install --no-deps .ecosystem/ANYfeSolver-results/packages/results' in lane
     assert '-e .ecosystem/ANYfeSolver-results/packages/results' not in lane
     assert '.ecosystem/ANYfeSolver/packages/results' not in lane
 
 
 def test_qt_post_owner_matches_headless():
-    assert _checkouts(LANE.read_text())['.ecosystem/ANYpost'] == ('audunarn/ANYpost', POST)
+    assert _checkouts(LANE.read_text())['.ecosystem/ANYpostFE'] == ('audunarn/ANYpostFE', POST)
 
 
 def test_qt_keeps_viewer_runtime_matrix_and_native_mesher_gates():

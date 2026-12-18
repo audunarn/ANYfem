@@ -27,7 +27,7 @@ from anygeometry.model import GeometryModel
 from ..mesh.mapped import ELEMENT_ORDERS, Mesh, generate_mesh as generate_mapped_mesh
 from ..mesh_numbering import MeshNumbering
 from anymesher.hybrid import generate_hybrid_mesh
-from ..mesh_refusal_names import call_naming_source_faces
+from ..mesh_refusal_names import call_naming_source_faces, source_stage
 from anymesher import check_mappable
 if TYPE_CHECKING:
     from anymesher import MeshAutomationOptions
@@ -125,19 +125,15 @@ class _StructuralMeshPreparationError(ProjectError):
 
 
 def source_publication_required(geometry: Any) -> bool:
-    """Route a geometry approximation bound by the owner's classification.
-
-    A positive bound is not by itself evidence that curved source
-    qualification is needed; only the ANYmesher routing query decides.  An
-    unavailable query refuses instead of guessing either route.
-    """
-
+    """Ask ANYmesher whether this source needs live cell transfer."""
     try:
         from anymesher.material_source_transfer import requires_material_source_transfer
+        if not callable(requires_material_source_transfer):
+            raise ImportError("source routing query unavailable")
         return bool(requires_material_source_transfer(geometry, None))
     except ImportError as error:
         raise ProjectError(
-            "geometry_approximation_error requires the ANYmesher "
+            "Shell source publication requires the ANYmesher "
             "source-transfer routing query, which is unavailable"
         ) from error
 
@@ -148,12 +144,41 @@ def source_publication_service(module: str, name: str) -> Callable[..., Any]:
     from importlib import import_module
 
     try:
-        return getattr(import_module(module), name)
+        service = getattr(import_module(module), name)
+        if not callable(service):
+            raise AttributeError(name)
+        return service
     except (ImportError, AttributeError) as error:
         raise ProjectError(
             f"curved source publication requires {module}.{name}, which is "
             "unavailable; curved publication is refused"
         ) from error
+
+
+def qualify_source_closure(source, closure, cancellation_check):
+    """Bind the uncut extraction. Final remap still needs generation evidence."""
+    qualify = source_publication_service("anymesher", "qualify_model_closure_source_publication")
+    token = source_stage("uncut source qualification", qualify, source, closure,
+                         cancellation_check=cancellation_check)
+    if token is None:
+        raise ProjectError("curved source publication returned no owner qualification")
+    return token
+
+
+def checked_approximation_error(value):
+    """Normalize the public scalar before storing settings or preparing geometry."""
+    from numbers import Real
+
+    message = "geometry_approximation_error must be a finite positive real"
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
+        raise ProjectError(message)
+    try:
+        value = float(value)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ProjectError(message) from error
+    if not np.isfinite(value) or value <= 0:
+        raise ProjectError(message)
+    return value
 
 
 FLOATING_TRANSIENT_DEVELOPMENT_MARKER = "DEVELOPMENT - UNVERIFIED HYDRODYNAMICS"
@@ -2351,7 +2376,7 @@ class Project:
         return ProjectMeshSession(self, path)
 
     def automatic_source_mesh_candidate(self, strategy, order, *, updating=False):
-        """Whether ordinary Automatic generation can ask for independent shell source proofs."""
+        """Whether linear Automatic should preserve omitted shell controls for the owner."""
         if strategy != "auto" or order != "linear" or self.beam_edges:
             return False
         geometry = self.geometry
@@ -2365,6 +2390,10 @@ class Project:
                 # Preserve omission of source-owner defaults during preview. The
                 # planner still proves that the edited geometry can be updated.
                 return True
+        # A shared edge excludes independent regeneration, but can still
+        # require full generation with live transfer for the entire fan.
+        if geometry.faces and source_publication_required(geometry):
+            return True
         try:
             import anymesher.regional_source_faces as source_faces
         except ModuleNotFoundError as error:
@@ -2378,6 +2407,11 @@ class Project:
 
     def generate_mesh(self, target_size: float | None = None, **options) -> Mesh:
         """Mesh every plate, plus every line carrying a beam.
+
+        For linear Automatic use strategy="auto", order="linear". Omit
+        geometry_approximation_error to inherit the stored bound or let the
+        owner resolve it. A finite positive bound is in model length units,
+        independent of target_size. A source proof refusal stops generation.
 
         Takes the keyword options of :meth:`_generate_mesh_once` (documented there).  Automatic keeps its
         route unchanged; only when that route refuses with the exact global-seed element-limit refusal
@@ -2661,20 +2695,10 @@ class Project:
             if key in {"recombine", "overlap_policy"}
         }
         # This is geometric approximation authority, independent of target size.
-        from numbers import Real
-        geometry_approximation_error = (geometry_approximation_error
-            if geometry_approximation_error is not None
-            else parameters.get('geometry_approximation_error'))
+        if geometry_approximation_error is None:
+            geometry_approximation_error = parameters.get("geometry_approximation_error")
         if geometry_approximation_error is not None:
-            if (isinstance(geometry_approximation_error, (bool, np.bool_))
-                    or not isinstance(geometry_approximation_error, Real)):
-                raise ProjectError('geometry_approximation_error must be a finite positive real')
-            try:
-                geometry_approximation_error = float(geometry_approximation_error)
-            except (TypeError, ValueError, OverflowError) as error:
-                raise ProjectError('geometry_approximation_error must be a finite positive real') from error
-            if not np.isfinite(geometry_approximation_error) or geometry_approximation_error <= 0:
-                raise ProjectError('geometry_approximation_error must be a finite positive real')
+            geometry_approximation_error = checked_approximation_error(geometry_approximation_error)
         supported_parameters["recombine"] = controls.recombine
         # The bound reaches the mesher only on a qualified curved route (below).
         # Mapped-only runs must not activate the opt-in native path.
@@ -2780,16 +2804,9 @@ class Project:
             # a curved route needs both owner services or is refused.
             if auto_source or (geometry_approximation_error is not None
                                and source_publication_required(source_geometry)):
-                qualify_model_closure_source_publication = source_publication_service(
-                    "anymesher", "qualify_model_closure_source_publication")
                 clone_prepared_geometry = source_publication_service(
                     "anygeometry", "clone_prepared_geometry")
-                qualification = qualify_model_closure_source_publication(
-                    source_geometry, closure, cancellation_check=source_check)
-                if qualification is None:
-                    raise ProjectError(
-                        "curved source publication returned no owner qualification; "
-                        "curved publication is refused")
+                qualification = qualify_source_closure(source_geometry, closure, source_check)
         owner_tensor_layout = False
         if qualification is not None:
             # A curved bound is never dropped; planar input keeps it as metadata.
@@ -2998,7 +3015,7 @@ class Project:
                 and str(getattr(requested_curvilinear_strategy, 'value', requested_curvilinear_strategy))
                     in ('auto', 'automatic', 'quad_first')):
             from anymesher.approximation_policy import resolve_geometry_approximation
-            resolution = resolve_geometry_approximation(
+            resolution = source_stage("automatic approximation", resolve_geometry_approximation,
                 working, tuple(sorted(working.faces)), cancellation_check=source_check)
             if resolution.mode != 'not_applicable':
                 geometry_approximation_error = resolution.effective_error
@@ -3219,7 +3236,7 @@ class Project:
                         mesh = None
                 if mesh is None:
                     meshing_parameters["cancellation_check"] = source_check
-                    mesh = call_naming_source_faces(
+                    mesh = source_stage("generation", call_naming_source_faces,
                         generate_hybrid_mesh, preparation.source_to_working, source_geometry, closure.source_revision,
                         working, **meshing_parameters)
             else:
@@ -3236,7 +3253,7 @@ class Project:
                         "with the MeshAutomationOptions owner API"
                     ) from error
                 meshing_parameters["cancellation_check"] = source_check
-                mesh = call_naming_source_faces(
+                mesh = source_stage("generation", call_naming_source_faces,
                     generate_automatic_mesh_result, preparation.source_to_working, source_geometry,
                     closure.source_revision,
                     working,
@@ -3248,6 +3265,8 @@ class Project:
                     ),
                     **meshing_parameters,
                 ).mesh
+        if self.geometry is not source_geometry or source_geometry.revision != closure.source_revision:
+            raise ProjectError("source geometry changed during mesh generation; stale result rejected")
         owner_parallel = getattr(mesh, "hybrid_diagnostics", {}).get("parallel")
         self._last_mesh_execution["preparation_cache_hit"] = cache_hit
         if isinstance(owner_parallel, Mapping) and "used" in owner_parallel:
@@ -3290,9 +3309,11 @@ class Project:
                     and not item.reused
                 )
             )
-            remap_mesh_to_source(mesh, closure, edge_paths=preparation.source_edge_paths,
+            source_stage("source transfer", remap_mesh_to_source, mesh, closure, edge_paths=preparation.source_edge_paths,
                 source_geometry=self.geometry, cancellation_check=source_check,
                 **({'qualification': qualification} if qualification is not None else {}))
+        elif qualification is not None:
+            raise ProjectError("curved source publication requires a mesh with live cell evidence")
         if automatic_selection is not None:
             # Recorded after the source remap so the provenance is the final
             # diagnostic.  A rejected probe stays execution-only (the legacy

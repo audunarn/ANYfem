@@ -78,9 +78,9 @@ jobs:
           path: .ecosystem/ANYfeSolver-results
       - uses: actions/checkout@v4
         with:
-          repository: audunarn/ANYpost
-          ref: 9eb9713b92c1b3a476301150b5e89e350d515844
-          path: .ecosystem/ANYpost
+          repository: audunarn/ANYpostFE
+          ref: 1a557db1eb66fe73aa4c073511b79ca607a896d1
+          path: .ecosystem/ANYpostFE
       - uses: actions/checkout@v4
         with:
           repository: audunarn/ANYmaterial
@@ -108,9 +108,9 @@ jobs:
           path: .ecosystem/ANYgeometry
       - uses: actions/checkout@v4
         with:
-          repository: audunarn/ANYmesh
+          repository: audunarn/ANYmesher
           ref: ${{ inputs.mesher_ref }}
-          path: .ecosystem/ANYmesh
+          path: .ecosystem/ANYmesher
       - uses: actions/checkout@v4
         with:
           repository: audunarn/ANYfileIO
@@ -152,7 +152,7 @@ jobs:
           ANYMESHER_DISABLE_NATIVE: '0'
         run: |
           python -m pip install --no-deps .ecosystem/ANYfeSolver-results/packages/results
-          python -m pip install -e .ecosystem/ANYmaterial -e .ecosystem/ANYhydro -e .ecosystem/ANYstability -e .ecosystem/ANYloads -e ".ecosystem/ANYgeometry[planar]" -e .ecosystem/ANYfileIO -e .ecosystem/ANYmesh -e .ecosystem/ANYfeSolver -e .ecosystem/ANYpost -e ".ecosystem/ANY3dView[gpu,qt]" -e .ecosystem/ANYtk3D -e .ecosystem/ANYsection
+          python -m pip install -e .ecosystem/ANYmaterial -e .ecosystem/ANYhydro -e .ecosystem/ANYstability -e .ecosystem/ANYloads -e ".ecosystem/ANYgeometry[planar]" -e .ecosystem/ANYfileIO -e .ecosystem/ANYmesher -e .ecosystem/ANYfeSolver -e .ecosystem/ANYpostFE -e ".ecosystem/ANY3dView[gpu,qt]" -e .ecosystem/ANYtk3D -e .ecosystem/ANYsection
           python -c "import importlib.metadata,pathlib,json,anyfesolver_results; import anyfesolver_results.principals as principals; expected=pathlib.Path(importlib.metadata.distribution('anyfesolver-results').locate_file('anyfesolver_results/__init__.py')).resolve(); actual=pathlib.Path(anyfesolver_results.__file__).resolve(); assert actual==expected,(actual,expected); assert callable(principals.principal_axes); print(json.dumps(dict(results_origin=str(actual),principal_axes_origin=principals.__file__,results_version=importlib.metadata.version('anyfesolver-results'))))"
           python -m pip install -e ".[dev,qt,tk]" -e .ecosystem/ANYfatigue ".ecosystem/ANYsolid[skfem]" "ezdxf>=1.4,<2" "shapely>=2,<3"
       # Without these the full suite skips its own known-failure gate and workflow tests.

@@ -23,8 +23,8 @@ BASELINE = REPORTS / "curved-development" / "baseline-20260924"
 FIXTURES = REPORTS / "attempts" / "20260924T175354Z-formal-4a6079d4" / "fixtures"
 DESTINATION = REPORTS / "curved-development"
 WORKERS = {
-    "ANYMESH_QUAD_MCF_WORKER": ECOSYSTEM / "ANYmesh" / "third_party" / "quad" / "worker" / "out" / "lemon" / "quad_mcf_worker.exe",
-    "ANYMESH_QUAD_TINYAD_WORKER": ECOSYSTEM / "ANYmesh" / "third_party" / "quad" / "worker" / "out" / "tinyad" / "quad_tinyad_optimizer.exe",
+    "ANYMESH_QUAD_MCF_WORKER": ECOSYSTEM / "ANYmesher" / "third_party" / "quad" / "worker" / "out" / "lemon" / "quad_mcf_worker.exe",
+    "ANYMESH_QUAD_TINYAD_WORKER": ECOSYSTEM / "ANYmesher" / "third_party" / "quad" / "worker" / "out" / "tinyad" / "quad_tinyad_optimizer.exe",
 }
 MEMORY_CAP = 2 * 1024**3
 MESH_CAP = 120.0
@@ -56,7 +56,7 @@ def _environment(revision: str) -> dict[str, str]:
         mesh = BASELINE / "ANYmesh" / "src"
         geometry = BASELINE / "ANYgeometry" / "src"
     else:
-        mesh = ECOSYSTEM / "ANYmesh" / "src"
+        mesh = ECOSYSTEM / "ANYmesher" / "src"
         geometry = ECOSYSTEM / "ANYgeometry" / "src"
     environment["PYTHONPATH"] = os.pathsep.join((
         str(ROOT / "src"), str(ECOSYSTEM / "ANYstructure"),
@@ -221,7 +221,7 @@ def main() -> None:
         "logical_cpus": os.cpu_count(),
         "baseline_manifest_sha256": hashlib.sha256(
             (BASELINE / "source-manifest.json").read_bytes()).hexdigest(),
-        "candidate_mesh_source_sha256": _hashes(ECOSYSTEM / "ANYmesh" / "src"),
+        "candidate_mesh_source_sha256": _hashes(ECOSYSTEM / "ANYmesher" / "src"),
         "candidate_geometry_source_sha256": _hashes(ECOSYSTEM / "ANYgeometry" / "src"),
         "frozen_fixture_sha256": {
             case: hashlib.sha256((FIXTURES / f"{case}.json").read_bytes()).hexdigest()

@@ -72,7 +72,7 @@ ECOSYSTEM_MODULES = (
     ("any3dview", "ANY3dView", ("ANY3dView",)),
     ("anytk3d", "ANYtk3D", ("ANYtk3D",)),
     ("anyfileio", "ANYfileIO", ("ANYfileio",)),
-    ("anypost", "ANYpost", ("ANYpost",)),
+    ("anypostfe", "ANYpostFE", ("ANYpostFE",)),
     ("anymaterial", "ANYmaterial", ("ANYmaterial",)),
     ("anyloads", "ANYloads", ("ANYloads",)),
     ("anysection", "ANYsection", ("anysection",)),

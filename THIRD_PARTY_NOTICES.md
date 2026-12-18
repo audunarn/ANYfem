@@ -12,8 +12,8 @@ remain governed by the notices shipped by their distributors.
 | ANYgeometry | runtime | MPL-2.0 | https://github.com/audunarn/ANYgeometry |
 | ANYloads | runtime, optional Excel and prescribed-pressure extras | MPL-2.0 | https://github.com/audunarn/ANYloads |
 | ANYmaterial | runtime | MPL-2.0 | https://github.com/audunarn/ANYmaterial |
-| ANYmesher | runtime, GUI and prescribed-pressure extras | MPL-2.0 | https://github.com/audunarn/ANYmesh |
-| ANYpost | runtime and optional results extra | MPL-2.0 | https://github.com/audunarn/ANYpost |
+| ANYmesher | runtime, GUI and prescribed-pressure extras | MPL-2.0 | https://github.com/audunarn/ANYmesher |
+| ANYpostFE | runtime and optional results extra | MPL-2.0 | https://github.com/audunarn/ANYpostFE |
 | ANYhydro | optional floating-body hydrodynamics and prescribed pressures | MPL-2.0 | https://github.com/audunarn/ANYhydro |
 | ANYsection | optional beam-section library | MPL-2.0 | https://github.com/audunarn/ANYsection |
 | ANYsolid | optional solid child | MPL-2.0 | https://github.com/audunarn/ANYsolid |

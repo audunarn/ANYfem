@@ -1,17 +1,15 @@
 """Public Project forwarding reaches source publication with its live source."""
 import pytest
-from types import SimpleNamespace
+
 from anygeometry import to_dict
-from anymesher import Mesh
+
 from anyfem.mesh_execution import MeshExecutionPolicy
-from test_nurbs_approximation_request import curved_project, project_module
-
-
+import anyfem.model.project as project_module
 
 
 def test_principal_public_project_prepares_complete_owned_face_scope_before_meshing(monkeypatch):
     import anymesher
-    from test_nurbs_cut_mesh_integration import principal_project
+    from .test_nurbs_cut_mesh_integration import principal_project
     project = principal_project()
     walls = tuple(face for face in project.geometry.faces
                   if type(project.geometry.faces[face].surface).__name__ != 'Plane')

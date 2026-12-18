@@ -70,12 +70,29 @@ def test_curved_route_refuses_without_owner_publication_service(monkeypatch):
     assert project._mesh_preparation_cache is None
 
 
-def test_unbounded_mesh_does_not_query_source_routing(monkeypatch):
+def test_unbounded_automatic_checks_owner_but_planar_mesh_needs_no_qualification(monkeypatch):
     project, faces = _constructed('square')
     _assigned(project, faces)
 
-    def unexpected(geometry, mesh):
-        raise AssertionError('routing queried without an approximation bound')
+    classify = routing.requires_material_source_transfer
+    calls = []
+
+    def observe(geometry, mesh):
+        calls.append((geometry, mesh))
+        return classify(geometry, mesh)
+
+    monkeypatch.setattr(routing, 'requires_material_source_transfer', observe)
+    assert project.generate_mesh(.5).shells
+    assert calls == [(project.geometry, None)]
+    assert project._mesh_preparation_qualification is None
+
+
+def test_unbounded_explicit_mapped_mesh_skips_source_routing(monkeypatch):
+    project, faces = _constructed('square')
+    _assigned(project, faces)
+
+    def unexpected(*args):
+        raise AssertionError('explicit mapped request queried automatic routing')
 
     monkeypatch.setattr(routing, 'requires_material_source_transfer', unexpected)
-    assert project.generate_mesh(.5).shells
+    assert project.generate_mesh(.5, strategy="mapped").shells

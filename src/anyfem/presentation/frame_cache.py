@@ -124,7 +124,7 @@ class PreparedFrames:
     def _load_frame(self,index,cancel):
         if index not in self.frames:raise ValueError('frame outside prepared interval')
         if cancel.is_set():
-            from anypost.errors import RequestCancelled
+            from anypostfe.errors import RequestCancelled
             raise RequestCancelled()
         scene,key,digest,positions,scalars,remaining=_load(self.directory/f'frame-{index}.pkl.gz')
         if key!=self._layout:

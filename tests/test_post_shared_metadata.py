@@ -10,7 +10,7 @@ from anyfem.post.archive import ArchiveSession,PreparedArchive
 
 
 def fixture(path,*,pooled):
-    from anypost import write_results
+    from anypostfe import write_results
     values=list(range(300)) if pooled else [9,1,9]
     cases=[dict(case_id=f"c{i}",status="completed",certified=True,route="stored",reaction_node_ids=values,diagnostics=[{"original":[i]}]) for i in range(3)]
     capsule=dict(schema="anysolver.recovery_capsule",version=1,runtime="anysolver-results/1",model_identity="consumer-model",mesh_identity="consumer-mesh",solver_identity={},geometry={"positions":np.array([[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]]),"triangles":np.array([[0,1,2]]),"element_ids":np.array([101])},patterns=(),coefficients=np.zeros((3,0)),cases=cases,descriptors=(),associations={},responses={},stored={},derived={})
@@ -44,13 +44,13 @@ def test_prepare_on_worker_preserves_explicit_detailed_api_and_bounded_listing(t
 def test_old_provider_metadata_and_prepared_positional_signature_remain_compatible(monkeypatch):
     values={"model_identity":"m","mesh_identity":"mesh","cases":[{"case_id":"a","status":"failed","certified":False,"route":"failed","reaction_node_ids":[9,3,9]}],"descriptors":[]}
     reader=SimpleNamespace(metadata=lambda:values,geometry=lambda:{},cases=lambda:values["cases"],components=lambda:[],close=lambda:None)
-    package=ModuleType("anypost");package.open_results=lambda *_args,**_kw:reader
-    presentation=ModuleType("anypost.presentation")
+    package=ModuleType("anypostfe");package.open_results=lambda *_args,**_kw:reader
+    presentation=ModuleType("anypostfe.presentation")
     class View:
         def __init__(self,*args,**kw):self.handle=object()
         def close(self):pass
     presentation.RetainedResultView=View
-    monkeypatch.setitem(sys.modules,"anypost",package);monkeypatch.setitem(sys.modules,"anypost.presentation",presentation)
+    monkeypatch.setitem(sys.modules,"anypostfe",package);monkeypatch.setitem(sys.modules,"anypostfe.presentation",presentation)
     prepared=ArchiveSession.prepare("legacy-provider")
     assert not prepared._cases_are_summaries
     assert PreparedArchive(reader,values,{},{})._cases_are_summaries is False
@@ -62,7 +62,7 @@ def test_old_provider_metadata_and_prepared_positional_signature_remain_compatib
 
 
 def test_pooled_cli_listing_is_summary_only(tmp_path,monkeypatch,capsys):
-    from anypost.shared_metadata import CaseMetadataReader
+    from anypostfe.shared_metadata import CaseMetadataReader
     from anyfem.post.archive import main
     path=tmp_path/"cli.h5";fixture(path,pooled=True)
     monkeypatch.setattr(CaseMetadataReader,"_read_table",lambda *_:pytest.fail("CLI listing expanded shared IDs"))

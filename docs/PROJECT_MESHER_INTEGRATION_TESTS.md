@@ -1,5 +1,10 @@
 # Project/mesher integration coverage
 
+For project, job and component source evidence, see the
+[shell meshing checks](SHELL_MESHING.md#focused-checks).
+
+## Authored project references
+
 The eleven tests originally in ANYmesh `test_authored_child_project_cells.py`
 and `test_authored_project_references.py` now live unchanged in ANYfem as
 `test_mesher_authored_child_project_cells.py` and
