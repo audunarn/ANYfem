@@ -148,24 +148,57 @@ def _unregistered_material(mesh):
     return _project(sections={4: SimpleNamespace(material="timber", thickness=0.01)})
 
 
-@pytest.mark.parametrize("fault", [
-    _missing_element, _bad_solver_argument, _solver_refusal_before_missing_element,
-    _unregistered_material,
-])
-def test_refusal_is_the_loop_refusal(monkeypatch, fault):
-    def refusal():
-        mesh = _mixed_mesh()
-        project = fault(mesh)
-        with pytest.raises(Exception) as raised:
-            build._add_shells(project, mesh, _model(mesh))
-        return type(raised.value), str(raised.value)
+def _identity_mismatch_before_missing_element(mesh):
+    """The first shell has the wrong identity and a later face lacks a shell."""
+    real = ShellFormulationPolicy.current_default()
+    mesh.elements_of_face[4] = [32, 99, 33]
+    return _project(SimpleNamespace(
+        s3=real.s3, s3_reference_surface=real.s3_reference_surface,
+        for_node_count=real.for_node_count,
+        formulation_id_for_node_count=lambda count: "another identity",
+    ))
 
-    batched = refusal()
-    _loop_only(monkeypatch)
-    assert batched == refusal()
+
+FIRST_FACE = [20, 31, 11, 30]
+
+
+# The message and the shells already inserted are those of the per-element loop
+# at c671689, the code before the batch.
+@pytest.mark.parametrize("fault, message, inserted", [
+    (_missing_element, "face 4 references missing shell element 99", FIRST_FACE + [32]),
+    (_bad_solver_argument, "thick", FIRST_FACE),
+    (_solver_refusal_before_missing_element, "thick", FIRST_FACE),
+    (_unregistered_material, "face 4 uses material 'timber'", FIRST_FACE),
+    (_identity_mismatch_before_missing_element,
+     "shell element 20 formulation identity mismatch", []),
+])
+@pytest.mark.parametrize("batch", [True, False])
+def test_refusal_is_the_one_of_the_old_loop(monkeypatch, batch, fault, message, inserted):
+    if not batch:
+        _loop_only(monkeypatch)
+    mesh = _mixed_mesh()
+    project = fault(mesh)
+    model = _model(mesh)
+    with pytest.raises(Exception, match=message) as raised:
+        build._add_shells(project, mesh, model)
+    assert raised.value.__context__ is None
+    assert list(model.mesh.elements) == inserted
 
 
 def test_missing_element_is_still_a_project_error():
     mesh = _mixed_mesh()
     with pytest.raises(ProjectError, match="face 4 references missing shell element 99"):
         build._add_shells(_missing_element(mesh), mesh, _model(mesh))
+
+
+@needs_batch
+def test_a_refusal_only_the_batch_raises_still_reaches_the_caller(monkeypatch):
+    """The replayed loop succeeds here; the build must still fail."""
+    def refuse(specs):
+        list(specs)
+        raise ValueError("refused at the end of the batch")
+
+    monkeypatch.setattr(anyfesolver, "create_shell_elements", refuse)
+    mesh = _mixed_mesh()
+    with pytest.raises(ValueError, match="refused at the end of the batch"):
+        build._add_shells(_project(), mesh, _model(mesh))
