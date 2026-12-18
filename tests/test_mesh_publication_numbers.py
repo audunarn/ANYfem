@@ -1,4 +1,5 @@
 from dataclasses import replace
+import os
 
 import numpy as np
 import pytest
@@ -145,6 +146,44 @@ def test_headless_session_updates_reopened_mesh_and_keeps_sparse_ids(tmp_path):
     built = build_fe_model(final.project, final.mesh, require_loads=False, require_supports=False)
     for eid in original.elements_of_face[untouched]:
         assert tuple(built.fe_model.mesh.elements[eid].node_ids) == tuple(original.quads[eid])
+
+
+@pytest.mark.skipif(os.environ.get("ANYFEM_RUN_BARGE_PUBLICATION") != "1",
+                    reason="opt in to the full 15 m process-worker regression")
+@pytest.mark.parametrize("strategy", ["quad_first", "auto"])
+def test_barge_quality_recovery_publishes_in_process(strategy):
+    from time import monotonic, sleep
+    from anyfem.application.examples import floating_barge_large
+    from anyfem.mesh_jobs import MeshTaskManager
+    from anymesher.hybrid import validate_mesh_quality
+    from anymesher.recovery import MeshAutomationOptions
+
+    app = Workbench(floating_barge_large(),
+                    mesh_task_manager_factory=lambda: MeshTaskManager(executor="process"))
+    policy = dict(minimum_angle=15., maximum_angle=150.,
+                  maximum_aspect_ratio=4., maximum_warpage=.1)
+    try:
+        job = app.generate_mesh_async(.25, strategy=strategy, quality_policy=policy,
+                                      automation=MeshAutomationOptions())
+        deadline = monotonic() + 300
+        while app.mesh_task_manager.busy and monotonic() < deadline:
+            app._poll_mesh_jobs()
+            sleep(.05)
+        assert not app.mesh_task_manager.busy
+        record = app.project.mesh_records[job.id]
+        assert record.status == "completed", record.diagnostics
+        assert record.mesh_hash and app.mesh_record_id == job.id
+        assert app.project.mesh_numbering.active_mesh_id == job.id
+        diagnostics = app.mesh.hybrid_diagnostics
+        if strategy == "auto":
+            assert diagnostics["automatic_selection"]["selected"] == "smart_mapped"
+        q5 = diagnostics["q5"]
+        assert q5.get("previous_worker_calls", 0) + q5["worker_calls"] <= 8
+        report = validate_mesh_quality(app.project.geometry, app.mesh,
+                                       quality_options={"quality_policy": policy})
+        assert report["accepted"] and report["maximum_adjacent_element_growth"] <= 1.5
+    finally:
+        app.workbench.close()
 
 
 @pytest.mark.parametrize("executor", ["thread", "process"])
