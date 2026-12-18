@@ -92,8 +92,8 @@ def test_worktree_packed_refs_and_detached_heads(tmp_path):
     detached = tmp_path / "detached"
     (detached / ".git").mkdir(parents=True)
     (detached / ".git" / "HEAD").write_text(SHA2 + "\n", encoding="utf-8")
-    module = _package(detached / "src", "anypost")
-    assert _row(lp.collect_loaded_packages({"anypost": module}), "anypost").commit == f"{SHA2[:12]} (detached) in {detached.resolve()}"
+    module = _package(detached / "src", "anypostfe")
+    assert _row(lp.collect_loaded_packages({"anypostfe": module}), "anypostfe").commit == f"{SHA2[:12]} (detached) in {detached.resolve()}"
 
 
 def test_stale_egg_info_metadata_is_flagged_not_trusted(tmp_path, monkeypatch):

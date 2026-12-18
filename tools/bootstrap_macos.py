@@ -30,7 +30,7 @@ DEFAULT_MESHER_REF = re.compile(r"mesher_ref:\s*type: string\s*default: '([0-9a-
 def source_pins(path=LANE):
     """``{owner repository: 40-hex commit}`` exactly as the shared lane checks them out.
 
-    The lane's ``ANYmesh`` entry uses the ``mesher_ref`` input; its default is
+    The lane's ``ANYmesher`` entry uses the ``mesher_ref`` input; its default is
     taken.  The results-only second checkout of ANYfeSolver shares one commit.
     Anything unpinned or inconsistent is refused.
     """

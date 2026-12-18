@@ -151,7 +151,7 @@ class Field:
 
 
 def _reduce(values, reduction):
-    from anypost import reduce_samples
+    from anypostfe import reduce_samples
     array=np.asarray(values,dtype=float).reshape(1,-1)
     return float(reduce_samples(array,reduction,nan_policy="propagate",empty_policy="zero")[0])
 

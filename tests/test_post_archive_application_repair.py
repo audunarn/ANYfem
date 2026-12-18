@@ -5,7 +5,7 @@ from time import monotonic,sleep
 from types import SimpleNamespace
 import numpy as np
 import pytest
-import anypost
+import anypostfe
 from any3dview import MeshHandle
 from anyfem.post.archive import ArchiveSession
 
@@ -27,7 +27,7 @@ class Reader:
 
 
 def setup_session(monkeypatch,reader):
-    monkeypatch.setattr(anypost,'open_results',lambda *_args,**_kwargs:reader)
+    monkeypatch.setattr(anypostfe,'open_results',lambda *_args,**_kwargs:reader)
     queue=Queue()
     viewer=SimpleNamespace(submit_update=queue.put,add_mesh_arrays=lambda mesh:MeshHandle(mesh))
     return ArchiveSession('unused.h5',viewer),queue

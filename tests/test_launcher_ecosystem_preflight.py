@@ -28,11 +28,11 @@ def _versions() -> dict[str, str]:
     return {
         "ANYmaterial": "0.2.0",
         "ANYloads": "0.1.0",
-        "ANYgeometry": "0.4.3",
+        "ANYgeometry": "0.4.7",
         "ANYfileio": "0.3.4",
         "ANYmesher": "0.5.1",
         "ANY3dView": "0.5.6",
-        "ANYpost": "0.1.3",
+        "ANYpostFE": "0.1.3",
         "ANYfeSolver-results": "2.2.0",
         "ANYtk3D": "0.5.5",
         "ANYfeSolver": "0.5.0",
@@ -94,6 +94,15 @@ def test_latest_sources_and_metadata_pass_without_importing_tk():
     )
 
 
+def test_launcher_rejects_geometry_below_mesher_floor():
+    namespace = _namespace()
+    versions = {**_versions(), "ANYgeometry": "0.4.6"}
+    with pytest.raises(RuntimeError, match="ANYgeometry.*0.4.7"):
+        namespace["require_compatible_ecosystem"](
+            versions.__getitem__, _origins(namespace).__getitem__
+        )
+
+
 def test_launcher_selects_the_coordinated_viewer_source_trees():
     namespace = _namespace()
     core = namespace["_ANY3DVIEW_PROJECT"]
@@ -123,12 +132,14 @@ def test_launcher_selects_a_compatible_anymesher_checkout():
 
 def test_mesher_selector_skips_below_floor_checkout(tmp_path,monkeypatch):
     namespace=_namespace();select=namespace['_qualified_anymesher_project']
-    for relative,version in [('ANYmesh','0.5.0'),('ANYfeSolver/.compat_anymesher_025','0.5.1')]:
+    for relative,version in [('ANYmesher','0.5.0'),('ANYfeSolver/.compat_anymesher_025','0.5.1')]:
         path=tmp_path/relative;path.mkdir(parents=True)
         (path/'pyproject.toml').write_text('[project]\nversion = "'+version+'"\n')
     monkeypatch.delenv('ANYMESHER_SOURCE',raising=False);monkeypatch.delenv('ANYMESHER_025_SOURCE',raising=False)
     monkeypatch.setitem(select.__globals__,'_ECOSYSTEM_WORKSPACE',tmp_path)
     assert select()==tmp_path/'ANYfeSolver/.compat_anymesher_025'
+    (tmp_path / "ANYmesher" / "pyproject.toml").write_text('[project]\nversion = "0.5.1"\n')
+    assert select() == tmp_path / "ANYmesher"
 
 
 def test_runtime_source_version_and_origin_are_separately_checked(monkeypatch):
@@ -148,7 +159,7 @@ def test_launcher_uses_selected_source_version_when_metadata_is_stale(
     versions = _versions()
     versions["ANYmesher"] = "0.3.2"
     monkeypatch.setattr(namespace["metadata"], "version", versions.__getitem__)
-    source = tmp_path / "ANYmesh"
+    source = tmp_path / "ANYmesher"
     (source / "src").mkdir(parents=True)
     (source / "pyproject.toml").write_text(
         f'[project]\nversion = "{source_version}"\n', encoding="utf-8"
@@ -213,7 +224,7 @@ def test_stale_metadata_fails_with_one_dependency_order_repair_command():
     )
     runtime_project=str(namespace["_ANYFESOLVER_PROJECT"] / "packages" / "results")
     assert command.index(f'-e "{solver_project}"') < command.index(runtime_project)
-    assert command.index(runtime_project) < command.index("ANYpost")
+    assert command.index(runtime_project) < command.index("ANYpostFE")
 
 
 def test_wrong_module_origin_is_rejected_before_gui_import():

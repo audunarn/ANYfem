@@ -544,6 +544,7 @@ class WorkbenchWorkflow:
         layout_policy: str = "adaptive",
         quad_t3_minimum_angle: float | None = None,
         quad_t3_angle_action: str | None = None,
+        geometry_approximation_error: float | None = None,
         regional_update: bool = False,
     ) -> None:
         """Persist a UI strategy through the existing native-settings schema."""
@@ -559,6 +560,9 @@ class WorkbenchWorkflow:
                 self.project.set_native_mesh_settings(replace(current, target_size=target_size))
             return
         parameters = {} if current is None else current.to_dict()["parameters"]
+        if geometry_approximation_error is not None:
+            from ..model.project import checked_approximation_error
+            parameters["geometry_approximation_error"] = checked_approximation_error(geometry_approximation_error)
         if strategy in _QUAD_PIPELINE_STRATEGIES:
             from ..quad_first import effective_quad_options
 
@@ -609,6 +613,7 @@ class WorkbenchWorkflow:
         layout_policy: str | None = None,
         quad_t3_minimum_angle: float | None = None,
         quad_t3_angle_action: str | None = None,
+        geometry_approximation_error: float | None = None,
         automation: object | None = None,
         execution_policy: object | None = None,
         pool_lease: object | None = None,
@@ -644,6 +649,8 @@ class WorkbenchWorkflow:
                 quad_t3_minimum_angle = stored_quad_parameters.get("quad_t3_minimum_angle", 15.0)
             if quad_t3_angle_action is None:
                 quad_t3_angle_action = stored_quad_parameters.get("quad_t3_angle_action", "error")
+        if _regional_update and geometry_approximation_error is not None:
+            raise ValueError("Changing geometric approximation requires full mesh generation")
         mesh_controls, structured_controls = _mesh_control_request(
             self.project, resolved_strategy, mesh_controls, structured_controls, updating=_regional_update)
         resolved_preference = self._project_structure_preference(
@@ -660,6 +667,7 @@ class WorkbenchWorkflow:
                 resolved_strategy,
                 target_size=float(target_size),
                 regional_update=_regional_update,
+                geometry_approximation_error=geometry_approximation_error,
                 element_order=self.project.element_order,
                 structure_preference=resolved_preference,
                 quality_policy=quality_policy,
@@ -929,6 +937,7 @@ class WorkbenchWorkflow:
         layout_policy: str | None = None,
         quad_t3_minimum_angle: float | None = None,
         quad_t3_angle_action: str | None = None,
+        geometry_approximation_error: float | None = None,
         automation: object | None = None,
         execution_policy: object | None = None,
         _regional_update: bool = False,
@@ -966,6 +975,8 @@ class WorkbenchWorkflow:
                 quad_t3_minimum_angle = stored_quad_parameters.get("quad_t3_minimum_angle", 15.0)
             if quad_t3_angle_action is None:
                 quad_t3_angle_action = stored_quad_parameters.get("quad_t3_angle_action", "error")
+        if (_regional_update or _preview_update) and geometry_approximation_error is not None:
+            raise ValueError("Changing geometric approximation requires full mesh generation")
         mesh_controls, structured_controls = _mesh_control_request(
             self.project, resolved_strategy, mesh_controls, structured_controls, updating=_regional_update or _preview_update)
         resolved_preference = self._project_structure_preference(
@@ -1010,6 +1021,7 @@ class WorkbenchWorkflow:
                 resolved_strategy,
                 target_size=settings.target_size,
                 regional_update=_regional_update,
+                geometry_approximation_error=geometry_approximation_error,
                 element_order=settings.element_order,
                 structure_preference=resolved_preference,
                 quality_policy=quality_policy,
@@ -2174,7 +2186,7 @@ class WorkbenchWorkflow:
             if pending.get(key) is waiters:pending.pop(key)
             notify(1)
         def load(cancel):
-            from anypost import ResultsError
+            from anypostfe import ResultsError
             try:return dataset.prepare_metadata(),None
             except (OSError,ValueError,ResultsError) as error:return None,error
         def prepared(value):

@@ -1,6 +1,6 @@
 # Update a published mesh
 
-Use the ANYmesh and ANYgeometry revisions pinned in ANYfem’s `pyproject.toml`, with the other dependencies pinned in ANYfem’s caller workflow (`.github/workflows/tests.yml`). The numbering, ownership and boundary APIs used below arrived in ANYmesh `63b6c33` and ANYgeometry `602e4a7`; the pinned revisions include them.
+Use the coordinated ANYmesher and ANYgeometry revisions in [pyproject.toml](../pyproject.toml) and the [application workflow](../.github/workflows/application-lane.yml). See [shell meshing](SHELL_MESHING.md) before changing a geometry error bound or working with a curved shared edge.
 
 In the Mesh panel, select **Prepare mapped mesh for regional updates** and choose **Generate mesh**. After an edit, choose **Update mesh**, review the affected region, and confirm. For two independent plates, change the edge divisions on one plate. The other plate keeps its node numbers, coordinates, element numbers and ordered connectivity through saving, reopening and solver assembly.
 

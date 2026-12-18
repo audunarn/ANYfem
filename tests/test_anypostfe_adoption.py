@@ -157,7 +157,7 @@ def test_reader_lru_releases_snapshot_owners_and_global_budget():
 
 def test_envelope_cancel_and_absent_entity_differ_from_true_nan():
     from anyfem.post.access import evaluate_envelope
-    from anypost.errors import RequestCancelled
+    from anypostfe.errors import RequestCancelled
     one=imported_shape();two=imported_shape()
     one.fields["ux"].node_values={17:np.nan}
     two.fields["ux"].node_values={17:7.,91:9.}
@@ -170,8 +170,8 @@ def test_envelope_cancel_and_absent_entity_differ_from_true_nan():
 
 def test_failed_source_snapshot_explicit_stored_keeps_failed_status():
     from anyfem.post.access import ShapeProvider
-    from anypost import open_memory_results
-    from anypost.errors import FailedCaseError
+    from anypostfe import open_memory_results
+    from anypostfe.errors import FailedCaseError
     shape=imported_shape();shape.status="failed"
     provider=ShapeProvider(shape,"ux")
     with open_memory_results(provider) as reader:
@@ -183,7 +183,7 @@ def test_failed_source_snapshot_explicit_stored_keeps_failed_status():
 
 
 def test_publication_reservation_refuses_without_replacing_previous():
-    from anypost.errors import WorkingSetError
+    from anypostfe.errors import WorkingSetError
     access=LiveResultAccess(cache_bytes=5000,working_bytes=100000)
     previous=Field("ux","m",node_values={17:1.})
     token=access.reserve_publication(previous,100)
@@ -211,7 +211,7 @@ def test_production_qt_gif_capture_waits_for_field_publication():
 
 def test_source_extraction_admits_before_values_and_precancel_before_recovery(monkeypatch):
     from anyfem.post.access import ShapeProvider
-    from anypost.errors import WorkingSetError,RequestCancelled
+    from anypostfe.errors import WorkingSetError,RequestCancelled
     class Counted(dict):
         reads=0
         def __getitem__(self,key):self.reads+=1;return super().__getitem__(key)
@@ -228,7 +228,7 @@ def test_source_extraction_admits_before_values_and_precancel_before_recovery(mo
 
 def test_surface_extraction_refuses_before_owner_allocation_and_checks_each_row(monkeypatch):
     from anyfem.post.access import ShapeProvider
-    from anypost.errors import WorkingSetError,RequestCancelled
+    from anypostfe.errors import WorkingSetError,RequestCancelled
     import anyfem.post.solver_data as solver_data
     import anyfesolver_results
     monkeypatch.setattr(solver_data,"resolve_solution_quantity",lambda *a,**k:SimpleNamespace(descriptor=SimpleNamespace(unit="Pa",basis="local")))

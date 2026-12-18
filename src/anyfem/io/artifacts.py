@@ -561,7 +561,7 @@ class ResultField:
 
     def root_frame_index(self,index):
         """Resolve a GUI root frame to a proved quantity-local row."""
-        from anypost.errors import UnavailableFieldError
+        from anypostfe.errors import UnavailableFieldError
         root=tuple(self.dataset.frames);index=int(index)
         if index<0 or (root and index>=len(root)):raise UnavailableFieldError("requested root frame is unavailable")
         descriptor=self.descriptor
@@ -612,11 +612,11 @@ class LazyResultDataset:
         return self._path
 
     def result_reader(self):
-        from anypost import open_results
+        from anypostfe import open_results
         from ..post.access import CACHE_BYTES, WORKING_BYTES
         with self._reader_lock:
             if self._closed:
-                from anypost.errors import ClosedReaderError
+                from anypostfe.errors import ClosedReaderError
                 raise ClosedReaderError("result dataset is retired")
             if self._post_reader is None:
                 if self._validator is not None:
@@ -743,7 +743,7 @@ class LazyResultDataset:
     def history(
         self, key: str, rows: int | slice | None = None
     ) -> tuple[np.ndarray, np.ndarray]:
-        from anypost import open_results
+        from anypostfe import open_results
         from ..post.access import CACHE_BYTES, WORKING_BYTES
         return self.result_reader().read_history(key, rows=rows)
 
@@ -810,7 +810,7 @@ class LazyResultDataset:
         return np.asarray(raw)
 
     def table(self, key: str, rows: int | slice | None = None) -> Any:
-        from anypost import open_results
+        from anypostfe import open_results
         from ..post.access import CACHE_BYTES, WORKING_BYTES
         return self.result_reader().table(key, rows)
 

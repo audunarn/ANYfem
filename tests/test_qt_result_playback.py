@@ -100,7 +100,7 @@ def test_scheduler_failure_stops_once_and_reports_without_zombie():
 def test_live_frames_stream_through_production_request_and_access_without_cache():
     """Synthetic solved-source fields use the real asynchronous display service."""
     from types import MethodType
-    from test_anypost_channels import host,source,drain
+    from test_anypostfe_channels import host,source,drain
     from anyfem.application.workflow import WorkbenchWorkflow
     from anyfem.post.access import LiveResultAccess
     app=host();app.solution=SimpleNamespace(shapes=tuple(source() for _ in range(600)))

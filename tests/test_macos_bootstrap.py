@@ -23,7 +23,7 @@ def test_macos_pins_are_the_shared_lanes_pins():
     root = Path(__file__).resolve().parents[1]
     lane = (root / ".github/workflows/application-lane.yml").read_text(encoding="utf-8")
     pins = source_pins()
-    assert pins["ANYmesh"] == "2de542515ec61b6c228c5874576c86a7f2f25508"
+    assert pins["ANYmesher"] == "2de542515ec61b6c228c5874576c86a7f2f25508"
     assert pins["ANYgeometry"] == "82b8e1b718f7d128d665c8e91b897cd1a3f2055b"
     for name, sha in pins.items():
         assert f"repository: audunarn/{name}" in lane and sha in lane
@@ -38,10 +38,10 @@ def test_lane_pins_refuse_unpinned_or_conflicting_refs(tmp_path):
         "          ref: {r}\n"
     )
     path = tmp_path / "lane.yml"
-    path.write_text(good.format(n="ANYmesh", r="main"))
+    path.write_text(good.format(n="ANYmesher", r="main"))
     with pytest.raises(ValueError, match="invalid ecosystem pin"):
         source_pins(path)
-    path.write_text(good.format(n="ANYmesh", r="a" * 40) + good.format(n="ANYmesh", r="b" * 40))
+    path.write_text(good.format(n="ANYmesher", r="a" * 40) + good.format(n="ANYmesher", r="b" * 40))
     with pytest.raises(ValueError, match="conflicting"):
         source_pins(path)
     path.write_text("jobs: {}\n")

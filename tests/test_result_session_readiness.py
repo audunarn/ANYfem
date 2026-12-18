@@ -8,7 +8,7 @@ import pytest
 from anyfem.application.workflow import WorkbenchWorkflow
 from anyfem.application.result_requests import ResultRequests,CommittedResult
 from anyfem.ui.result_export import write_client_export
-from anypost.errors import RequestCancelled
+from anypostfe.errors import RequestCancelled
 
 def host():
     queue=[];status=SimpleNamespace(value='')
@@ -246,7 +246,7 @@ def test_conversion_refusal_before_gpu_mutation_preserves_cpu_and_legend(monkeyp
     from anyfem.presentation import retained_results
     from anyfem.ui.scene import Scene
     from anyfem.post.fields import Field
-    from anypost.errors import WorkingSetError
+    from anypostfe.errors import WorkingSetError
     mutations=[];old=Scene(legend={'title':'old'})
     handle=SimpleNamespace(update_scalar_fields=lambda **kw:mutations.append('scalar'),update_appearance=lambda **kw:mutations.append('appearance'))
     field=Field('ux',node_values={1:1.});field._display_buffers=(b'obsolete',(),())

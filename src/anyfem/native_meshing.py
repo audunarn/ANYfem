@@ -1614,13 +1614,17 @@ class NativeMeshingRuntime:
                     retained_previous=retained,
                 )
             elif outcome.error is not None:
+                from .mesh_refusal_names import refusal_stage
+
+                stage = refusal_stage(outcome.error)
+                where = f" during {stage}" if stage else ""
                 self._emit_locked(
                     job.component,
                     ComponentUpdateKind.FAILED,
                     job.token,
                     backend=outcome.backend,
                     message=(
-                        f"component meshing failed: {type(outcome.error).__name__}: "
+                        f"component meshing failed{where}: {type(outcome.error).__name__}: "
                         f"{outcome.error}"
                     ),
                     retained_previous=retained,

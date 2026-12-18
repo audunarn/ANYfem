@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from anyfem.post.access import LiveResultAccess, ShapeProvider, retained_recovery_bytes
-from anypost.errors import WorkingSetError
+from anypostfe.errors import WorkingSetError
 
 
 def original_bytes(shape, *, retain_projections=False):

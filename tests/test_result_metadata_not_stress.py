@@ -72,8 +72,8 @@ def test_static_flags_saved_as_metadata_and_numeric_stress_reopens(tmp_path):
     for value in metadata.values():
         assert all(isinstance(flag, bool) for flag in value.values())
 
-    anypost = pytest.importorskip("anypost")
-    reader = anypost.open_results(path)
+    anypostfe = pytest.importorskip("anypostfe")
+    reader = anypostfe.open_results(path)
     try:
         quantities = {item["quantity_id"] for item in reader.components()}
     finally:

@@ -1,7 +1,7 @@
-"""Optional native ANYpost archive consumer and standalone retained GPU viewer.
+"""Optional native ANYpostFE archive consumer and standalone retained GPU viewer.
 
 Existing ANYfem result sidecars and solver result objects remain separate APIs.
-Importing this module does not import ANYpost, Tk, or a concrete viewer backend.
+Importing this module does not import ANYpostFE, Tk, or a concrete viewer backend.
 """
 
 from __future__ import annotations
@@ -112,10 +112,10 @@ class ArchiveSession:
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 fail(ValueError(f"expected {name} identity must be a nonempty string"))
         try:
-            from anypost import open_results
-            from anypost.presentation import RetainedResultView
+            from anypostfe import open_results
+            from anypostfe.presentation import RetainedResultView
         except ImportError as error:
-            fail(ImportError("native result viewing needs ANYpost; install ANYfem[post]"))
+            fail(ImportError("native result viewing needs ANYpostFE; install ANYfem[post]"))
 
         self.viewer = target
         prepared = path if isinstance(path, PreparedArchive) else None
@@ -184,7 +184,7 @@ class ArchiveSession:
     def prepare(cls, path, *, expected_model_identity=None, expected_mesh_identity=None,
                 cache_bytes=2 * 1024**3, working_bytes=256 * 1024**2) -> PreparedArchive:
         """Open and prefetch on an I/O executor before creating an active UI."""
-        from anypost import open_results
+        from anypostfe import open_results
         reader = open_results(path, cache_bytes=cache_bytes, working_bytes=working_bytes,
                               expected_model_identity=expected_model_identity,
                               expected_mesh_identity=expected_mesh_identity)
@@ -351,13 +351,13 @@ class ArchiveSession:
             if quantity_id not in self._native_shape_quantities:
                 self._remember_native_scalar_proofs(records,quantity_id)
             if not self._native_scalar_proofs.get(key,True):
-                from anypost import UnavailableFieldError
+                from anypostfe import UnavailableFieldError
                 raise UnavailableFieldError("native sample ordinals require scalar rank components without extra component axes; choose explicit flat indices")
             if key==self._sample_map_key:return
             old_ids=self._sample_associations
             resident=self._sample_resident_bytes()
         import numpy as np
-        from anypost import WorkingSetError
+        from anypostfe import WorkingSetError
         kwargs={"cancel_event":cancel} if getattr(self.reader,"supports_cancellation",False) is True else {}
         ids=self.reader.associations(quantity_id,component,**kwargs)
         self._check_sample_cancel(cancel)
@@ -409,7 +409,7 @@ class ArchiveSession:
 
     def _select_native_sample(self, sample_index: int, cancel=None, generation=None):
         import numpy as np
-        from anypost import WorkingSetError
+        from anypostfe import WorkingSetError
         with self._sample_lock:
             generation=self._sample_generation if generation is None else generation
             self._check_sample_generation(generation,cancel)
@@ -520,7 +520,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sample", type=int, help="1-based native sample ordinal per entity; GUI defaults visibly to Sample 1")
     args = parser.parse_args(argv)
     if args.list:
-        from anypost import open_results
+        from anypostfe import open_results
         with open_results(args.archive, expected_model_identity=args.model_identity, expected_mesh_identity=args.mesh_identity) as reader:
             metadata_method = getattr(reader, "metadata_summary", None)
             cases_method = getattr(reader, "case_summaries", None)

@@ -10,7 +10,7 @@ from anyfem.ui.scene import (
     COLOR_BEAM, COLOR_MESH_FILL, FacePatch, MeshEntityRef, Polyline, Scene,
     _ramp_color,
 )
-from anypost.errors import WorkingSetError
+from anypostfe.errors import WorkingSetError
 
 
 PALETTE = ((0., '#000000'), (1., '#ffffff'))

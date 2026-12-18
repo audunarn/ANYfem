@@ -252,8 +252,8 @@ def _source_history_series(
 
 
 def history_series(solution, *, probe=-1, component="uz"):
-    """Read source history through the default ANYpost provider boundary."""
-    from anypost import open_memory_results
+    """Read source history through the default ANYpostFE provider boundary."""
+    from anypostfe import open_memory_results
     from .access import WORKING_BYTES
     # The source owns history extraction. Its prepared arrays are measured,
     # rather than assigning an arbitrary fraction of the transport budget.
@@ -264,7 +264,7 @@ def history_series(solution, *, probe=-1, component="uz"):
         def metadata(self):
             return {"model_identity": f"anyfem-history:{id(solution)}", "cases": (), "descriptors": ()}
         def read_field(self, case_id, quantity_id, component, selection=None, *, cancel_event=None):
-            from anypost import UnavailableFieldError
+            from anypostfe import UnavailableFieldError
             raise UnavailableFieldError("history provider has no field descriptors")
         def read_history(self):
             return [dict(item.__dict__) for item in prepared]

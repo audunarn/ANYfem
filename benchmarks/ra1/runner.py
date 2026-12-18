@@ -29,7 +29,7 @@ def _save(path: Path, value: object) -> None:
 
 
 def _identity(environment):
-    names = ("ANYfem", "ANYstructure", "ANYmesh", "ANYgeometry", "ANYfeSolver", "ANYmaterial")
+    names = ("ANYfem", "ANYstructure", "ANYmesher", "ANYgeometry", "ANYfeSolver", "ANYmaterial")
     revisions = {}
     for name in names:
         repository = ECOSYSTEM / name
@@ -84,7 +84,7 @@ def _identity(environment):
         for relative in names
     }
     # HEAD/diff hashes do not identify untracked owner runtime modules.
-    for repository in ("ANYmesh", "ANYgeometry", "ANYfeSolver", "ANYmaterial"):
+    for repository in ("ANYmesher", "ANYgeometry", "ANYfeSolver", "ANYmaterial"):
         root = ECOSYSTEM / repository
         for source in sorted((root / "src").rglob("*.py")):
             source_hashes[f"{repository}/{source.relative_to(root).as_posix()}"] = hashlib.sha256(
@@ -94,8 +94,8 @@ def _identity(environment):
         "third_party/quad/worker/quad_mcf_worker.cc",
         "third_party/quad/worker/quad_tinyad_optimizer.cc",
     ):
-        source = ECOSYSTEM / "ANYmesh" / relative
-        source_hashes[f"ANYmesh/{relative}"] = hashlib.sha256(source.read_bytes()).hexdigest()
+        source = ECOSYSTEM / "ANYmesher" / relative
+        source_hashes[f"ANYmesher/{relative}"] = hashlib.sha256(source.read_bytes()).hexdigest()
     return {
         "utc": datetime.now(timezone.utc).isoformat(),
         "platform": platform.platform(), "python": sys.version,
@@ -294,7 +294,7 @@ def main():
     environment = os.environ.copy()
     environment["PYTHONPATH"] = os.pathsep.join((
         str(ROOT / "src"), str(ECOSYSTEM / "ANYstructure"),
-        str(ECOSYSTEM / "ANYmesh"), environment.get("PYTHONPATH", ""),
+        str(ECOSYSTEM / "ANYmesher"), environment.get("PYTHONPATH", ""),
     ))
     for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS"):
         environment[name] = "1"

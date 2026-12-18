@@ -108,7 +108,7 @@
       "bundled": false,
       "license_expression": "MPL-2.0",
       "name": "ANYgeometry",
-      "requirement": "ANYgeometry[planar]>=0.4.3,<0.5",
+      "requirement": "ANYgeometry[planar]>=0.4.7,<0.5",
       "scope": "runtime",
       "upstream": "https://github.com/audunarn/ANYgeometry"
     },
@@ -148,9 +148,9 @@
       "bundled": false,
       "license_expression": "MPL-2.0",
       "name": "ANYmesher",
-      "requirement": "ANYmesher @ git+https://github.com/audunarn/ANYmesh.git@2de542515ec61b6c228c5874576c86a7f2f25508",
+      "requirement": "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@2de542515ec61b6c228c5874576c86a7f2f25508",
       "scope": "optional:gui",
-      "upstream": "https://github.com/audunarn/ANYmesh"
+      "upstream": "https://github.com/audunarn/ANYmesher"
     },
     {
       "bundled": false,
@@ -158,23 +158,23 @@
       "name": "ANYmesher",
       "requirement": "ANYmesher>=0.5.1,<0.6",
       "scope": "runtime",
-      "upstream": "https://github.com/audunarn/ANYmesh"
+      "upstream": "https://github.com/audunarn/ANYmesher"
     },
     {
       "bundled": false,
       "license_expression": "MPL-2.0",
-      "name": "ANYpost",
-      "requirement": "ANYpost[results]>=0.1.3,<0.2",
+      "name": "ANYpostFE",
+      "requirement": "ANYpostFE[results]>=0.1.3,<0.2",
       "scope": "optional:post",
-      "upstream": "https://github.com/audunarn/ANYpost"
+      "upstream": "https://github.com/audunarn/ANYpostFE"
     },
     {
       "bundled": false,
       "license_expression": "MPL-2.0",
-      "name": "ANYpost",
-      "requirement": "ANYpost>=0.1.3,<0.2",
+      "name": "ANYpostFE",
+      "requirement": "ANYpostFE>=0.1.3,<0.2",
       "scope": "runtime",
-      "upstream": "https://github.com/audunarn/ANYpost"
+      "upstream": "https://github.com/audunarn/ANYpostFE"
     },
     {
       "bundled": false,
@@ -388,9 +388,9 @@
       "bundled": false,
       "license_expression": "MPL-2.0",
       "name": "ANYmesher",
-      "requirement": "ANYmesher @ git+https://github.com/audunarn/ANYmesh.git@2de542515ec61b6c228c5874576c86a7f2f25508",
+      "requirement": "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@2de542515ec61b6c228c5874576c86a7f2f25508",
       "scope": "optional:orcawave",
-      "upstream": "https://github.com/audunarn/ANYmesh"
+      "upstream": "https://github.com/audunarn/ANYmesher"
     },
     {
       "bundled": false,

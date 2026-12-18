@@ -207,7 +207,7 @@ def scalar_values(field, source_mesh, ids):
 def prepare_warm_field(field, scene, retained, *, limits=None, display_units='SI (m / Pa)', colormap=None, working_bytes=128*1024*1024, include_scalars=True):
     """Worker-side scalar conversion and software fallback colours."""
     import sys
-    from anypost.errors import WorkingSetError
+    from anypostfe.errors import WorkingSetError
     from ..ui.scene import result_display_metadata, _ramp_color, COLOR_MESH_FILL, COLOR_BEAM
     count=sum(len(patch.polygons) for patch in scene.faces)+len(scene.lines)
     # Scalar outputs, temporary mean rows and retained colour strings/lists.

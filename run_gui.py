@@ -71,7 +71,7 @@ def _qualified_anymesher_project() -> Path:
         _ECOSYSTEM_WORKSPACE / "ANYfeSolver" / ".compat_anymesher_025"
     )
     candidates = ([Path(override)] if override else []) + [
-        _ECOSYSTEM_WORKSPACE / "ANYmesh",
+        _ECOSYSTEM_WORKSPACE / "ANYmesher",
         release_checkout,
     ]
     for candidate in candidates:
@@ -111,7 +111,7 @@ _SOURCE_PROJECTS = (
     ("ANYtk3D", "anytk3d", _ANYTK3D_PROJECT / "src"),
     ("ANYfeSolver", "anyfesolver", _ANYFESOLVER_PROJECT / "src"),
     ("ANYfeSolver-results", "anyfesolver_results", _ANYFESOLVER_PROJECT / "packages" / "results" / "src"),
-    ("ANYpost", "anypost", _ECOSYSTEM_WORKSPACE / "ANYpost" / "src"),
+    ("ANYpostFE", "anypostfe", _ECOSYSTEM_WORKSPACE / "ANYpostFE" / "src"),
     ("ANYfem", "anyfem", _ROOT / "src"),
 )
 
@@ -172,13 +172,13 @@ for _distribution, _module, _source in reversed(_SOURCE_PROJECTS):
 ECOSYSTEM_REQUIREMENTS = (
     ("ANYmaterial", "ANYmaterial>=0.2,<0.3", "0.2.0"),
     ("ANYloads", "ANYloads>=0.1,<0.2", "0.1.0"),
-    ("ANYgeometry", "ANYgeometry[planar]>=0.4.3,<0.5", "0.4.3"),
+    ("ANYgeometry", "ANYgeometry[planar]>=0.4.7,<0.5", "0.4.7"),
     ("ANYfileio", "ANYfileio>=0.3.4,<0.4", "0.3.4"),
     ("ANYmesher", "ANYmesher>=0.5.1,<0.6", "0.5.1"),
     ("ANY3dView", "ANY3dView[gpu]>=0.5.6,<0.6", "0.5.6"),
     ("ANYtk3D", "ANYtk3D>=0.5.5,<0.6", "0.5.5"),
     ("ANYfeSolver", "ANYfeSolver>=0.5.0,<0.6", "0.5.0"),
-    ("ANYpost", "ANYpost>=0.1.3,<0.2", "0.1.3"),
+    ("ANYpostFE", "ANYpostFE>=0.1.3,<0.2", "0.1.3"),
     ("ANYfeSolver-results", "ANYfeSolver-results>=2.2.0,<3", "2.2.0"),
     ("ANYfem", "ANYfem>=0.4,<0.5", "0.4.0"),
 )
@@ -261,7 +261,7 @@ def editable_repair_command() -> str:
         str(_ANYTK3D_PROJECT),
         str(_ANYFESOLVER_PROJECT),
         str(_ANYFESOLVER_PROJECT / "packages" / "results"),
-        str(_ECOSYSTEM_WORKSPACE / "ANYpost"),
+        str(_ECOSYSTEM_WORKSPACE / "ANYpostFE"),
         str(_ROOT) + "[qt,tk]",
     )
     editables = " ".join(f'-e "{project}"' for project in projects)
@@ -282,16 +282,16 @@ def require_compatible_ecosystem(
     if version_reader is None and origin_reader is None:
         from importlib import import_module
         try:
-            post = import_module("anypost")
+            post = import_module("anypostfe")
             runtime = import_module("anyfesolver_results")
             viewer = import_module("any3dview")
             if not callable(getattr(post, "open_memory_results", None)):
-                problems += ("ANYpost: open_memory_results capability is missing",)
+                problems += ("ANYpostFE: open_memory_results capability is missing",)
             if not callable(getattr(runtime, "shell_surface_component", None)):
                 problems += ("ANYfeSolver-results: shell_surface_component capability is missing",)
             for method in ("read_stored_field","resize_cache"):
                 if not callable(getattr(getattr(post,"MemoryResultsReader",None),method,None)):
-                    problems += (f"ANYpost: MemoryResultsReader.{method} capability is missing",)
+                    problems += (f"ANYpostFE: MemoryResultsReader.{method} capability is missing",)
             if not callable(getattr(getattr(viewer,"MeshHandle",None),"update_appearance",None)):
                 problems += ("ANY3dView: retained update_appearance capability is missing",)
         except ImportError as error:

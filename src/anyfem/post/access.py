@@ -1,4 +1,4 @@
-"""Source adapters for the default ANYpost query engine.
+"""Source adapters for the default ANYpostFE query engine.
 
 The provider extracts source-owned values; it does not compute element physics.
 A reader belongs to one query snapshot, so mutable legacy ShapeView objects are
@@ -15,7 +15,7 @@ def result_access_scope(access):
     token=_RESULT_ACCESS.set(access)
     try:yield
     finally:_RESULT_ACCESS.reset(token)
-from anypost import open_memory_results
+from anypostfe import open_memory_results
 
 CACHE_BYTES = 2 * 1024**3
 WORKING_BYTES = 128 * 1024**2
@@ -40,7 +40,7 @@ class ShapeProvider:
         from .fields import DISPLACEMENT_FIELDS, PLASTICITY_FIELDS, _SURFACE_COMPONENTS, field_unit, recover
         from .results import ImportedSolution
         from .solver_data import resolve_solution_quantity
-        from anypost.errors import WorkingSetError,RequestCancelled
+        from anypostfe.errors import WorkingSetError,RequestCancelled
         def check():
             if cancel_event is not None and cancel_event.is_set():raise RequestCancelled("source extraction cancelled")
         def admit(bytes_):
@@ -108,7 +108,7 @@ class ShapeProvider:
             all_ids = sorted(mesh.shells) + sorted(mesh.beams)
             # Mechanical recovery is owned by ANYfeSolver and runs on the
             # source worker before opening the engine snapshot. Its memory is
-            # not represented as an ANYpost query-workspace guarantee.
+            # not represented as an ANYpostFE query-workspace guarantee.
             recovered = recover(shape) if stresses is None else stresses
             check()
             resolved = resolve_solution_quantity(shape, "stress", recovered=recovered)
@@ -152,7 +152,7 @@ class ShapeProvider:
             width = max((len(row) for row in rows), default=0)
             snapshot_size = len(rows)*width*8 + len(rows)*16
             if max(snapshot_size*2, snapshot_size+row_bytes+len(all_ids)*64) > working_bytes:
-                from anypost.errors import WorkingSetError
+                from anypostfe.errors import WorkingSetError
                 raise WorkingSetError("native sample snapshot exceeds result working budget")
             self.values = np.full((len(rows), width), np.nan, dtype=np.float64)
             self.counts = np.asarray([len(row) for row in rows], dtype=np.int64)
@@ -163,7 +163,7 @@ class ShapeProvider:
             row = raw = None
         snapshot_bytes=self.values.nbytes+self.ids.nbytes+getattr(self,"counts",np.empty(0)).nbytes
         if snapshot_bytes*2 > working_bytes:
-            from anypost.errors import WorkingSetError
+            from anypostfe.errors import WorkingSetError
             raise WorkingSetError("source field snapshot exceeds result working budget")
         check()
         # Live readers own an alias-isolated revision snapshot. Mutable public
@@ -191,7 +191,7 @@ class ShapeProvider:
 
     def read_field(self, case_id, quantity_id, component, selection=None, cancel_event=None):
         if cancel_event is not None and cancel_event.is_set():
-            from anypost.errors import RequestCancelled
+            from anypostfe.errors import RequestCancelled
             raise RequestCancelled("source query cancelled")
         return self.values if selection is None else self.values[selection]
 
@@ -201,7 +201,7 @@ def evaluate_shape_field(shape, name="magnitude", *, reduction="mean", stresses=
     if reduction not in REDUCTIONS:
         raise ValueError(f"unknown reduction {reduction!r}")
     if cancel_event is not None and cancel_event.is_set():
-        from anypost.errors import RequestCancelled
+        from anypostfe.errors import RequestCancelled
         raise RequestCancelled("field query cancelled")
     provider = ShapeProvider(shape, name, stresses=stresses, working_bytes=working_bytes,cancel_event=cancel_event)
     with open_memory_results(provider, cache_bytes=CACHE_BYTES, working_bytes=working_bytes,
@@ -215,8 +215,8 @@ def evaluate_shape_field(shape, name="magnitude", *, reduction="mean", stresses=
 
 
 def read_sidecar_field(path, key, shape, frame=None, *, reader=None):
-    """Retain the historical frame/component array contract through ANYpost."""
-    from anypost import open_results
+    """Retain the historical frame/component array contract through ANYpostFE."""
+    from anypostfe import open_results
     from contextlib import nullcontext
     with (open_results(path, cache_bytes=CACHE_BYTES, working_bytes=WORKING_BYTES) if reader is None else nullcontext(reader)) as reader:
         descriptors = reader.components(key)
@@ -228,7 +228,7 @@ def read_sidecar_field(path, key, shape, frame=None, *, reader=None):
         selected=(0,) if unframed_vector else range(count) if frame is None else (range(count)[frame] if isinstance(frame,slice) else (range(count)[frame],))
         output_count=int(np.prod(shape)) if unframed_vector else len(selected)*int(np.prod(shape[1:]))
         if output_count*24>WORKING_BYTES:
-            from anypost.errors import WorkingSetError
+            from anypostfe.errors import WorkingSetError
             raise WorkingSetError("aggregate stored field conversion exceeds working budget; select a local frame")
         rows = []
         for index in selected:
@@ -304,7 +304,7 @@ def retained_recovery_bytes(shape):
 
 
 class LiveResultAccess:
-    """Bounded per-revision native snapshots and retained ANYpost field cache.
+    """Bounded per-revision native snapshots and retained ANYpostFE field cache.
 
     The active component can use the free aggregate cache ceiling. Switching
     components retains engine readers; revision replacement retires the worker
@@ -331,11 +331,11 @@ class LiveResultAccess:
 
     @contextmanager
     def _cache_operation(self,*,wait=True,cancel_event=None):
-        from anypost.errors import WorkingSetError
+        from anypostfe.errors import WorkingSetError
         acquired=self._cache_lock.acquire(blocking=False)
         while wait and not acquired:
             if cancel_event is not None and cancel_event.is_set():
-                from anypost.errors import RequestCancelled
+                from anypostfe.errors import RequestCancelled
                 raise RequestCancelled("result query cancelled while waiting for cache ownership")
             acquired=self._cache_lock.acquire(timeout=.01)
         if not acquired:
@@ -377,7 +377,7 @@ class LiveResultAccess:
             available = self.cache_bytes - self._publication_bytes - self._pending_publication_bytes - sum(value[2] for value in self._recovery_resident.values()) - sum(v[2].diagnostics["cache_resident_bytes"] for v in self._readers.values())
             if available < required * 2 + 16384:
                 self._release_recovery(id(shape))
-                from anypost.errors import WorkingSetError
+                from anypostfe.errors import WorkingSetError
                 raise WorkingSetError("retained source field/recovery exceeds aggregate cache ceiling")
             reader = None
             try:
@@ -390,7 +390,7 @@ class LiveResultAccess:
             item = (shape, provider, reader)
         _, provider, reader = item
         available = self.cache_bytes - self._publication_bytes - self._pending_publication_bytes - sum(value[2] for value in self._recovery_resident.values()) - sum(v[2].diagnostics["cache_resident_bytes"] for v in self._readers.values())
-        from anypost.errors import WorkingSetError
+        from anypostfe.errors import WorkingSetError
         while True:
             available=self.cache_bytes-self._publication_bytes-self._pending_publication_bytes-sum(v[2] for v in self._recovery_resident.values())-sum(v[2].diagnostics["cache_resident_bytes"] for v in self._readers.values())
             try:
@@ -420,7 +420,7 @@ class LiveResultAccess:
     def _reserve_publication(self,field,scalar_buffer_bytes=0):
         """Reserve candidate/old published fields before changing the viewport."""
         import sys
-        from anypost.errors import WorkingSetError
+        from anypostfe.errors import WorkingSetError
         mappings=(field.node_values,field.element_values)
         required=sys.getsizeof(field)+sum(sys.getsizeof(m)+sum(sys.getsizeof(k)+sys.getsizeof(v) for k,v in m.items()) for m in mappings)+sys.getsizeof(field.missing)+scalar_buffer_bytes
         # Candidate dictionaries and conversion arrays coexist until accepted.
@@ -503,7 +503,7 @@ class LiveResultAccess:
                 key,(_,_,reader)=self._readers.popitem(last=False);reader.close()
                 if not any(k[0]==key[0] for k in self._readers):self._release_recovery(key[0])
             if resident()>self.cache_bytes:
-                from anypost.errors import WorkingSetError
+                from anypostfe.errors import WorkingSetError
                 raise WorkingSetError("retained publication/recovery exceeds envelope cache budget")
 
     def close(self):
@@ -518,7 +518,7 @@ class LiveResultAccess:
 
 
 class EnvelopeProvider:
-    """Stream one authoritative shape at a time into ANYpost's envelope."""
+    """Stream one authoritative shape at a time into ANYpostFE's envelope."""
     provider_work_bytes = 0
     def __init__(self, shapes, name, reduction, cancel_event=None, analysis_status=None,access=None):
         from .fields import DISPLACEMENT_FIELDS, field_unit
@@ -549,7 +549,7 @@ class EnvelopeProvider:
                     descriptors=(dict(quantity_id=self.name, components=(self.name,), location=self.location,
                                       ids=self.ids, value_shape=(), unit=self.unit, provider_work_bytes=self.provider_work_bytes),))
     def field_descriptor(self, case_id, quantity_id, component):
-        from anypost.errors import RequestCancelled, WorkingSetError
+        from anypostfe.errors import RequestCancelled, WorkingSetError
         if self.cancel_event is not None and self.cancel_event.is_set():raise RequestCancelled("envelope cancelled")
         if self.inner_working <= 0:raise WorkingSetError("envelope source conversion exceeds working budget")
         shape=self.shapes[int(case_id)]
@@ -619,10 +619,10 @@ def _evaluate_envelope(solution, name="magnitude", *, mode="max_abs", reduction=
 
 
 def query_solution_quantity(solution, quantity_id):
-    """Canonical source extraction followed by ANYpost transport admission."""
+    """Canonical source extraction followed by ANYpostFE transport admission."""
     from .solver_data import resolve_solution_quantity
     from types import SimpleNamespace
-    from anypost.errors import WorkingSetError
+    from anypostfe.errors import WorkingSetError
     shapes=getattr(solution,"shapes",()) or ()
     if shapes and quantity_id in {"displacement","mode_shape"}:
         required=sum(np.asarray(shape.displacements).nbytes for shape in shapes)
@@ -634,7 +634,7 @@ def query_solution_quantity(solution, quantity_id):
         def metadata(self):return dict(model_identity=f"anyfem-quantity:{id(solution)}",cases=(),descriptors=())
         def query(self):return resolved.data
         def read_field(self,*args,**kwargs):
-            from anypost.errors import UnavailableFieldError
+            from anypostfe.errors import UnavailableFieldError
             raise UnavailableFieldError("query-only source adapter has no field descriptors")
     with open_memory_results(Provider(),cache_bytes=0,working_bytes=WORKING_BYTES) as reader:
         values=reader.query()

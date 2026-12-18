@@ -71,7 +71,7 @@ def main():
         return 0
     if plan['qualification_case'] != CASE:
         raise ValueError('focused receipt operations require the fixed four-face case')
-    actual = git_head(ROOT / '.ecosystem/ANYmesh')
+    actual = git_head(ROOT / '.ecosystem/ANYmesher')
     if actual != plan['mesher_ref']:
         raise ValueError('ANYmesh checkout differs from requested frozen ref')
     SOURCE.parent.mkdir(parents=True, exist_ok=True)

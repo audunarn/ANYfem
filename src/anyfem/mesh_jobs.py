@@ -72,6 +72,10 @@ def _exception_diagnostic(error: BaseException) -> dict[str, Any]:
         "message": str(error),
         "traceback": traceback.format_exc(),
     }
+    from .mesh_refusal_names import refusal_stage
+
+    if stage := refusal_stage(error):
+        payload["stage"] = stage
     provider = getattr(error, "to_diagnostic", None)
     if callable(provider):
         try:
@@ -731,8 +735,10 @@ class MeshTaskManager:
                     if isinstance(error, WorkerProcessError) and error.remote_diagnostic
                     else _exception_diagnostic(error)
                 )
+                stage = diagnostic.get("stage") if isinstance(diagnostic, Mapping) else None
+                message = f"{stage}: {error}" if stage else str(error)
                 self._events.put(
-                    MeshJobEvent(job_id, "failed", str(error), diagnostic)
+                    MeshJobEvent(job_id, "failed", message, diagnostic)
                 )
             return
         self._events.put(

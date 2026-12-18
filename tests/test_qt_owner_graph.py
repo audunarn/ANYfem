@@ -63,7 +63,7 @@ def test_qt_default_and_automatic_owner_refs_match_headless():
     lane, headless = LANE.read_text(), HEADLESS.read_text()
     owners = _checkouts(lane)
     assert owners['.ecosystem/ANYgeometry'] == ('audunarn/ANYgeometry', GEOMETRY)
-    assert owners['.ecosystem/ANYmesh'] == ('audunarn/ANYmesh', '${{ inputs.mesher_ref }}')
+    assert owners['.ecosystem/ANYmesher'] == ('audunarn/ANYmesher', '${{ inputs.mesher_ref }}')
     assert _input_default(lane, 'mesher_ref') == MESHER
     # A manual development dispatch may override the mesher, but its default
     # is the same pin, and it is forwarded rather than dropped.
@@ -80,14 +80,14 @@ def test_qt_preserves_physical_solver_and_separates_results_owner():
     owners = _checkouts(lane)
     assert owners['.ecosystem/ANYfeSolver'] == ('audunarn/ANYfeSolver', PHYSICAL_SOLVER)
     assert owners['.ecosystem/ANYfeSolver-results'] == ('audunarn/ANYfeSolver', RESULTS_SOLVER)
-    assert '-e .ecosystem/ANYfeSolver -e .ecosystem/ANYpost' in lane
+    assert '-e .ecosystem/ANYfeSolver -e .ecosystem/ANYpostFE' in lane
     assert 'python -m pip install --no-deps .ecosystem/ANYfeSolver-results/packages/results' in lane
     assert '-e .ecosystem/ANYfeSolver-results/packages/results' not in lane
     assert '.ecosystem/ANYfeSolver/packages/results' not in lane
 
 
 def test_qt_post_owner_matches_headless():
-    assert _checkouts(LANE.read_text())['.ecosystem/ANYpost'] == ('audunarn/ANYpost', POST)
+    assert _checkouts(LANE.read_text())['.ecosystem/ANYpostFE'] == ('audunarn/ANYpostFE', POST)
 
 
 def test_qt_keeps_viewer_runtime_matrix_and_native_mesher_gates():

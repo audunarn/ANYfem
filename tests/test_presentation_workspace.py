@@ -53,7 +53,7 @@ def test_reference_publication_shares_cache_and_release():
 
 
 def test_reference_publication_respects_ceiling():
-    from anypost.errors import WorkingSetError
+    from anypostfe.errors import WorkingSetError
     access=LiveResultAccess(cache_bytes=16000,working_bytes=100000)
     field=Field('ux',node_values={1:1.0})
     main=access.reserve_publication(field,5000);access.commit_publication(main)
@@ -460,7 +460,7 @@ def test_async_glyph_late_completion_is_refused_after_clear_or_source_change(cha
 
 def test_glyph_source_frame_is_refused_before_read_when_working_ceiling_exceeded():
     from anyfem.ui.qt.glyph_preparation import prepare_glyphs
-    from anypost.errors import WorkingSetError
+    from anypostfe.errors import WorkingSetError
     harness=glyph_harness(count=4)
     try:
         settings=dict(mode='vector',field='displacement',frame=0,count=2000,scale=1.,normalized=True,rank='All')

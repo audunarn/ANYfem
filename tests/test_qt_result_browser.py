@@ -88,7 +88,7 @@ def test_frame_and_component_controls_update_display_without_show_button(window,
     click_entry(window,qapp,("field","last_displacement","uz"))
     assert panel.frame.maximum()==1 and panel.frame.value()==1
     assert retained.field('last_displacement').root_frame_index(1)==0
-    from anypost.errors import UnavailableFieldError
+    from anypostfe.errors import UnavailableFieldError
     with pytest.raises(UnavailableFieldError):retained.field('last_displacement').root_frame_index(0)
     panel.component.setText("not_present")
     with pytest.raises(ValueError,match="available"):panel.show_results()

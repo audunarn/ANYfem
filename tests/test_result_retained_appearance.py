@@ -166,7 +166,7 @@ def test_animation_interval_is_one_based_inclusive_and_validated_before_options(
 def test_frame_interval_uses_root_axis_for_sparse_quantity(qt_panel,tmp_path):
     from anyfem.io.artifacts import ArtifactStore
     from anyfem.model.records import ResultQuantityDescriptor
-    from anypost.errors import UnavailableFieldError
+    from anypostfe.errors import UnavailableFieldError
     panel,_=qt_panel
     frames=tuple(float(i) for i in range(600))
     descriptor=ResultQuantityDescriptor('subset','Subset','node','m',('ux',),frames=(10.,20.))

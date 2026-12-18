@@ -1944,7 +1944,7 @@ def _persisted_frame(stored,frame):
 
 
 def _artifact_scalar_rows(values, components, component, sample_axes=None):
-    from anypost import vector_magnitude, absolute_sample_max
+    from anypostfe import vector_magnitude, absolute_sample_max
     array = np.asarray(values, dtype=float)
     if array.ndim <= 1:
         return array.reshape(-1)

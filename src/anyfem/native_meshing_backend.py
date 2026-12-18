@@ -24,7 +24,7 @@ from .native_meshing import (
     NativeMeshSettings,
     NativeMeshingRuntime,
 )
-from .mesh_refusal_names import call_naming_source_faces as _call_naming_source_faces
+from .mesh_refusal_names import call_naming_source_faces as _call_naming_source_faces, source_stage
 from .structural_preparation import (
     prepare_structural_connectivity,
     seam_policy_of,
@@ -55,6 +55,8 @@ class GeometryComponentSnapshot:
     closure: Any
 
     def assert_current(self) -> None:
+        if self.geometry is not self.closure.working_model:
+            raise RuntimeError("component geometry differs from the extracted working model")
         if self.source_geometry.model_id != self.model_id:
             raise RuntimeError("geometry model identity changed during mesh generation")
         if int(self.source_geometry.revision) != int(self.revision):
@@ -69,6 +71,16 @@ def _key(value: Any) -> tuple[str, int] | None:
     if isinstance(value, (tuple, list)) and len(value) == 2:
         return str(value[0]), int(value[1])
     return None
+
+
+def _requires_source_qualification(settings, geometry):
+    from .model.project import source_publication_required
+
+    # The runtime predictor can turn Automatic into mapped or native.
+    # Use the original request here, before CONNECT changes the closure.
+    automatic = settings.backend == "automatic" and settings.element_order == "linear"
+    bounded = dict(settings.parameters).get("geometry_approximation_error") is not None
+    return (automatic or bounded) and bool(geometry.faces) and source_publication_required(geometry)
 
 
 class NativeProjectMeshingSession:
@@ -232,9 +244,8 @@ class NativeProjectMeshingSession:
             include_structural_closure=True,
             include_features=False,
         )
-        from .model.project import source_publication_required, source_publication_service
-        if (self.runtime.settings.to_dict().get('parameters', {}).get('geometry_approximation_error') is not None
-                and source_publication_required(self.geometry)):
+        from .model.project import source_publication_service
+        if _requires_source_qualification(self.runtime.settings, self.geometry):
             qualify_model_closure_source = source_publication_service(
                 "anygeometry", "qualify_model_closure_source")
             qualify_model_closure_source(self.geometry, closure)
@@ -375,19 +386,10 @@ class NativeProjectMeshingSession:
         snapshot.assert_current()
         geometry = snapshot.geometry
         qualification = None
-        from .model.project import (ProjectError, source_publication_required,
-                                    source_publication_service)
-        if (request.settings.to_dict().get("parameters", {}).get("geometry_approximation_error") is not None
-                and source_publication_required(snapshot.source_geometry)):
-            qualify_model_closure_source_publication = source_publication_service(
-                "anymesher", "qualify_model_closure_source_publication")
-            qualification = qualify_model_closure_source_publication(
-                snapshot.source_geometry, snapshot.closure,
-                cancellation_check=request.cancellation.raise_if_cancelled)
-            if qualification is None:
-                raise ProjectError(
-                    "curved source publication returned no owner qualification; "
-                    "curved publication is refused")
+        from .model.project import ProjectError, qualify_source_closure, source_publication_required
+        if _requires_source_qualification(request.settings, snapshot.source_geometry):
+            qualification = qualify_source_closure(
+                snapshot.source_geometry, snapshot.closure, request.cancellation.raise_if_cancelled)
         preparation = prepare_structural_connectivity(
             geometry,
             source_model_id=str(snapshot.model_id),
@@ -472,6 +474,19 @@ class NativeProjectMeshingSession:
                     f"parameter ({control.control_id!r})"
                 )
             parameters.update(control_parameters)
+        if parameters.get("geometry_approximation_error") is not None:
+            from .model.project import checked_approximation_error
+            parameters["geometry_approximation_error"] = checked_approximation_error(
+                parameters["geometry_approximation_error"])
+        # The bound reaches the mesher only on a qualified curved route.  A
+        # bound supplied only by a control never passed the gate above, so a
+        # curved model refuses here instead of losing it.
+        if (parameters.get("geometry_approximation_error") is not None
+                and qualification is None
+                and source_publication_required(snapshot.source_geometry)):
+            raise ProjectError(
+                "curved source publication requires owner qualification of "
+                "the component closure; curved publication is refused")
         backend = getattr(request.backend, "value", request.backend)
         strategy = {
             "automatic": "auto",
@@ -523,15 +538,6 @@ class NativeProjectMeshingSession:
             native_backend = "python"
         else:
             native_backend = self._native_backend
-        # The bound reaches the mesher only on a qualified curved route.  A
-        # bound supplied only by a control never passed the gate above, so a
-        # curved model refuses here instead of losing it.
-        if (parameters.get("geometry_approximation_error") is not None
-                and qualification is None
-                and source_publication_required(snapshot.source_geometry)):
-            raise ProjectError(
-                "curved source publication requires owner qualification of "
-                "the component closure; curved publication is refused")
         supported = {
             key: value
             for key, value in parameters.items()
@@ -568,7 +574,7 @@ class NativeProjectMeshingSession:
         def generate_checked(action, *args, **kwargs):
             try:
                 # A mesher face refusal also names its source face and groups.
-                return _call_naming_source_faces(action, preparation.source_to_working,
+                return source_stage("generation", _call_naming_source_faces, action, preparation.source_to_working,
                                                  getattr(snapshot, "source_geometry", None),
                                                  getattr(snapshot, "revision", None), *args, **kwargs)
             except Exception:
@@ -611,11 +617,13 @@ class NativeProjectMeshingSession:
                 "thickness_of_face",
             )
         ):
-            remap_mesh_to_source(generated.mesh, snapshot.closure, edge_paths=preparation.source_edge_paths,
+            source_stage("source transfer", remap_mesh_to_source, generated.mesh, snapshot.closure, edge_paths=preparation.source_edge_paths,
                                  source_geometry=snapshot.source_geometry,
                                  cancellation_check=request.cancellation.raise_if_cancelled,
                                  **({'qualification': qualification} if qualification is not None else {}))
         else:
+            if qualification is not None:
+                raise ProjectError("curved source publication requires a mesh with live cell evidence")
             # NativeMeshingRuntime deliberately permits lightweight backend
             # payloads for predictors/adapters.  Only a real Mesh carries
             # source associations that can be remapped.
