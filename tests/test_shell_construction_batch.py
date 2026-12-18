@@ -185,6 +185,33 @@ def test_refusal_is_the_one_of_the_old_loop(monkeypatch, batch, fault, message, 
     assert list(model.mesh.elements) == inserted
 
 
+class _FailsOnce(float):
+    """A thickness that refuses its first conversion only."""
+
+    failed = False
+
+    def __float__(self):
+        if not self.failed:
+            self.failed = True
+            raise ValueError("first conversion refused")
+        return 0.01
+
+
+@pytest.mark.parametrize("batch", [True, False])
+def test_the_first_error_is_kept_even_if_it_does_not_repeat(monkeypatch, batch):
+    if not batch:
+        _loop_only(monkeypatch)
+    mesh = _mixed_mesh()
+    mesh.elements_of_face[4] = [32, 13, 99]
+    project = _project(
+        sections={4: SimpleNamespace(material="steel", thickness=_FailsOnce(0.01))}
+    )
+    model = _model(mesh)
+    with pytest.raises(ValueError, match="first conversion refused"):
+        build._add_shells(project, mesh, model)
+    assert list(model.mesh.elements) == FIRST_FACE
+
+
 def test_missing_element_is_still_a_project_error():
     mesh = _mixed_mesh()
     with pytest.raises(ProjectError, match="face 4 references missing shell element 99"):
