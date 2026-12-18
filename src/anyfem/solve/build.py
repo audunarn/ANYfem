@@ -14,7 +14,7 @@ import os
 import sys
 import types
 from dataclasses import dataclass, field, replace
-from itertools import permutations
+from itertools import islice, permutations
 import warnings
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
@@ -386,8 +386,8 @@ def _add_shells(project: Project, mesh: Mesh, fe_model: FEModel) -> Dict[int, in
         fe_model.add_element(element_id, element)
         shell_faces[int(element_id)] = int(face_id)
 
-    def build_one_by_one() -> None:
-        for face_id, element_id, formulation, specification in planned():
+    def build_one_by_one(count: int | None = None) -> None:
+        for face_id, element_id, formulation, specification in islice(planned(), count):
             element = create_shell_element(**specification)
             insert(face_id, element_id, formulation, len(specification["node_ids"]), element)
 
@@ -395,11 +395,15 @@ def _add_shells(project: Project, mesh: Mesh, fe_model: FEModel) -> Dict[int, in
         # ``anyfesolver.create_shell_elements`` gives the elements of the loop
         # above at a lower guard cost (its docstring states the limits).
         meta: list[tuple[int, int, str, int]] = []
+        constructing = False  # the batch holds a specification it has not built
 
         def specifications() -> Iterable[dict[str, Any]]:
+            nonlocal constructing
             for face_id, element_id, formulation, specification in planned():
                 meta.append((face_id, element_id, formulation, len(specification["node_ids"])))
+                constructing = True
                 yield specification
+                constructing = False
 
         refusal: Exception | None = None
         try:
@@ -407,11 +411,11 @@ def _add_shells(project: Project, mesh: Mesh, fe_model: FEModel) -> Dict[int, in
         except Exception as error:
             refusal = error
         if refusal is not None:
-            # The batch checks identities and inserts only after every shell is
-            # built.  Repeat one by one, so that the first fault in face order
-            # is reported and the model is left as far as that loop gets.  A
-            # refusal the loop does not repeat still stands.
-            build_one_by_one()
+            # The batch returns nothing, and identities are checked only on
+            # insertion.  Build the shells before the refusal one by one: that
+            # inserts what the loop would have, and raises any earlier identity
+            # fault.  Otherwise the batch's own refusal stands.
+            build_one_by_one(len(meta) - constructing)
             raise refusal
         for planned_element, element in zip(meta, elements, strict=True):
             insert(*planned_element, element)
