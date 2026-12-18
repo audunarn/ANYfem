@@ -23,7 +23,7 @@ def test_macos_pins_are_the_shared_lanes_pins():
     root = Path(__file__).resolve().parents[1]
     lane = (root / ".github/workflows/application-lane.yml").read_text(encoding="utf-8")
     pins = source_pins()
-    assert pins["ANYmesher"] == "ca1e6b8f46e9794fa1960c79e70cd2c30d392e95"
+    assert pins["ANYmesher"] == "40f428b4b9eae057c031da47a1132b29c4bae2a1"
     assert pins["ANYgeometry"] == "82b8e1b718f7d128d665c8e91b897cd1a3f2055b"
     for name, sha in pins.items():
         assert f"repository: audunarn/{name}" in lane and sha in lane
