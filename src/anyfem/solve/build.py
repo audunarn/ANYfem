@@ -302,23 +302,6 @@ def _refuse_orthotropic_shell_material(
         )
 
 
-def _create_shells(
-    specifications: Iterable[Mapping[str, Any]],
-) -> list[Any]:
-    """Build one shell per mapping of ``create_shell_element`` keywords, in order.
-
-    ``anyfesolver.create_shell_elements`` gives the elements and errors of the
-    loop below at a lower guard cost (its docstring states the limits).  Builds
-    of ANYfeSolver 0.5.0 older than it have the same version number, so the
-    function is looked up rather than required by a version floor.
-    """
-
-    batch = getattr(anyfesolver, "create_shell_elements", None)
-    if batch is not None:
-        return batch(specifications)
-    return [create_shell_element(**specification) for specification in specifications]
-
-
 def _add_shells(project: Project, mesh: Mesh, fe_model: FEModel) -> Dict[int, int]:
     """Add every face's shells; returns the face that built each shell id
     (the last face listing it: a later insertion replaces the element)."""
@@ -340,12 +323,8 @@ def _add_shells(project: Project, mesh: Mesh, fe_model: FEModel) -> Dict[int, in
                     f"qualified S3 mesh admission failed: {error}"
                 ) from error
 
-    # (face id, element id, node count, formulation) of each specification.
-    planned: list[tuple[int, int, int, str]] = []
-
-    def specifications() -> Iterable[dict[str, Any]]:
-        # Read one at a time as the elements are built, so a refusal here keeps
-        # its place among the solver's construction errors.
+    def planned() -> Iterable[tuple[int, int, str, dict[str, Any]]]:
+        """Face id, element id, formulation and factory keywords, in build order."""
         for face_id, element_ids in mesh.elements_of_face.items():
             section = project.plate_section_of(face_id)
             if element_ids:
@@ -378,8 +357,7 @@ def _add_shells(project: Project, mesh: Mesh, fe_model: FEModel) -> Dict[int, in
                         # that is accepted today keeps its source normal bit for bit.
                         reference = _source_oriented_facet_normal(corners, reference, element_id)
                     extra["reference_normal"] = reference
-                planned.append((face_id, element_id, len(node_ids), formulation))
-                yield dict(
+                yield face_id, element_id, formulation, dict(
                     element_id=element_id,
                     node_ids=list(node_ids),
                     material_name=section.material,
@@ -388,16 +366,9 @@ def _add_shells(project: Project, mesh: Mesh, fe_model: FEModel) -> Dict[int, in
                     **extra,
                 )
 
-    # The application policy is explicit and persisted, so the solver's
-    # user-facing deprecation warning would otherwise be repeated once
-    # per legacy Q4 element.  Keep the warning for direct solver callers.
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", LegacyQ4DeprecationWarning)
-        elements = _create_shells(specifications())
-
-    for (face_id, element_id, node_count, formulation), element in zip(
-        planned, elements, strict=True
-    ):
+    def insert(
+        face_id: int, element_id: int, formulation: str, node_count: int, element: Any
+    ) -> None:
         expected_id = project.shell_formulation_policy.formulation_id_for_node_count(
             node_count
         )
@@ -414,6 +385,49 @@ def _add_shells(project: Project, mesh: Mesh, fe_model: FEModel) -> Dict[int, in
             )
         fe_model.add_element(element_id, element)
         shell_faces[int(element_id)] = int(face_id)
+
+    def build_one_by_one() -> None:
+        for face_id, element_id, formulation, specification in planned():
+            element = create_shell_element(**specification)
+            insert(face_id, element_id, formulation, len(specification["node_ids"]), element)
+
+    def build_in_one_batch(batch: Any) -> None:
+        # ``anyfesolver.create_shell_elements`` gives the elements of the loop
+        # above at a lower guard cost (its docstring states the limits).
+        meta: list[tuple[int, int, str, int]] = []
+
+        def specifications() -> Iterable[dict[str, Any]]:
+            for face_id, element_id, formulation, specification in planned():
+                meta.append((face_id, element_id, formulation, len(specification["node_ids"])))
+                yield specification
+
+        refusal: Exception | None = None
+        try:
+            elements = batch(specifications())
+        except Exception as error:
+            refusal = error
+        if refusal is not None:
+            # The batch checks identities and inserts only after every shell is
+            # built.  Repeat one by one, so that the first fault in face order
+            # is reported and the model is left as far as that loop gets.  A
+            # refusal the loop does not repeat still stands.
+            build_one_by_one()
+            raise refusal
+        for planned_element, element in zip(meta, elements, strict=True):
+            insert(*planned_element, element)
+
+    # Builds of ANYfeSolver 0.5.0 older than the batch function have the same
+    # version number, so it is looked up rather than required by a version floor.
+    batch = getattr(anyfesolver, "create_shell_elements", None)
+    # The application policy is explicit and persisted, so the solver's
+    # user-facing deprecation warning would otherwise be repeated once
+    # per legacy Q4 element.  Keep the warning for direct solver callers.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", LegacyQ4DeprecationWarning)
+        if batch is None:
+            build_one_by_one()
+        else:
+            build_in_one_batch(batch)
     return shell_faces
 
 
