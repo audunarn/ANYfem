@@ -18,6 +18,7 @@ from itertools import permutations
 import warnings
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
+import anyfesolver
 import numpy as np
 from anygeometry.entities import EntityRef
 from anyloads import LoadError
@@ -301,6 +302,23 @@ def _refuse_orthotropic_shell_material(
         )
 
 
+def _create_shells(
+    specifications: Iterable[Mapping[str, Any]],
+) -> list[Any]:
+    """Build one shell per mapping of ``create_shell_element`` keywords, in order.
+
+    ``anyfesolver.create_shell_elements`` gives the elements and errors of the
+    loop below at a lower guard cost (its docstring states the limits).  Builds
+    of ANYfeSolver 0.5.0 older than it have the same version number, so the
+    function is looked up rather than required by a version floor.
+    """
+
+    batch = getattr(anyfesolver, "create_shell_elements", None)
+    if batch is not None:
+        return batch(specifications)
+    return [create_shell_element(**specification) for specification in specifications]
+
+
 def _add_shells(project: Project, mesh: Mesh, fe_model: FEModel) -> Dict[int, int]:
     """Add every face's shells; returns the face that built each shell id
     (the last face listing it: a later insertion replaces the element)."""
@@ -322,67 +340,80 @@ def _add_shells(project: Project, mesh: Mesh, fe_model: FEModel) -> Dict[int, in
                     f"qualified S3 mesh admission failed: {error}"
                 ) from error
 
-    for face_id, element_ids in mesh.elements_of_face.items():
-        section = project.plate_section_of(face_id)
-        if element_ids:
-            _refuse_orthotropic_shell_material(fe_model, face_id, section.material)
-        for element_id in element_ids:
-            if element_id in mesh.quads:
-                node_ids = mesh.quads[element_id]
-            elif element_id in mesh.tris:
-                node_ids = mesh.tris[element_id]
-            else:
-                raise ProjectError(
-                    f"face {face_id} references missing shell element {element_id}"
+    # (face id, element id, node count, formulation) of each specification.
+    planned: list[tuple[int, int, int, str]] = []
+
+    def specifications() -> Iterable[dict[str, Any]]:
+        # Read one at a time as the elements are built, so a refusal here keeps
+        # its place among the solver's construction errors.
+        for face_id, element_ids in mesh.elements_of_face.items():
+            section = project.plate_section_of(face_id)
+            if element_ids:
+                _refuse_orthotropic_shell_material(fe_model, face_id, section.material)
+            for element_id in element_ids:
+                if element_id in mesh.quads:
+                    node_ids = mesh.quads[element_id]
+                elif element_id in mesh.tris:
+                    node_ids = mesh.tris[element_id]
+                else:
+                    raise ProjectError(
+                        f"face {face_id} references missing shell element {element_id}"
+                    )
+                formulation = project.shell_formulation_policy.for_node_count(
+                    len(node_ids)
                 )
-            formulation = project.shell_formulation_policy.for_node_count(
-                len(node_ids)
-            )
-            extra: dict[str, Any] = {}
-            if formulation == "e4-pl-s3-v2d":
-                reference = owner_normals[int(element_id)]
-                corners = [np.asarray(mesh.nodes[n], dtype=float) for n in node_ids]
-                if (
-                    project.shell_formulation_policy.s3_reference_surface == "faceted"
-                    or not _source_normal_is_facet_normal(corners, reference)
-                ):
-                    # Source normals have already passed signed-area, owner alignment
-                    # and shape admission above. Keep their physical side on each chord facet.
-                    # Under the default "source" policy this applies only where the source
-                    # normal is not the flat facet's own normal (a curved face): the S3 V2D
-                    # element is a flat facet and refuses such a director.  Every triangle
-                    # that is accepted today keeps its source normal bit for bit.
-                    reference = _source_oriented_facet_normal(corners, reference, element_id)
-                extra["reference_normal"] = reference
-            # The application policy is explicit and persisted, so the solver's
-            # user-facing deprecation warning would otherwise be repeated once
-            # per legacy Q4 element.  Keep the warning for direct solver callers.
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", LegacyQ4DeprecationWarning)
-                element = create_shell_element(
-                    element_id,
-                    list(node_ids),
+                extra: dict[str, Any] = {}
+                if formulation == "e4-pl-s3-v2d":
+                    reference = owner_normals[int(element_id)]
+                    corners = [np.asarray(mesh.nodes[n], dtype=float) for n in node_ids]
+                    if (
+                        project.shell_formulation_policy.s3_reference_surface == "faceted"
+                        or not _source_normal_is_facet_normal(corners, reference)
+                    ):
+                        # Source normals have already passed signed-area, owner alignment
+                        # and shape admission above. Keep their physical side on each chord facet.
+                        # Under the default "source" policy this applies only where the source
+                        # normal is not the flat facet's own normal (a curved face): the S3 V2D
+                        # element is a flat facet and refuses such a director.  Every triangle
+                        # that is accepted today keeps its source normal bit for bit.
+                        reference = _source_oriented_facet_normal(corners, reference, element_id)
+                    extra["reference_normal"] = reference
+                planned.append((face_id, element_id, len(node_ids), formulation))
+                yield dict(
+                    element_id=element_id,
+                    node_ids=list(node_ids),
                     material_name=section.material,
                     thickness=section.thickness,
                     formulation=formulation,
                     **extra,
                 )
-            expected_id = project.shell_formulation_policy.formulation_id_for_node_count(
-                len(node_ids)
-            )
-            if formulation in {"e4-pl", "e4-pl-s3-v2d"}:
-                if getattr(element, "formulation_id", None) != expected_id:
-                    raise ProjectError(
-                        f"shell element {element_id} formulation identity mismatch: "
-                        f"expected {expected_id}"
-                    )
-            elif type(element) is not LegacyShellElement:
+
+    # The application policy is explicit and persisted, so the solver's
+    # user-facing deprecation warning would otherwise be repeated once
+    # per legacy Q4 element.  Keep the warning for direct solver callers.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", LegacyQ4DeprecationWarning)
+        elements = _create_shells(specifications())
+
+    for (face_id, element_id, node_count, formulation), element in zip(
+        planned, elements, strict=True
+    ):
+        expected_id = project.shell_formulation_policy.formulation_id_for_node_count(
+            node_count
+        )
+        if formulation in {"e4-pl", "e4-pl-s3-v2d"}:
+            if getattr(element, "formulation_id", None) != expected_id:
                 raise ProjectError(
-                    f"shell element {element_id} did not resolve to the "
-                    "persisted legacy identity"
+                    f"shell element {element_id} formulation identity mismatch: "
+                    f"expected {expected_id}"
                 )
-            fe_model.add_element(element_id, element)
-            shell_faces[int(element_id)] = int(face_id)
+        elif type(element) is not LegacyShellElement:
+            raise ProjectError(
+                f"shell element {element_id} did not resolve to the "
+                "persisted legacy identity"
+            )
+        fe_model.add_element(element_id, element)
+        shell_faces[int(element_id)] = int(face_id)
     return shell_faces
 
 

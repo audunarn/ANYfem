@@ -44,12 +44,14 @@ that file compatibility does not qualify older installed package generations.
 ANYtimeseries remains independent of this release graph.
 
 Current development requires ANYfeSolver 0.5.x and ANYfeSolver-results 2.2 or later in major version 2. CI and the solver installation
-command below pin `103aa92f1e5bef1054d767b26a39685f88391c9c`, which includes
+command below pin `bbd9e1f01b4adf09131029bb49ec7faa4700e51f`, which includes
 the Q4 assumed-strain plastic route, unified Q4 elastic response, S3 von
 Karman response and the opt-in shell result-axes module
 (`anyfesolver.shell_axes_outputs`, ANYfeSolver#94) with its public admission
 gate `admit_shell_axes`, the admitted recovery caches (ANYfeSolver#98) and the
-opt-in light import used by shell-axes child processes (ANYfeSolver#101). A package version alone does not identify these law updates.
+opt-in light import used by shell-axes child processes (ANYfeSolver#101), and
+`create_shell_elements` (ANYfeSolver#110), with which ANYfem builds all shells
+in one batch; a solver without it builds them one at a time. A package version alone does not identify these law updates.
 The application integration regressions exercise public build, nonlinear solve,
 committed recovery, cancellation and S3 admission; they do not extend the
 qualified release graph above. Solver capability and material-domain refusals
@@ -170,7 +172,7 @@ ANY3dView checkout at candidate commit
 Install this exact source candidate before the ANYfem GUI extra:
 
 ```bash
-python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@103aa92f1e5bef1054d767b26a39685f88391c9c" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@82b8e1b718f7d128d665c8e91b897cd1a3f2055b" "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@ced2abd41b6a39a4f18a7332b9605e82426656f4"
+python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@bbd9e1f01b4adf09131029bb49ec7faa4700e51f" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@82b8e1b718f7d128d665c8e91b897cd1a3f2055b" "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@ced2abd41b6a39a4f18a7332b9605e82426656f4"
 python -m pip install "ANY3dView[gpu,qt] @ git+https://github.com/audunarn/ANY3dView.git@9f88d1aff6ee26d100829c89b0a22104c3eebb5d"
 python -m pip install -e ".[gui]"
 ```
