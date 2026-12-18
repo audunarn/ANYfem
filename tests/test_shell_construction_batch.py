@@ -94,6 +94,14 @@ def _loop_only(monkeypatch):
     monkeypatch.setattr(anyfesolver, "create_shell_elements", None, raising=False)
 
 
+def _select_builder(monkeypatch, batch):
+    """The batch, or the loop; a batch case never passes by running the loop."""
+    if not batch:
+        _loop_only(monkeypatch)
+    elif not has_batch:
+        pytest.skip("this ANYfeSolver has no create_shell_elements")
+
+
 @pytest.mark.parametrize("policy", [
     ShellFormulationPolicy.current_default(),
     ShellFormulationPolicy.qualified_q4_only(),
@@ -174,8 +182,7 @@ FIRST_FACE = [20, 31, 11, 30]
 ])
 @pytest.mark.parametrize("batch", [True, False])
 def test_refusal_is_the_one_of_the_old_loop(monkeypatch, batch, fault, message, inserted):
-    if not batch:
-        _loop_only(monkeypatch)
+    _select_builder(monkeypatch, batch)
     mesh = _mixed_mesh()
     project = fault(mesh)
     model = _model(mesh)
@@ -199,8 +206,7 @@ class _FailsOnce(float):
 
 @pytest.mark.parametrize("batch", [True, False])
 def test_the_first_error_is_kept_even_if_it_does_not_repeat(monkeypatch, batch):
-    if not batch:
-        _loop_only(monkeypatch)
+    _select_builder(monkeypatch, batch)
     mesh = _mixed_mesh()
     mesh.elements_of_face[4] = [32, 13, 99]
     project = _project(
