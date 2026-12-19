@@ -40,6 +40,24 @@ class Cancel(Exception):
     pass
 
 
+def test_planning_timeout_keeps_planar_baseline_and_bounds_curved_allowance():
+    from types import SimpleNamespace
+    from anygeometry.surfaces import Cylinder, Plane
+
+    planar = SimpleNamespace(surface=Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    curved = SimpleNamespace(surface=Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2.))
+    model = SimpleNamespace(faces={0: curved})
+    assert tr._planning_timeout(model) == 120.
+    model.faces = dict.fromkeys(range(91), planar)
+    assert tr._planning_timeout(model) == 273.
+    model.faces[0] = curved
+    assert tr._planning_timeout(model) == 1456.
+    model.faces = dict.fromkeys(range(200), curved)
+    assert tr._planning_timeout(model) == 1800.
+    model.faces = dict.fromkeys(range(1000), curved)
+    assert tr._planning_timeout(model) == 3000.
+
+
 def alive(pid: int) -> bool:
     """True while the process still runs (a terminated process whose handle is still open elsewhere is not alive)."""
     if os.name != "nt":

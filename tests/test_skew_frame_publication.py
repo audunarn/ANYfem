@@ -69,6 +69,16 @@ def _check_frame(mesh, deck, webs, beams, layout):
     assert set(mesh.elements_of_face) == {deck, *webs}
     assert set(mesh.elements_of_edge) == set(beams)
     deck_sides = _sides(mesh, deck)
+    # Independent analytic normals, one vote per incident shell cell.
+    normals = {deck: np.array([0., 0., 1.])}
+    for face, (start, end) in webs.items():
+        normal = np.cross(np.subtract(end, start), [0., 0., 1.])
+        normals[face] = normal / np.linalg.norm(normal)
+    sums = {}
+    for face, elements in mesh.elements_of_face.items():
+        for element in elements:
+            for node in mesh.corners_of(element):
+                sums[node] = sums.get(node, 0.) + normals[face]
     links = {link.beam_node: link for link in mesh.couplings.values()}
     assert len(links) == len(mesh.couplings) == sum(len(mesh.offset_nodes_of_edge[e]) for e in beams)
     for edge in beams:
@@ -82,7 +92,8 @@ def _check_frame(mesh, deck, webs, beams, layout):
             link = links[offset]
             foot = np.dot(link.weights, [mesh.nodes[n] for n in link.plate_nodes])
             np.testing.assert_allclose(foot, mesh.nodes[node], atol=1.e-9, rtol=0)
-            # The scalar standoff is positive on the deck side. Junction normals can tilt.
+            expected = .05 * sums[node] / np.linalg.norm(sums[node])
+            np.testing.assert_allclose(link.eccentricity, expected, atol=1.e-9, rtol=0)
             assert link.eccentricity[2] > 0
             np.testing.assert_allclose(np.linalg.norm(link.eccentricity), .05, atol=1.e-9, rtol=0)
             np.testing.assert_allclose(mesh.nodes[offset], foot + link.eccentricity, atol=1.e-9, rtol=0)
