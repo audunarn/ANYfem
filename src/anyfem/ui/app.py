@@ -7,57 +7,21 @@ to the toolkit-neutral application controller; this module is the Tk adapter.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-import json
-import os
 import tkinter as tk
-import traceback
-from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import asdict, is_dataclass
-from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
-from typing import Any, Dict, Iterable, Optional
+from typing import Any, Optional
 
-import numpy as np
-
-from ..application import WorkbenchController, default_project as _default_project
-from ..application.workflow import WorkbenchWorkflow, _solution_report, _job_progress_text, _record_settings, _submitted_input_report, _execute_analysis_job, _format_preflight_errors
-from ..commands import Command
-from ..document import canonical_hash
-from ..diagnostics import ErrorDiagnostic, build_diagnostic_report
-from ..jobs import analysis_hash
-from ..mesh_controls import MeshControls, StructuredMeshControls
-from ..mesh_jobs import (
-    clone_mesh_for_job,
-    MeshJobResult,
-    MeshSettings,
-    mesh_semantic_hash,
+from ..application import WorkbenchController, default_project
+from ..application.workflow import (
+    ANALYSES,
+    WorkbenchWorkflow,
+    _WorkbenchField,
+    _format_preflight_errors,
 )
-from ..io.decks import export_calculix_deck
-from ..io.project_file import (
-    load_project, project_from_dict, project_to_dict, save_project,
-)
-from ..io.recovery import (
-    ProjectLock, discover_recoveries, load_recovery, write_autosave,
-)
-from ..io.results import import_calculix_results, import_sesam_results
-from ..io.result_artifact import write_solution_artifact
-from ..io.sesam import import_sesam
-from ..solve.build import build_fe_model
-from ..model.project import Project, ProjectError
-from ..model.records import AnalysisDefinition, MeshRecord
-from ..selection import MeshEntityRef, mode_label
-from ..solve.run import (
-    solve_arc_length,
-    solve_buckling,
-    solve_capacity,
-    solve_impact,
-    solve_linear_static,
-    solve_linear_static_many,
-    solve_modal,
-    solve_nonlinear_static,
-    solve_transient,
-)
+from ..diagnostics import ErrorDiagnostic
+from ..io.project_file import load_project
+from ..model.project import Project
+from ..selection import mode_label
 
 from .panels import (
     GeometryPanel,
@@ -69,17 +33,6 @@ from .panels import (
     VisualizationPanel,
 )
 from .definitions import DefinitionsPanel
-from .scene import (
-    Polyline,
-    Scene,
-    build_attribute_overlay,
-    build_collision_overlay,
-    build_geometry_scene,
-    build_mesh_scene,
-    build_persisted_result_scene,
-    build_result_scene,
-    geometry_display_resolution,
-)
 from .tree import ModelTree
 from .viewport import Viewport
 from .worker import JobWorkerFacade
@@ -94,9 +47,6 @@ from .tk_adapters import (
 
 __all__ = ["ANALYSES", "AnyFemApp", "main"]
 
-# Which function each analysis name on the Solve panel runs.
-from ..application.workflow import ANALYSES
-
 _RENDERER_LABELS = {
     "auto": "Automatic",
     "gpu": "GPU",
@@ -105,34 +55,8 @@ _RENDERER_LABELS = {
 _RENDERER_BACKENDS = {label: backend for backend, label in _RENDERER_LABELS.items()}
 
 
-from ..application.workflow import _WorkbenchField
-
-
 class AnyFemApp(WorkbenchWorkflow, ttk.Frame):
     """The main window."""
-
-    project = _WorkbenchField("project")
-    selection = _WorkbenchField("selection")
-    session = _WorkbenchField("session")
-    commands = _WorkbenchField("commands")
-    job_manager = _WorkbenchField("job_manager")
-    mesh_task_manager = _WorkbenchField("mesh_task_manager")
-    mesh = _WorkbenchField("mesh")
-    _meshes = _WorkbenchField("meshes")
-    mesh_record_id = _WorkbenchField("mesh_record_id")
-    solution = _WorkbenchField("solution")
-    solutions = _WorkbenchField("solutions")
-    result_datasets = _WorkbenchField("result_datasets")
-    submitted_input_reports = _WorkbenchField("submitted_input_reports")
-    active_job_id = _WorkbenchField("active_job_id")
-    analysis = _WorkbenchField("analysis")
-    shape_index = _WorkbenchField("shape_index")
-    imported = _WorkbenchField("imported")
-    path = _WorkbenchField("path")
-    seeding_overrides = _WorkbenchField("seeding_overrides")
-    _view_mode = _WorkbenchField("view_mode")
-    _geometry_selection_mode = _WorkbenchField("geometry_selection_mode")
-    _active_model_hash = _WorkbenchField("active_model_hash")
 
     def switch_viewer_backend(self, backend: str) -> str:
         """Switch renderers without changing application or project state."""
@@ -164,9 +88,7 @@ class AnyFemApp(WorkbenchWorkflow, ttk.Frame):
             raise ValueError("viewer_backend must be 'auto', 'gpu', or 'software'")
         self._viewer_backend = normalized_backend
         self._viewer_host = viewer_host
-        self.workbench = WorkbenchController(
-            project if project is not None else _default_project()
-        )
+        self.workbench = WorkbenchController(project if project is not None else default_project())
         self.scheduler = TkSchedulerPort(self)
         self.dialogs = TkDialogPort(
             lambda: self.winfo_toplevel(),
@@ -176,35 +98,8 @@ class AnyFemApp(WorkbenchWorkflow, ttk.Frame):
         )
         self.clipboard = TkClipboardPort(self)
         self._status_port = CallbackStatusPort(self.set_status)
-        self._artifact_executor = ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix="anyfem-artifact"
-        )
-        self._recovery_executor = ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix="anyfem-recovery"
-        )
-        self._artifact_futures: Dict[str, Future] = {}
-        self._artifact_destinations: Dict[str, Path] = {}
-        self._log_futures: Dict[str, Future] = {}
-        self._log_destinations: Dict[str, Path] = {}
-        self._active_mesh_task_id: Optional[str] = None
-        self._mesh_details_record_id: Optional[str] = None
-        self._mesh_layout_preview: tuple[Any, Any] | None = None
-        self._inspection_mesh = None
-        self._geometry_scene_cache: tuple[object, Scene, Scene] | None = None
-        self._closing = False
-        self._refresh_suspended = 0
-        self._project_lock: ProjectLock | None = None
         self._root_bindings: list[tuple[str, str]] = []
-        self._autosave_after = None
-        self._autosave_hard_after = None
-        self._recovery_future: Future | None = None
-        self._recovery_future_epoch = 0
-        self._recovery_pending: tuple[int, dict[str, Any], dict[str, Any]] | None = None
-        self._recovery_epoch = 0
-        self._recent_paths = self._load_recent_paths()
-        self._error_diagnostics: list[ErrorDiagnostic] = []
-        from ..application.workflow import _loading_hash
-        self._active_loading_hash = _loading_hash(self.project)
+        self.initialize_workflow()
 
         self._build()
         self._build_menu()
@@ -771,18 +666,6 @@ class AnyFemApp(WorkbenchWorkflow, ttk.Frame):
             self._artifact_executor.shutdown(wait=False, cancel_futures=True)
         finally:
             super().destroy()
-
-
-def default_project() -> Project:
-    """A new project with usable plate and beam defaults.
-
-    The Sections panel exposes ``plate`` and ``stiffener`` as its initial
-    definition names.  Both must exist in the document baseline: recorded GUI
-    assignments may legitimately refer to either name before the user edits
-    its properties, and replay must not depend on an unrecorded UI mutation.
-    """
-
-    return _default_project()
 
 
 def main() -> None:  # pragma: no cover - entry point

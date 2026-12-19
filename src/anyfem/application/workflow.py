@@ -10,8 +10,8 @@ from typing import Any, Callable, Dict, Iterable, NamedTuple, Optional, Sequence
 
 import numpy as np
 
-from .controller import WorkbenchController, default_project as _default_project
 from .controller import default_project
+from .ports import StatusMessage, send_status
 from ..commands import Command
 from ..document import canonical_hash
 from ..diagnostics import ErrorDiagnostic, build_diagnostic_report
@@ -24,9 +24,7 @@ from ..mesh_jobs import (
     mesh_semantic_hash,
 )
 from ..io.decks import export_calculix_deck
-from ..io.project_file import (
-    load_project, project_from_dict, project_to_dict, save_project,
-)
+from ..io.project_file import load_project, project_from_dict, save_project
 from ..io.recovery import (
     ProjectLock, discover_recoveries, load_recovery, write_autosave,
 )
@@ -37,7 +35,7 @@ from ..solve.build import build_fe_model
 from ..model.project import Project, ProjectError
 from ..structural_preparation import seam_policy_of
 from ..model.records import AnalysisDefinition, MeshRecord
-from ..selection import MeshEntityRef, mode_label
+from ..selection import MeshEntityRef
 from ..solve.run import (
     solve_arc_length,
     solve_buckling,
@@ -95,6 +93,19 @@ class _MeshSubmission(NamedTuple):
 def _metadata_channel(dataset) -> str:
     """One loader channel per dataset so distinct header reads never coalesce."""
     return f"metadata:{id(dataset)}"
+
+
+def _quad_request(settings, options, layout, minimum_angle, angle_action):
+    """Fill only omitted values from one snapshot of the saved parameters."""
+    from ..quad_first import effective_quad_options
+
+    saved = {} if settings is None else settings.to_dict()["parameters"]
+    return (
+        effective_quad_options(saved.get("quad_options") if options is None else options),
+        saved.get("layout_policy", "adaptive") if layout is None else layout,
+        saved.get("quad_t3_minimum_angle", 15.0) if minimum_angle is None else minimum_angle,
+        saved.get("quad_t3_angle_action", "error") if angle_action is None else angle_action,
+    )
 
 
 def _mesh_control_request(project, strategy, native, structured, *, updating=False):
@@ -357,17 +368,18 @@ class WorkbenchWorkflow:
                 else:
                     self._view_mode = "geometry"
                     self.show_geometry()
+        if self.session.dirty:
+            self._schedule_autosave()
+        self._refresh_committed_views()
+
+    def _refresh_committed_views(self):
+        """Update badges for frontends that already refreshed on stack changes."""
         if hasattr(self, "job_status"):
             self.job_status.refresh()
         if hasattr(self, "tree"):
-            # CommandStack notifies before DocumentSession publishes its new
-            # revision. Update only retained-job badges against the committed
-            # hash; rebuilding the whole large tree here would duplicate work.
             self.tree.refresh_job_states()
             self.tree.refresh_mesh_states()
         self._update_window_title()
-        if self.session.dirty:
-            self._schedule_autosave()
 
 
     def _invalidate_downstream(self) -> None:
@@ -491,19 +503,12 @@ class WorkbenchWorkflow:
                 if settings is None
                 else str(getattr(settings.backend, "value", settings.backend))
             )
-            requested = {
-                "automatic": "auto",
-                "auto": "auto",
-                "mapped": "mapped",
-                "native": "native",
-                "quad_first": "quad_first",
-                "smart_mapped": "smart_mapped",
-            }.get(backend, backend)
+            requested = "auto" if backend == "automatic" else backend
         token = str(requested).strip().lower()
         if token in _QUAD_PIPELINE_STRATEGIES:
             return token
         try:
-            return MeshingStrategy(str(requested).strip().lower()).value
+            return MeshingStrategy(token).value
         except ValueError as error:
             choices = ", ".join(item.value for item in MeshingStrategy)
             raise ValueError(
@@ -631,24 +636,10 @@ class WorkbenchWorkflow:
 
         resolved_strategy = self._project_mesh_strategy(self.project, strategy)
         if resolved_strategy in _QUAD_PIPELINE_STRATEGIES:
-            from ..quad_first import effective_quad_options
-
-            if quad_options is None and self.project.native_mesh_settings is not None:
-                quad_options = self.project.native_mesh_settings.to_dict()["parameters"].get("quad_options")
-            quad_options = effective_quad_options(quad_options)
-            if layout_policy is None:
-                layout_policy = (
-                    self.project.native_mesh_settings.to_dict()["parameters"].get("layout_policy", "adaptive")
-                    if self.project.native_mesh_settings is not None else "adaptive"
-                )
-            stored_quad_parameters = (
-                {} if self.project.native_mesh_settings is None
-                else self.project.native_mesh_settings.to_dict()["parameters"]
+            quad_options, layout_policy, quad_t3_minimum_angle, quad_t3_angle_action = _quad_request(
+                self.project.native_mesh_settings, quad_options, layout_policy,
+                quad_t3_minimum_angle, quad_t3_angle_action,
             )
-            if quad_t3_minimum_angle is None:
-                quad_t3_minimum_angle = stored_quad_parameters.get("quad_t3_minimum_angle", 15.0)
-            if quad_t3_angle_action is None:
-                quad_t3_angle_action = stored_quad_parameters.get("quad_t3_angle_action", "error")
         if _regional_update and geometry_approximation_error is not None:
             raise ValueError("Changing geometric approximation requires full mesh generation")
         mesh_controls, structured_controls = _mesh_control_request(
@@ -957,24 +948,10 @@ class WorkbenchWorkflow:
             raise ValueError("a mesh is already being generated")
         resolved_strategy = self._project_mesh_strategy(self.project, strategy)
         if resolved_strategy in _QUAD_PIPELINE_STRATEGIES:
-            from ..quad_first import effective_quad_options
-
-            if quad_options is None and self.project.native_mesh_settings is not None:
-                quad_options = self.project.native_mesh_settings.to_dict()["parameters"].get("quad_options")
-            quad_options = effective_quad_options(quad_options)
-            if layout_policy is None:
-                layout_policy = (
-                    self.project.native_mesh_settings.to_dict()["parameters"].get("layout_policy", "adaptive")
-                    if self.project.native_mesh_settings is not None else "adaptive"
-                )
-            stored_quad_parameters = (
-                {} if self.project.native_mesh_settings is None
-                else self.project.native_mesh_settings.to_dict()["parameters"]
+            quad_options, layout_policy, quad_t3_minimum_angle, quad_t3_angle_action = _quad_request(
+                self.project.native_mesh_settings, quad_options, layout_policy,
+                quad_t3_minimum_angle, quad_t3_angle_action,
             )
-            if quad_t3_minimum_angle is None:
-                quad_t3_minimum_angle = stored_quad_parameters.get("quad_t3_minimum_angle", 15.0)
-            if quad_t3_angle_action is None:
-                quad_t3_angle_action = stored_quad_parameters.get("quad_t3_angle_action", "error")
         if (_regional_update or _preview_update) and geometry_approximation_error is not None:
             raise ValueError("Changing geometric approximation requires full mesh generation")
         mesh_controls, structured_controls = _mesh_control_request(
@@ -1794,6 +1771,21 @@ class WorkbenchWorkflow:
         except json.JSONDecodeError:
             return {"submitted_inputs_text": submitted}
 
+    def _result_artifact_fields(self, job_id: str, record) -> dict[str, Any]:
+        """Capture the same job metadata before either a queued write or an explicit save."""
+        return dict(
+            job_id=record.id,
+            document_id=self.project.document_id,
+            mesh_id=self._result_mesh_id(record),
+            model_hash=record.model_hash,
+            mesh_hash=record.mesh_hash,
+            analysis_hash=record.analysis_hash,
+            provenance=self._result_artifact_provenance(job_id),
+            summary=dict(record.summary),
+            diagnostics=tuple(record.diagnostics),
+            partial=bool(record.partial),
+        )
+
     def _schedule_result_artifact(self, job_id: str, destination: Path) -> None:
         """Write a completed result off the Tk event thread."""
 
@@ -1803,24 +1795,11 @@ class WorkbenchWorkflow:
         record = self.project.jobs.get(job_id)
         if solution is None or record is None:
             return
-        mesh_id = self._result_mesh_id(record)
         from ..io.artifacts import ArtifactStore
 
-        store = ArtifactStore(destination)
+        fields = self._result_artifact_fields(job_id, record)
         future = self._artifact_executor.submit(
-            write_solution_artifact,
-            store,
-            solution,
-            job_id=record.id,
-            document_id=self.project.document_id,
-            mesh_id=mesh_id,
-            model_hash=record.model_hash,
-            mesh_hash=record.mesh_hash,
-            analysis_hash=record.analysis_hash,
-            provenance=self._result_artifact_provenance(job_id),
-            summary=dict(record.summary),
-            diagnostics=tuple(record.diagnostics),
-            partial=bool(record.partial),
+            write_solution_artifact, ArtifactStore(destination), solution, **fields
         )
         self._artifact_futures[job_id] = future
         self._artifact_destinations[job_id] = Path(destination)
@@ -1943,63 +1922,69 @@ class WorkbenchWorkflow:
         return shapes[index]
 
 
+    def _select_plate_edges(self) -> None:
+        from ..selection import SelectionFilter, plate_boundary_edge_ids
+
+        edges = plate_boundary_edge_ids(self.project, self.tree.exploded_feature_ids)
+        self.selection.set_filter(SelectionFilter(
+            kinds=frozenset({"edge"}), flavor="plate_edge", eligible_ids=edges,
+        ))
+
     def show_geometry(self, reset_view: bool = False) -> None:
+        if self.selection.filter.flavor == "plate_edge":
+            self._select_plate_edges()  # edits can change the eligible boundaries
+        self._display_geometry(reset_view)
+
+    def _display_geometry(self, reset_view: bool) -> None:
+        """Draw using the current pick filter, including its resolved boundaries."""
         self._mesh_layout_preview = None
         self._view_mode = "geometry"
-        resolution = geometry_display_resolution(
-            self.project.geometry,
-            self.viewport.visualization.geometry_detail,
-        )
-        entity_owners = self.tree.generated_entity_owners()
-        exposed_features = self.tree.exploded_feature_ids
-        if getattr(self.selection.filter,'flavor','')=='plate_edge':
-            from ..selection import SelectionFilter,plate_boundary_edge_ids
-            self.selection.set_filter(SelectionFilter(kinds=frozenset({'edge'}),flavor='plate_edge',eligible_ids=plate_boundary_edge_ids(self.project,exposed_features)))
-        plate_edges=getattr(self.selection.filter,'eligible_ids',frozenset()) if getattr(self.selection.filter,'flavor','')=='plate_edge' else frozenset()
+        geometry = self.project.geometry
+        style = self.viewport.visualization
+        exposed_features = frozenset(self.tree.exploded_feature_ids)
+        scope = self.selection.filter
+        plate_edges = scope.eligible_ids if scope.flavor == "plate_edge" else frozenset()
         cache_key = (
-            id(self.project.geometry),
-            int(self.project.geometry.revision),
+            id(geometry),
+            int(geometry.revision),
             self.session.revision.model_hash,
-            resolution,
-            bool(self.viewport.visualization.show_beam_sections),
-            tuple(sorted(exposed_features)),
-            (getattr(self.selection.filter,'flavor',''),tuple(sorted(plate_edges))),
+            style.geometry_detail,
+            bool(style.show_beam_sections),
+            exposed_features,
+            plate_edges,
         )
         cached = self._geometry_scene_cache
         if cached is None or cached[0] != cache_key:
-            # trimmed cylinder/cone faces are tessellated once and shared by both scenes
-            ownership = display_ownership(self.project.geometry, entity_owners)
-            trimmed_faces = trimmed_face_meshes(self.project.geometry, ownership=ownership)
-            scene = build_geometry_scene(
-                self.project,
-                divisions=resolution.divisions,
-                curve_samples=resolution.curve_samples,
-                show_beam_sections=self.viewport.visualization.show_beam_sections,
+            # Resolve topology and display detail once per geometry revision.
+            resolution = geometry_display_resolution(geometry, style.geometry_detail)
+            entity_owners = self.tree.generated_entity_owners()
+            ownership = display_ownership(geometry, entity_owners)
+            trimmed_faces = trimmed_face_meshes(geometry, ownership=ownership)
+            common = dict(
+                show_beam_sections=style.show_beam_sections,
                 entity_owners=entity_owners,
                 exposed_feature_ids=exposed_features,
                 plate_edges=plate_edges,
                 trimmed_faces=trimmed_faces,
                 ownership=ownership,
             )
-            interaction_scene = build_geometry_scene(
-                self.project,
-                divisions=resolution.interaction_divisions,
-                curve_samples=resolution.interaction_curve_samples,
-                show_beam_sections=self.viewport.visualization.show_beam_sections,
-                entity_owners=entity_owners,
-                exposed_feature_ids=exposed_features,
-                plate_edges=plate_edges,
-                trimmed_faces=trimmed_faces,
-                ownership=ownership,
+            scene = build_geometry_scene(
+                self.project, divisions=resolution.divisions,
+                curve_samples=resolution.curve_samples, **common,
+            )
+            interaction_scene = scene if getattr(scene, "_detail_independent", False) else build_geometry_scene(
+                self.project, divisions=resolution.interaction_divisions,
+                curve_samples=resolution.interaction_curve_samples, **common,
             )
             self._geometry_scene_cache = (cache_key, scene, interaction_scene, trimmed_faces, ownership)
         else:
             _key, scene, interaction_scene, _trimmed, _ownership = cached
-        self.viewport.show(
-            self._with_attributes(self._colour_model_scene(scene)),
-            interaction_scene=self._with_attributes(self._colour_model_scene(interaction_scene)),
-            reset_view=reset_view,
-        )
+        # Colouring returns independent draw lists. The same load case and
+        # symbols apply at both detail levels, without changing either cache.
+        display = self._colour_model_scene(scene)
+        moving = display.copy() if interaction_scene is scene else self._colour_model_scene(interaction_scene)
+        self._with_attributes(display, interaction_scene=moving)
+        self.viewport.show(display, interaction_scene=moving, reset_view=reset_view)
         self._update_view_label()
 
 
@@ -2409,6 +2394,7 @@ class WorkbenchWorkflow:
         self,
         scene,
         *,
+        interaction_scene=None,
         show_supports: bool = True,
         show_loads: bool = True,
         show_masses: bool = True,
@@ -2421,18 +2407,20 @@ class WorkbenchWorkflow:
 
         if not self._show_attributes.get():
             return scene
-        return scene.merge(
-            build_attribute_overlay(
-                self.project if project is None else project,
-                case_name=self.active_case() if case_name is None else case_name,
-                mesh=self.mesh if mesh is None else mesh,
-                show_supports=show_supports,
-                show_loads=show_loads,
-                show_masses=show_masses,
-                show_imperfections=show_imperfections,
-                **self._cached_trim_display(self.project if project is None else project),
-            )
+        project = self.project if project is None else project
+        overlay = build_attribute_overlay(
+            project,
+            case_name=self.active_case() if case_name is None else case_name,
+            mesh=self.mesh if mesh is None else mesh,
+            show_supports=show_supports,
+            show_loads=show_loads,
+            show_masses=show_masses,
+            show_imperfections=show_imperfections,
+            **self._cached_trim_display(project),
         )
+        if interaction_scene is not None:
+            interaction_scene.merge(overlay)
+        return scene.merge(overlay)
 
 
     def _result_case_name(self, shape) -> str:
@@ -2969,27 +2957,24 @@ class WorkbenchWorkflow:
 
 
     def _selection_universe(self):
+        """Stream pickable owners in model order, including all element families."""
         mode = self.selection.mode
-        if mode == "vertex":
-            return [self.project.geometry.entity_ref("vertex", key) for key in self.project.geometry.vertices]
-        if mode == "edge":
-            return [self.project.geometry.entity_ref("edge", key) for key in self.project.geometry.edges]
-        if mode == "face":
-            return [self.project.geometry.entity_ref("face", key) for key in self.project.geometry.faces]
-        if self.mesh is None:
-            return []
-        if mode == "node":
-            return [MeshEntityRef("node", key) for key in self.mesh.nodes]
-        if mode == "element":
-            identifiers = (
-                *self.mesh.shells.keys(),
-                *self.mesh.beams.keys(),
-                *self.mesh.couplings.keys(),
-            )
-            return [MeshEntityRef("element", key) for key in identifiers]
-        if mode == "element_face":
-            return [MeshEntityRef("element_face", (key, 0)) for key in self.mesh.shells]
-        return []
+        table = {"vertex": "vertices", "edge": "edges", "face": "faces"}.get(mode)
+        if table:
+            geometry = self.project.geometry
+            for key in getattr(geometry, table):
+                yield geometry.entity_ref(mode, key)
+        elif self.mesh is not None:
+            if mode == "node":
+                for key in self.mesh.nodes:
+                    yield MeshEntityRef(mode, key)
+            elif mode == "element":
+                for elements in (self.mesh.shells, self.mesh.beams, self.mesh.couplings):
+                    for key in elements:
+                        yield MeshEntityRef(mode, key)
+            elif mode == "element_face":
+                for key in self.mesh.shells:
+                    yield MeshEntityRef(mode, (key, 0))
 
 
     def _select_all(self, _event=None):
@@ -3528,21 +3513,13 @@ class WorkbenchWorkflow:
 
 
     def guarded(self, action):
-        """Turn a refusal into a status message rather than a traceback."""
+        """Show a short refusal and retain the traceback for diagnosis."""
 
         def wrapped() -> None:
             try:
                 action()
             except Exception as error:
-                self.set_status(
-                    f"{type(error).__name__}: {error}",
-                    error=True,
-                    diagnostic={
-                        "type": type(error).__name__,
-                        "message": str(error),
-                        "traceback": traceback.format_exc(),
-                    },
-                )
+                send_status(self.set_status, StatusMessage.from_exception(error))
 
         return wrapped
 
@@ -3883,20 +3860,8 @@ class WorkbenchWorkflow:
                 # viewer can have it open, which also prevents replacement on Windows.
                 written.add(existing.id)
                 continue
-            mesh_id=self._result_mesh_id(record)
             artifact = write_solution_artifact(
-                store,
-                solution,
-                job_id=record.id,
-                document_id=self.project.document_id,
-                mesh_id=mesh_id,
-                model_hash=record.model_hash,
-                mesh_hash=record.mesh_hash,
-                analysis_hash=record.analysis_hash,
-                provenance=self._result_artifact_provenance(job_id),
-                summary=dict(record.summary),
-                diagnostics=tuple(record.diagnostics),
-                partial=bool(record.partial),
+                store, solution, **self._result_artifact_fields(job_id, record)
             )
             self._record_result_artifact(job_id, artifact, destination)
             written.add(artifact.id)

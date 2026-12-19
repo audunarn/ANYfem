@@ -7,7 +7,7 @@ from .theme import overlay
 from dataclasses import replace, fields,asdict
 
 from PySide6.QtCore import Qt, QSignalBlocker, QTimer
-from PySide6.QtGui import QPainter, QPen, QColor
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QComboBox,
     QLineEdit, QPushButton, QPlainTextEdit, QSpinBox, QCheckBox, QLabel,QColorDialog,
     QListWidget, QListWidgetItem, QAbstractItemView, QSlider, QProgressBar, QSizePolicy,
@@ -15,11 +15,11 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, Q
 
 from ...application.workflow import ANALYSES, _solution_report
 from ...post.fields import available_fields
+from ..result_export import request_field_export, request_report_export
 from ...presentation.visualization import VisualizationStyle
 from ...presentation.scene import RESULT_COLORMAPS
 from ...presentation.live_progress import LiveProgressData, GRAPH_CHOICES
 from ...presentation.result_display import converted_series
-from ..numeric_input import parse_numeric_sequence
 from .plot import HistoryPlot
 from .forms import OptionForm
 from .table import ResultTable
@@ -1237,12 +1237,7 @@ class ResultsTask(QWidget):
             raise ValueError("Select a retained quantity field to export")
         path=self.app.dialogs.save_file(filetypes=[("CSV","*.csv")],defaultextension=".csv")
         if not path:return
-        from ..result_export import lazy_field_to_csv
-        from ...post.report import write_csv
-        from ..result_export import write_client_export
-        job_id=self.app.active_job_id
-        self.app._request_result(lambda cancel:write_client_export(path,lazy_field_to_csv(dataset,key,frame=None),cancel,source=str(job_id)),
-                                 lambda written:None,dataset=dataset,channel="export",ordered=True)
+        request_field_export(self.app, path, dataset, key)
 
     def guarded(self,callback):return self.app.guarded(callback)
 
@@ -1285,28 +1280,16 @@ class ResultsTask(QWidget):
         self.app._request_result(load,self.report.setPlainText,channel="inspection")
 
     def export_report(self):
-        from ...post.report import result_report_context,write_result_report,write_report
+        from ...post.report import result_report_context
         dataset=self.app.result_datasets.get(self.app.active_job_id)
         if dataset is None and self.app.solution is None:raise ValueError("Select a result to report")
         path=self.app.dialogs.save_file(filetypes=[("Markdown","*.md"),("HTML","*.html")],defaultextension=".md")
         if not path:return
-        solution,project,job_id=self.app.solution,self.app.project,self.app.active_job_id
-        job=project.jobs.get(job_id);document_hash=self.app.session.revision.document_hash
-        stale=self.app._job_is_stale(job) if job else None
-        def load(cancel):
-            if dataset is None:
-                if str(path).lower().endswith((".html",".htm")):raise ValueError("Save the project to retain the artifact before exporting HTML")
-                from ...post.report import report_markdown
-                from ..result_export import write_client_export
-                written=write_client_export(path,report_markdown(solution),cancel,source=str(job_id or "current solved source"))
-            else:
-                context=result_report_context(dataset,project=project,job=job,current_document_hash=document_hash,stale=stale)
-                from ...post.report import result_report_markdown,result_report_html
-                from ..result_export import write_client_export
-                text=(result_report_html if str(path).lower().endswith((".html",".htm")) else result_report_markdown)(dataset,context=context)
-                written=write_client_export(path,text,cancel,source=str(job_id))
-            return written
-        self.app._request_result(load,lambda written:None,dataset=dataset,channel="export",ordered=True)
+        request_report_export(
+            self.app, path, self.app.active_job_id, dataset, self.app.solution,
+            make_context=result_report_context,
+            html_error="Save the project to retain the artifact before exporting HTML",
+        )
 
     def export_gif(self):
         frames=self.animation_frames()
@@ -1364,20 +1347,17 @@ class ResultsTask(QWidget):
         self.report.clear();self.table.show_rows([],[]);self.plot.show_series([])
 
     def export_csv(self):
-        from ...post.report import field_to_csv,write_csv
-        from ...presentation.result_export import lazy_field_to_csv
-        path=self.app.dialogs.save_file(filetypes=[("CSV","*.csv")],defaultextension=".csv")
-        if not path:return
-        shape=self.app.current_shape()
-        dataset=self.app.result_datasets.get(self.app.active_job_id)
-        retained,name,frame=self.use_retained(),self.field_name(),self.frame.value()
-        job_id=self.app.active_job_id
-        if not (retained and dataset is not None) and shape is None:raise ValueError("Select a result to export")
-        def load(cancel):
-            text=lazy_field_to_csv(dataset,name,frame=dataset.field(name).root_frame_index(frame)) if retained and dataset is not None else field_to_csv(shape,name)
-            from ..result_export import write_client_export
-            return write_client_export(path,text,cancel,source=str(job_id or "current solved source"))
-        self.app._request_result(load,lambda written:None,dataset=dataset if retained else None,channel="export",ordered=True)
+        from ...post.report import field_to_csv
+        path = self.app.dialogs.save_file(filetypes=[("CSV", "*.csv")], defaultextension=".csv")
+        if not path:
+            return
+        shape = self.app.current_shape()
+        dataset = self.app.result_datasets.get(self.app.active_job_id) if self.use_retained() else None
+        if dataset is None and shape is None:
+            raise ValueError("Select a result to export")
+        name = self.field_name()
+        request_field_export(self.app, path, dataset, name, frame=self.frame.value(),
+                             live_csv=lambda: field_to_csv(shape, name))
 
     def ensure_compatible_field(self):
         solution=self.app.solution

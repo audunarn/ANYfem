@@ -1,95 +1,19 @@
-"""The 3D viewport: draws a Scene and turns clicks back into entities.
-
-This is the only module that loads a concrete 3D viewer.  It does so lazily so
-the rest of ANYfem stays usable without the GUI extra installed.
-"""
+"""Tk layout, event bindings and renderer switching for the shared viewport."""
 
 from __future__ import annotations
 
-import io
-from pathlib import Path
 import tkinter as tk
-from typing import Any, Callable, List, Mapping, Optional
+from typing import Any, Callable, Optional
 
-import numpy as np
-
-from ..geometry.construction import ConstructionTask
-from ..geometry.snapping import GeometrySnapData, SnapEngine, SnapResult
-from ..model.coordinates import CoordinateSystem
-from ..model.workplanes import Workplane, WorkplaneFrame
-from ..selection import (
-    TAG_PREFIX,
-    Selection,
-    entity_tag,
-    owner_to_ref,
-    parse_entity_tag,
+from ..presentation.viewport import (
+    SceneViewport,
+    _backend_name,
+    _commercial_selection_api,
+    require_canvas,
 )
-from ..presentation.viewport import SceneViewport
-from .scene import PointMarker, Scene
-from .visualization import VisualizationStyle
+from ..selection import Selection
 
 __all__ = ["Viewport", "require_canvas"]
-
-
-_BACKEND_ALIASES = {
-    "auto": "auto",
-    "automatic": "auto",
-    "gpu": "gpu",
-    "moderngl": "gpu",
-    "software": "software",
-    "tk": "software",
-    "tkinter": "software",
-}
-
-
-def _backend_name(value: str) -> str:
-    try:
-        return _BACKEND_ALIASES[str(value).strip().casefold()]
-    except KeyError as error:
-        raise ValueError(
-            "viewer backend must be 'auto', 'gpu', or 'software'"
-        ) from error
-
-
-def require_canvas():
-    """Import the shared point type and lazy backend factory."""
-
-    try:
-        from any3dview import Point3D, create_viewer
-    except ImportError as error:  # pragma: no cover - depends on the install
-        raise ImportError(
-            "the ANYfem viewport needs ANY3dView and ANYtk3D. Install them with:\n"
-            "    python -m pip install ANYfem[gui]"
-        ) from error
-    return Point3D, create_viewer
-
-
-def _commercial_selection_api() -> Optional[dict[str, Any]]:
-    """Return shared semantic-selection types without importing a renderer."""
-
-    names = (
-        "PickBinding",
-        "PickOwner",
-        "SelectionConfig",
-        "SelectionDepth",
-        "SelectionFilter",
-        "SelectionGesture",
-        "SelectionOperation",
-        "SelectionTool",
-    )
-    try:
-        import any3dview
-
-        return {name: getattr(any3dview, name) for name in names}
-    except (ImportError, AttributeError):  # pragma: no cover - install dependent
-        # This fallback keeps source compatibility with the pre-0.5 software
-        # backend while the coordinated release graph is being upgraded.
-        try:
-            import anytk3d
-
-            return {name: getattr(anytk3d, name) for name in names}
-        except (ImportError, AttributeError):
-            return None
 
 
 class Viewport(SceneViewport):
@@ -114,41 +38,10 @@ class Viewport(SceneViewport):
         self._requested_backend = _backend_name(backend)
         self._viewer_host = viewer_host
         self._point3d, self._viewer_factory = require_canvas()
-        # Not ``selection or Selection()``: Selection defines __len__, so an
-        # empty one is falsy and that would quietly make a second, unshared
-        # selection object.
-        self.selection = Selection() if selection is None else selection
-        self._scene: Optional[Scene] = None
-        self._interaction_scene: Optional[Scene] = None
-        self._interaction_scene_active = False
-        self._interaction_restore_after_id: object | None = None
-        self._on_pick: Optional[Callable[[Optional[object]], None]] = None
-        self._on_hover: Optional[Callable[[Optional[object]], None]] = None
-        self._on_frame_selection: Optional[Callable[[List[object]], Any]] = None
-        self._hovered: Optional[object] = None
-        self._hover_key: Optional[str] = None
-        self._marker_size = 0.0
-        self._visualization = VisualizationStyle(background=background)
-        self._selection_api = _commercial_selection_api()
-        self._selection_tool = "box"
-        self._selection_depth = "visible"
-        self._selection_operation = "replace"
-        self._canvas_filter_kinds: frozenset[str] = frozenset()
-        self._construction_task: ConstructionTask | None = None
-        self._construction_workplane: Workplane | None = None
-        self._construction_coordinate_systems: Mapping[
-            str, CoordinateSystem
-        ] | None = None
-        self._construction_snap_engine: SnapEngine | None = None
-        self._construction_snap_data: (
-            GeometrySnapData | Callable[[], GeometrySnapData] | None
-        ) = None
-        self._on_construction_update: Optional[
-            Callable[[ConstructionTask, SnapResult | None], None]
-        ] = None
-        self._on_construction_apply: Optional[Callable[[], Any]] = None
-        self._construction_grid_extent: tuple[float, float, float, float] | None = None
-        self._construction_length_formatter: Callable[[float], str] | None = None
+        self.initialize_state(selection, background)
+        if self._selection_api is None:
+            # Older software viewers expose selection types through ANYtk3D.
+            self._selection_api = _commercial_selection_api("anytk3d")
         self._layout_manager: str | None = None
         self._layout_options: dict[str, Any] = {}
         self._event_bindings: list[tuple[str, Callable[..., Any], str]] = []
@@ -167,6 +60,18 @@ class Viewport(SceneViewport):
         self.bind_event("<ButtonRelease-3>", self._schedule_full_scene, add="+")
         self.selection.add_listener(self._apply_highlight)
 
+    def _new_canvas(self, backend: str):
+        options = {
+            "width": self._width,
+            "height": self._height,
+            "bg": self._background,
+        }
+        # Preserve compatibility with ANY3DView 0.5.5 when the default Tk host
+        # is used.  The explicit host keyword belongs to the new host-adapter
+        # contract and is sent only when a frontend selects one.
+        if self._viewer_host is not None:
+            options["host"] = self._viewer_host
+        return self._viewer_factory(self._master, backend=backend, **options)
 
     def bind_event(
         self,
@@ -287,24 +192,3 @@ class Viewport(SceneViewport):
         updater = getattr(candidate, "update_idletasks", None)
         if callable(updater):
             updater()
-
-    # ------------------------------------------------------------------
-
-
-    # ------------------------------------------------------------------
-    # workplane projection and click construction
-    # ------------------------------------------------------------------
-
-
-    # ------------------------------------------------------------------
-    # capture and optional section-plane capabilities
-    # ------------------------------------------------------------------
-
-
-    # ------------------------------------------------------------------
-
-
-    # ------------------------------------------------------------------
-
-
-    # ------------------------------------------------------------------

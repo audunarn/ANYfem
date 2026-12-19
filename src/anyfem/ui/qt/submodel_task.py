@@ -30,9 +30,9 @@ import dataclasses
 import json
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                                QPlainTextEdit, QPushButton, QSpinBox, QTabWidget, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget, QAbstractItemView)
@@ -1012,10 +1012,106 @@ class SubmodelTask:
         self.app.refresh_views()
 
 
-# ----------------------------------------------------------------------
-# dialog
-# ----------------------------------------------------------------------
-class SubmodelDialog(QDialog):
+class SubmodelHistoryMixin:
+    """Run selection and result display shared by the dialog and compact task panel."""
+
+    def _create_history_widgets(self, *, compact=False, combo=QComboBox):
+        self._compact_history = compact
+        extra = [] if compact else ["Type", "Created", "Source job"]
+        headers = ["Run", "Submodel", *extra, "Status"]
+        self.runs = QTableWidget(0, len(headers))
+        self.runs.setHorizontalHeaderLabels(headers)
+        self.runs.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.runs.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.runs.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.runs.horizontalHeader().setStretchLastSection(True)
+        self.view_side = combo()
+        self.view_side.addItem("Child (submodel)", "child")
+        self.view_side.addItem("Parent (source job)", "parent")
+        self.field = combo()
+        self.details = QPlainTextEdit()
+        self.details.setReadOnly(True)
+        self.table = ResultTable()
+
+    def _selected_run_id(self) -> Optional[str]:
+        rows = self.runs.selectionModel().selectedRows()
+        return rows[0].data(Qt.UserRole) if rows else None
+
+    def selected_run(self) -> str:
+        run_id = self._selected_run_id()
+        if run_id is None:
+            raise ValueError("Select a run")
+        return run_id
+
+    def _select_run(self) -> None:
+        run_id = self._selected_run_id()
+        if run_id is None:
+            return
+        if self.view_side.currentData() == "parent":
+            try:
+                job = self.task.open_parent_result(run_id)
+                self.details.setPlainText(f"Parent result of job {job} opened in the Results workspace.")
+            except Exception as error:  # noqa: BLE001
+                self.details.setPlainText(f"Parent result unavailable: {describe_error(error)}")
+            return
+        self.task.inspect(run_id)
+
+    def _fill_history(self) -> None:
+        keep = self._selected_run_id()
+        history = self.task.history
+        with QSignalBlocker(self.runs):
+            self.runs.setRowCount(len(history))
+            for row, entry in enumerate(history):
+                run = entry["run"]
+                definition = self.app.project.submodels.get(run.definition_id)
+                values = [run.id[:8], definition.name if definition else "(definition deleted)"]
+                if not self._compact_history:
+                    values.extend([run.child.get("child_kind", "shell"), run.created_utc,
+                                   run.source.get("job_id", "?")[:8]])
+                reasons = entry["reasons"]
+                values.append("stale: " + ", ".join(reasons) if reasons else "current")
+                for column, value in enumerate(values):
+                    item = QTableWidgetItem(str(value))
+                    if column == 0:
+                        item.setData(Qt.UserRole, run.id)
+                    self.runs.setItem(row, column, item)
+                if run.id == keep:
+                    self.runs.selectRow(row)
+        self.runs.resizeColumnsToContents()
+
+    def _fill_inspection(self) -> None:
+        info = self.task.inspection
+        if info is None or self.view_side.currentData() != "child":
+            return
+        lines = [f"Run {info['run_id']}", f"Identity: {info.get('identity') or 'unavailable'}",
+                 f"Child mesh: {info.get('mesh') or 'unavailable'}"]
+        lines += [f"  {key}: {value}" for key, value in (info.get("record") or {}).items()]
+        lines += [f"PROBLEM: {p}" for p in info.get("problems", ())]
+        lines.append("Diagnostics:\n" + json.dumps(info.get("diagnostics", {}), indent=2, default=str))
+        lines.append("Fields:")
+        keys = []
+        for field in info.get("fields", ()):
+            keys.append(field["key"])
+            components = "" if self._compact_history else f" components {list(field['components'])}"
+            lines.append(f"  {field['key']} [{field['location']}, {field['unit']}]{components} "
+                         f"shape {field['shape']} min {field['min']} max {field['max']}")
+        self.details.setPlainText("\n".join(lines))
+        if keys != [self.field.itemText(i) for i in range(self.field.count())]:
+            with QSignalBlocker(self.field):
+                self.field.clear()
+                self.field.addItems(keys)
+        table = info.get("table")
+        if table is not None:
+            if table["key"] in keys:
+                self.field.setCurrentText(table["key"])
+            self.table.show_rows(table["headers"], table["rows"])
+            if table["truncated"]:
+                self.details.appendPlainText(f"Table shows the first {ROW_LIMIT} of {table['total']} rows.")
+        else:
+            self.table.show_rows([], [])
+
+
+class SubmodelDialog(SubmodelHistoryMixin, QDialog):
     def __init__(self, app: Any, task: Optional[SubmodelTask] = None) -> None:
         super().__init__(app)
         self.app = app
@@ -1178,31 +1274,19 @@ class SubmodelDialog(QDialog):
     def _build_history(self) -> None:
         page = QWidget()
         layout = QVBoxLayout(page)
-        self.runs = QTableWidget(0, 6)
-        self.runs.setHorizontalHeaderLabels(["Run", "Submodel", "Type", "Created", "Source job", "Status"])
-        self.runs.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.runs.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.runs.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.runs.horizontalHeader().setStretchLastSection(True)
+        self._create_history_widgets()
         layout.addWidget(self.runs)
         row = QHBoxLayout()
         layout.addLayout(row)
-        self.view_side = QComboBox()
-        self.view_side.addItem("Child (submodel)", "child")
-        self.view_side.addItem("Parent (source job)", "parent")
         row.addWidget(self.view_side)
-        self.field = QComboBox()
         row.addWidget(self.field, 1)
         self.show_mesh_button = QPushButton("Show child mesh")
         self.restore_button = QPushButton("Restore main view")
         self.refresh_button = QPushButton("Refresh status")
         for button in (self.show_mesh_button, self.restore_button, self.refresh_button):
             row.addWidget(button)
-        self.details = QPlainTextEdit()
-        self.details.setReadOnly(True)
         self.details.setMaximumHeight(200)
         layout.addWidget(self.details)
-        self.table = ResultTable()
         layout.addWidget(self.table)
         self.runs.itemSelectionChanged.connect(self._select_run)
         self.view_side.currentIndexChanged.connect(self._select_run)
@@ -1211,26 +1295,6 @@ class SubmodelDialog(QDialog):
         self.restore_button.clicked.connect(self.app.guarded(self.task.restore_view))
         self.refresh_button.clicked.connect(self.app.guarded(self.task.refresh_history))
         self.tabs.addTab(page, "History")
-
-    def selected_run(self) -> str:
-        rows = self.runs.selectionModel().selectedRows()
-        if not rows:
-            raise ValueError("Select a run")
-        return self.runs.item(rows[0].row(), 0).data(Qt.UserRole)
-
-    def _select_run(self) -> None:
-        try:
-            run_id = self.selected_run()
-        except ValueError:
-            return
-        if self.view_side.currentData() == "parent":
-            try:
-                job = self.task.open_parent_result(run_id)
-                self.details.setPlainText(f"Parent result of job {job} opened in the Results workspace.")
-            except Exception as error:  # noqa: BLE001
-                self.details.setPlainText(f"Parent result unavailable: {describe_error(error)}")
-            return
-        self.task.inspect(run_id)
 
     def _field_chosen(self, *_: Any) -> None:
         try:
@@ -1280,59 +1344,6 @@ class SubmodelDialog(QDialog):
         self.report.setPlainText(task.preview_text()) if task.preview is not None else None
         self._fill_history()
         self._fill_inspection()
-
-    def _fill_history(self) -> None:
-        try:
-            keep = self.selected_run()
-        except ValueError:
-            keep = None
-        self.runs.blockSignals(True)
-        self.runs.setRowCount(len(self.task.history))
-        for row, entry in enumerate(self.task.history):
-            run = entry["run"]
-            definition = self.app.project.submodels.get(run.definition_id)
-            reasons = entry["reasons"]
-            values = [run.id[:8], definition.name if definition else "(definition deleted)",
-                      str(run.child.get("child_kind", "shell")), run.created_utc,
-                      run.source.get("job_id", "?")[:8], "current" if not reasons else "stale: " + ", ".join(reasons)]
-            for column, value in enumerate(values):
-                item = QTableWidgetItem(str(value))
-                if column == 0:
-                    item.setData(Qt.UserRole, run.id)
-                self.runs.setItem(row, column, item)
-            if run.id == keep:
-                self.runs.selectRow(row)
-        self.runs.blockSignals(False)
-        self.runs.resizeColumnsToContents()
-
-    def _fill_inspection(self) -> None:
-        info = self.task.inspection
-        if info is None or self.view_side.currentData() != "child":
-            return
-        lines = [f"Run {info['run_id']}", f"Identity: {info.get('identity') or 'unavailable'}",
-                 f"Child mesh: {info.get('mesh') or 'unavailable'}"]
-        lines += [f"  {key}: {value}" for key, value in (info.get("record") or {}).items()]
-        lines += [f"PROBLEM: {p}" for p in info.get("problems", ())]
-        lines.append("Diagnostics:\n" + json.dumps(info.get("diagnostics", {}), indent=2, default=str))
-        lines.append("Fields:")
-        lines += [f"  {f['key']} [{f['location']}, {f['unit']}] components {list(f['components'])} "
-                  f"shape {f['shape']} min {f['min']} max {f['max']}" for f in info.get("fields", ())]
-        self.details.setPlainText("\n".join(lines))
-        keys = [f["key"] for f in info.get("fields", ())]
-        if keys != [self.field.itemText(i) for i in range(self.field.count())]:
-            self.field.blockSignals(True)
-            self.field.clear()
-            self.field.addItems(keys)
-            self.field.blockSignals(False)
-        table = info.get("table")
-        if table is not None:
-            if table["key"] in keys:
-                self.field.setCurrentText(table["key"])
-            self.table.show_rows(table["headers"], table["rows"])
-            if table["truncated"]:
-                self.details.appendPlainText(f"Table shows the first {ROW_LIMIT} of {table['total']} rows.")
-        else:
-            self.table.show_rows([], [])
 
     def closeEvent(self, event: Any) -> None:
         self.task.cancel()

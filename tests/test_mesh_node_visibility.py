@@ -118,3 +118,13 @@ def test_tk_appearance_controls_preserve_mesh_node_setting():
     controls._colormap=controls._result_colormap
     controls.app=SimpleNamespace(viewport=SimpleNamespace(visualization=style))
     assert ResultsPanel._visualization_style(controls).show_mesh_nodes
+    controls._show_result_masses.set(False)
+    controls._surface_opacity.set("25")
+    for read in (VisualizationPanel._style, ResultsPanel._visualization_style):
+        edited = read(controls)
+        assert not edited.show_result_masses and edited.surface_opacity == 0.25
+    controls._edge_width.set("invalid")
+    with pytest.raises(ValueError, match="edge width must be a whole number"):
+        VisualizationPanel._style(controls)
+    with pytest.raises(ValueError, match="edge width must be an integer from 1 to 8"):
+        ResultsPanel._visualization_style(controls)

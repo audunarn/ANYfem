@@ -2,12 +2,10 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from pathlib import Path
-from types import SimpleNamespace
 
 from PySide6.QtCore import Qt, QSettings, QSize, QObject, QEvent, QPoint, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QStandardItemModel, QStandardItem
-from PySide6.QtWidgets import (QApplication, QComboBox, QDockWidget, QHBoxLayout, QMainWindow,
+from PySide6.QtWidgets import (QApplication, QDockWidget, QHBoxLayout, QMainWindow,
     QPlainTextEdit, QPushButton, QTabWidget, QTabBar, QTableView, QVBoxLayout, QWidget,
     QInputDialog, QLabel, QCheckBox, QScrollArea, QMenu, QStyle, QToolButton)
 from shiboken6 import isValid
@@ -20,7 +18,7 @@ from ...scripting import ScriptRunner
 from .ports import QtSchedulerPort, QtDialogPort, QtClipboardPort, QtStatusPort
 from .runtime_diagnostics import extend_report_with_qt_runtime
 from .viewport import QtViewport
-from .editors import CommandEditor,GeometryTask
+from .editors import GeometryTask
 from .tree import QtModelTree
 from .tasks import MeshTask, SolveTask, ResultsTask, VisualizationTask, SectioningTask, ExportTask
 
@@ -317,12 +315,12 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         project = self.project
         revision = project.geometry.revision
         previous = viewport._collection_refs
-        selected = tuple(self.selection.items)
+        selected = self.selection.ordered_items
         try:
             yield
         finally:
             if (previous and not viewport._collection_refs and self.project is project
-                    and project.geometry.revision == revision and tuple(self.selection.items) == selected):
+                    and project.geometry.revision == revision and self.selection.ordered_items == selected):
                 from ...selection import MeshEntityRef
                 active = project.mesh_numbering.active_mesh_id
                 viewport.set_collection_highlight(
@@ -732,7 +730,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         toolbar=self.addToolBar("Selection and renderer");toolbar.setObjectName("Selection and renderer")
         heading=QLabel("Select");heading.setObjectName("ToolbarLabel");toolbar.addWidget(heading)
         self.quick_selection_actions={}
-        self.quick_selection_group=QActionGroup(self);self.quick_selection_group.setExclusive(False)
+        self.quick_selection_group=QActionGroup(self)
         for label,mode in (("Point","vertex"),("Line","edge"),("Edge","plate_edge"),("Face","face")):
             action=QAction(label,self);action.setCheckable(True);action.setChecked(mode==self.selection.mode)
             action.setToolTip('Select plate perimeter and hole edges' if mode=='plate_edge' else f"Select {label.lower()} geometry")
@@ -787,8 +785,8 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         self._dock_footer=_DockFooter(self,self._footer_statusbar)
 
     def _select_workspace(self,index):
-        self.details.setCurrentIndex(index)
-        self._workspace_changed(index)
+        # The tab signal handles changes. select() also handles reselection.
+        self.details.select(self.details.widget(index))
         self._workspace_docks[1].show();self._workspace_docks[1].raise_()
 
     def _update_workspace_heading(self,index):
@@ -819,15 +817,29 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         self.viewport.configure_selection(tool=self.selection_tool.value(),
             depth=self.selection_depth.value(),operation=self.selection_operation.value())
 
-    def _quick_select(self,mode):
+    def _geometry_pick_context(self):
+        scope = self.selection.filter
+        return (self.session.revision.id, self.project.geometry.revision,
+                self.tree.exploded_feature_ids, self.viewport.visualization,
+                scope.eligible_ids if scope.flavor == "plate_edge" else None,
+                getattr(self, "_model_colour_mode", "default"),
+                self.panels["Loads & BC"].case_name() if self._show_attributes.get() else None)
+
+    def _display_geometry(self, reset_view):
+        super()._display_geometry(reset_view)
+        # Preview scenes and copies have no marker and must be replaced on a pick.
+        self.viewport._visibility_scene._pick_context = self._geometry_pick_context()
+
+    def _quick_select(self, mode):
         self.viewport.dismiss_feature_highlight()
-        if mode=='plate_edge':
-            from ...selection import SelectionFilter, plate_boundary_edge_ids
-            self.selection.set_filter(SelectionFilter(kinds=frozenset({'edge'}),flavor='plate_edge',eligible_ids=plate_boundary_edge_ids(self.project,self.tree.exploded_feature_ids)))
+        if mode == "plate_edge":
+            self._select_plate_edges()
         else:
             self.selection.set_mode(mode)
-        self._sync_selection_controls()
-        if self._view_mode=='geometry':self.show_geometry()
+        if self._view_mode == "geometry":
+            displayed = getattr(self.viewport._visibility_scene, "_pick_context", None)
+            if displayed != self._geometry_pick_context() or self.viewport._interaction_scene_active:
+                self._display_geometry(reset_view=False)
 
     def _refresh_plane_menu(self):
         self.plane_menu.clear()
@@ -991,10 +1003,12 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
             self._last_refreshed_revision=revision
         finally:self._refreshing=False
 
-    def _on_revision_changed(self,revision):
+    def _refresh_committed_views(self):
+        # Qt defers the tree until commit. Its full refresh includes badges.
+        if self._closing or self._refresh_suspended or self._refreshing:
+            return super()._refresh_committed_views()
         self._committed_refresh=True
         try:
-            super()._on_revision_changed(revision)
             self.refresh_all()
         finally:self._committed_refresh=False
 
@@ -1041,7 +1055,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         if getattr(self.selection.domain,"value","geometry")=="geometry":
             self._geometry_selection_mode=self.selection.mode
         self.tree.sync_from_selection()
-        self.statusBar().showMessage(f"{len(self.selection.items)} selected · {self._status.get()}")
+        self.statusBar().showMessage(f"{len(self.selection)} selected · {self._status.get()}")
 
     def _observe_run_event(self,kind,event):
         monitor=getattr(self,"run_monitor",None)

@@ -43,3 +43,15 @@ def test_primary_marker_reference_can_hide_a_marker_with_other_pick_owners():
     marker=PointMarker(node,np.zeros(3),owners=(face,))
     visibility=SelectionVisibility();visibility.set_hidden([node])
     assert not visibility.filter_scene(Scene(points=[marker])).points
+
+
+def test_uniform_patch_uses_one_visibility_decision_and_retains_geometry():
+    face = EntityRef("face", 1)
+    patch = FacePatch(face, [np.zeros((3, 3))] * 32, ["blue"] * 32)
+    scene = Scene(faces=[patch])
+    visibility = SelectionVisibility()
+    visibility.set_hidden([EntityRef("edge", 5)])
+    assert visibility.filter_scene(scene).faces[0] is patch
+    visibility.set_hidden([face])
+    assert not visibility.filter_scene(scene).faces
+    assert len(patch.polygons) == 32

@@ -64,6 +64,23 @@ def _point(*values):
     return tuple(float(value) for value in values)
 
 
+def test_tk_viewport_keeps_empty_selection_and_legacy_api(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    import any3dview
+
+    monkeypatch.setattr(viewport_module, "require_canvas", lambda: (_point, lambda *a, **kw: _Viewer("software")))
+    monkeypatch.setitem(sys.modules, "any3dview", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "anytk3d", any3dview)
+    selection = Selection("edge")
+    view = viewport_module.Viewport(object(), selection, backend="tk", background="#123456")
+    assert view.selection is selection
+    assert view._selection_api["PickOwner"] is any3dview.PickOwner
+    assert view.visualization.background == "#123456"
+    assert view.requested_backend == "software"
+
+
 def test_switch_is_transactional_and_rebinds_input(monkeypatch) -> None:
     created = []
 
