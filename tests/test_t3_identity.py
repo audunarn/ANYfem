@@ -34,6 +34,12 @@ def rows():
     mp = pytest.MonkeyPatch()
     system_only_path(mp)
     mp.setenv(tr.ENV_RUNTIME, str(ROOT))
+
+    def report(event):
+        if event.get("event") == "planning_runtime_error":
+            print("T3 planning failure", event, flush=True)
+
+    mp.setitem(tr._INJECT, "progress_cb", report)
     tr._health_cache.clear()
     closure = load_closure()
     try:
