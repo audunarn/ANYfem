@@ -515,9 +515,10 @@ def _ensure_groups(mesh: Mesh, fe_model: Any) -> None:
     next_face = max(mesh.elements_of_face, default=0) + 1
     next_edge = max(mesh.elements_of_edge, default=0) + 1
 
+    shells = mesh.shells
     for element_id, element in sorted(fe_model.mesh.elements.items()):
         element_id = int(element_id)
-        if element_id in mesh.shells and element_id not in claimed_shells:
+        if element_id in shells and element_id not in claimed_shells:
             key = (
                 getattr(element, "material_name", "default"),
                 round(float(getattr(element, "thickness", 0.0)), 12),

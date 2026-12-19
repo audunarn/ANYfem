@@ -221,6 +221,7 @@ class ImportedResults:
         """One Field per component the file carried."""
 
         built: Dict[str, Field] = {}
+        shells = mesh.shells if self.element_stresses else {}
         for name in self.components:
             node_values = {
                 node_id: float(values[name])
@@ -231,7 +232,7 @@ class ImportedResults:
                 element_id: float(values[name])
                 for element_id, values in self.element_stresses.items()
                 if name in values
-                and (element_id in mesh.shells or element_id in mesh.beams)
+                and (element_id in shells or element_id in mesh.beams)
             }
             if not node_values and not element_values:
                 continue
