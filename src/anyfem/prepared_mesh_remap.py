@@ -133,7 +133,7 @@ def _owner_maps(project, prepared, manifest):
 
 
 def _reference_bindings(manifest,mesh):
-    bindings=[]
+    bindings=[];shells=mesh.shells
     for record in manifest.references:
         cells=set();nodes=set()
         for ref in record.current_prepared_targets:
@@ -141,7 +141,7 @@ def _reference_bindings(manifest,mesh):
                 if ref.id not in mesh.elements_of_face:
                     _refuse('missing_reference_scope',record.key,f'current face {ref.id} is not meshed')
                 selected=mesh.elements_of_face[ref.id];cells.update(selected)
-                nodes.update(n for cell in selected for n in mesh.shells[cell])
+                nodes.update(n for cell in selected for n in shells[cell])
             elif ref.kind=='edge':
                 if ref.id not in mesh.nodes_of_edge:
                     _refuse('missing_reference_scope',record.key,f'current edge {ref.id} lacks a chain')

@@ -98,15 +98,30 @@ def _decoded_color(position, segments):
             return '#{:02x}{:02x}{:02x}'.format(*channels)
 
 
+def _native_connectivity(mesh):
+    # Mesh.shells rebuilds {**quads, **tris} on every access. Its exact
+    # native facade permits equivalent live dictionary lookups without a
+    # copied map. Keep custom mesh/property behavior on the original path.
+    from anymesher import Mesh
+    if type(mesh) is Mesh and all(type(value) is dict for value in (mesh.tris,mesh.quads,mesh.beams)):
+        return mesh.tris,mesh.quads,mesh.beams
+    return None
+
+
 def prepare(viewport, scene):
     from any3dview import MeshArrays, PackedOwnerTable
     field, source_mesh = scene.result_field, scene.result_mesh
     if field is None or source_mesh is None:
         return None
+    native = None if field.per_element else _native_connectivity(source_mesh)
     def scalar(eid):
         if field.per_element:
             return field.element_values.get(eid,np.nan)
-        nodes = source_mesh.shells[eid] if eid in source_mesh.shells else source_mesh.beams.get(eid,())
+        if native is None:
+            nodes = source_mesh.shells[eid] if eid in source_mesh.shells else source_mesh.beams.get(eid,())
+        else:
+            tris,quads,beams = native
+            nodes = tris[eid] if eid in tris else quads[eid] if eid in quads else beams.get(eid,())
         values = [field.node_values.get(node,np.nan) for node in nodes]
         return float(np.mean(values)) if values and np.isfinite(values).all() else np.nan
     groups = {}
@@ -153,7 +168,6 @@ def prepare(viewport, scene):
         positions = np.asarray(positions,dtype=np.float64).reshape(-1,3)
         indices = np.asarray(indices,dtype=np.uint32).reshape(-1,3 if key[0]=="face" else 2)
         mappings = np.asarray(mappings,dtype=np.uint32)
-        values = np.asarray([scalar(eid) for eid in ids],dtype=np.float32)
         owners = PackedOwnerTable.from_owners(**{ "triangles" if key[0]=="face" else "lines":bindings})
         # Hash the complete deduplicated table, including document/key/priority
         # columns and every primitive mapping, rather than recursively hashing
@@ -173,17 +187,19 @@ def prepare(viewport, scene):
         node_maps.append(node_ids)
         node_values=None if field.per_element or node_ids is None else np.asarray([field.node_values.get(node,np.nan) for node in node_ids],dtype=np.float32)
         _digest_value(digest,node_ids)
+        # Element means are only drawn when node colouring is not possible.
+        values=np.asarray([scalar(eid) for eid in ids],dtype=np.float32) if node_values is None else None
         options = dict(owners=owners,scalar_range=scene.result_scalar_range)
         options["colormap"] = scene.result_colormap
         if key[0]=="face":
             # Shells represent surfaces, not closed solids. Their selected
             # result field must remain visible from either viewing direction.
             options.update(outline=key[1],opacity=key[2],lit=key[3],width=viewport.visualization.edge_width,cull_backface=False)
-            mesh = MeshArrays(positions,indices,triangle_to_element=mappings,element_ids=np.asarray(ids,dtype=np.uint64),element_scalars=values if node_values is None else None,node_scalars=node_values)
+            mesh = MeshArrays(positions,indices,triangle_to_element=mappings,element_ids=np.asarray(ids,dtype=np.uint64),element_scalars=values,node_scalars=node_values)
             edge_batches.append(MeshArrays(positions,np.empty((0,3),dtype=np.uint32),lines=edges))
         else:
             options.update(line_width=key[1],draw_overlay=key[2],layer=30)
-            mesh = MeshArrays(positions,np.empty((0,3),dtype=np.uint32),lines=indices,line_to_element=mappings,element_ids=np.asarray(ids,dtype=np.uint64),element_scalars=values if node_values is None else None,node_scalars=node_values)
+            mesh = MeshArrays(positions,np.empty((0,3),dtype=np.uint32),lines=indices,line_to_element=mappings,element_ids=np.asarray(ids,dtype=np.uint64),element_scalars=values,node_scalars=node_values)
         batches.append((mesh,options))
     # Overlay/style changes require a redraw; component legends do not.
     saved_legend = remaining.legend;remaining.legend=None
@@ -225,18 +241,10 @@ def prepare_warm_field(field, scene, retained, *, limits=None, display_units='SI
     cpu_means=gpu_means if retained[3] is scene.result_mesh else {}
     cpu_colors={}
     per_element=field.per_element
-    def connectivity(mesh):
-        # Mesh.shells rebuilds {**quads, **tris} on every access. Its exact
-        # native facade permits equivalent live dictionary lookups without a
-        # copied map. Keep custom mesh/property behavior on the original path.
-        from anymesher import Mesh
-        if type(mesh) is Mesh and all(type(value) is dict for value in (mesh.tris,mesh.quads,mesh.beams)):
-            return mesh.tris,mesh.quads,mesh.beams
-        return None
-    gpu_connectivity=None if per_element else connectivity(retained[3])
+    gpu_connectivity=None if per_element else _native_connectivity(retained[3])
     cpu_connectivity=gpu_connectivity
     if retained[3] is not scene.result_mesh and not per_element:
-        cpu_connectivity=connectivity(scene.result_mesh)
+        cpu_connectivity=_native_connectivity(scene.result_mesh)
     def element_mean(eid,mesh,means,native_connectivity):
         nonlocal cache_slots
         eid=int(eid)
