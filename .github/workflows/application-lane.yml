@@ -104,7 +104,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: audunarn/ANYgeometry
-          ref: d4d26832d786f0e56d9771d95cbadab633d6535c
+          ref: 82b8e1b718f7d128d665c8e91b897cd1a3f2055b
           path: .ecosystem/ANYgeometry
       - uses: actions/checkout@v4
         with:
