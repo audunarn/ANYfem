@@ -26,6 +26,23 @@ def _emit(job_dir, event, **fields):
         handle.flush()
 
 
+def _report_runtime_failure(job_dir, threads, cause):
+    """Advisory locations only. Never stringify a worker exception or change a refusal."""
+    if type(cause) is not RuntimeError:
+        return
+    try:
+        from collections import deque
+        sites = deque(maxlen=8)
+        tb = cause.__traceback__
+        while tb is not None:
+            code = tb.tb_frame.f_code
+            sites.append([os.path.basename(code.co_filename)[:80], code.co_name[:80], tb.tb_lineno])
+            tb = tb.tb_next
+        _emit(job_dir, "planning_runtime_error", threads=threads, sites=list(sites))
+    except Exception:
+        pass  # progress is optional, the typed refusal below is authoritative
+
+
 def _write_result(job_dir, job_id, status, body):
     body_bytes = json.dumps(body, sort_keys=True, separators=(",", ":"), default=repr).encode("utf-8")
     envelope = dict(format=1, job_id=job_id, status=status, body_sha256=hashlib.sha256(body_bytes).hexdigest(), body=body)
@@ -131,6 +148,7 @@ def main(job_dir):
                 plan = batch.plan_only(model, operands, job.get("seam_policy"))
                 _emit(job_dir, "planned", seconds=time.perf_counter() - t)
             except GeometryError as exc:  # typed refusal: reported as is, never retried
+                _report_runtime_failure(job_dir, job["threads"], exc.__cause__)
                 diagnostic, diagnostic_type, cause, seen = None, None, exc, set()  # phase is always 1: only planning runs here
                 while cause is not None and id(cause) not in seen:  # the owner's structured evidence, if any
                     seen.add(id(cause))

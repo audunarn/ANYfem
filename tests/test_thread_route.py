@@ -36,6 +36,27 @@ needs_runtime = pytest.mark.skipif(PYTHON is None, reason="no free-threaded runt
 MODEL_ID = "12345678-1234-5678-1234-567812345678"
 
 
+def test_planning_runtime_error_reports_sites_without_payload(tmp_path):
+    from anyfem import _thread_child as child
+
+    def fail(depth):
+        if depth:
+            return fail(depth - 1)
+        raise RuntimeError("private model information")
+
+    try:
+        fail(10)
+    except RuntimeError as cause:
+        child._report_runtime_failure(tmp_path, 4, cause)
+        child._report_runtime_failure(tmp_path / "absent", 4, cause)
+    text = (tmp_path / "progress.jsonl").read_text(encoding="utf-8")
+    event = json.loads(text)
+    assert event["event"] == "planning_runtime_error" and event["threads"] == 4
+    assert len(event["sites"]) == 8
+    assert event["sites"][-1][:2] == ["test_thread_route.py", "fail"]
+    assert "private model information" not in text
+
+
 class Cancel(Exception):
     pass
 
