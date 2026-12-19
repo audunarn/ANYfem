@@ -18,18 +18,7 @@ def bounded_entity_ids(
     Tk-free so the scalability contract remains enforceable in headless CI.
     """
 
-    if limit < 0:
-        raise ValueError("tree row limit cannot be negative")
-    normalized = str(query).strip().casefold()
-    digits = "".join(character for character in normalized if character.isdigit())
-    if digits:
-        wanted = int(digits)
-        try:
-            present = wanted in collection  # type: ignore[operator]
-        except (TypeError, AttributeError):
-            present = any(int(identifier) == wanted for identifier in collection)
-        return [wanted] if present else []
-    return [int(value) for value in islice(iter(collection), limit)]
+    return bounded_unowned_entity_ids(collection, frozenset(), query, limit=limit)
 
 
 def bounded_unowned_entity_ids(
@@ -60,10 +49,6 @@ def bounded_unowned_entity_ids(
         except (TypeError, AttributeError):
             present = any(int(identifier) == wanted for identifier in collection)
         return [wanted] if present else []
-    return [
-        int(value)
-        for value in islice(
-            (identifier for identifier in collection if int(identifier) not in owned_ids),
-            limit,
-        )
-    ]
+    ids = map(int, collection)
+    visible = (key for key in ids if key not in owned_ids) if owned_ids else ids
+    return list(islice(visible, limit))

@@ -1,8 +1,4 @@
-"""The 3D viewport: draws a Scene and turns clicks back into entities.
-
-This is the only module that loads a concrete 3D viewer.  It does so lazily so
-the rest of ANYfem stays usable without the GUI extra installed.
-"""
+"""Shared scene drawing, camera interaction and selection for desktop viewports."""
 
 from __future__ import annotations
 
@@ -19,6 +15,8 @@ from ..model.workplanes import Workplane, WorkplaneFrame
 from ..selection import (
     TAG_PREFIX,
     Selection,
+    SelectionOperation,
+    _apply_operation,
     entity_tag,
     owner_to_ref,
     parse_entity_tag,
@@ -62,7 +60,7 @@ def require_canvas():
     return Point3D, create_viewer
 
 
-def _commercial_selection_api() -> Optional[dict[str, Any]]:
+def _commercial_selection_api(module="any3dview") -> Optional[dict[str, Any]]:
     """Return shared semantic-selection types without importing a renderer."""
 
     names = (
@@ -75,10 +73,11 @@ def _commercial_selection_api() -> Optional[dict[str, Any]]:
         "SelectionOperation",
         "SelectionTool",
     )
-    try:
-        import any3dview
+    from importlib import import_module
 
-        return {name: getattr(any3dview, name) for name in names}
+    try:
+        viewer = import_module(module)
+        return {name: getattr(viewer, name) for name in names}
     except (ImportError, AttributeError):
         return None
 
@@ -171,23 +170,6 @@ class SceneViewport:
         self._on_construction_apply: Optional[Callable[[], Any]] = None
         self._construction_grid_extent: tuple[float, float, float, float] | None = None
         self._construction_length_formatter: Callable[[float], str] | None = None
-        self._layout_manager: str | None = None
-        self._layout_options: dict[str, Any] = {}
-        self._event_bindings: list[tuple[str, Callable[..., Any], str]] = []
-
-    def _new_canvas(self, backend: str):
-        options = {
-            "width": self._width,
-            "height": self._height,
-            "bg": self._background,
-        }
-        # Preserve compatibility with ANY3DView 0.5.5 when the default Tk host
-        # is used.  The explicit host keyword belongs to the new host-adapter
-        # contract and is sent only when a frontend selects one.
-        if self._viewer_host is not None:
-            options["host"] = self._viewer_host
-        return self._viewer_factory(self._master, backend=backend, **options)
-
 
     def _configure_canvas(self, canvas) -> None:
         commercial = bool(
@@ -207,7 +189,7 @@ class SceneViewport:
                 config=config,
             )
             self._canvas_filter_kinds = config.filter.kinds
-            self._canvas_filter_signature = self._selection_filter_signature(config)
+            self._canvas_filter_signature = self._selection_filter_signature()
         else:
             # The original tag callback remains the compatibility contract for
             # older ANYtk3D versions and for callers opting out of CAD controls.
@@ -1608,27 +1590,36 @@ class SceneViewport:
         return str(getattr(value, "value", value)).strip().lower()
 
 
-    def _event_refs(self, event) -> List[object]:
-        refs: List[object] = []
-        seen = set()
+    def _event_owners(self, event, *, legacy=False) -> list[object]:
+        """Expand each visible face group once, in first-hit order."""
+        groups = getattr(self, "_grouped_face_hits", {})
+        expanded = set()
+        owners = {}
+        selection_filter = getattr(self.selection, "filter", None)
         for hit in getattr(event, "hits", ()):
-            ref = owner_to_ref(getattr(hit, "owner", hit))
+            owner = getattr(hit, "owner", hit)
+            ref = owner_to_ref(owner)
+            if legacy:
+                if ref is None:
+                    ref = parse_entity_tag(str(getattr(hit, "key", "")))
+                if ref is None or not (
+                    selection_filter.accepts(ref) if selection_filter is not None else ref.kind == self.selection.mode
+                ):
+                    continue
             if ref is None:
-                # Compatibility with SelectionHit-like fakes that expose only
-                # the original canvas tag.
-                ref = parse_entity_tag(str(getattr(hit, "key", "")))
-            selection_filter = getattr(self.selection, "filter", None)
-            accepted = (
-                selection_filter.accepts(ref)
-                if ref is not None and selection_filter is not None
-                else ref is not None and ref.kind == self.selection.mode
-            )
-            if accepted:
-                for candidate in getattr(self,'_grouped_face_hits',{}).get(ref,(ref,)):
-                    if candidate not in seen and (selection_filter is None or selection_filter.accepts(candidate)):
-                        seen.add(candidate)
-                        refs.append(candidate)
-        return refs
+                # Keep unsupported hits for rejection. Only empty space clears.
+                owners[id(owner)] = owner
+                continue
+            group = groups.get(ref)
+            if group is None:
+                owners.setdefault(ref, ref)
+            elif id(group) not in expanded:
+                # show() maps every face in the group to the same tuple.
+                expanded.add(id(group))
+                for member in group:
+                    if not legacy or selection_filter is None or selection_filter.accepts(member):
+                        owners.setdefault(member, member)
+        return list(owners.values())
 
 
     def _handle_selection_event(self, event) -> None:
@@ -1642,19 +1633,6 @@ class SceneViewport:
         if self._selection_tool == "single" and gesture != "click":
             return
 
-        owners = []
-        seen=set()
-        for hit in getattr(event,'hits',()):
-            owner=getattr(hit,'owner',hit)
-            ref=owner_to_ref(owner)
-            expanded=getattr(self,'_grouped_face_hits',{}).get(ref)
-            for candidate in expanded if expanded is not None else (owner,):
-                identity=owner_to_ref(candidate)
-                # A window can report several polygons from the same group.
-                # Deduplicate before applying toggle/remove as one operation.
-                key=identity if identity is not None else id(candidate)
-                if key not in seen:
-                    seen.add(key);owners.append(candidate)
         event_operation = self._enum_value(
             getattr(event, "operation", "replace")
         )
@@ -1670,27 +1648,11 @@ class SceneViewport:
             # The headless selection service owns filtering, rejections and
             # ordered-set semantics.  Passing owners (not just tags) keeps
             # qualified geometry and mesh kinds available to it.
-            change = self.selection.apply_owners(owners, operation)
-            refs = list(change.accepted)
-        else:  # pragma: no cover - compatibility with ANYfem < 0.0.1
-            refs = self._event_refs(event)
-            current = self.selection.items
-            if operation == "replace":
-                updated = refs
-            elif operation == "add":
-                updated = current + [ref for ref in refs if ref not in current]
-            elif operation == "remove":
-                updated = [ref for ref in current if ref not in refs]
-            elif operation == "toggle":
-                updated = list(current)
-                for ref in refs:
-                    if ref in updated:
-                        updated.remove(ref)
-                    else:
-                        updated.append(ref)
-            else:
-                raise ValueError(f"unknown selection operation {operation!r}")
-            self.selection.restore(updated)
+            change = self.selection.apply_owners(self._event_owners(event), operation)
+            refs = change.accepted
+        else:  # Older selection objects only expose items and restore.
+            refs = self._event_owners(event, legacy=True)
+            self.selection.restore(_apply_operation(self.selection.items, refs, SelectionOperation(operation)))
         if self._on_pick is not None:
             self._on_pick(refs[0] if len(refs) == 1 else None)
 
@@ -1733,6 +1695,13 @@ class SceneViewport:
             self._on_hover(None)
 
 
+    def _selection_filter_signature(self):
+        model_filter = getattr(self.selection, "filter", None)
+        kinds = getattr(model_filter, "qualified_kinds", None)
+        if kinds is None:
+            kinds = frozenset({f"geometry.{self.selection.mode}"})
+        return kinds, getattr(model_filter, "flavor", ""), getattr(model_filter, "eligible_ids", frozenset())
+
     def _selection_config(self):
         api = self._selection_api
         tool_enum = api["SelectionTool"]
@@ -1747,10 +1716,8 @@ class SceneViewport:
             tool = tool_enum.BOX
         depth = api["SelectionDepth"](self._selection_depth)
         model_filter = getattr(self.selection, "filter", None)
-        qualified_kinds = getattr(model_filter, "qualified_kinds", None)
-        if qualified_kinds is None:
-            qualified_kinds = frozenset({f"geometry.{self.selection.mode}"})
-        if getattr(model_filter,'flavor','')=='plate_edge':
+        qualified_kinds, flavor, _ = self._selection_filter_signature()
+        if flavor == "plate_edge":
             # Public viewer filters own click/region/depth eligibility before
             # hit arbitration. Keep canonical owners and geometry.edge kinds.
             class PlateBoundaryFilter(api['SelectionFilter']):
@@ -1775,11 +1742,6 @@ class SceneViewport:
             # idempotent except for toggle, which ANYtk3D de-duplicates.
             options["click_on_press"] = True
         return api["SelectionConfig"](**options)
-
-    def _selection_filter_signature(self, config):
-        model_filter=getattr(self.selection,'filter',None)
-        return (config.filter.kinds,getattr(model_filter,'flavor',''),getattr(model_filter,'eligible_ids',frozenset()))
-
 
     def configure_selection(
         self,
@@ -1819,7 +1781,7 @@ class SceneViewport:
             tool=config.tool,
         )
         self._canvas_filter_kinds = config.filter.kinds
-        self._canvas_filter_signature = self._selection_filter_signature(config)
+        self._canvas_filter_signature = self._selection_filter_signature()
         # ANYtk3D clears preselection while replacing query policy.  The
         # current owner is still valid when only tool/depth/operation changed.
         if self._hover_key is not None and hasattr(
@@ -1857,9 +1819,9 @@ class SceneViewport:
         self.canvas.set_highlight(self._highlight_tags())
         if self._commercial_selection:
             # The filter follows geometry Point/Line/Plate mode immediately.
-            config = self._selection_config()
-            signature=self._selection_filter_signature(config)
+            signature = self._selection_filter_signature()
             if signature != getattr(self,'_canvas_filter_signature',None):
+                config = self._selection_config()
                 self.canvas.update_selection_config(filter=config.filter)
                 self._canvas_filter_kinds = config.filter.kinds
                 self._canvas_filter_signature=signature

@@ -27,11 +27,19 @@ class SelectionVisibility:
             return result
         result.faces = []
         for patch in scene.faces:
-            keep = [i for i in range(len(patch.polygons))
-                    if not any(self.is_hidden(ref) for ref in
-                               (patch.polygon_visibility_owners[i]
-                                if patch.polygon_visibility_owners is not None
-                                else patch.owners_for_polygon(i)))]
+            groups = patch.polygon_visibility_owners
+            if groups is None:
+                groups = patch.polygon_owners
+            if groups is None:
+                # Every polygon has the same owners. As in Scene.copy, keep
+                # the source record unless the primary tag needs replacing.
+                if len(patch.polygons) == 0 or any(map(self.is_hidden, patch.owners_for_polygon(0))):
+                    continue
+                if self.is_hidden(patch.ref):
+                    patch = replace(patch, ref=next(iter(patch.owners), None))
+                result.faces.append(patch)
+                continue
+            keep = [i for i, group in enumerate(groups) if not any(map(self.is_hidden, group))]
             if not keep:
                 continue
             owners = tuple(ref for ref in patch.owners if not self.is_hidden(ref))
@@ -50,6 +58,5 @@ class SelectionVisibility:
                 outline_groups=None if patch.outline_groups is None else [patch.outline_groups[i] for i in keep]))
         for name in ('lines', 'points'):
             setattr(result, name, [item for item in getattr(scene, name)
-                if not any(self.is_hidden(ref) for ref in
-                           (*item.owners, *(() if item.ref is None else (item.ref,))))])
+                if not self.is_hidden(item.ref) and not any(map(self.is_hidden, item.owners))])
         return result

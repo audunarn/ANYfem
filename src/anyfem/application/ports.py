@@ -7,6 +7,7 @@ headless fakes; only the outermost frontend imports a concrete toolkit.
 
 from __future__ import annotations
 
+import traceback
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, runtime_checkable
@@ -26,6 +27,30 @@ class StatusMessage:
     text: str
     error: bool = False
     diagnostic: Mapping[str, Any] | None = None
+
+    @classmethod
+    def from_exception(cls, error: BaseException) -> StatusMessage:
+        kind = type(error).__name__
+        detail = str(error)
+        return cls(
+            f"{kind}: {detail}",
+            error=True,
+            diagnostic={"type": kind, "message": detail, "traceback": "".join(traceback.format_exception(error))},
+        )
+
+
+def send_status(callback: Callable[..., Any], message: StatusMessage) -> None:
+    callback(message.text, error=message.error, diagnostic=message.diagnostic)
+
+
+class CallbackStatusPort:
+    """Adapt an existing window's set_status callback to a presenter port."""
+
+    def __init__(self, callback: Callable[..., Any]) -> None:
+        self.callback = callback
+
+    def publish(self, message: StatusMessage) -> None:
+        send_status(self.callback, message)
 
 
 @runtime_checkable

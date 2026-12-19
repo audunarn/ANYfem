@@ -30,15 +30,14 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from PySide6.QtCore import QPointF, QTimer, Qt
 from PySide6.QtGui import QPainter, QPalette, QPen, QPolygonF
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame,
                                QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
-                               QScrollArea, QSizePolicy, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem,
+                               QScrollArea, QSizePolicy, QSpinBox, QTabWidget,
                                QVBoxLayout, QWidget)
 from shiboken6 import isValid
 
-from .submodel_task import (POLICIES, ROW_LIMIT, SKINS, SubmodelRequest, _design, describe_error, source_choices,
+from .submodel_task import (POLICIES, SKINS, SubmodelHistoryMixin, SubmodelRequest, _design, describe_error, source_choices,
                             submodel_task)
-from .table import ResultTable
 
 MODES = (("shell", "Shell cut"), ("solid", "Shell–solid boundary"))
 BOX_DEBOUNCE_MS = 120
@@ -311,7 +310,7 @@ class BodyDiagram(QWidget):
 # ----------------------------------------------------------------------
 # workspace
 # ----------------------------------------------------------------------
-class SubmodelWorkspace(QWidget):
+class SubmodelWorkspace(SubmodelHistoryMixin, QWidget):
     """Task panel for defining, previewing, creating, editing, running and inspecting submodels."""
     FILLS_HEIGHT = True
 
@@ -623,20 +622,11 @@ class SubmodelWorkspace(QWidget):
         # -- saved results -----------------------------------------------
         children_page.addStretch(1)
         results = self._group("Saved results", results_page)
-        self.runs = QTableWidget(0, 3)
-        self.runs.setHorizontalHeaderLabels(["Run", "Submodel", "Status"])
-        self.runs.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.runs.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.runs.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.runs.horizontalHeader().setStretchLastSection(True)
+        self._create_history_widgets(compact=True, combo=self._combo)
         self.runs.setMaximumHeight(140)
         self.runs.setMinimumWidth(0)
         results.addWidget(self.runs)
-        self.view_side = self._combo()
-        self.view_side.addItem("Child (submodel)", "child")
-        self.view_side.addItem("Parent (source job)", "parent")
         results.addWidget(self.view_side)
-        self.field = self._combo()
         results.addWidget(self.field)
         row = QHBoxLayout()
         results.addLayout(row)
@@ -644,11 +634,8 @@ class SubmodelWorkspace(QWidget):
         self.refresh_button = self._button("Refresh status", self.refresh_history)
         row.addWidget(self.show_mesh_button)
         row.addWidget(self.refresh_button)
-        self.details = QPlainTextEdit()
-        self.details.setReadOnly(True)
         self.details.setMaximumHeight(130)
         results.addWidget(self.details)
-        self.table = ResultTable()
         self.table.setMinimumHeight(120)
         results.addWidget(self.table)
         results_page.addStretch(1)
@@ -1512,28 +1499,8 @@ class SubmodelWorkspace(QWidget):
             return
         self.task.refresh_history()
 
-    def selected_run(self) -> str:
-        rows = self.runs.selectionModel().selectedRows()
-        if not rows:
-            raise ValueError("Select a run")
-        return self.runs.item(rows[0].row(), 0).data(Qt.UserRole)
-
     def show_child_mesh(self) -> None:
         self.task.show_child_mesh(self.selected_run())
-
-    def _select_run(self) -> None:
-        try:
-            run_id = self.selected_run()
-        except ValueError:
-            return
-        if self.view_side.currentData() == "parent":
-            try:
-                job = self.task.open_parent_result(run_id)
-                self.details.setPlainText(f"Parent result of job {job} opened in the Results workspace.")
-            except Exception as error:  # noqa: BLE001
-                self.details.setPlainText(f"Parent result unavailable: {describe_error(error)}")
-            return
-        self.task.inspect(run_id)
 
     def _field_chosen(self) -> None:
         self.task.inspect(self.selected_run(), self.field.currentText())
@@ -1581,60 +1548,3 @@ class SubmodelWorkspace(QWidget):
             if task.inspection is not self._seen_inspection:
                 self._seen_inspection = task.inspection
                 self._fill_inspection()
-
-    def _fill_history(self) -> None:
-        task = self.task
-        try:
-            keep = self.selected_run()
-        except ValueError:
-            keep = None
-        self.runs.blockSignals(True)
-        try:
-            self.runs.setRowCount(len(task.history))
-            for row, entry in enumerate(task.history):
-                run = entry["run"]
-                definition = self.app.project.submodels.get(run.definition_id)
-                reasons = entry["reasons"]
-                values = [run.id[:8], definition.name if definition else "(definition deleted)",
-                          "current" if not reasons else "stale: " + ", ".join(reasons)]
-                for column, value in enumerate(values):
-                    item = QTableWidgetItem(str(value))
-                    if column == 0:
-                        item.setData(Qt.UserRole, run.id)
-                    self.runs.setItem(row, column, item)
-                if run.id == keep:
-                    self.runs.selectRow(row)
-        finally:
-            self.runs.blockSignals(False)
-        self.runs.resizeColumnsToContents()
-
-    def _fill_inspection(self) -> None:
-        import json
-
-        info = self.task.inspection
-        if info is None or self.view_side.currentData() != "child":
-            return
-        lines = [f"Run {info['run_id']}", f"Identity: {info.get('identity') or 'unavailable'}",
-                 f"Child mesh: {info.get('mesh') or 'unavailable'}"]
-        lines += [f"  {key}: {value}" for key, value in (info.get("record") or {}).items()]
-        lines += [f"PROBLEM: {p}" for p in info.get("problems", ())]
-        lines.append("Diagnostics:\n" + json.dumps(info.get("diagnostics", {}), indent=2, default=str))
-        lines.append("Fields:")
-        lines += [f"  {f['key']} [{f['location']}, {f['unit']}] shape {f['shape']} min {f['min']} max {f['max']}"
-                  for f in info.get("fields", ())]
-        self.details.setPlainText("\n".join(lines))
-        keys = [f["key"] for f in info.get("fields", ())]
-        if keys != [self.field.itemText(i) for i in range(self.field.count())]:
-            self.field.blockSignals(True)
-            self.field.clear()
-            self.field.addItems(keys)
-            self.field.blockSignals(False)
-        table = info.get("table")
-        if table is not None:
-            if table["key"] in keys:
-                self.field.setCurrentText(table["key"])
-            self.table.show_rows(table["headers"], table["rows"])
-            if table["truncated"]:
-                self.details.appendPlainText(f"Table shows the first {ROW_LIMIT} of {table['total']} rows.")
-        else:
-            self.table.show_rows([], [])

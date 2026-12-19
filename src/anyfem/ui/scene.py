@@ -1186,6 +1186,9 @@ def build_geometry_scene(
 
     geometry = project.geometry
     scene = Scene()
+    # Only the actual display routes can establish that a second resolution
+    # would be identical. Straight edges alone do not prove a flat face.
+    detail_independent = True
     if entity_owners is None:
         from anygeometry import feature_entity_owners
 
@@ -1220,10 +1223,12 @@ def build_geometry_scene(
             polygons = _trimmed_polygons(mesh, geometry.faces[face_id].surface)
         elif flat_polygon is not None:
             polygons = [flat_polygon]
-        elif feature_id in smooth_feature_ids:
-            polygons = _curved_sketch_display_polygons(geometry, face_id, divisions)
         else:
-            polygons = _support_face_display_polygons(geometry, face_id, face_divisions)
+            detail_independent = False
+            if feature_id in smooth_feature_ids:
+                polygons = _curved_sketch_display_polygons(geometry, face_id, divisions)
+            else:
+                polygons = _support_face_display_polygons(geometry, face_id, face_divisions)
         if collapsed_feature:
             # A collapsed generator is one semantic surface.  Retain all exact
             # face owners on that surface so selecting it applies to the
@@ -1276,11 +1281,11 @@ def build_geometry_scene(
         is_sketch = edge_id in sketch_profiles
         if feature_id is not None and feature_id not in exposed and not is_beam and not is_sketch and edge_id not in generated_members and edge_id not in boundary_edges:
             continue
-        samples = (
-            2
-            if isinstance(geometry.edges[edge_id].curve, Straight)
-            else curve_samples
-        )
+        if isinstance(geometry.edges[edge_id].curve, Straight):
+            samples = 2
+        else:
+            detail_independent = False
+            samples = curve_samples
         points = geometry.sample_edge(
             edge_id, np.linspace(0.0, 1.0, samples)
         )
@@ -1320,12 +1325,19 @@ def build_geometry_scene(
                 )
             )
 
+    # Transient builder information, deliberately not propagated by Scene.copy.
+    scene._detail_independent = detail_independent
     return scene
 
 
 # ----------------------------------------------------------------------
 # mesh
 # ----------------------------------------------------------------------
+def _mesh_owners(geometry_ref, *mesh_refs: MeshEntityRef) -> tuple[SceneOwner, ...]:
+    """Geometry takes pick priority when available. Imported elements can stand alone."""
+    return mesh_refs if geometry_ref is None else (geometry_ref, *mesh_refs)
+
+
 def build_mesh_scene(
     project: Project, mesh: Mesh, *, show_beam_sections: bool = True,
     show_nodes: bool | None = None,
@@ -1364,14 +1376,10 @@ def build_mesh_scene(
             else None
         )
         polygon_owners = [
-            tuple(
-                owner
-                for owner in (
-                    geometry_ref,
-                    MeshEntityRef("element", element_id, mesh_id),
-                    MeshEntityRef("element_face", (element_id, 0), mesh_id),
-                )
-                if owner is not None
+            _mesh_owners(
+                geometry_ref,
+                MeshEntityRef("element", element_id, mesh_id),
+                MeshEntityRef("element_face", (element_id, 0), mesh_id),
             )
             for element_id in available
         ]
@@ -1435,14 +1443,7 @@ def build_mesh_scene(
                 if edge_id in project.geometry.edges
                 else None
             )
-            owners = tuple(
-                owner
-                for owner in (
-                    geometry_ref,
-                    MeshEntityRef("element", int(element_id), mesh_id),
-                )
-                if owner is not None
-            )
+            owners = _mesh_owners(geometry_ref, MeshEntityRef("element", int(element_id), mesh_id))
             rendered_section = False
             if show_beam_sections and edge_id in project.edge_sections:
                 if prepared_section is None:
@@ -1507,11 +1508,7 @@ def build_mesh_scene(
                 PointMarker(
                     ref=mesh_ref,
                     position=np.asarray(mesh.nodes[node_id], dtype=float),
-                    owners=tuple(
-                        owner
-                        for owner in (geometry_ref, mesh_ref)
-                        if owner is not None
-                    ),
+                    owners=_mesh_owners(geometry_ref, mesh_ref),
                 )
             )
 
@@ -1653,16 +1650,10 @@ def build_result_scene(
                     outline="",
                     polygon_node_ids=[tuple(int(node) for node in mesh.corners_of(element_id)) for element_id in rendered_ids],
                     polygon_owners=[
-                        tuple(
-                            owner
-                            for owner in (
-                                geometry_ref,
-                                MeshEntityRef("element", element_id, mesh_id),
-                                MeshEntityRef(
-                                    "element_face", (element_id, 0)
-                                ),
-                            )
-                            if owner is not None
+                        _mesh_owners(
+                            geometry_ref,
+                            MeshEntityRef("element", element_id, mesh_id),
+                            MeshEntityRef("element_face", (element_id, 0)),
                         )
                         for element_id in rendered_ids
                     ],
@@ -1691,14 +1682,7 @@ def build_result_scene(
                 if geometry is not None and edge_id in geometry.edges
                 else None
             )
-            owners = tuple(
-                owner
-                for owner in (
-                    geometry_ref,
-                    MeshEntityRef("element", int(element_id), mesh_id),
-                )
-                if owner is not None
-            )
+            owners = _mesh_owners(geometry_ref, MeshEntityRef("element", int(element_id), mesh_id))
             rendered_section = False
             if (
                 show_beam_sections
@@ -2204,6 +2188,17 @@ def _plate_preview_grid(geometry, item, mesh: Optional[Mesh]) -> np.ndarray:
     return _face_grid(geometry, item.ref.id, parameters)
 
 
+def _imperfection_arrow(coordinates: np.ndarray, offsets: np.ndarray) -> Optional[Arrow]:
+    peak = int(np.argmax(np.linalg.norm(offsets, axis=1)))
+    if float(np.linalg.norm(offsets[peak])) > 0.0:
+        return Arrow(
+            start=coordinates[peak],
+            end=coordinates[peak] + offsets[peak],
+            color=COLOR_IMPERFECTION,
+        )
+    return None
+
+
 def _plate_imperfection_preview(
     geometry, item, mesh: Optional[Mesh], span: float
 ) -> tuple[list[np.ndarray], Optional[Arrow]]:
@@ -2231,15 +2226,7 @@ def _plate_imperfection_preview(
     displaced = (coordinates + offsets).reshape(grid.shape)
     lines = [np.asarray(row) for row in displaced]
     lines.extend(np.asarray(column) for column in np.swapaxes(displaced, 0, 1))
-    peak = int(np.argmax(np.linalg.norm(offsets, axis=1)))
-    arrow = None
-    if float(np.linalg.norm(offsets[peak])) > 0.0:
-        arrow = Arrow(
-            start=coordinates[peak],
-            end=coordinates[peak] + offsets[peak],
-            color=COLOR_IMPERFECTION,
-        )
-    return lines, arrow
+    return lines, _imperfection_arrow(coordinates, offsets)
 
 
 def _member_imperfection_preview(
@@ -2276,15 +2263,7 @@ def _member_imperfection_preview(
         * np.sin(np.pi * np.clip(distances, 0.0, 1.0))[:, None]
         * direction[None, :]
     )
-    peak = int(np.argmax(np.linalg.norm(offsets, axis=1)))
-    arrow = None
-    if float(np.linalg.norm(offsets[peak])) > 0.0:
-        arrow = Arrow(
-            start=coordinates[peak],
-            end=coordinates[peak] + offsets[peak],
-            color=COLOR_IMPERFECTION,
-        )
-    return coordinates + offsets, arrow
+    return coordinates + offsets, _imperfection_arrow(coordinates, offsets)
 
 
 def _display_attributes(project, items):
@@ -2331,29 +2310,17 @@ def build_imperfection_overlay(
     for item in _display_attributes(project, project.imperfections):
         if item.ref.kind == "face" and item.ref.id in geometry.faces:
             lines, arrow = _plate_imperfection_preview(geometry, item, mesh, span)
-            scene.lines.extend(
-                Polyline(
-                    ref=item.ref,
-                    points=points,
-                    color=COLOR_IMPERFECTION,
-                    width=3,
-                    annotation=True,
-                )
-                for points in lines
-            )
+            width = 3
         elif item.ref.kind == "edge" and item.ref.id in geometry.edges:
             points, arrow = _member_imperfection_preview(geometry, item, mesh, span)
-            scene.lines.append(
-                Polyline(
-                    ref=item.ref,
-                    points=points,
-                    color=COLOR_IMPERFECTION,
-                    width=4,
-                    annotation=True,
-                )
-            )
+            lines = (points,)
+            width = 4
         else:
             continue
+        scene.lines.extend(
+            Polyline(ref=item.ref, points=points, color=COLOR_IMPERFECTION, width=width, annotation=True)
+            for points in lines
+        )
         if arrow is not None:
             scene.arrows.append(arrow)
     return scene

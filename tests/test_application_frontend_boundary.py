@@ -125,6 +125,48 @@ def test_task_presenter_reuses_headless_selection_and_status_contracts() -> None
     assert status.messages[-1].diagnostic["type"] == "RuntimeError"
 
 
+def test_guarded_actions_and_script_callbacks_keep_the_full_diagnostic():
+    from types import SimpleNamespace
+    from anyfem.application.workflow import WorkbenchWorkflow
+    from anyfem.ui.panels import StagePanel
+    from anyfem.ui.scripting import ScriptingPanel
+
+    messages = []
+    app = SimpleNamespace(session=object(), set_status=lambda text, **kw: messages.append((text, kw)))
+
+    def refuse(*args):
+        raise ValueError("sample refusal")
+
+    WorkbenchWorkflow.guarded(app, refuse)()
+    for presenter in (None, TaskPresenter(app, "Geometry", status=CallbackStatusPort(app.set_status))):
+        StagePanel.guarded(SimpleNamespace(app=app, presenter=presenter), refuse)()
+
+    button = SimpleNamespace(configure=lambda **kw: None)
+    script = SimpleNamespace(
+        app=app, _task=None, _write=lambda text: None, source=SimpleNamespace(get=lambda *args: "pass"),
+        _runner=SimpleNamespace(session=app.session, submit=refuse), _run_button=button, _cancel_button=button,
+    )
+    ScriptingPanel._run(script)
+    assert script._task is None
+    script._task = SimpleNamespace(done=lambda: True, result=refuse)
+    ScriptingPanel._poll(script)
+    assert script._task is None
+    assert len(messages) == 5
+    for text, options in messages:
+        assert text == "ValueError: sample refusal" and options["error"]
+        diagnostic = options["diagnostic"]
+        assert diagnostic["type"] == "ValueError" and diagnostic["message"] == "sample refusal"
+        assert "in refuse" in diagnostic["traceback"]
+
+    # A deferred callback may receive the exception after leaving its handler.
+    with pytest.raises(ValueError) as captured:
+        refuse()
+    later = StatusMessage.from_exception(captured.value)
+    assert "in refuse" in later.diagnostic["traceback"]
+    CallbackStatusPort(app.set_status).publish(SimpleNamespace(text="ready", error=False, diagnostic=None))
+    assert messages[-1] == ("ready", {"error": False, "diagnostic": None})
+
+
 def test_presentation_api_is_plain_data_and_imports_no_toolkit() -> None:
     assert Scene().faces == []
     assert VisualizationStyle().render_mode == "Shaded with edges"

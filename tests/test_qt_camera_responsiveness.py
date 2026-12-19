@@ -125,8 +125,11 @@ def test_backend_switch_during_motion_cancels_restore_and_keeps_complete_scene(v
     assert view._interaction_restore_after_id is None
 
 
-def test_hidden_owners_stay_hidden_in_both_camera_scenes(viewport):
+def test_hidden_owners_stay_hidden_in_both_camera_scenes(viewport, monkeypatch):
     view, app = viewport
+    from anyfem.presentation import interaction_scene
+    monkeypatch.setattr(interaction_scene, "camera_scene",
+                        lambda *_: pytest.fail("resampled an existing camera scene"))
     view.visibility.set_hidden([EntityRef("face", 1)])
     view.refresh_visibility()
     assert all(face.ref != EntityRef("face", 1) for face in view._scene.faces)
@@ -134,6 +137,10 @@ def test_hidden_owners_stay_hidden_in_both_camera_scenes(viewport):
     view._begin_interaction_scene()
     view._restore_full_scene()
     assert all(face.ref != EntityRef("face", 1) for face in view._scene.faces)
+    view.visibility.hidden.clear()
+    view.refresh_visibility()
+    assert len(view._scene.faces[0].polygons) == 600
+    assert len(view._interaction_scene.faces[0].polygons) == 160
 
 
 def test_failed_backend_creation_during_motion_retains_full_picking(viewport, monkeypatch):

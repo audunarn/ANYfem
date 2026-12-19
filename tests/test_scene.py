@@ -613,8 +613,9 @@ def test_straight_topology_does_not_flatten_an_explicit_ruled_surface():
         ),
     )
 
-    patch = build_geometry_scene(project).faces[0]
-
+    scene = build_geometry_scene(project)
+    patch = scene.faces[0]
+    assert not scene._detail_independent
     assert len(patch.polygons) == 8 * 8
     height = max(point[2] for polygon in patch.polygons for point in polygon)
     assert height == pytest.approx(1.0)

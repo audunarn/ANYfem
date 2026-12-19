@@ -54,9 +54,9 @@ def settle_result_requests(window,qapp):
 
 
 def test_quick_selection_buttons_follow_all_selection_routes(window,qapp):
-    for mode in ("vertex","edge","face","vertex"):
+    for mode in ("vertex","vertex","edge","face","plate_edge","plate_edge","vertex"):
         window.quick_selection_actions[mode].trigger()
-        assert window.selection.mode==mode
+        assert window.selection.mode == ("edge" if mode == "plate_edge" else mode)
         assert window.selection_mode.value()==mode
         assert [key for key,action in window.quick_selection_actions.items() if action.isChecked()]==[mode]
     window.selection_mode.set_value("node")
@@ -64,6 +64,15 @@ def test_quick_selection_buttons_follow_all_selection_routes(window,qapp):
     assert not any(action.isChecked() for action in window.quick_selection_actions.values())
     window.selection.set_mode("face")
     assert window.quick_selection_actions["face"].isChecked()
+
+
+def test_workspace_action_activates_once_on_change_and_reselection(window, monkeypatch):
+    calls = []
+    monkeypatch.setattr(window.panels["Drawings"], "activate", lambda: calls.append("draw"))
+    window.workspace_actions["Drawings"].trigger()
+    assert calls == ["draw"]
+    window.workspace_actions["Drawings"].trigger()
+    assert calls == ["draw", "draw"]
 
 
 def test_workspace_icons_and_dropdown_stay_synchronized(window,qapp):

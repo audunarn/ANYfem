@@ -27,3 +27,32 @@ def test_source_membership_actions_disabled_with_explanation(window,qapp):
     for name in ('Add to set','Remove from set'):
         assert not actions[name].isEnabled() and 'manual geometry' in actions[name].toolTip()
     menu.deleteLater()
+
+
+def test_set_menu_checks_revision_before_inspect_rename_and_delete(window, monkeypatch):
+    region = window.geometry_actions.new_set(refs=(), name="Original")
+    tree = window.tree
+    calls = []
+    monkeypatch.setattr(tree, "edit_record", calls.append)
+    monkeypatch.setattr(window.geometry_actions, "rename_set", calls.append)
+    monkeypatch.setattr(window, "_delete_tree_items", calls.append)
+
+    def actions():
+        menu = tree.set_menu(region.id)
+        return {action.text(): action for action in menu.actions()}
+
+    original = actions()
+    labels = ("Edit / inspect", "Rename set…", "Delete")
+    for label in labels:
+        original[label].trigger()
+    assert calls == [("sets", region.id), region.id, (f"region:{region.id}",)]
+    calls.clear()
+    window.run(commands.AddPoint(1, 2))
+    for label in labels:
+        original[label].trigger()
+    assert calls == []
+    window.session.read_only = True
+    readonly = actions()
+    readonly["Edit / inspect"].trigger()
+    assert calls == [("sets", region.id)]
+    assert not readonly["Rename set…"].isEnabled() and not readonly["Delete"].isEnabled()
