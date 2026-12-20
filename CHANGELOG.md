@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Pin ANYmesher 793e946 (ANYmesher #48) for faster mesh quality checks, mapped connectivity and local repair.
 - Pin ANYgeometry b3c6b17 for planar spline boundaries and the sector60 support and seam proofs from ANYgeometry #84. Sampling angular pipe intersections very close to a fold endpoint remains unreliable.
 - The solve build creates all shells in one batch with `anyfesolver.create_shell_elements` (ANYfeSolver#110, its stated guard limits apply); pin ANYfeSolver bbd9e1f. A solver without the function builds them one at a time, as before. The model is unchanged: on the floating tripod (63,309 Q4 and 972 S3) the shell build took 3.42 s instead of 6.57 s (median of 7, unprofiled), with the same element digest. A refused build reports the same error and leaves the same shells as before.
 - ANYfem now requires Python 3.14 or newer; CI, compatibility, Qt and release jobs run on 3.14 only (the free-threaded 3.14t jobs stay; the thread-route jobs and the NumPy canary take the new ANYgeometry pin, the N2c identity job keeps its frozen one).
