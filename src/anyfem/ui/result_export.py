@@ -38,6 +38,52 @@ def write_client_export(path, text, cancel_event=None, *, source=''):
         if os.path.exists(temporary):os.unlink(temporary)
 
 
+def _request_text_export(app, path, dataset, source, render):
+    """Render on the result worker and let the coordinator publish the commit."""
+    def load(cancel):
+        return write_client_export(path, render(), cancel, source=str(source))
+
+    app._request_result(load, lambda written: None, dataset=dataset, channel="export", ordered=True)
+
+
+def request_report_export(app, path, job_id, dataset, solution, *, make_context, html_error):
+    """Capture document and job state before the worker can see a later selection."""
+    project = app.project
+    job = getattr(project, "jobs", {}).get(job_id)
+    is_stale = getattr(app, "_job_is_stale", None)
+    stale = is_stale(job) if job is not None and callable(is_stale) else None
+    revision = getattr(app.session, "revision", None)
+    document_hash = str(getattr(revision, "document_hash", ""))
+    html = str(path).casefold().endswith((".html", ".htm"))
+
+    def render():
+        from ..post.report import report_markdown, result_report_html, result_report_markdown
+
+        if dataset is None:
+            if html:
+                raise ValueError(html_error)
+            return report_markdown(solution)
+        context = make_context(dataset, project=project, job=job,
+                               current_document_hash=document_hash, stale=stale)
+        formatter = result_report_html if html else result_report_markdown
+        return formatter(dataset, context=context)
+
+    source = job_id if dataset is not None else job_id or "current solved source"
+    _request_text_export(app, path, dataset, source, render)
+
+
+def request_field_export(app, path, dataset, key, *, frame=None, live_csv=None):
+    """Export the selected root frame, or all frames of a retained quantity."""
+    def render():
+        if dataset is None:
+            return live_csv()
+        index = None if frame is None else dataset.field(key).root_frame_index(frame)
+        return lazy_field_to_csv(dataset, key, frame=index)
+
+    source = app.active_job_id if frame is None else app.active_job_id or "current solved source"
+    _request_text_export(app, path, dataset, source, render)
+
+
 def pillow_available() -> bool:
     """Whether bitmap export support is installed."""
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from ..application.ports import StatusMessage
+from ..application.ports import CallbackStatusPort
 
 __all__ = [
     "CallbackStatusPort",
@@ -79,15 +79,3 @@ class TkClipboardPort:
         self.widget.clipboard_clear()
         self.widget.clipboard_append(str(text))
         self.widget.update_idletasks()
-
-
-class CallbackStatusPort:
-    def __init__(self, callback: Callable[..., Any]) -> None:
-        self.callback = callback
-
-    def publish(self, message: StatusMessage) -> None:
-        self.callback(
-            message.text,
-            error=message.error,
-            diagnostic=message.diagnostic,
-        )

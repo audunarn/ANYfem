@@ -221,7 +221,7 @@ class QtViewport(SceneViewport):
         self._sketch_coordinates = SketchCoordinates(self)
         self._sketch_coordinates.bind()
         self._watch_backend(parent)
-        self.selection.add_listener(self._apply_highlight)
+        self.selection.add_listener(self._selection_changed)
 
     def pick_reference_source(self,x,y):
         """Model vertex, edge or face under a pixel for the reference tool.
@@ -246,18 +246,34 @@ class QtViewport(SceneViewport):
             if found is not None:return found
         return None
 
-    def set_feature_highlight(self,identifiers):
-        identifiers=frozenset(identifiers)
-        if identifiers == self._feature_ids:return
-        self._feature_ids=identifiers
+    def _selection_changed(self):
+        # Tree picks publish the filter, selection and both overlays together.
+        if not getattr(getattr(self._window, "tree", None), "_tree_driven", False):
+            self._apply_highlight()
+
+    def set_tree_highlight(self, identifiers, references):
+        self._feature_ids = frozenset(identifiers)
+        self._collection_refs = frozenset(references)
         self._apply_highlight()
+
+    def set_feature_highlight(self, identifiers):
+        identifiers = frozenset(identifiers)
+        if identifiers != self._feature_ids:
+            self.set_tree_highlight(identifiers, self._collection_refs)
+
+    def set_collection_highlight(self, references):
+        references = frozenset(references)
+        if references != self._collection_refs:
+            self.set_tree_highlight(self._feature_ids, references)
 
     def show(self, scene, *, interaction_scene=None, reset_view=False):
         from ...presentation.interaction_scene import camera_scene
         systems=getattr(getattr(self._window,"project",None),"coordinate_systems",{})
         self._reference_plane_ids=tuple(identifier for identifier,system in systems.items()
                                         if identifier!="global" and system.kind=="cartesian")
-        interaction_scene = camera_scene(scene if interaction_scene is None else interaction_scene)
+        # Hide/show and style refreshes pass back our already sampled source.
+        if interaction_scene is None or interaction_scene is not self._visibility_interaction_scene:
+            interaction_scene = camera_scene(scene if interaction_scene is None else interaction_scene)
         mesh=self._window.mesh;job=self._window.active_job_id
         if mesh is not self._visibility_mesh or job != self._visibility_job:
             # Node/element IDs belong to one mesh/result realization.
@@ -274,9 +290,8 @@ class QtViewport(SceneViewport):
         prepared = scene.__dict__.pop('_prepared_result_batches', None)
         if not self.visibility.hidden and prepared is not None:
             visible._prepared_result_batches = prepared
-        super().show(visible,
-            interaction_scene=None if interaction_scene is None else self.visibility.filter_scene(interaction_scene),
-            reset_view=reset_view)
+        super().show(visible, interaction_scene=self.visibility.filter_scene(interaction_scene),
+                     reset_view=reset_view)
         if scene.result_mesh is None:
             self.displayed_result_identity = None
         elif new_result:
@@ -356,7 +371,7 @@ class QtViewport(SceneViewport):
         if not hits and not preserve_selection:
             return
         from ...selection import owner_to_ref
-        selected=set(self.selection.items)
+        selected=set(self.selection)
         # The actual picked owner must already be selected; an arbitrary member
         # of a grouped render chunk must not keep an unrelated selection.
         if any(owner_to_ref(hit.owner) in selected for hit in hits):preserve_selection=True
@@ -603,23 +618,20 @@ class QtViewport(SceneViewport):
                 offset+=step
             phase=(phase+length)%period
 
-    def set_collection_highlight(self,references):
-        references=frozenset(references)
-        if references == self._collection_refs:return
-        self._collection_refs=references
-        self._apply_highlight()
-
     def dismiss_feature_highlight(self):
-        changed=bool(self._feature_ids or self._collection_refs)
-        self._collection_refs=frozenset()
-        self._feature_ids=frozenset()
-        if changed:self._apply_highlight()
+        if self._feature_ids or self._collection_refs:
+            self.set_tree_highlight((), ())
         tree=getattr(self._window,"tree",None)
         if tree is not None:tree.dismiss_feature_selection()
 
     def _highlight_tags(self):
         tags=set(super()._highlight_tags())
-        if (self._feature_ids or self._collection_refs) and self._scene is not None:
+        # Tree members already in the selection have their tags above. Only
+        # additional overlays need to be matched against visible primitives.
+        extra = self._collection_refs
+        if extra:
+            extra = extra.difference(self.selection)
+        if (self._feature_ids or extra) and self._scene is not None:
             from anygeometry import feature_entity_owners
             owners=feature_entity_owners(self._window.project.geometry) if self._feature_ids else {}
             from ...selection import MeshEntityRef, entity_tag
@@ -627,13 +639,13 @@ class QtViewport(SceneViewport):
                 for item in group:
                     refs = item.owners or (() if item.ref is None else (item.ref,))
                     tags.update(entity_tag(ref) for ref in refs
-                                if ref in self._collection_refs or owners.get(ref) in self._feature_ids)
+                                if ref in extra or owners.get(ref) in self._feature_ids)
             # Grouped mesh face patches can have a separate scoped element
             # owner for each polygon, even when their geometry face is gone.
-            if any(isinstance(ref, MeshEntityRef) for ref in self._collection_refs):
+            if any(isinstance(ref, MeshEntityRef) for ref in extra):
                 for patch in self._scene.faces:
                     for refs in patch.polygon_owners or ():
-                        tags.update(entity_tag(ref) for ref in refs if ref in self._collection_refs)
+                        tags.update(entity_tag(ref) for ref in refs if ref in extra)
         return sorted(tags)
 
     def _watch_backend(self,parent):
@@ -763,6 +775,6 @@ class QtViewport(SceneViewport):
         if cached is not None and not cached[2].removed:
             cached[2].remove()
         self._retained_scene = None
-        self.selection.remove_listener(self._apply_highlight)
+        self.selection.remove_listener(self._selection_changed)
         self._cancel_interaction_restore()
         self.canvas.destroy()

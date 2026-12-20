@@ -2,7 +2,6 @@
 import json
 from dataclasses import replace
 import numpy as np
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QLabel,QComboBox,QLineEdit,QCheckBox,QPushButton,QGridLayout,QSpinBox
 from ... import commands
 from ...model import attributes
@@ -249,7 +248,7 @@ class LoadTask(CommandEditor):
             try:refs=(reference(self.app,self.explicit_ref.text()),)
             except (ValueError,KeyError):refs=()
         captured=LoadSelection.capture(self.app.project,refs,self.PRIMARY[key][1],imported=getattr(self.app,"imported",None),mesh=self.app.mesh)
-        ignored=max(0,len(self.app.selection.ordered_items)-len(captured.refs))
+        ignored=max(0,len(self.app.selection)-len(captured.refs))
         stale=self.app.project is not self._draft_project or self.app.project.units!=self._draft_units
         self.target_summary.setText(('Project or units changed — review targets and values before applying. ' if stale else '')+str(len(captured.refs))+' compatible target(s)'+(' · '+str(ignored)+' other selected item(s) skipped' if ignored else '')+(' — select geometry using the buttons above.' if not captured.refs else ''))
         self.rebind.setVisible(stale)

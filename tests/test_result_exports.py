@@ -216,6 +216,63 @@ def test_results_panel_exports_the_selected_lazy_frame(monkeypatch, tmp_path: Pa
     assert messages == []
 
 
+def test_qt_export_keeps_selected_frame_separate_from_whole_quantity(tmp_path):
+    pytest.importorskip("PySide6")
+    from anyfem.ui.qt.tasks import ResultsTask
+
+    stored = StoredField([[[1., 2., 3.]], [[4., 5., 6.]]])
+    dataset = Dataset(stored)
+    queued = []
+    paths = iter([tmp_path / "one.csv", tmp_path / "all.csv"])
+    app = SimpleNamespace(
+        active_job_id="original", result_datasets={"original": dataset}, current_shape=lambda: None,
+        dialogs=SimpleNamespace(save_file=lambda **_: next(paths)),
+        _request_result=lambda load, publish, **kw: queued.append((load, kw)),
+    )
+    panel = SimpleNamespace(
+        app=app, field_name=lambda: "displacement", use_retained=lambda: True,
+        frame=SimpleNamespace(value=lambda: 1),
+        quantities=SimpleNamespace(currentData=lambda: ("field", "displacement")),
+    )
+    ResultsTask.export_csv(panel)
+    ResultsTask.export_quantity_csv(panel)
+    assert len(queued) == 2 and stored.reads == []
+    app.active_job_id = "other"
+    for (load, options), expected in zip(queued, ([1], [0, 1])):
+        assert options == dict(dataset=dataset, channel="export", ordered=True)
+        stored.reads.clear()
+        result = load(None)
+        assert result.source == "original"
+        assert stored.reads == expected
+        assert len(result.value.read_text().splitlines()) == len(expected) + 1
+
+
+def test_report_without_artifact_refuses_html_before_overwriting(tmp_path, monkeypatch):
+    pytest.importorskip("PySide6")
+    from anyfem.ui.qt.tasks import ResultsTask
+
+    path = tmp_path / "previous.HTM"
+    path.write_text("previous")
+    choose = lambda **_: str(path)
+    monkeypatch.setattr("anyfem.ui.panels.filedialog.asksaveasfilename", choose)
+    queued = []
+    app = SimpleNamespace(
+        solution=object(), result_datasets={}, active_job_id=None,
+        project=SimpleNamespace(name="demo", jobs={}),
+        session=SimpleNamespace(revision=SimpleNamespace(document_hash="current")),
+        dialogs=SimpleNamespace(save_file=choose),
+        _request_result=lambda load, publish, **kw: queued.append(load),
+    )
+    panel = SimpleNamespace(app=app)
+    ResultsPanel._export_report(panel)
+    ResultsTask.export_report(panel)
+    assert len(queued) == 2
+    for load, reason in zip(queued, ("HTML reporting requires", "Save the project")):
+        with pytest.raises(ValueError, match=reason):
+            load(None)
+        assert path.read_text() == "previous"
+
+
 def test_results_panel_refuses_to_capture_a_nonspatial_lazy_table():
     stored = StoredField(np.array([1.0]), location="global", components=())
     stored.descriptor.frames = ()

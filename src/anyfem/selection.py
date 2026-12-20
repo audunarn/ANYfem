@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from enum import Enum
 from numbers import Integral
 import re
-from typing import Any, Callable, Iterable, Iterator, List, Optional, Sequence
+from typing import Callable, Iterable, Iterator, List, Optional, Sequence
 
 from anygeometry.entities import EntityRef
 
@@ -545,7 +545,8 @@ class Selection:
         return ref in self._items
 
     def __iter__(self) -> Iterator[SelectableRef]:
-        return iter(list(self._items))
+        # Every update replaces the list, so this iterator keeps its snapshot.
+        return iter(self._items)
 
     @property
     def first(self) -> Optional[SelectableRef]:
@@ -571,11 +572,10 @@ class Selection:
         """
 
         resolved_operation = SelectionOperation(operation)
-        supplied = list(refs)
         accepted: list[SelectableRef] = []
         seen: set[SelectableRef] = set()
         rejected: list[SelectionRejection] = []
-        for ref in supplied:
+        for ref in refs:
             reason = self._filter.explain_rejection(ref)
             if reason is not None:
                 rejected.append(SelectionRejection(ref, reason))
@@ -584,7 +584,7 @@ class Selection:
                 accepted.append(ref)
         self._last_rejection = rejected[-1].reason if rejected else None
         before = tuple(self._items)
-        if supplied and not accepted and resolved_operation == SelectionOperation.REPLACE:
+        if rejected and not accepted and resolved_operation == SelectionOperation.REPLACE:
             return SelectionChange(
                 resolved_operation,
                 before,
@@ -609,11 +609,10 @@ class Selection:
         owners: Iterable[object],
         operation: SelectionOperation | str = SelectionOperation.REPLACE,
     ) -> SelectionChange:
-        supplied_owners = list(owners)
         resolved_operation = SelectionOperation(operation)
         references: list[SelectableRef] = []
         invalid: list[object] = []
-        for owner in supplied_owners:
+        for owner in owners:
             ref = owner_to_ref(owner)
             if ref is None:
                 invalid.append(owner)
@@ -622,11 +621,7 @@ class Selection:
         # A non-empty owner list that cannot be adapted is a rejected pick,
         # not an empty-space click.  In particular, REPLACE must not erase a
         # valid prior selection merely because a viewport owner is unknown.
-        if (
-            supplied_owners
-            and not references
-            and resolved_operation == SelectionOperation.REPLACE
-        ):
+        if invalid and not references and resolved_operation == SelectionOperation.REPLACE:
             before = tuple(self._items)
             change = SelectionChange(resolved_operation, before, before, (), ())
         else:
@@ -654,18 +649,14 @@ class Selection:
         universe: Iterable[SelectableRef],
         operation: SelectionOperation | str = SelectionOperation.REPLACE,
     ) -> SelectionChange:
-        supplied = list(universe)
-        accepted = [ref for ref in supplied if self._filter.accepts(ref)]
         # Calling apply with the accepted subset gives an all-wrong universe
         # the standard Select All meaning: no matching entities are selected.
-        return self.apply(accepted, operation)
+        return self.apply((ref for ref in universe if self._filter.accepts(ref)), operation)
 
     def invert(self, universe: Iterable[SelectableRef]) -> SelectionChange:
-        available: list[SelectableRef] = []
-        for ref in universe:
-            if self._filter.accepts(ref) and ref not in available:
-                available.append(ref)
-        inverted = [ref for ref in available if ref not in self._items]
+        # apply already removes duplicates in first-hit order.
+        selected = set(self._items)
+        inverted = (ref for ref in universe if self._filter.accepts(ref) and ref not in selected)
         return self.apply(inverted, SelectionOperation.REPLACE)
 
     # Legacy API -------------------------------------------------------
@@ -691,9 +682,8 @@ class Selection:
     ) -> None:
         # Preserve the historical contract: mixed input is filtered silently,
         # and an all-wrong replacement clears the current selection.
-        wanted = [ref for ref in refs if self._filter.accepts(ref)]
         operation = SelectionOperation.ADD if extend else SelectionOperation.REPLACE
-        self.apply(wanted, operation)
+        self.select_all(refs, operation)
 
     def restore(self, refs: Iterable[SelectableRef]) -> None:
         """Restore an exact ordered snapshot with one notification."""
@@ -793,6 +783,9 @@ def _apply_operation(
 ) -> list[SelectableRef]:
     if operation == SelectionOperation.REPLACE:
         return list(supplied)
+    if operation == SelectionOperation.REMOVE:
+        remove = set(supplied)
+        return [ref for ref in current if ref not in remove]
     # Dict insertion order preserves the existing ordered-set contract while
     # avoiding repeated linear scans for large box/lasso selections.
     updated = dict.fromkeys(current)
@@ -805,9 +798,6 @@ def _apply_operation(
                 del updated[ref]
             else:
                 updated[ref] = None
-    elif operation == SelectionOperation.REMOVE:
-        remove = set(supplied)
-        return [ref for ref in updated if ref not in remove]
     return list(updated)
 
 

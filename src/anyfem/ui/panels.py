@@ -12,7 +12,6 @@ from queue import Empty, Queue
 from threading import Thread
 import json
 import tkinter as tk
-import traceback
 from tkinter import colorchooser, filedialog, ttk
 from typing import Callable, List, Optional, Sequence
 
@@ -22,6 +21,8 @@ from anygeometry.entities import EntityRef
 from anygeometry import SketchDefinition, face_sketch_plane
 
 from .. import commands as cmd
+from ..application.ports import StatusMessage, send_status
+from ..application.presenters import required_items
 from ..geometry.construction import ConstructionMode, ConstructionTask
 from ..geometry.sketching import FaceSketchTask
 from ..geometry.snapping import (
@@ -38,7 +39,6 @@ from ..mesh_controls import (
     native_v2_options_type,
 )
 from ..mesh.refinement import refine_around
-from ..mesh.seeding import SeedingConflict
 from ..model.attributes import (
     DOF_NAMES,
     LineLoad,
@@ -51,20 +51,13 @@ from ..model.attributes import (
 from ..model.imperfections import Imperfection
 from ..model.materials import Material, dnv_steel_material
 from ..model.sections import PROFILES, BeamSection, PlateSection
-from ..model.project import ProjectError
 from ..model.workplanes import Workplane
 from ..model.coordinates import CoordinateSystem
 from ..post.extract import along_line, envelope, probe
 from ..post.fields import available_fields
 from ..post.history import history_series
-from ..post.report import (
-    field_to_csv,
-    result_report_context,
-    write_csv,
-    write_report,
-    write_result_report,
-)
-from ..selection import SELECTION_MODES, mode_label
+from ..post.report import field_to_csv, result_report_context
+from ..selection import SELECTION_MODES
 from .plot import HistoryPlot
 from .numeric_input import parse_numeric_sequence
 from .live_progress import GRAPH_CHOICES, LiveProgressData
@@ -74,7 +67,7 @@ from .result_display import (
     converted_series,
     unit_transform,
 )
-from .result_export import lazy_field_to_csv, save_gif
+from .result_export import request_field_export, request_report_export, save_gif
 from .result_summary import (
     nonlinear_path_summary,
     prescribed_path_progress,
@@ -254,23 +247,10 @@ class StagePanel(ttk.Frame):
             try:
                 action()
             except Exception as error:
-                # GeometryError and SeedingConflict both derive from
-                # ValueError, so a modelling refusal reaches the status bar
-                # rather than a traceback.  Unexpected callback errors are
-                # captured too, so Copy diagnosis contains enough evidence to
-                # reproduce them instead of losing them in stderr.
                 if self.presenter is not None:
                     self.presenter.report_error(error)
                 else:
-                    self.app.set_status(
-                        f"{type(error).__name__}: {error}",
-                        error=True,
-                        diagnostic={
-                            "type": type(error).__name__,
-                            "message": str(error),
-                            "traceback": traceback.format_exc(),
-                        },
-                    )
+                    send_status(self.app.set_status, StatusMessage.from_exception(error))
 
         return wrapped
 
@@ -292,21 +272,7 @@ class StagePanel(ttk.Frame):
     def require_selection(self, kind: str, count: Optional[int] = None) -> List[EntityRef]:
         if self.presenter is not None:
             return self.presenter.require_selection(kind, count)
-        selection = self.app.selection
-        if selection.mode != kind:
-            raise ValueError(
-                f"switch to {mode_label(kind)} mode first "
-                f"(currently {mode_label(selection.mode)})"
-            )
-        items = selection.items
-        if not items:
-            raise ValueError(f"select at least one {mode_label(kind).lower()} first")
-        if count is not None and len(items) != count:
-            raise ValueError(
-                f"select exactly {count} {mode_label(kind).lower()}s "
-                f"({len(items)} selected)"
-            )
-        return items
+        return required_items(self.app.selection, kind, count)
 
 
 # ----------------------------------------------------------------------
@@ -934,7 +900,13 @@ class GeometryPanel(StagePanel):
         return None if not variable.get().strip() else self.number(variable, label)
 
     def _copy_selection(self, result, originals: Sequence[EntityRef]) -> None:
-        made = [result.entity_map[item] for item in originals if item in result.entity_map]
+        # Patterns return one map per instance. Copy and mirror return a single map.
+        made = [
+            instance.entity_map[item]
+            for instance in getattr(result, "instances", (result,))
+            for item in originals
+            if item in instance.entity_map
+        ]
         if made:
             self.app.selection.restore(made)
 
@@ -972,14 +944,7 @@ class GeometryPanel(StagePanel):
                 count=count,
             )
         )
-        made = [
-            instance.entity_map[item]
-            for instance in result.instances
-            for item in items
-            if item in instance.entity_map
-        ]
-        if made:
-            self.app.selection.restore(made)
+        self._copy_selection(result, items)
         self.app.set_status(f"created {count} linear pattern instance(s)")
 
     def _circular_pattern(self) -> None:
@@ -1001,14 +966,7 @@ class GeometryPanel(StagePanel):
                 count=count,
             )
         )
-        made = [
-            instance.entity_map[item]
-            for instance in result.instances
-            for item in items
-            if item in instance.entity_map
-        ]
-        if made:
-            self.app.selection.restore(made)
+        self._copy_selection(result, items)
         self.app.set_status(f"created {count} circular pattern instance(s)")
 
     def _add_generator(self) -> None:
@@ -4980,10 +4938,99 @@ class SolvePanel(StagePanel):
 
 
 # ----------------------------------------------------------------------
-class VisualizationPanel(StagePanel):
+def _style_integer(variable, message: str) -> int:
+    try:
+        return int(variable.get())
+    except ValueError:
+        raise ValueError(message) from None
+
+
+def _appearance_values(panel, edge_error: str) -> dict:
+    """Fields edited on both the global and result appearance pages."""
+    try:
+        opacity = float(panel._surface_opacity.get()) / 100.0
+    except ValueError:
+        raise ValueError("surface opacity must be a percentage from 0 to 100") from None
+    return dict(
+        render_mode=panel._render_mode.get(),
+        geometry_detail=panel._geometry_detail.get(),
+        surface_opacity=opacity,
+        edge_width=_style_integer(panel._edge_width, edge_error),
+        background=panel._background_color.get().strip(),
+        edge_color=panel._edge_color.get().strip(),
+        show_result_nodes=bool(panel._show_result_nodes.get()),
+        show_result_supports=bool(panel._show_result_supports.get()),
+        show_result_loads=bool(panel._show_result_loads.get()),
+        show_result_masses=bool(panel._show_result_masses.get()),
+        show_imperfect_reference=bool(panel._show_imperfect_reference.get()),
+        show_beam_sections=bool(panel._show_beam_sections.get()),
+    )
+
+
+def _load_appearance(panel, style: VisualizationStyle) -> None:
+    panel._render_mode.set(style.render_mode)
+    panel._surface_opacity.set(f"{100.0 * style.surface_opacity:g}")
+    panel._edge_width.set(str(style.edge_width))
+    panel._geometry_detail.set(style.geometry_detail)
+    panel._background_color.set(style.background)
+    panel._edge_color.set(style.edge_color)
+
+
+def _load_layers(panel, style: VisualizationStyle) -> None:
+    panel._show_result_nodes.set(style.show_result_nodes)
+    panel._show_result_supports.set(style.show_result_supports)
+    panel._show_result_loads.set(style.show_result_loads)
+    panel._show_result_masses.set(style.show_result_masses)
+    panel._show_imperfect_reference.set(style.show_imperfect_reference)
+    panel._show_beam_sections.set(style.show_beam_sections)
+
+
+class _AppearancePanel(StagePanel):
+    _label_width = 16
+
+    def _choice_row(self, parent, label, value, choices) -> tk.StringVar:
+        row = ttk.Frame(parent)
+        row.pack(fill="x", pady=1)
+        ttk.Label(row, text=label, width=self._label_width).pack(side="left")
+        variable = tk.StringVar(value=value)
+        ttk.Combobox(row, textvariable=variable, values=choices, state="readonly", width=22).pack(
+            side="left", fill="x", expand=True
+        )
+        return variable
+
+    def _colour_row(self, parent, label: str, value: str) -> tk.StringVar:
+        row, variable = self.labelled_entry(parent, label, value, width=14, label_width=self._label_width)
+        ttk.Button(
+            row,
+            text="Choose…",
+            width=9,
+            command=lambda: self._choose_colour(variable),
+        ).pack(side="left", padx=(4, 0))
+        return variable
+
+    def _choose_colour(self, variable: tk.StringVar) -> None:
+        _rgb, colour = colorchooser.askcolor(
+            color=variable.get(), parent=self, title="Choose viewport colour"
+        )
+        if colour:
+            variable.set(colour)
+
+    def _layer_variables(self, style: VisualizationStyle) -> None:
+        self._show_result_nodes = tk.BooleanVar(value=style.show_result_nodes)
+        self._show_result_supports = tk.BooleanVar(value=style.show_result_supports)
+        self._show_result_loads = tk.BooleanVar(value=style.show_result_loads)
+        self._show_result_masses = tk.BooleanVar(value=style.show_result_masses)
+        self._show_imperfect_reference = tk.BooleanVar(
+            value=style.show_imperfect_reference
+        )
+        self._show_beam_sections = tk.BooleanVar(value=style.show_beam_sections)
+
+
+class VisualizationPanel(_AppearancePanel):
     """Application-wide viewport appearance and performance controls."""
 
     title = "Visualization"
+    _label_width = 18
 
     def build(self) -> None:
         ttk.Label(
@@ -5000,29 +5047,10 @@ class VisualizationPanel(StagePanel):
         style = self.app.viewport.visualization
         appearance = self.section("Viewport appearance")
 
-        render_row = ttk.Frame(appearance)
-        render_row.pack(fill="x", pady=1)
-        ttk.Label(render_row, text="render", width=18).pack(side="left")
-        self._render_mode = tk.StringVar(value=style.render_mode)
-        ttk.Combobox(
-            render_row,
-            textvariable=self._render_mode,
-            values=RENDER_MODES,
-            state="readonly",
-            width=22,
-        ).pack(side="left", fill="x", expand=True)
-
-        detail_row = ttk.Frame(appearance)
-        detail_row.pack(fill="x", pady=1)
-        ttk.Label(detail_row, text="geometry detail", width=18).pack(side="left")
-        self._geometry_detail = tk.StringVar(value=style.geometry_detail)
-        ttk.Combobox(
-            detail_row,
-            textvariable=self._geometry_detail,
-            values=GEOMETRY_DETAILS,
-            state="readonly",
-            width=22,
-        ).pack(side="left", fill="x", expand=True)
+        self._render_mode = self._choice_row(appearance, "render", style.render_mode, RENDER_MODES)
+        self._geometry_detail = self._choice_row(
+            appearance, "geometry detail", style.geometry_detail, GEOMETRY_DETAILS
+        )
         ttk.Label(
             appearance,
             text=(
@@ -5059,17 +5087,9 @@ class VisualizationPanel(StagePanel):
             foreground="#666666",
             wraplength=540,
         ).pack(fill="x", pady=(0, 4))
-        palette_row = ttk.Frame(result_style)
-        palette_row.pack(fill="x", pady=1)
-        ttk.Label(palette_row, text="contour colours", width=18).pack(side="left")
-        self._result_colormap = tk.StringVar(value=style.result_colormap)
-        ttk.Combobox(
-            palette_row,
-            textvariable=self._result_colormap,
-            values=tuple(RESULT_COLORMAPS),
-            state="readonly",
-            width=22,
-        ).pack(side="left", fill="x", expand=True)
+        self._result_colormap = self._choice_row(
+            result_style, "contour colours", style.result_colormap, tuple(RESULT_COLORMAPS)
+        )
         self._legend_font_size = self.entry_row(
             result_style, "legend text [px]", str(style.legend_font_size)
         )
@@ -5078,14 +5098,7 @@ class VisualizationPanel(StagePanel):
         )
         self._show_legend = tk.BooleanVar(value=style.show_legend)
         self._show_mesh_nodes = tk.BooleanVar(value=style.show_mesh_nodes)
-        self._show_result_nodes = tk.BooleanVar(value=style.show_result_nodes)
-        self._show_result_supports = tk.BooleanVar(value=style.show_result_supports)
-        self._show_result_loads = tk.BooleanVar(value=style.show_result_loads)
-        self._show_result_masses = tk.BooleanVar(value=style.show_result_masses)
-        self._show_imperfect_reference = tk.BooleanVar(
-            value=style.show_imperfect_reference
-        )
-        self._show_beam_sections = tk.BooleanVar(value=style.show_beam_sections)
+        self._layer_variables(style)
         for text, variable in (
             ("Show contour legend", self._show_legend),
             ("Render assigned beam sections in 3D", self._show_beam_sections),
@@ -5129,88 +5142,24 @@ class VisualizationPanel(StagePanel):
         ).pack(side="left", fill="x", expand=True, padx=(4, 0))
         self.refresh()
 
-    def _colour_row(self, parent, label: str, value: str) -> tk.StringVar:
-        row = ttk.Frame(parent)
-        row.pack(fill="x", pady=1)
-        ttk.Label(row, text=label, width=18).pack(side="left")
-        variable = tk.StringVar(value=value)
-        ttk.Entry(row, textvariable=variable, width=14).pack(
-            side="left", fill="x", expand=True
-        )
-        ttk.Button(
-            row,
-            text="Choose…",
-            width=9,
-            command=lambda: self._choose_colour(variable),
-        ).pack(side="left", padx=(4, 0))
-        return variable
-
-    def _choose_colour(self, variable: tk.StringVar) -> None:
-        _rgb, colour = colorchooser.askcolor(
-            color=variable.get(), parent=self, title="Choose viewport colour"
-        )
-        if colour:
-            variable.set(colour)
-
     def _style(self) -> VisualizationStyle:
-        try:
-            opacity = float(self._surface_opacity.get()) / 100.0
-        except ValueError:
-            raise ValueError(
-                "surface opacity must be a percentage from 0 to 100"
-            ) from None
-        try:
-            edge_width = int(self._edge_width.get())
-        except ValueError:
-            raise ValueError("edge width must be a whole number") from None
-        try:
-            legend_font_size = int(self._legend_font_size.get())
-        except ValueError:
-            raise ValueError("legend text size must be a whole number") from None
-        try:
-            legend_width = int(self._legend_width.get())
-        except ValueError:
-            raise ValueError("legend width must be a whole number") from None
         return VisualizationStyle(
-            render_mode=self._render_mode.get(),
-            surface_opacity=opacity,
-            background=self._background_color.get().strip(),
-            edge_color=self._edge_color.get().strip(),
-            edge_width=edge_width,
+            **_appearance_values(self, "edge width must be a whole number"),
+            legend_font_size=_style_integer(self._legend_font_size, "legend text size must be a whole number"),
+            legend_width=_style_integer(self._legend_width, "legend width must be a whole number"),
             show_legend=bool(self._show_legend.get()),
-            legend_font_size=legend_font_size,
-            legend_width=legend_width,
             result_colormap=self._result_colormap.get(),
             show_mesh_nodes=bool(self._show_mesh_nodes.get()),
-            show_result_nodes=bool(self._show_result_nodes.get()),
-            show_result_supports=bool(self._show_result_supports.get()),
-            show_result_loads=bool(self._show_result_loads.get()),
-            show_result_masses=bool(self._show_result_masses.get()),
-            show_imperfect_reference=bool(
-                self._show_imperfect_reference.get()
-            ),
-            show_beam_sections=bool(self._show_beam_sections.get()),
-            geometry_detail=self._geometry_detail.get(),
         )
 
     def _load_style(self, style: VisualizationStyle) -> None:
-        self._render_mode.set(style.render_mode)
-        self._geometry_detail.set(style.geometry_detail)
-        self._surface_opacity.set(f"{100.0 * style.surface_opacity:g}")
-        self._edge_width.set(str(style.edge_width))
-        self._background_color.set(style.background)
-        self._edge_color.set(style.edge_color)
+        _load_appearance(self, style)
         self._show_legend.set(style.show_legend)
         self._show_mesh_nodes.set(style.show_mesh_nodes)
         self._legend_font_size.set(str(style.legend_font_size))
         self._legend_width.set(str(style.legend_width))
         self._result_colormap.set(style.result_colormap)
-        self._show_result_nodes.set(style.show_result_nodes)
-        self._show_result_supports.set(style.show_result_supports)
-        self._show_result_loads.set(style.show_result_loads)
-        self._show_result_masses.set(style.show_result_masses)
-        self._show_imperfect_reference.set(style.show_imperfect_reference)
-        self._show_beam_sections.set(style.show_beam_sections)
+        _load_layers(self, style)
 
     def sync_from_viewport(self) -> None:
         """Load the last applied style when this task page is opened."""
@@ -5256,7 +5205,7 @@ class VisualizationPanel(StagePanel):
 
 
 # ----------------------------------------------------------------------
-class ResultsPanel(StagePanel):
+class ResultsPanel(_AppearancePanel):
     title = "Results"
 
     def build(self) -> None:
@@ -5336,17 +5285,9 @@ class ResultsPanel(StagePanel):
 
         self._scale = self.entry_row(controls, "deform scale", "auto")
         self._limits = self.entry_row(controls, "colour range", "auto")
-        units_row = ttk.Frame(controls)
-        units_row.pack(fill="x", pady=1)
-        ttk.Label(units_row, text="display units", width=16).pack(side="left")
-        self._display_units = tk.StringVar(value=DISPLAY_UNIT_SYSTEMS[0])
-        ttk.Combobox(
-            units_row,
-            textvariable=self._display_units,
-            values=DISPLAY_UNIT_SYSTEMS,
-            state="readonly",
-            width=22,
-        ).pack(side="left", fill="x", expand=True)
+        self._display_units = self._choice_row(
+            controls, "display units", DISPLAY_UNIT_SYSTEMS[0], DISPLAY_UNIT_SYSTEMS
+        )
         self._display_units.trace_add("write", lambda *_args: self._display_changed())
         self._envelope = tk.BooleanVar(value=False)
         ttk.Checkbutton(
@@ -5378,17 +5319,7 @@ class ResultsPanel(StagePanel):
         )
         appearance.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
         initial_style = self.app.viewport.visualization
-        render_row = ttk.Frame(appearance)
-        render_row.pack(fill="x", pady=1)
-        ttk.Label(render_row, text="render", width=16).pack(side="left")
-        self._render_mode = tk.StringVar(value=initial_style.render_mode)
-        ttk.Combobox(
-            render_row,
-            textvariable=self._render_mode,
-            values=RENDER_MODES,
-            state="readonly",
-            width=22,
-        ).pack(side="left", fill="x", expand=True)
+        self._render_mode = self._choice_row(appearance, "render", initial_style.render_mode, RENDER_MODES)
         self._surface_opacity = self.entry_row(
             appearance,
             "surface opacity [%]",
@@ -5397,64 +5328,26 @@ class ResultsPanel(StagePanel):
         self._edge_width = self.entry_row(
             appearance, "edge width [px]", str(initial_style.edge_width)
         )
-        geometry_detail_row = ttk.Frame(appearance)
-        geometry_detail_row.pack(fill="x", pady=1)
-        ttk.Label(geometry_detail_row, text="geometry detail", width=16).pack(
-            side="left"
+        self._geometry_detail = self._choice_row(
+            appearance, "geometry detail", initial_style.geometry_detail, GEOMETRY_DETAILS
         )
-        self._geometry_detail = tk.StringVar(value=initial_style.geometry_detail)
-        ttk.Combobox(
-            geometry_detail_row,
-            textvariable=self._geometry_detail,
-            values=GEOMETRY_DETAILS,
-            state="readonly",
-            width=22,
-        ).pack(side="left", fill="x", expand=True)
         self._background_color = self._colour_row(
             appearance, "background", initial_style.background
         )
         self._edge_color = self._colour_row(
             appearance, "element edges", initial_style.edge_color
         )
-        palette_row = ttk.Frame(appearance)
-        palette_row.pack(fill="x", pady=1)
-        ttk.Label(palette_row, text="contour colours", width=16).pack(side="left")
-        self._colormap = tk.StringVar(value=initial_style.result_colormap)
-        ttk.Combobox(
-            palette_row,
-            textvariable=self._colormap,
-            values=tuple(RESULT_COLORMAPS),
-            state="readonly",
-            width=22,
-        ).pack(side="left", fill="x", expand=True)
+        self._colormap = self._choice_row(
+            appearance, "contour colours", initial_style.result_colormap, tuple(RESULT_COLORMAPS)
+        )
         self._colormap.trace_add("write", lambda *_args: self._show_if_available())
 
         layers = ttk.LabelFrame(
             visual_columns, text="Visible result layers", padding=6
         )
         layers.grid(row=0, column=1, sticky="nsew", padx=(4, 0))
-        self._show_result_nodes = tk.BooleanVar(
-            value=initial_style.show_result_nodes
-        )
+        self._layer_variables(initial_style)
         self._show_result_legend = tk.BooleanVar(value=initial_style.show_legend)
-        self._show_result_supports = tk.BooleanVar(
-            value=initial_style.show_result_supports
-        )
-        self._show_result_loads = tk.BooleanVar(
-            value=initial_style.show_result_loads
-        )
-        self._show_result_masses = tk.BooleanVar(
-            value=initial_style.show_result_masses
-        )
-        # The purple stress-free reference is useful while defining an
-        # imperfection, but obscures contours and modes.  Results default to a
-        # clean view and let the engineer opt it back in.
-        self._show_imperfect_reference = tk.BooleanVar(
-            value=initial_style.show_imperfect_reference
-        )
-        self._show_beam_sections = tk.BooleanVar(
-            value=initial_style.show_beam_sections
-        )
         for index, (text, variable) in enumerate((
             ("beam sections in 3D", self._show_beam_sections),
             ("FE nodes", self._show_result_nodes),
@@ -5672,58 +5565,15 @@ class ResultsPanel(StagePanel):
     def show_imperfect_reference(self) -> bool:
         return bool(self._show_imperfect_reference.get())
 
-    def _colour_row(self, parent, label: str, value: str) -> tk.StringVar:
-        row = ttk.Frame(parent)
-        row.pack(fill="x", pady=1)
-        ttk.Label(row, text=label, width=16).pack(side="left")
-        variable = tk.StringVar(value=value)
-        ttk.Entry(row, textvariable=variable, width=14).pack(
-            side="left", fill="x", expand=True
-        )
-        ttk.Button(
-            row,
-            text="Choose…",
-            width=9,
-            command=lambda: self._choose_colour(variable),
-        ).pack(side="left", padx=(4, 0))
-        return variable
-
-    def _choose_colour(self, variable: tk.StringVar) -> None:
-        _rgb, colour = colorchooser.askcolor(
-            color=variable.get(), parent=self, title="Choose viewport colour"
-        )
-        if colour:
-            variable.set(colour)
-
     def _visualization_style(self) -> VisualizationStyle:
-        try:
-            opacity = float(self._surface_opacity.get()) / 100.0
-        except ValueError:
-            raise ValueError("surface opacity must be a percentage from 0 to 100") from None
-        try:
-            edge_width = int(self._edge_width.get())
-        except ValueError:
-            raise ValueError("edge width must be an integer from 1 to 8") from None
+        current = self.app.viewport.visualization
         return VisualizationStyle(
-            background=self._background_color.get().strip(),
-            render_mode=self._render_mode.get(),
-            surface_opacity=opacity,
-            edge_color=self._edge_color.get().strip(),
-            edge_width=edge_width,
+            **_appearance_values(self, "edge width must be an integer from 1 to 8"),
             show_legend=bool(self._show_result_legend.get()),
-            legend_font_size=self.app.viewport.visualization.legend_font_size,
-            legend_width=self.app.viewport.visualization.legend_width,
             result_colormap=self._colormap.get(),
-            show_mesh_nodes=self.app.viewport.visualization.show_mesh_nodes,
-            show_result_nodes=bool(self._show_result_nodes.get()),
-            show_result_supports=bool(self._show_result_supports.get()),
-            show_result_loads=bool(self._show_result_loads.get()),
-            show_result_masses=bool(self._show_result_masses.get()),
-            show_imperfect_reference=bool(
-                self._show_imperfect_reference.get()
-            ),
-            show_beam_sections=bool(self._show_beam_sections.get()),
-            geometry_detail=self._geometry_detail.get(),
+            legend_font_size=current.legend_font_size,
+            legend_width=current.legend_width,
+            show_mesh_nodes=current.show_mesh_nodes,
         )
 
     def _apply_visualization(self) -> None:
@@ -5737,37 +5587,17 @@ class ResultsPanel(StagePanel):
         """Keep the result-local appearance controls consistent globally."""
 
         style = self.app.viewport.visualization
-        self._render_mode.set(style.render_mode)
-        self._surface_opacity.set(f"{100.0 * style.surface_opacity:g}")
-        self._edge_width.set(str(style.edge_width))
-        self._geometry_detail.set(style.geometry_detail)
-        self._background_color.set(style.background)
-        self._edge_color.set(style.edge_color)
+        _load_appearance(self, style)
         self._show_result_legend.set(style.show_legend)
         self._colormap.set(style.result_colormap)
-        self._show_result_nodes.set(style.show_result_nodes)
-        self._show_result_supports.set(style.show_result_supports)
-        self._show_result_loads.set(style.show_result_loads)
-        self._show_result_masses.set(style.show_result_masses)
-        self._show_imperfect_reference.set(style.show_imperfect_reference)
-        self._show_beam_sections.set(style.show_beam_sections)
+        _load_layers(self, style)
 
     def _reset_visualization(self) -> None:
         style = VisualizationStyle()
-        self._render_mode.set(style.render_mode)
-        self._surface_opacity.set(f"{100.0 * style.surface_opacity:g}")
-        self._edge_width.set(str(style.edge_width))
-        self._geometry_detail.set(style.geometry_detail)
-        self._background_color.set(style.background)
-        self._edge_color.set(style.edge_color)
+        _load_appearance(self, style)
         self._colormap.set(style.result_colormap)
-        self._show_result_nodes.set(style.show_result_nodes)
         self._show_result_legend.set(style.show_legend)
-        self._show_result_supports.set(style.show_result_supports)
-        self._show_result_loads.set(style.show_result_loads)
-        self._show_result_masses.set(style.show_result_masses)
-        self._show_imperfect_reference.set(style.show_imperfect_reference)
-        self._show_beam_sections.set(style.show_beam_sections)
+        _load_layers(self, style)
         self._apply_visualization()
 
     def _show_if_available(self) -> None:
@@ -6053,43 +5883,17 @@ class ResultsPanel(StagePanel):
         )
         if not path:
             return
-        project,session=self.app.project,self.app.session
-        stale_method=getattr(self.app,"_job_is_stale",None)
-        job=getattr(project,"jobs",{}).get(active_job_id)
-        stale=stale_method(job) if callable(stale_method) and job is not None else None
-        revision=getattr(session,"revision",None)
-        document_hash=str(getattr(revision,"document_hash",""))
-        def load(cancel):
-            if dataset is None:
-                if str(path).casefold().endswith((".html", ".htm")):
-                    raise ValueError(
-                        "HTML reporting requires the retained result artifact; "
-                        "save the project and retry when result persistence completes"
-                    )
-                from ..post.report import report_markdown
-                from .result_export import write_client_export
-                written = write_client_export(path,report_markdown(solution),cancel,source=str(active_job_id or "current solved source"))
-            else:
-                context = result_report_context(
-                    dataset,
-                    project=project,
-                    job=job,
-                    current_document_hash=document_hash,
-                    stale=stale,
-                )
-                from ..post.report import result_report_markdown,result_report_html
-                from .result_export import write_client_export
-                text=(result_report_html if str(path).casefold().endswith((".html",".htm")) else result_report_markdown)(dataset,context=context)
-                written = write_client_export(path,text,cancel,source=str(active_job_id))
-            return written
-        self.app._request_result(load,lambda written:None,dataset=dataset,channel="export",ordered=True)
+        request_report_export(
+            self.app, path, active_job_id, dataset, solution, make_context=result_report_context,
+            html_error="HTML reporting requires the retained result artifact; "
+                       "save the project and retry when result persistence completes",
+        )
 
     def _export_field(self) -> None:
         dataset = None
         if self.app.solution is None and self.app.active_job_id is not None:
             dataset = self.app.result_datasets.get(self.app.active_job_id)
-        if dataset is None:
-            shape = self._require_solution()
+        shape = self._require_solution() if dataset is None else None
         path = filedialog.asksaveasfilename(
             defaultextension=".csv",
             filetypes=[("CSV", "*.csv"), ("All files", "*.*")],
@@ -6097,13 +5901,9 @@ class ResultsPanel(StagePanel):
         )
         if not path:
             return
-        key,frame=self.field_name(),self.app.shape_index
-        job_id=self.app.active_job_id
-        def load(cancel):
-            text=lazy_field_to_csv(dataset,key,frame=dataset.field(key).root_frame_index(frame)) if dataset is not None else field_to_csv(shape,key)
-            from .result_export import write_client_export
-            return write_client_export(path,text,cancel,source=str(job_id or "current solved source"))
-        self.app._request_result(load,lambda written:None,dataset=dataset,channel="export",ordered=True)
+        key = self.field_name()
+        request_field_export(self.app, path, dataset, key, frame=self.app.shape_index,
+                             live_csv=lambda: field_to_csv(shape, key))
 
     def _require_result_set(self) -> None:
         if self.app.solution is not None:

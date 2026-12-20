@@ -154,6 +154,47 @@ def test_select_all_and_invert_use_only_matching_scope_and_universe_order():
     assert selection.items == [face(2)]
 
 
+def test_invert_and_replace_accept_one_shot_inputs_and_keep_first_occurrences():
+    selection = Selection("face")
+    selection.select(face(2))
+    change = selection.invert(iter([face(4), node(9), face(2), face(3), face(4)]))
+    assert change.before == (face(2),)
+    assert change.accepted == change.after == (face(4), face(3))
+    assert not change.rejected
+    assert not selection.apply(iter([node(1)])).changed
+    assert not selection.apply_owners(iter([Owner("unknown")])).changed
+    assert selection.select_all(iter([node(1)])).after == ()
+
+
+def test_iterators_and_public_copies_keep_their_snapshot_across_changes():
+    selection = Selection("face")
+    selection.restore([face(3), face(1)])
+    snapshot = iter(selection)
+    selection.items.clear()
+    assert selection.ordered_items == (face(3), face(1))
+    selection.apply([face(1)], "remove")
+    selection.clear()
+    assert list(snapshot) == [face(3), face(1)]
+
+
+def test_select_all_streams_mesh_families_in_order_without_generating_a_mesh():
+    from types import SimpleNamespace
+    from anyfem.application.workflow import WorkbenchWorkflow
+
+    mesh = SimpleNamespace(nodes={5: None}, shells={7: None, 2: None},
+                           beams={3: None}, couplings={4: None})
+    app = SimpleNamespace(mesh=mesh, selection=Selection("element"))
+    universe = WorkbenchWorkflow._selection_universe
+    app.selection.select_all(universe(app))
+    assert app.selection.items == [element(i) for i in (7, 2, 3, 4)]
+    app.selection.set_mode("element_face")
+    assert list(universe(app)) == [MeshEntityRef("element_face", (i, 0)) for i in (7, 2)]
+    app.selection.set_mode("node")
+    assert list(universe(app)) == [node(5)]
+    app.mesh = None
+    assert not list(universe(app))
+
+
 def test_ordered_picks_are_first_class_and_can_be_validated():
     selection = Selection("vertex")
     for identifier in (7, 3, 5):

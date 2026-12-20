@@ -18,6 +18,13 @@ def selected_refs(tree):
 
 def test_command_refreshes_once_at_committed_revision(window, qapp, monkeypatch):
     calls=[]
+    badges=[]
+    sync_group=window.tree._sync_group
+    def record_group(label, rows):
+        if label in {"Jobs", "Results", "Meshes"}:
+            badges.append(label)
+        return sync_group(label, rows)
+    monkeypatch.setattr(window.tree, "_sync_group", record_group)
     original=window.tree.refresh
     def refresh():
         calls.append(window.session.revision.sequence)
@@ -26,6 +33,7 @@ def test_command_refreshes_once_at_committed_revision(window, qapp, monkeypatch)
     sequence=window.session.revision.sequence
     identifier=window.run(cmd.AddPoint(4,5))
     assert calls == [sequence+1]
+    assert sorted(badges) == ["Jobs", "Meshes", "Results"]
     assert identifier in window.tree._rows["Points"]
     assert window._actions["Undo"].isEnabled()
     qapp.processEvents()
@@ -70,11 +78,19 @@ def test_badge_updates_do_not_traverse_geometry_and_expose_stale(window,monkeypa
     current=window.session.revision.model_hash
     window.project.jobs["j"]=JobRecord("",id="j",name="Finished",model_hash=current,result_artifact_id="r")
     window.project.mesh_records["m"]=MeshRecord("Mesh",current,"input","mesh",id="m")
-    monkeypatch.setattr(window,"_job_is_stale",lambda job:job.model_hash!=window.session.revision.model_hash)
+    checked = []
+    def is_stale(job):
+        checked.append(job.id)
+        return job.model_hash != window.session.revision.model_hash
+    monkeypatch.setattr(window, "_job_is_stale", is_stale)
+    tree.refresh()
+    assert checked == ["j"]
+    checked.clear()
     def forbidden(*args,**kwargs):raise AssertionError("geometry traversal")
     monkeypatch.setattr(tree,"refresh",forbidden)
     monkeypatch.setattr(tree,"generated_entity_owners",forbidden)
     tree.refresh_job_states();tree.refresh_mesh_states()
+    assert checked == ["j"]
     assert tree._rows["Jobs"]["j"][1].text()=="queued"
     assert tree._rows["Results"]["r"][1].text()==""
     assert tree._rows["Meshes"]["m"][1].text()=="completed"
@@ -84,6 +100,40 @@ def test_badge_updates_do_not_traverse_geometry_and_expose_stale(window,monkeypa
     assert "stale" in tree._rows["Jobs"]["j"][1].text()
     assert tree._rows["Results"]["r"][1].text()=="stale"
     assert "stale" in tree._rows["Meshes"]["m"][1].text()
+
+
+def test_definition_and_copied_series_keep_child_ids_order_and_limit(window, monkeypatch):
+    from anyfem.ui.qt import tree as tree_module
+
+    monkeypatch.setattr(tree_module, "LOAD_CASE_CHILD_LIMIT", 2)
+    project = window.project
+    project.load_case("Source")
+    definition = project.add_load_series("Record", (0., 1., 2.))
+    copied = project.add_load_case_series("Copy", (0., 1., 2.), template="Source")
+    window.tree.refresh()
+    rows = window.tree._rows["Load cases"]
+    for key, cases, label in ((definition.id, project.series_children("Record"), "steps"),
+                              ("series:Copy", copied, "cases")):
+        item, status = rows[key]
+        assert status.text() == f"series, 3 {label}"
+        assert item.rowCount() == 3
+        assert [item.child(i).data(Qt.UserRole) for i in range(2)] == [
+            ("load_cases", case.id) for case in cases[:2]
+        ]
+        assert item.child(2).text() == "... 1 more"
+        assert item.child(2).data(Qt.UserRole) is None
+        assert not any(case.id in rows for case in cases)
+
+
+def test_picking_a_set_and_one_member_prioritizes_the_direct_pick(window):
+    _, (point, edge, _) = geometry(window)
+    region = window.geometry_actions.new_set((point, edge), "Pair")
+    tree = window.tree
+    row = tree._rows["Sets"][region.id][0]
+    tree.selectionModel().select(row.index(), QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+    tree.selectionModel().select(row.child(1).index(), QItemSelectionModel.Select | QItemSelectionModel.Rows)
+    assert window.selection.ordered_items == (edge, point)
+    assert window.viewport._collection_refs == {edge, point}
 
 
 def test_index_selects_all_duplicates_and_survives_search_and_rebuild(window):
@@ -159,3 +209,73 @@ def test_exposed_feature_duplicates_and_project_replacement(window):
     replacement=window.project.geometry.entity_ref("vertex",identifier)
     window.selection.select(replacement)
     assert selected_refs(tree)==[replacement]
+
+
+def test_refresh_keeps_unchanged_children_and_updates_same_size_set(window, monkeypatch):
+    from anyfem.ui.qt import tree as tree_module
+
+    _, (point, edge, face) = geometry(window)
+    region = window.geometry_actions.new_set((point, face), "Pair")
+    window.run(cmd.AddWetSurface(face, name="Hull"))
+    window.run(cmd.AddLoadSeries("History", times=(0., 1.)))
+    tree = window.tree
+    row = tree._rows["Sets"][region.id][0]
+    child = row.child(0)
+    changes = []
+    tree._model.rowsInserted.connect(lambda *_: changes.append("insert"))
+    tree._model.rowsRemoved.connect(lambda *_: changes.append("remove"))
+    resolve = tree_module.set_geometry_references
+    resolutions = []
+
+    def record(project, identifier):
+        resolutions.append(identifier)
+        return resolve(project, identifier)
+
+    monkeypatch.setattr(tree_module, "set_geometry_references", record)
+    tree.refresh()
+    assert not changes and row.child(0) is child
+    assert resolutions == [region.id]
+    window.viewport.visibility.set_hidden((point,))
+    tree.refresh_visibility()
+    assert row.toolTip() == "Partly hidden in viewport"
+    window.run(cmd.EditGeometrySet(region.id, references=(edge, face)))
+    assert row.child(0).data(Qt.UserRole) == edge
+    assert not row.toolTip()
+    window.undo()
+    assert row.child(0).data(Qt.UserRole) == point
+    assert row.toolTip() == "Partly hidden in viewport"
+
+
+def test_refresh_indexes_attributes_from_rows_without_searching_by_id(window, monkeypatch):
+    from anyfem.model.attributes import Support
+
+    _, (point, edge, _) = geometry(window)
+    support = window.run(cmd.AddSupport(Support("Rest", edge, {"ux": 0.})))
+    window.run(cmd.AddPointLoad(point, force=(0, 0, 12)))
+    tree = window.tree
+    window.viewport.visibility.set_hidden((point, edge))
+    with monkeypatch.context() as patch:
+        patch.setattr(cmd, "_attribute_container", lambda *_: pytest.fail("repeated project search"))
+        tree.refresh()
+    assert tree._rows["Supports"][support.id][0].toolTip() == "Hidden in viewport"
+    assert next(iter(tree._rows["Loads"].values()))[0].toolTip() == "Hidden in viewport"
+    assert tree.collection_references(("supports", support.id)) == (edge,)
+
+
+def test_bulk_selection_groups_adjacent_rows_only_within_each_parent(window):
+    ids = window.run_many([cmd.AddPoint(i, 0) for i in range(8)])
+    points = tuple(window.project.geometry.entity_ref("vertex", i) for i in ids)
+    window.geometry_actions.new_set(points, "All points")
+    tree = window.tree
+    window.selection.set_mode("vertex")
+    window.selection.restore(reversed(points))
+    assert window.selection.ordered_items == points[::-1]
+    assert len(tree.selectionModel().selection()) == 2  # point branch and set
+    assert selected_refs(tree) == list(points) * 2
+    window.selection.apply(points[2:5], "remove")
+    assert selected_refs(tree) == list(points[:2] + points[5:]) * 2
+    window.selection.clear()
+    assert not tree.selectionModel().hasSelection()
+    window._actions["Select all"].trigger()
+    assert window.selection.ordered_items == points
+    assert selected_refs(tree) == list(points) * 2

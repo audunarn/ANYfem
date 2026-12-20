@@ -175,6 +175,46 @@ def test_analysis_menu_action_opens_the_dialog_and_reuses_it(window):
         dialog.request()
 
 
+def test_submodel_history_keeps_run_identity_and_each_layout(window, monkeypatch):
+    dialog = open_submodel_dialog(window)
+    panel = window.panels["Submodelling"]
+    task = panel.task
+    assert task is dialog.task
+    picks = []
+    monkeypatch.setattr(task, "inspect", lambda *args: picks.append(args))
+    monkeypatch.setattr(task, "open_parent_result", lambda run_id: "parent-job")
+    run = SimpleNamespace(id="abcdefgh-1", definition_id="deleted", created_utc="today",
+                          source={"job_id": "source-123"}, child={"child_kind": "solid"})
+    task.history = [{"run": run, "reasons": ["changed"]}]
+    field = dict(key="U", location="node", unit="m", components=["ux"], shape=(1, 1), min=0, max=1)
+    task.inspection = dict(run_id=run.id, fields=[field], problems=["example"],
+                           table=dict(key="U", headers=["ux"], rows=[[1]], total=6000, truncated=True))
+    task._notify()
+    for view, middle in ((dialog, ["solid", "today", "source-1"]), (panel, [])):
+        with pytest.raises(ValueError, match="Select a run"):
+            view.selected_run()
+        cells = [view.runs.item(0, i).text() for i in range(view.runs.columnCount())]
+        assert cells == ["abcdefgh", "(definition deleted)", *middle, "stale: changed"]
+        view.runs.selectRow(0)
+        assert picks.pop() == (run.id,)
+        view._fill_history()
+        assert view.selected_run() == run.id and not picks
+        view._field_chosen()
+        assert picks.pop() == (run.id, "U")
+        text = view.details.toPlainText()
+        assert ("components ['ux']" in text) == (view is dialog)
+        assert "PROBLEM: example" in text and "first 5000 of 6000" in text
+        assert view.table.values.rows == [[1]]
+        view.view_side.setCurrentIndex(1)
+        assert "parent-job" in view.details.toPlainText()
+        view.view_side.setCurrentIndex(0)
+        assert picks.pop() == (run.id,)
+    task.inspection = {"run_id": run.id, "fields": []}
+    task._notify()
+    for view in (dialog, panel):
+        assert view.field.count() == 0 and not view.table.values.rows
+
+
 def test_kind_switch_enables_the_matching_inputs(window):
     window._actions["Submodel…"].trigger()
     dialog = window._submodel_dialog

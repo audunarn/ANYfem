@@ -2,6 +2,8 @@
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox
 
+from ...application.ports import CallbackStatusPort as QtStatusPort
+
 
 class QtSchedulerPort:
     def __init__(self, parent):
@@ -73,11 +75,3 @@ class QtClipboardPort:
         clipboard.setText(text)
         if clipboard.text() != text:
             raise RuntimeError("Qt clipboard did not retain the copied text")
-
-
-class QtStatusPort:
-    def __init__(self, callback):
-        self.callback = callback
-
-    def publish(self, message):
-        self.callback(message.text, error=message.error, diagnostic=message.diagnostic)

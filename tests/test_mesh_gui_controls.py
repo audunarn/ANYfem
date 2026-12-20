@@ -463,10 +463,7 @@ def test_job_identity_includes_effective_controls_only():
         settings("native", {})
 
 
-@pytest.mark.parametrize("controls_factory", CONTROL_FACTORIES)
-def test_async_submission_records_controls_without_starting_worker(controls_factory):
-    project = Project("queued")
-    captured = []
+def submission_app(project, captured):
     app = SimpleNamespace(
         project=project, session=DocumentSession(project), seeding_overrides={},
         mesh_task_manager=SimpleNamespace(busy=False, submit=lambda *args: captured.append(args)),
@@ -475,12 +472,55 @@ def test_async_submission_records_controls_without_starting_worker(controls_fact
         set_status=lambda message: None, refresh_panels=lambda: None,
     )
     app._store_mesh_strategy = MethodType(AnyFemApp._store_mesh_strategy, app)
+    return app
+
+
+@pytest.mark.parametrize("controls_factory", CONTROL_FACTORIES)
+def test_async_submission_records_controls_without_starting_worker(controls_factory):
+    captured = []
+    app = submission_app(Project("queued"), captured)
     controls = controls_factory()
     record = AnyFemApp.generate_mesh_async(app, 0.2, strategy="native", mesh_controls=controls)
     _, snapshot, settings = captured[0]
     assert settings.controls == controls
     assert MeshControls.from_settings(snapshot.thaw().native_mesh_settings) == controls
     assert record.summary["controls_requested"] == controls.effective_dict("native")
+
+
+@pytest.mark.parametrize("strategy", ["quad_first", "smart_mapped"])
+@pytest.mark.parametrize("source", ["default", "saved", "override"])
+def test_script_and_desktop_resolve_the_same_quad_settings_without_meshing(monkeypatch, strategy, source):
+    from anyfem.quad_first import sg1_quad_options
+
+    saved = dict(quad_options={**sg1_quad_options().to_dict(), "max_local_optimizations": 32},
+                 layout_policy="existing", quad_t3_minimum_angle=12., quad_t3_angle_action="warning")
+    defaults = dict(quad_options=sg1_quad_options().to_dict(), layout_policy="adaptive",
+                    quad_t3_minimum_angle=15., quad_t3_angle_action="error")
+    requested = {"default": {"strategy": strategy}, "saved": {}, "override": defaults}[source]
+    expected = saved if source == "saved" else defaults
+    captured = []
+
+    def host():
+        project = Project("saved")
+        if source != "default":
+            project.set_native_mesh_settings(NativeMeshSettings.create(0.25, backend=strategy, parameters=saved))
+        return submission_app(project, captured)
+
+    def stop_at_owner(self, size, **settings):
+        captured.append(settings)
+        raise RuntimeError("reached mesher boundary")
+
+    monkeypatch.setattr(Project, "generate_mesh", stop_at_owner)
+    with pytest.raises(RuntimeError, match="reached mesher boundary"):
+        AnyFemApp.generate_mesh(host(), 0.25, **requested)
+    AnyFemApp.generate_mesh_async(host(), 0.25, **requested)
+    script, (_, snapshot, desktop) = captured
+    assert script["strategy"] == desktop.strategy == strategy
+    assert script["quad_options"] == desktop.quad_options
+    persisted = snapshot.thaw().native_mesh_settings.to_dict()["parameters"]
+    assert desktop.quad_options.to_dict() == persisted["quad_options"] == expected["quad_options"]
+    for name in ("layout_policy", "quad_t3_minimum_angle", "quad_t3_angle_action"):
+        assert script[name] == getattr(desktop, name) == persisted[name] == expected[name]
 
 
 @pytest.mark.parametrize("controls_factory", CONTROL_FACTORIES)

@@ -1,5 +1,5 @@
 """Qt model/view representation of project records and persistent entity references."""
-from PySide6.QtCore import Qt,QTimer
+from PySide6.QtCore import Qt, QTimer, QItemSelection, QItemSelectionModel
 from .theme import overlay as _overlay
 from PySide6.QtGui import QStandardItem, QStandardItemModel, QColor, QBrush
 from PySide6.QtWidgets import QTreeView,QHeaderView,QMenu,QLineEdit,QVBoxLayout,QWidget,QPushButton
@@ -12,6 +12,39 @@ from ...presentation.sets import is_user_set,set_geometry_references
 
 LOAD_CASE_CHILD_LIMIT=200  # steps listed under a series; the rest are summarised
 SEARCH_DEBOUNCE_MS=150
+RECORD_ROLE = Qt.ItemDataRole.UserRole
+ATTRIBUTE_ROWS = {"supports", "masses", "load", "imperfections"}
+LOAD_PANEL_ROWS = ATTRIBUTE_ROWS | {"wet_surfaces", "connections"}
+MESH_SIZE_ROWS = {"mesh_size_properties", "mesh_size_new"}
+
+
+def _record_row(attribute, record, key=None, *, stale=False):
+    if key is None:
+        key = record.id
+    state = getattr(record, "status", "")
+    status = str(getattr(state, "value", state))
+    if stale:
+        status += " (stale)"
+    return key, str(getattr(record, "name", key)), status, (attribute, key)
+
+
+def _sync_children(parent, rows):
+    """Keep unchanged Qt items, including their expansion and selection."""
+    if parent.rowCount() == len(rows) and all(
+        (child := parent.child(i)).text() == text and child.data(RECORD_ROLE) == data
+        for i, (text, data) in enumerate(rows)
+    ):
+        return
+    children = []
+    for text, data in rows:
+        child = QStandardItem(text)
+        child.setEditable(False)
+        child.setData(data, RECORD_ROLE)
+        children.append(child)
+    parent.removeRows(0, parent.rowCount())
+    if children:
+        parent.appendRows(children)
+
 
 class QtModelTree(QTreeView):
     def __init__(self, app):
@@ -75,13 +108,27 @@ class QtModelTree(QTreeView):
         if actions is not None:actions.close()
 
     def dismiss_feature_selection(self):
-        from PySide6.QtCore import QItemSelectionModel
+        collections = {"geometry", "sets", "wet_surfaces", "connections", "members"}
+        indices = [index for index in self.selectionModel().selectedRows()
+                   if isinstance(value := index.data(RECORD_ROLE), (tuple, list)) and value[0] in collections]
+        self._select_rows(indices, QItemSelectionModel.Deselect)
+
+    def _select_rows(self, indices, flag):
+        """Submit consecutive siblings as a single Qt selection range."""
+        if not indices:
+            return
+        ordered = iter(sorted(indices, key=lambda index: self._row_order.get(index, -1)))
+        first = last = next(ordered)
+        changes = QItemSelection()
+        for index in ordered:
+            if index.row() != last.row() + 1 or index.parent() != last.parent():
+                changes.select(first, last)
+                first = index
+            last = index
+        changes.select(first, last)
         prior=self._refreshing;self._refreshing=True
         try:
-            for index in self.selectionModel().selectedRows():
-                value=index.data(Qt.UserRole)
-                if isinstance(value,(tuple,list)) and value[0] in {"geometry","sets","wet_surfaces","connections","members"}:
-                    self.selectionModel().select(index,QItemSelectionModel.Deselect|QItemSelectionModel.Rows)
+            self.selectionModel().select(changes, flag | QItemSelectionModel.Rows)
         finally:self._refreshing=prior
 
     def search(self,text):
@@ -119,14 +166,12 @@ class QtModelTree(QTreeView):
         try:
             self.project=self.app.project
             geometry=self.project.geometry
-            owners=self.generated_entity_owners()
             owned={kind:set() for kind in ("vertex","edge","face")}
-            generated={}
-            for ref,feature_id in owners.items():
+            feature_refs = {}
+            for ref,feature_id in self.generated_entity_owners().items():
                 owned[ref.kind].add(ref.id)
-                generated.setdefault(feature_id,{}).setdefault(ref.kind,[]).append(ref.id)
-            member_edges = {use.edge_id for use in geometry.member_edge_uses.values()}
-            owned["edge"].update(member_edges)
+                feature_refs.setdefault(feature_id, []).append(ref)
+            owned["edge"].update(use.edge_id for use in geometry.member_edge_uses.values())
             self._sync_group("Beams", [(identifier, geometry.members[identifier].name or f"Beam {identifier}",
                                        f"{len(geometry.members[identifier].edge_use_ids)} segments", ("members",identifier))
                                       for identifier in bounded_entity_ids(geometry.members,self.query)])
@@ -142,140 +187,177 @@ class QtModelTree(QTreeView):
                 for record in geometry.features.records
                 if record.kind in {"geometry.sketch.plane","geometry.sketch.extrude"}
             ])
-            sets=[region for region in self.project.regions if is_user_set(region)]
-            contents={}
-            unresolved=set()
-            for region in sets:
-                try:contents[region.id]=set_geometry_references(self.project,region.id)
-                except (ValueError,KeyError):contents[region.id]=();unresolved.add(region.id)
-            self._sync_group("Sets",[(region.id,region.name,"unresolved" if region.id in unresolved else "Mesh-bound (inspect set)" if region.domain.value=="mesh" else str(len(contents[region.id])),("sets",region.id)) for region in sets])
-            for identifier,(item,_) in self._rows["Sets"].items():
-                item.removeRows(0,item.rowCount())
-                refs=contents[identifier]
-                for kind in ("vertex","edge","face"):
-                    by_id={ref.id:ref for ref in refs if ref.kind==kind}
-                    for key in bounded_entity_ids(sorted(by_id),self.query):
-                        child=QStandardItem(f"{kind.capitalize()} {key}");child.setEditable(False)
-                        child.setData(by_id[key],Qt.UserRole);item.appendRow(child)
-            wet=list(self.project.wet_surfaces)
-            wet_contents={}
-            for surface in wet:
-                try:wet_contents[surface.id]=self.wet_surface_references(surface)
-                except (ValueError,KeyError):wet_contents[surface.id]=None
-            self._sync_group("Wet surfaces",[(surface.id,surface.name,"unresolved" if wet_contents[surface.id] is None else str(len(wet_contents[surface.id])),("wet_surfaces",surface.id)) for surface in wet])
-            for identifier,(item,_) in self._rows["Wet surfaces"].items():
-                item.removeRows(0,item.rowCount())
-                for ref in sorted(wet_contents.get(identifier) or (),key=lambda ref:(ref.kind,ref.id)):
-                    if self.query and self.query not in str(ref.id):continue
-                    child=QStandardItem(f"{ref.kind.capitalize()} {ref.id}");child.setEditable(False)
-                    child.setData(ref,Qt.UserRole);item.appendRow(child)
-            for label,attribute in [("Features","geometry"),("Materials","materials"),("Plate sections","plate_sections"),("Beam sections","beam_sections"),("Load cases","load_cases"),("Supports","supports"),("Masses","masses"),("Connections","connections"),("Imperfections","imperfections"),("Coordinate systems","coordinate_systems"),("Output requests","output_requests"),("Meshes","mesh_records"),("Analyses","analyses"),("Jobs","jobs")]:
-                values=getattr(self.project,attribute,{})
-                if attribute=="geometry":
-                    history=getattr(geometry,"features",None)
-                    values={} if history is None else {record.feature_id:record for record in history.records}
-                pairs=values.items() if hasattr(values,"items") else enumerate(values)
-                rows=[];children_of={}
-                for key,value in pairs:
-                    if attribute=="load_cases":
-                        # Steps hang under their series definition (or, for cases
-                        # generated by copying, under a group named by the series).
-                        if value.parent is not None:continue
-                        if value.series is not None and value.times is None:
-                            children_of.setdefault(f"series:{value.series}",[]).append(value);continue
-                    key=getattr(value,"id",key)
-                    if attribute=="materials":key=self.project.material_ids.get(value.name,key)
-                    state=getattr(value,"status","")
-                    status=str(getattr(state,"value",state))
-                    if attribute=="jobs" and self.app._job_is_stale(value):
-                        status += " (stale)"
-                    if attribute=="mesh_records" and value.source_model_hash!=self.app.session.revision.model_hash:
-                        status += " (stale)"
-                    if attribute=="load_cases" and value.times is not None:
-                        children_of[key]=self.project.series_children(value.name)
-                        status=f"series, {len(children_of[key])} steps"
-                    rows.append((key,str(getattr(value,"name",key)),status,(attribute,key)))
-                if attribute=="load_cases":
-                    for group,cases in children_of.items():
-                        if group.startswith("series:"):
-                            rows.append((group,group.split(":",1)[1],f"series, {len(cases)} cases",("series",group.split(":",1)[1])))
-                self._sync_group(label,rows)
-                if attribute=="load_cases":
-                    for group,cases in children_of.items():
-                        item=self._rows[label][group][0];item.removeRows(0,item.rowCount())
-                        for case in cases[:LOAD_CASE_CHILD_LIMIT]:
-                            child=QStandardItem(case.name);child.setEditable(False)
-                            child.setData(("load_cases",case.id),Qt.UserRole);item.appendRow(child)
-                        if len(cases)>LOAD_CASE_CHILD_LIMIT:
-                            more=QStandardItem(f"... {len(cases)-LOAD_CASE_CHILD_LIMIT} more");more.setEditable(False);item.appendRow(more)
-                if attribute=="geometry":
-                    for feature_id,(item,_) in self._rows[label].items():
-                        item.removeRows(0,item.rowCount())
-                        if feature_id not in self.exploded_feature_ids:continue
-                        for kind,identifiers in generated.get(feature_id,{}).items():
-                            branch=QStandardItem(f"Generated {kind}s ({len(identifiers)})");branch.setEditable(False)
-                            item.appendRow(branch)
-                            for identifier in bounded_entity_ids(sorted(identifiers),self.query):
-                                child=QStandardItem(f"{kind.capitalize()} {identifier}");child.setEditable(False)
-                                child.setData(geometry.entity_ref(kind,identifier),Qt.UserRole);branch.appendRow(child)
+            # Resolve each record once for its children, visibility and highlight.
+            # This map lives only for this refresh. Clicks resolve live records.
+            collections = {}
+            sets = (region for region in self.project.regions if is_user_set(region))
+            self._sync_collections("Sets", "sets", sets, collections)
+            self._sync_collections("Wet surfaces", "wet_surfaces", self.project.wet_surfaces, collections)
+            self._sync_features(feature_refs)
+            self._sync_records("Materials", "materials")
+            self._sync_records("Plate sections", "plate_sections")
+            self._sync_records("Beam sections", "beam_sections")
+            self._sync_load_cases()
+            self._sync_records("Supports", "supports", collections)
+            self._sync_records("Masses", "masses", collections)
+            self._sync_records("Connections", "connections", collections)
+            self._sync_records("Imperfections", "imperfections", collections)
+            self._sync_records("Coordinate systems", "coordinate_systems")
+            self._sync_records("Output requests", "output_requests")
+            self._sync_group("Meshes", self._mesh_rows())
+            self._sync_records("Analyses", "analyses")
+            jobs, results = self._job_rows()
+            self._sync_group("Jobs", jobs)
             loads=[]
             for case in self.project.load_cases.values():
                 for collection in ("point_loads","pressures","line_loads","surface_tractions","wet_pressures","connection_loads"):
                     for value in getattr(case,collection,()):
                         label=f"{case.name}: Wet pressure ({value.kind})" if collection=="wet_pressures" else f"{case.name}: Connection load ({value.name})" if collection=="connection_loads" else f"{case.name}: {type(value).__name__}"
                         loads.append((value.id,label,"",("load",value.id)))
+                        self._resolve_row(collections, "load", value)
             unit=self.project.units
             mesh_rows=[('new','New mesh size…','',('mesh_size_new',None)),("editor","Define mesh sizes in Mesh…","",("mesh_size_editor",None))]
             mesh_rows.extend((value.id,value.name+' — '+unit.format(value.size,'length'),'Named property',('mesh_size_properties',value.id)) for value in sorted(self.project.mesh_size_properties.values(),key=lambda x:(x.name.casefold(),x.id)))
             mesh_rows.extend((id(value),value.name+" — "+unit.format(value.size,"length"),"radius "+unit.format(value.radius,"length")+", growth "+str(value.growth),("refinements",id(value))) for value in self.project.refinements if not hasattr(value,"property_id"))
             self._sync_group("Mesh sizes",mesh_rows)
             self._sync_group("Loads",loads)
-            self._sync_group("Results",[(job.result_artifact_id,job.name,"stale" if self.app._job_is_stale(job) else "",("result",job.result_artifact_id)) for job in self.project.jobs.values() if job.result_artifact_id])
-            self._index_rows(owners)
+            self._sync_group("Results", results)
+            self._index_rows(feature_refs, collections)
             self.refresh_visibility(rebuild=True)
             self.sync_from_selection()
         finally:
             self._refreshing=False
-        selected=[index.data(Qt.UserRole) for index in self.selectionModel().selectedRows()]
-        collection=[]
-        for value in selected:
-            try:collection.extend(self.collection_references(value))
-            except (ValueError,KeyError):pass
-        for value in selected:
-            if isinstance(value,(tuple,list)) and value[0]=="members":collection.extend(self.beam_references(value[1]))
-        self.app.viewport.set_collection_highlight(collection)
+        selected = (index.data(RECORD_ROLE) for index in self.selectionModel().selectedRows())
+        self.app.viewport.set_collection_highlight(
+            ref for value in selected if isinstance(value, (tuple, list))
+            for ref in collections.get(tuple(value), ())
+        )
+
+    def _sync_records(self, label, attribute, collections=None):
+        records = getattr(self.project, attribute)
+        pairs = records.items() if hasattr(records, "items") else enumerate(records)
+        rows = []
+        for key, record in pairs:
+            key = getattr(record, "id", key)
+            if attribute == "materials":
+                key = self.project.material_ids.get(record.name, key)
+            if collections is not None:
+                self._resolve_row(collections, attribute, record)
+            rows.append(_record_row(attribute, record, key))
+        self._sync_group(label, rows)
+
+    def _sync_features(self, feature_refs):
+        geometry = self.project.geometry
+        self._sync_group("Features", [
+            _record_row("geometry", record, record.feature_id) for record in geometry.features.records
+        ])
+        for feature_id, (item, _) in self._rows["Features"].items():
+            generated = {}
+            if feature_id in self.exploded_feature_ids:
+                for ref in feature_refs.get(feature_id, ()):
+                    generated.setdefault(ref.kind, []).append(ref.id)
+            _sync_children(item, [(f"Generated {kind}s ({len(ids)})", None)
+                                  for kind, ids in generated.items()])
+            for i, (kind, ids) in enumerate(generated.items()):
+                _sync_children(item.child(i), [
+                    (f"{kind.capitalize()} {key}", geometry.entity_ref(kind, key))
+                    for key in bounded_entity_ids(sorted(ids), self.query)
+                ])
+
+    def _sync_load_cases(self):
+        # Derived steps belong to their definition. Copied cases get a named group.
+        rows = []
+        children = {}
+        for case in self.project.load_cases.values():
+            if case.parent is not None:
+                continue
+            if case.times is not None:
+                steps = children[case.id] = self.project.series_children(case.name)
+                rows.append((case.id, case.name, f"series, {len(steps)} steps", ("load_cases", case.id)))
+            elif case.series is not None:
+                children.setdefault(f"series:{case.series}", []).append(case)
+            else:
+                rows.append(_record_row("load_cases", case))
+        for key, cases in children.items():
+            if key.startswith("series:"):
+                name = key.removeprefix("series:")
+                rows.append((key, name, f"series, {len(cases)} cases", ("series", name)))
+        self._sync_group("Load cases", rows)
+        for key, (item, _) in self._rows["Load cases"].items():
+            cases = children.get(key, ())
+            items = [(case.name, ("load_cases", case.id)) for case in cases[:LOAD_CASE_CHILD_LIMIT]]
+            if len(cases) > LOAD_CASE_CHILD_LIMIT:
+                items.append((f"... {len(cases) - LOAD_CASE_CHILD_LIMIT} more", None))
+            _sync_children(item, items)
+
+    def _resolve_row(self, collections, attribute, record):
+        key = (attribute, record.id)
+        try:
+            refs = self.collection_references(key, record)
+        except (ValueError, KeyError):
+            return None
+        collections[key] = refs
+        return refs
+
+    def _sync_collections(self, label, attribute, records, collections):
+        rows = []
+        for record in records:
+            refs = self._resolve_row(collections, attribute, record)
+            if refs is None:
+                status = "unresolved"
+            elif attribute == "sets" and record.domain.value == "mesh":
+                status = "Mesh-bound (inspect set)"
+            else:
+                status = str(len(refs))
+            rows.append((record.id, record.name, status, (attribute, record.id)))
+        self._sync_group(label, rows)
+        for identifier, (item, _) in self._rows[label].items():
+            refs = collections.get((attribute, identifier), ())
+            if attribute == "sets":
+                children = []
+                for kind in ("vertex", "edge", "face"):
+                    by_id = {ref.id: ref for ref in refs if ref.kind == kind}
+                    children.extend((f"{kind.capitalize()} {key}", by_id[key])
+                                    for key in bounded_entity_ids(sorted(by_id), self.query))
+            else:
+                children = [(f"{ref.kind.capitalize()} {ref.id}", ref)
+                            for ref in sorted(refs, key=lambda ref: (ref.kind, ref.id))
+                            if not self.query or self.query in str(ref.id)]
+            _sync_children(item, children)
 
     def wet_surface_references(self,surface):
         """The plates a wet surface covers, resolved like a set's members."""
         if surface.region is not None:return set_references(self.project,surface.region.id)
         return tuple(self.project.geometry.resolve_ref(surface.ref))
 
-    def collection_references(self,value):
+    def collection_references(self, value, record=None):
         """Geometry behind a set or wet-surface row, for highlight and hiding."""
         if not isinstance(value,(tuple,list)):return ()
-        if value[0] in {'supports','masses','load','imperfections'}:
-            from ...commands import _attribute_container
+        if value[0] in ATTRIBUTE_ROWS:
             from ...load_assignment import attribute_targets
-            return attribute_targets(self.project,_attribute_container(self.project,str(value[1]))[3])
+            if record is None:
+                from ...commands import _attribute_container
+                record = _attribute_container(self.project, str(value[1]))[3]
+            return attribute_targets(self.project, record)
         if value[0]=="sets":return set_geometry_references(self.project,value[1])
         if value[0]=="wet_surfaces":
-            surface=next((item for item in self.project.wet_surfaces if item.id==value[1]),None)
-            return () if surface is None else self.wet_surface_references(surface)
+            if record is None:
+                record = next((item for item in self.project.wet_surfaces if item.id == value[1]), None)
+            return () if record is None else self.wet_surface_references(record)
         if value[0]=="connections":
-            connection=next((item for item in self.project.connections if item.id==value[1]),None)
-            return () if connection is None else tuple(self.project.connection_targets(connection))
+            if record is None:
+                record = next((item for item in self.project.connections if item.id == value[1]), None)
+            return () if record is None else tuple(self.project.connection_targets(record))
         return ()
 
-    def _index_rows(self,owners):
+    def _index_rows(self, feature_refs, collections):
         """Rebuild indexes after structural edits, including duplicate refs."""
         self._ref_rows={};self._beam_refs={};self._ref_beams={}
         self._visibility_rows={};self._visibility_keys={}
         self._row_order={}
-        feature_refs={}
-        for ref,identifier in owners.items():feature_refs.setdefault(identifier,[]).append(ref)
         def visit(parent):
             for row in range(parent.rowCount()):
-                item=parent.child(row);value=item.data(Qt.UserRole);refs=()
+                item=parent.child(row);value=item.data(RECORD_ROLE);refs=()
                 self._row_order[item.index()]=len(self._row_order)
                 if hasattr(value,"kind"):
                     refs=(value,)
@@ -284,11 +366,11 @@ class QtModelTree(QTreeView):
                     if value[0]=="geometry":refs=feature_refs.get(value[1],())
                     elif value[0]=="members":
                         refs=self.beam_references(value[1])
+                        collections[tuple(value)] = refs
                         self._beam_refs[value[1]]=frozenset(refs)
                         for ref in refs:self._ref_beams.setdefault(ref,set()).add(value[1])
-                    elif value[0] in {"sets","wet_surfaces","connections","supports","masses","load","imperfections"}:
-                        try:refs=self.collection_references(value)
-                        except (ValueError,KeyError):pass
+                    else:
+                        refs = collections.get(tuple(value), ())
                 keys=frozenset(self.app.viewport.visibility.key(ref) for ref in refs)
                 if isinstance(value,(tuple,list)) and value[0]=="coordinate_systems":
                     system=self.project.coordinate_systems.get(value[1])
@@ -298,23 +380,27 @@ class QtModelTree(QTreeView):
                     token=id(item)
                     self._visibility_rows[token]=(item,keys)
                     for key in keys:self._visibility_keys.setdefault(key,set()).add(token)
-                visit(item)
+                if item.hasChildren():
+                    visit(item)
         visit(self._model.invisibleRootItem())
 
     def refresh_visibility(self,*,rebuild=False):
         """Update only rows affected by visibility changes, in every occurrence."""
         hidden=frozenset(self.app.viewport.visibility.hidden)
+        if not hidden and not self._hidden_keys:
+            return
         if rebuild:affected=self._visibility_rows
         else:
             affected=set()
             for key in hidden ^ self._hidden_keys:
                 affected.update(self._visibility_keys.get(key,()))
+        normal, muted = QBrush(), QBrush(QColor(_overlay("muted")))
         for token in affected:
             item,keys=self._visibility_rows[token]
             count=len(keys & hidden)
             fully_hidden=bool(keys) and count==len(keys)
             tooltip="Hidden in viewport" if fully_hidden else "Partly hidden in viewport" if count else ""
-            brush=QBrush(QColor(_overlay("muted"))) if fully_hidden else QBrush()
+            brush = muted if fully_hidden else normal
             if item.foreground()!=brush:item.setForeground(brush)
             if item.toolTip()!=tooltip:item.setToolTip(tooltip)
         self._hidden_keys=hidden
@@ -325,7 +411,7 @@ class QtModelTree(QTreeView):
             parent=QStandardItem(label);parent.setEditable(False)
             self._model.appendRow(parent);self._groups[label]=parent
             self._rows[label]={}
-        existing=self._rows[label];wanted={key for key,*_ in rows}
+        existing=self._rows[label];wanted={row[0] for row in rows}
         for key in tuple(existing):
             if key not in wanted:
                 parent.removeRow(existing[key][0].row());existing.pop(key)
@@ -334,14 +420,14 @@ class QtModelTree(QTreeView):
             if pair is None:
                 item=QStandardItem(text);item.setEditable(False)
                 badge=QStandardItem(state);badge.setEditable(False)
-                item.setData(data,Qt.UserRole);parent.appendRow([item,badge])
+                item.setData(data,RECORD_ROLE);parent.appendRow([item,badge])
                 existing[key]=(item,badge)
                 if label in {"Construction planes","Sketches"}:self.expand(parent.index())
             else:
                 item,badge=pair
                 if item.text()!=text:item.setText(text)
                 if badge.text()!=state:badge.setText(state)
-                if item.data(Qt.UserRole)!=data:item.setData(data,Qt.UserRole)
+                if item.data(RECORD_ROLE)!=data:item.setData(data,RECORD_ROLE)
 
     @staticmethod
     def _property_value(value):
@@ -360,98 +446,153 @@ class QtModelTree(QTreeView):
             dialog=RecordTableDialog(self.app,category);windows[category]=dialog
         dialog.show();dialog.raise_();dialog.activateWindow();return dialog
 
-    def mousePressEvent(self,event):
-        value=self.indexAt(event.position().toPoint()).siblingAtColumn(0).data(Qt.UserRole)
-        if event.button()==Qt.RightButton and (self._property_value(value) or isinstance(value,(tuple,list)) and value[0]=='sets' or self.category_name(self.indexAt(event.position().toPoint())) is not None):
-            # Native row focus may change; geometry selection remains authoritative.
-            previous=self._refreshing;self._refreshing=True
-            try:super().mousePressEvent(event)
-            finally:self._refreshing=previous
-            return
+    def mousePressEvent(self, event):
+        if event.button() == Qt.RightButton:
+            index = self.indexAt(event.position().toPoint())
+            value = index.siblingAtColumn(0).data(RECORD_ROLE)
+            is_set = isinstance(value, (tuple, list)) and value[0] == "sets"
+            if is_set or self._property_value(value) or self.category_name(index) is not None:
+                # Native row focus may change. Keep the current canvas selection.
+                previous = self._refreshing
+                self._refreshing = True
+                try:
+                    return super().mousePressEvent(event)
+                finally:
+                    self._refreshing = previous
         super().mousePressEvent(event)
 
-    def set_menu(self,identifier):
-        from ...presentation.sets import SetMembershipRequest
-        project=self.app.project;session=self.app.session;revision=session.revision.id
-        refs=self.app.geometry_actions.references();region=project.regions[identifier]
-        menu=QMenu(self)
-        def guard():
-            if self.app.session is not session or self.app.project is not project or session.revision.id!=revision:raise ValueError('The model changed; open the set menu again.')
-        for label,remove in (('Add to set',False),('Remove from set',True)):
-            request=SetMembershipRequest.capture(project,identifier,refs,remove=remove)
-            action=menu.addAction(label);action.setEnabled(is_geometry_set(region) and bool(request.references) and not (session.read_only or project.read_only_reason))
-            action.setToolTip('This project is read-only' if session.read_only or project.read_only_reason else request.explanation)
-            def apply(checked=False,request=request):
-                guard();command=request.command(self.app.project,read_only=session.read_only)
-                if command is None:self.app.set_status('Set membership is unchanged.');return
-                self.app.run(command)
-            action.triggered.connect(self.app.guarded(apply))
-        if not is_geometry_set(region):
-            reason=menu.addAction('Membership is defined by the source scope.');reason.setEnabled(False)
-        elif not refs:
-            reason=menu.addAction('Select geometry in the canvas or worktree first.');reason.setEnabled(False)
+    def _record_actions(self, menu, value, validate, *, rename=None, delete=None):
+        """Keep the record guard live until the chosen action actually runs."""
+        def add(label, callback, *, editing=False):
+            def run():
+                validate(editing)
+                callback()
+
+            action = menu.addAction(label, self.app.guarded(run))
+            if editing:
+                action.setEnabled(not self.app.session.read_only)
+
         menu.addSeparator()
-        menu.addAction(self.app._actions['Hide selected']);menu.addAction(self.app._actions['Show selected'])
-        menu.addAction('Edit / inspect',lambda:self.app.guarded(lambda:(guard(),self.edit_record(('sets',identifier))))())
-        if is_geometry_set(region):
-            rename=menu.addAction('Rename set…',lambda:self.app.guarded(lambda:(guard(),self.app.geometry_actions.rename_set(identifier)))());rename.setEnabled(not session.read_only)
-        delete=menu.addAction('Delete',lambda:self.app.guarded(lambda:(guard(),self.app._delete_tree_items((f'region:{identifier}',))))());delete.setEnabled(not session.read_only)
+        menu.addAction(self.app._actions["Hide selected"])
+        menu.addAction(self.app._actions["Show selected"])
+        add("Edit / inspect", lambda: self.edit_record(value))
+        if rename is not None:
+            add("Rename set…", rename, editing=True)
+        if delete is not None:
+            add("Delete", delete, editing=True)
         return menu
 
-    def property_menu(self,value):
+    def set_menu(self, identifier):
+        from ...presentation.sets import SetMembershipRequest
+
+        project, session = self.app.project, self.app.session
+        revision = session.revision.id
+        refs = self.app.geometry_actions.references()
+        manual = is_geometry_set(project.regions[identifier])
+        read_only = session.read_only or project.read_only_reason
+        menu = QMenu(self)
+
+        def guard(_editing=False):
+            if self.app.session is not session or self.app.project is not project or session.revision.id != revision:
+                raise ValueError("The model changed; open the set menu again.")
+
+        for label, remove in (("Add to set", False), ("Remove from set", True)):
+            request = SetMembershipRequest.capture(project, identifier, refs, remove=remove)
+
+            def apply(request=request):
+                guard()
+                command = request.command(self.app.project, read_only=session.read_only)
+                if command is None:
+                    self.app.set_status("Set membership is unchanged.")
+                    return
+                self.app.run(command)
+
+            action = menu.addAction(label, self.app.guarded(apply))
+            action.setEnabled(manual and bool(request.references) and not read_only)
+            action.setToolTip("This project is read-only" if read_only else request.explanation)
+        if not manual:
+            menu.addAction("Membership is defined by the source scope.").setEnabled(False)
+        elif not refs:
+            menu.addAction("Select geometry in the canvas or worktree first.").setEnabled(False)
+        return self._record_actions(
+            menu, ("sets", identifier), guard,
+            rename=(lambda: self.app.geometry_actions.rename_set(identifier)) if manual else None,
+            delete=lambda: self.app._delete_tree_items((f"region:{identifier}",)),
+        )
+
+    def property_menu(self, value):
         from ...property_assignment import SelectionAssignment
-        attribute,key=value;session=self.app.session
-        request=SelectionAssignment.capture(self.app.project,attribute,key,self.app.selection.ordered_items)
-        menu=QMenu(self);action=menu.addAction('Apply to selection')
-        action.setEnabled(bool(request.references) and not session.read_only)
-        action.setToolTip('This project is read-only' if session.read_only else request.explanation if not request.references else f'Apply to {len(request.references)} selected entities')
-        if not request.references:
-            hint=menu.addAction(request.explanation);hint.setEnabled(False)
+
+        attribute, key = value
+        session = self.app.session
+        request = SelectionAssignment.capture(self.app.project, attribute, key, self.app.selection.ordered_items)
+        menu = QMenu(self)
+
+        def check_session():
+            if self.app.session is not session:
+                raise ValueError("The project changed; open the menu again")
+
         def apply():
-            if self.app.session is not session:raise ValueError('The project changed; open the menu again')
-            command=request.command(self.app.project,read_only=self.app.session.read_only)
-            self.app.run(command)
-        action.triggered.connect(self.app.guarded(apply))
-        def chosen(callback,*,editing=False):
-            if self.app.session is not session:raise ValueError('The project changed; open the menu again')
-            request.validate(self.app.project,read_only=self.app.session.read_only if editing else False,require_selection=False)
-            return callback()
-        menu.addSeparator()
-        menu.addAction(self.app._actions['Hide selected']);menu.addAction(self.app._actions['Show selected'])
-        menu.addAction('Edit / inspect',lambda:self.app.guarded(lambda:chosen(lambda:self.edit_record(value)))())
-        if attribute=='mesh_size_properties':
+            check_session()
+            self.app.run(request.command(self.app.project, read_only=session.read_only))
+
+        def validate(editing):
+            check_session()
+            request.validate(self.app.project, read_only=editing and session.read_only, require_selection=False)
+
+        action = menu.addAction("Apply to selection", self.app.guarded(apply))
+        action.setEnabled(bool(request.references) and not session.read_only)
+        hint = f"Apply to {len(request.references)} selected entities" if request.references else request.explanation
+        action.setToolTip("This project is read-only" if session.read_only else hint)
+        if not request.references:
+            menu.addAction(request.explanation).setEnabled(False)
+        delete = None
+        if attribute == "mesh_size_properties":
             from ...mesh_sizes import DeleteMeshSizeProperty
-            remove=menu.addAction('Delete',lambda:self.app.guarded(lambda:chosen(lambda:self.app.run(DeleteMeshSizeProperty(request.record.id)),editing=True))())
-            remove.setEnabled(not session.read_only)
-        if attribute in {'plate_sections','beam_sections'}:
-            key=self.item_key(value)
-            remove=menu.addAction('Delete',lambda:self.app.guarded(lambda:chosen(lambda:self.app._delete_tree_items((key,)),editing=True))())
-            remove.setEnabled(not session.read_only)
-        return menu
+            delete = lambda: self.app.run(DeleteMeshSizeProperty(request.record.id))
+        elif attribute in {"plate_sections", "beam_sections"}:
+            item_key = self.item_key(value)
+            delete = lambda: self.app._delete_tree_items((item_key,))
+        return self._record_actions(menu, value, validate, delete=delete)
 
     def _picked(self,*_):
         if self._refreshing:
             return
-        refs=[index.data(Qt.UserRole) for index in self.selectionModel().selectedRows()]
-        if len(refs)==1 and isinstance(refs[0],(tuple,list)) and refs[0][0] in {'mesh_size_properties','mesh_size_new'}:return
-        planes=[ref[1] for ref in refs if isinstance(ref,(tuple,list)) and ref[0]=="coordinate_systems"
-                and ref[1] in self.project.coordinate_systems and self.project.coordinate_systems[ref[1]].kind=="cartesian"]
-        features=[ref[1] for ref in refs if isinstance(ref,(tuple,list)) and ref[0]=="geometry"]
-        collections=[]
-        for value in refs:
-            if isinstance(value,(tuple,list)) and value[0] in {"sets","wet_surfaces","connections","supports","masses","load","imperfections"}:
-                try:collections.extend(self.collection_references(value))
-                except (ValueError,KeyError) as exc:self.app.set_status(str(exc),error=True)
-        for value in refs:
-            if isinstance(value,(tuple,list)) and value[0]=="members":collections.extend(self.beam_references(value[1]))
-        refs=[ref for ref in refs if hasattr(ref,"kind") and hasattr(ref,"id")]
-        refs=list(dict.fromkeys(refs+collections))
+        selected = self.selectionModel().selectedRows()
+        refs, collections, members = [], [], []
+        features, planes = [], []
+        for index in selected:
+            value = index.data(RECORD_ROLE)
+            if not isinstance(value, (tuple, list)):
+                if hasattr(value, "kind") and hasattr(value, "id"):
+                    refs.append(value)
+                continue
+            attribute, key = value
+            if attribute in MESH_SIZE_ROWS and len(selected) == 1:
+                return
+            if attribute == "coordinate_systems":
+                system = self.project.coordinate_systems.get(key)
+                if system is not None and system.kind == "cartesian":
+                    planes.append(key)
+            elif attribute == "geometry":
+                features.append(key)
+            elif attribute == "members":
+                members.append(key)
+            elif attribute == "sets" or attribute in LOAD_PANEL_ROWS:
+                try:
+                    collections.extend(self.collection_references(value))
+                except (ValueError, KeyError) as exc:
+                    self.app.set_status(str(exc), error=True)
+        # Preserve pick priority. Selection.restore removes duplicates in order.
+        refs.extend(collections)
+        for key in members:
+            refs.extend(self.beam_references(key))
         self._tree_driven=True
         try:
-            if refs and len({ref.kind for ref in refs})==1:self.app.selection.set_mode(refs[0].kind)
+            if refs and all(ref.kind == refs[0].kind for ref in refs):
+                self.app.selection.set_mode(refs[0].kind)
             self.app.selection.restore(refs)
-            self.app.viewport.set_feature_highlight(features)
-            self.app.viewport.set_collection_highlight(refs)
+            self.app.viewport.set_tree_highlight(features, refs)
         finally:self._tree_driven=False
         if (not self.app.viewport.construction_active and any(
                 self.project.geometry.features.get(identifier).kind in {"geometry.sketch.plane","geometry.sketch.extrude"}
@@ -463,14 +604,12 @@ class QtModelTree(QTreeView):
 
     def _inspect_clicked(self,index):
         if self._refreshing:return
-        value=index.siblingAtColumn(0).data(Qt.UserRole)
-        if isinstance(value,(tuple,list)) and value[0] in {'mesh_size_properties','mesh_size_new'}:
-            self.app.guarded(lambda:self.edit_record(value))();return
-        if isinstance(value,(tuple,list)) and value[0] in {'supports','masses','load','wet_surfaces','connections','imperfections'}:
+        value=index.siblingAtColumn(0).data(RECORD_ROLE)
+        if isinstance(value, (tuple, list)) and (value[0] in MESH_SIZE_ROWS or value[0] in LOAD_PANEL_ROWS):
             self.app.guarded(lambda:self.edit_record(value))()
 
     def _activated(self,index):
-        value=index.data(Qt.UserRole)
+        value=index.data(RECORD_ROLE)
         if isinstance(value,(tuple,list)) and value[0]=="jobs":
             self.app.guarded(lambda:self.app.panels["Results"].activate_job(value[1]))()
         elif isinstance(value,(tuple,list)) and value[0]=="result":
@@ -487,62 +626,81 @@ class QtModelTree(QTreeView):
         prefix={"wet_surfaces":"wet_surface","connections":"connection","geometry":"feature","materials":"material","plate_sections":"plate_section","beam_sections":"beam_section","load_cases":"case","supports":"support","masses":"mass","imperfections":"imperfection","coordinate_systems":"coordinate","regions":"region","mesh_records":"mesh","analyses":"analysis","jobs":"job","output_requests":"output_request"}.get(attribute,attribute)
         return f"{prefix}:{key}"
 
-    def _context_menu(self,position):
-        index=self.indexAt(position)
+    def _context_menu(self, position):
+        menu = self._menu_at(position)
+        if menu is not None:
+            try:
+                menu.exec(self.viewport().mapToGlobal(position))
+            finally:
+                menu.deleteLater()
+
+    def _menu_at(self, position):
+        index = self.indexAt(position)
         if not index.isValid():
-            if self.app.viewport.location_callout.reference is not None:
-                menu=QMenu(self);self._location_actions(menu)
-                menu.exec(self.viewport().mapToGlobal(position));menu.deleteLater()
-            return
-        category=self.category_name(index)
-        if category is not None:
-            menu=QMenu(self)
+            if self.app.viewport.location_callout.reference is None:
+                return None
+            menu = QMenu(self)
             self._location_actions(menu)
-            menu.addAction('Open table',lambda:self.open_table(category))
-            if category=='Sets':
+            return menu
+        category = self.category_name(index)
+        if category is not None:
+            menu = QMenu(self)
+            self._location_actions(menu)
+            menu.addAction("Open table", lambda: self.open_table(category))
+            if category == "Sets":
                 def sets_tools():
-                    self.app.notebook.select('Definitions');self.app.panels['Definitions'].region_name.setFocus();self.app.set_status('Sets: create from geometry or mesh selection, or combine existing sets.')
-                new=menu.addAction('New set…',lambda:self.app.guarded(lambda:self.app.geometry_actions.new_set(refs=()))());new.setEnabled(not self.app.session.read_only)
-                menu.addAction('Sets tools…',sets_tools)
-            if category=='Mesh sizes':
-                new=menu.addAction('New mesh size…',lambda:self.app.guarded(lambda:self.edit_record(('mesh_size_new',None)))());new.setEnabled(not self.app.session.read_only)
-            menu.exec(self.viewport().mapToGlobal(position));menu.deleteLater();return
-        value=index.siblingAtColumn(0).data(Qt.UserRole)
-        if isinstance(value,(tuple,list)) and value[0]=='sets':
-            menu=self.set_menu(value[1]);self._location_actions(menu)
-            menu.exec(self.viewport().mapToGlobal(position));menu.deleteLater();return
-        if self._property_value(value):
-            menu=self.property_menu(value);self._location_actions(menu)
-            menu.exec(self.viewport().mapToGlobal(position));menu.deleteLater();return
-        if isinstance(value,(tuple,list)) and value[0]=='mesh_size_editor':
-            self.app.notebook.select('Mesh');return
-        if not self.selectionModel().isSelected(index):self.setCurrentIndex(index)
-        values=[item.data(Qt.UserRole) for item in self.selectionModel().selectedRows()]
-        keys=tuple(key for value in values if (key:=self.item_key(value)))
-        if not keys:return
-        refs=self.app.geometry_actions.references()
-        menu=self.app.geometry_actions.menu_for(refs,self) if refs else QMenu(self)
-        self._location_actions(menu,value)
+                    self.app.notebook.select("Definitions")
+                    self.app.panels["Definitions"].region_name.setFocus()
+                    self.app.set_status("Sets: create from geometry or mesh selection, or combine existing sets.")
+
+                new = menu.addAction("New set…", self.app.guarded(lambda: self.app.geometry_actions.new_set(refs=())))
+                new.setEnabled(not self.app.session.read_only)
+                menu.addAction("Sets tools…", sets_tools)
+            elif category == "Mesh sizes":
+                new = menu.addAction("New mesh size…", self.app.guarded(lambda: self.edit_record(("mesh_size_new", None))))
+                new.setEnabled(not self.app.session.read_only)
+            return menu
+        value = index.siblingAtColumn(0).data(RECORD_ROLE)
+        if isinstance(value, (tuple, list)) and value[0] == "sets":
+            menu = self.set_menu(value[1])
+        elif self._property_value(value):
+            menu = self.property_menu(value)
+        else:
+            return self._selection_menu(index, value)
+        self._location_actions(menu)
+        return menu
+
+    def _selection_menu(self, index, value):
+        if isinstance(value, (tuple, list)) and value[0] == "mesh_size_editor":
+            self.app.notebook.select("Mesh")
+            return None
+        if not self.selectionModel().isSelected(index):
+            self.setCurrentIndex(index)
+        values = (item.data(RECORD_ROLE) for item in self.selectionModel().selectedRows())
+        keys = tuple(key for item in values if (key := self.item_key(item)))
+        if not keys:
+            return None
+        refs = self.app.geometry_actions.references()
+        menu = self.app.geometry_actions.menu_for(refs, self) if refs else QMenu(self)
+        self._location_actions(menu, value)
         menu.addAction(self.app._actions["Hide selected"])
         menu.addAction(self.app._actions["Show selected"])
         menu.addSeparator()
-        menu.addAction("Edit / inspect",lambda:self.app.guarded(lambda:self.edit_record(index.siblingAtColumn(0).data(Qt.UserRole)))())
+        menu.addAction("Edit / inspect", self.app.guarded(
+            lambda: self.edit_record(index.siblingAtColumn(0).data(RECORD_ROLE))))
         if not any(key.startswith("members:") for key in keys):
-            menu.addAction("Delete",lambda:self.app.guarded(lambda:self.app._delete_tree_items(keys))())
-        value=index.siblingAtColumn(0).data(Qt.UserRole)
-        if isinstance(value,(tuple,list)) and value[0]=="sets" and is_geometry_set(self.project.regions[value[1]]):
-            menu.addAction("Rename set…",lambda:self.app.guarded(lambda:self.app.geometry_actions.rename_set(value[1]))())
+            menu.addAction("Delete", self.app.guarded(lambda: self.app._delete_tree_items(keys)))
         if all(key.startswith("feature:") for key in keys):
             if len(keys) == 1:
                 identifier = int(keys[0].split(":", 1)[1])
                 record = self.project.geometry.features.get(identifier)
                 if record.kind in {"geometry.sketch.plane", "geometry.sketch.extrude"}:
-                    menu.addAction("Cut plate with sketch…", lambda checked=False, identifier=identifier:
-                                   self.app.guarded(lambda: self.app.cut_plate_with_sketch(identifier))())
-            for label,action in [("Expose / collapse topology","explode"),("Suppress / resume","suppress"),("Rename","rename"),("Dependencies","dependencies")]:
-                menu.addAction(label,lambda checked=False,action=action:self.app.guarded(lambda:self.app._tree_action(action,keys))())
-        menu.exec(self.viewport().mapToGlobal(position))
-        menu.deleteLater()
+                    menu.addAction("Cut plate with sketch…", self.app.guarded(
+                        lambda: self.app.cut_plate_with_sketch(identifier)))
+            for label, action in (("Expose / collapse topology", "explode"), ("Suppress / resume", "suppress"),
+                                  ("Rename", "rename"), ("Dependencies", "dependencies")):
+                menu.addAction(label, self.app.guarded(lambda action=action: self.app._tree_action(action, keys)))
+        return menu
 
     def _location_actions(self, menu, value=None):
         reference=value if isinstance(value,EntityRef) else None
@@ -574,7 +732,7 @@ class QtModelTree(QTreeView):
             return self.app.geometry_actions.edit(refs if any(ref in refs for ref in member_refs) else member_refs)
         if not isinstance(value,(tuple,list)):return
         attribute,key=value
-        if attribute in {'mesh_size_properties','mesh_size_new'}:
+        if attribute in MESH_SIZE_ROWS:
             from .mesh_size_editor import MeshSizeDialog
             definition=self.project.mesh_size_properties.get(key) if attribute=='mesh_size_properties' else None
             return MeshSizeDialog(self.app,definition).exec()
@@ -593,7 +751,7 @@ class QtModelTree(QTreeView):
             record=next(record for name,record in values.items() if getattr(record,"id",self.project.material_ids.get(name,name))==key)
             operation={"materials":"AddMaterial","plate_sections":"AddPlateSection","beam_sections":"AddBeamSection"}[attribute]
             self.app.panels["Sections"].load_values(operation,**{"material" if attribute=="materials" else "section":record});page="Sections"
-        elif attribute in {"supports","masses","wet_surfaces","connections","imperfections","load"}:
+        elif attribute in LOAD_PANEL_ROWS:
             from ...commands import _attribute_container
             record=_attribute_container(self.project,str(key))[3]
             self.app.panels["Loads & BC"].edit_existing(record);page="Loads & BC"
@@ -610,50 +768,45 @@ class QtModelTree(QTreeView):
 
     def sync_from_selection(self):
         if getattr(self,"_tree_driven",False):return
-        from PySide6.QtCore import QItemSelection,QItemSelectionModel
-        prior=self._refreshing;self._refreshing=True
-        try:
-            selected=self.selectionModel().selectedRows()
-            wanted={index for index in selected if isinstance(index.data(Qt.UserRole),(tuple,list)) and index.data(Qt.UserRole)[0]!="members"}
-            refs=set(self.app.selection.items)
-            beams=set()
-            for ref in refs:
-                wanted.update(item.index() for item in self._ref_rows.get(ref,()))
-                beams.update(self._ref_beams.get(ref,()))
-            for identifier in beams:
-                if self._beam_refs[identifier] <= refs:
-                    wanted.add(self._rows["Beams"][identifier][0].index())
-            current=set(selected)
-            for indices,flag in ((current-wanted,QItemSelectionModel.Deselect),(wanted-current,QItemSelectionModel.Select)):
-                if not indices:continue
-                changes=QItemSelection()
-                for index in sorted(indices,key=lambda index:self._row_order.get(index,-1)):changes.select(index,index)
-                self.selectionModel().select(changes,flag|QItemSelectionModel.Rows)
-        finally:
-            self._refreshing=prior
+        current = set(self.selectionModel().selectedRows())
+        wanted = {index for index in current
+                  if isinstance(value := index.data(RECORD_ROLE), (tuple, list)) and value[0] != "members"}
+        refs = set(self.app.selection)
+        beams = set()
+        for ref in refs:
+            wanted.update(item.index() for item in self._ref_rows.get(ref, ()))
+            beams.update(self._ref_beams.get(ref, ()))
+        for identifier in beams:
+            if self._beam_refs[identifier] <= refs:
+                wanted.add(self._rows["Beams"][identifier][0].index())
+        self._select_rows(current - wanted, QItemSelectionModel.Deselect)
+        self._select_rows(wanted - current, QItemSelectionModel.Select)
+
+    def _job_rows(self):
+        jobs, results = [], []
+        for job in self.project.jobs.values():
+            stale = self.app._job_is_stale(job)
+            jobs.append(_record_row("jobs", job, stale=stale))
+            if job.result_artifact_id:
+                key = job.result_artifact_id
+                results.append((key, job.name, "stale" if stale else "", ("result", key)))
+        return jobs, results
+
+    def _mesh_rows(self):
+        current = self.app.session.revision.model_hash
+        return [_record_row("mesh_records", mesh, stale=mesh.source_model_hash != current)
+                for mesh in self.project.mesh_records.values()]
 
     def refresh_job_states(self):
         """Synchronize job/result rows without traversing geometry."""
-        self.project=self.app.project
-        jobs=[];results=[]
-        for job in self.project.jobs.values():
-            stale=self.app._job_is_stale(job)
-            state=str(getattr(job.status,"value",job.status))+(" (stale)" if stale else "")
-            jobs.append((job.id,job.name,state,("jobs",job.id)))
-            if job.result_artifact_id:
-                results.append((job.result_artifact_id,job.name,"stale" if stale else "",("result",job.result_artifact_id)))
-        self._sync_state_groups((("Jobs",jobs),("Results",results)))
+        self.project = self.app.project
+        jobs, results = self._job_rows()
+        self._sync_state_groups((("Jobs", jobs), ("Results", results)))
 
     def refresh_mesh_states(self):
         """Synchronize the small mesh branch without rebuilding topology."""
-        self.project=self.app.project
-        rows=[]
-        for mesh in self.project.mesh_records.values():
-            state=getattr(mesh,"status","")
-            state=str(getattr(state,"value",state))
-            if mesh.source_model_hash!=self.app.session.revision.model_hash:state += " (stale)"
-            rows.append((mesh.id,mesh.name,state,("mesh_records",mesh.id)))
-        self._sync_state_groups((("Meshes",rows),))
+        self.project = self.app.project
+        self._sync_state_groups((("Meshes", self._mesh_rows()),))
 
     def _sync_state_groups(self,groups):
         prior=self._refreshing;self._refreshing=True

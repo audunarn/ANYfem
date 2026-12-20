@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import traceback
 from typing import Any, Iterable
 
 from ..commands import Command
@@ -23,6 +22,26 @@ class TaskViewModel:
     busy: bool
     has_mesh: bool
     has_solution: bool
+
+
+def required_items(selection, kind: str, count: int | None = None) -> list[Any]:
+    """Check the active mode and the selection size before a panel action."""
+    if selection.mode != kind:
+        raise ValueError(
+            f"switch to {mode_label(kind)} mode first "
+            f"(currently {mode_label(selection.mode)})"
+        )
+    items = selection.items
+    if not items:
+        raise ValueError(
+            f"select at least one {mode_label(kind).lower()} first"
+        )
+    if count is not None and len(items) != count:
+        raise ValueError(
+            f"select exactly {count} {mode_label(kind).lower()}s "
+            f"({len(items)} selected)"
+        )
+    return items
 
 
 class TaskPresenter:
@@ -65,35 +84,8 @@ class TaskPresenter:
         return self.controller.execute_many(commands)
 
     def require_selection(self, kind: str, count: int | None = None) -> list[Any]:
-        selection = self.selection
-        if selection.mode != kind:
-            raise ValueError(
-                f"switch to {mode_label(kind)} mode first "
-                f"(currently {mode_label(selection.mode)})"
-            )
-        items = list(selection.items)
-        if not items:
-            raise ValueError(
-                f"select at least one {mode_label(kind).lower()} first"
-            )
-        if count is not None and len(items) != count:
-            raise ValueError(
-                f"select exactly {count} {mode_label(kind).lower()}s "
-                f"({len(items)} selected)"
-            )
-        return items
+        return required_items(self.selection, kind, count)
 
     def report_error(self, error: BaseException) -> None:
-        if self.status is None:
-            return
-        self.status.publish(
-            StatusMessage(
-                f"{type(error).__name__}: {error}",
-                error=True,
-                diagnostic={
-                    "type": type(error).__name__,
-                    "message": str(error),
-                    "traceback": traceback.format_exc(),
-                },
-            )
-        )
+        if self.status is not None:
+            self.status.publish(StatusMessage.from_exception(error))

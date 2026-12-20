@@ -701,6 +701,21 @@ def _check_plan_body(body: dict, python: Optional[Path] = None, route: Optional[
     return packet, ""
 
 
+def _planning_timeout(geometry) -> float:
+    """Allow for exact curved-trim proofs without delaying planar fallback."""
+    from anygeometry.surfaces import Plane
+
+    faces = len(geometry.faces)
+    baseline = max(120.0, 3.0 * faces)
+    # A curved support can require proofs against every neighbouring face.
+    # The serial reference took about 7.2 s/face on the 91-face T3 closure.
+    # Allow roughly twice that rate for a single free-threaded worker.
+    if any(face.surface is not None and not isinstance(face.surface, Plane)
+           for face in geometry.faces.values()):
+        return max(baseline, min(1800.0, 16.0 * faces))
+    return baseline
+
+
 def try_prepare(geometry, operands, *, cancellation_check: Optional[Callable[[str], None]] = None, seam_policy=None,
                 **injection):
     """Run plan in the child, adopt + apply in this process.  Returns the applied ``BatchState`` or None (serial path).
@@ -738,7 +753,7 @@ def try_prepare(geometry, operands, *, cancellation_check: Optional[Callable[[st
     python = injection.pop("python", None) or locate_runtime()
     if python is None:
         return _unavailable("runtime missing (set %s or install runtime-314t beside the application)" % ENV_RUNTIME)
-    timeout = injection.pop("timeout", max(120.0, 3.0 * faces))
+    timeout = injection.pop("timeout") if "timeout" in injection else _planning_timeout(geometry)
     health_kwargs = {k: v for k, v in injection.items() if k in ("temp_root", "python_args_health", "extra_env", "lock_path")}
     if "python_args_health" in health_kwargs:
         health_kwargs["python_args"] = health_kwargs.pop("python_args_health")

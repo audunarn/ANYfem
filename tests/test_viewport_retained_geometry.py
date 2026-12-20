@@ -242,13 +242,16 @@ def test_real_viewer_hover_applies_one_mask_pass_and_rejection_clears(viewport, 
     assert len(updates) == 2
 
 
-def test_modern_selection_does_not_adapt_discarded_legacy_refs():
+def test_modern_selection_does_not_adapt_discarded_legacy_refs(monkeypatch):
     view = SceneViewport()
     view.initialize_state(Selection("face"))
-    view._event_refs = lambda event: pytest.fail("modern selection took legacy adaptation path")
+    monkeypatch.setattr("anyfem.presentation.viewport.parse_entity_tag",
+                        lambda tag: pytest.fail("modern selection took legacy adaptation path"))
     view._handle_selection_event(SimpleNamespace(gesture="box", operation="replace",
-        hits=[SimpleNamespace(owner=EntityRef("face", i)) for i in range(100)]))
+        hits=[SimpleNamespace(owner=EntityRef("face", i)) for i in range(100)]
+             + [SimpleNamespace(owner=None, key="ent_face101")]))
     assert view.selection.items == [EntityRef("face", i) for i in range(100)]
+    assert "no supported" in view.selection.last_rejection
 
 
 def test_selection_order_duplicates_and_rejections_survive_hash_membership():
@@ -283,12 +286,16 @@ def test_large_selection_uses_bounded_equality_work():
             return self.identity == other.identity
 
     selection = Selection("face")
-    selection._filter = SimpleNamespace(explain_rejection=lambda ref: None)
+    selection._filter = SimpleNamespace(explain_rejection=lambda ref: None, accepts=lambda ref: True)
     refs = [Ref(i) for i in range(400)]
     selection.apply(refs)
     selection.apply([Ref(i) for i in range(200, 600)], "add")
     selection.apply([Ref(i) for i in range(400, 800)], "toggle")
     assert [ref.identity for ref in selection.items] == list(range(400)) + list(range(600, 800))
+    assert Ref.comparisons < 5000
+    Ref.comparisons = 0
+    selection.invert(Ref(i) for i in range(800))
+    assert [ref.identity for ref in selection.items] == list(range(400, 600))
     assert Ref.comparisons < 5000
 
 

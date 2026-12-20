@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import tkinter as tk
-import traceback
 from tkinter import ttk
 
+from ..application.ports import StatusMessage, send_status
 from ..scripting import (
     ScriptConflictError,
     ScriptError,
@@ -280,15 +280,7 @@ class ScriptingPanel(ttk.Frame):
             self._task = self._runner.submit(source)
         except (ValueError, TypeError, PermissionError, RuntimeError) as error:
             self._write(f"{type(error).__name__}: {error}\n")
-            self.app.set_status(
-                f"{type(error).__name__}: {error}",
-                error=True,
-                diagnostic={
-                    "type": type(error).__name__,
-                    "message": str(error),
-                    "traceback": traceback.format_exc(),
-                },
-            )
+            send_status(self.app.set_status, StatusMessage.from_exception(error))
             self._task = None
             return
         self._run_button.configure(state="disabled")
@@ -344,15 +336,7 @@ class ScriptingPanel(ttk.Frame):
             return
         except (ValueError, TypeError, PermissionError, RuntimeError) as error:
             self._write(f"Rejected: {type(error).__name__}: {error}\n")
-            self.app.set_status(
-                f"{type(error).__name__}: {error}",
-                error=True,
-                diagnostic={
-                    "type": type(error).__name__,
-                    "message": str(error),
-                    "traceback": traceback.format_exc(),
-                },
-            )
+            send_status(self.app.set_status, StatusMessage.from_exception(error))
             return
 
         self._write(outcome.stdout)
