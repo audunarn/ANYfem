@@ -233,9 +233,10 @@ def _require_consistent(built: Any) -> None:
 
     fe_mesh = built.fe_model.mesh
     mesh = built.mesh
+    shells = mesh.shells
     for face_id, element_ids in mesh.elements_of_face.items():
         for element_id in element_ids:
-            nodes = mesh.shells.get(int(element_id))
+            nodes = shells.get(int(element_id))
             solved = fe_mesh.elements.get(int(element_id))
             if nodes is None or solved is None:
                 raise SubmodelError("SOURCE_INCONSISTENT",

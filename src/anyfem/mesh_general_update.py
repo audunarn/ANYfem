@@ -645,6 +645,8 @@ def _verify_sizes(project, old_mesh, mesh, settings, records, prior, check, plan
     met_zones = set()
     active_zones = {i for i, zone in enumerate(project.refinements)
                     if zone.center is not None and zone.size < settings.target_size}
+    # Only hole trims compare against the parent cells; merge that map once.
+    old_ids = old_mesh.shells.keys() if plan.hole_edges else ()
     for record in records:
         face, = record["faces"]
         check("verify achieved general surface sizing")
@@ -658,7 +660,6 @@ def _verify_sizes(project, old_mesh, mesh, settings, records, prior, check, plan
         tol = g.tolerance.effective_length(float(max(edges)))
         generated = sizes
         if plan.hole_edges and face == plan.patched_face:
-            old_ids = old_mesh.shells.keys()
             generated = sizes[[e not in old_ids for e in mesh.elements_of_face[face]]]
         pure_removal = plan.removes_material and not plan.hole_edges and plan.patched_face == face
         if face not in plan.retained and not pure_removal:
