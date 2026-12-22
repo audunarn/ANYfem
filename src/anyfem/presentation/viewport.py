@@ -374,15 +374,26 @@ class SceneViewport:
         previous = getattr(self, "_retained_result", None)
         topology=getattr(scene,"_retained_topology_key",None)
         same_topology=(topology is not None and topology==getattr(self,"_retained_result_topology",None))
-        if (retained is not None and previous is not None
+        reusable = (retained is not None and previous is not None
                 and (previous[0] == retained[0] or same_topology)
                 and len(previous[1]) == len(retained[1])
-                and SceneViewport._retained_result_is_current(self, previous)):
-            for handle, (mesh, options) in zip(previous[1], retained[1]):
-                if same_topology and not np.array_equal(handle.mesh.positions,mesh.positions):
-                    handle.update_positions(mesh.positions)
-                handle.update_scalar_fields(element_scalars=mesh.element_scalars,node_scalars=mesh.node_scalars)
-                handle.update_appearance(scalar_range=scene.result_scalar_range, colormap=scene.result_colormap)
+                and SceneViewport._retained_result_is_current(self, previous))
+        if reusable:
+            try:
+                for handle, (mesh, options) in zip(previous[1], retained[1]):
+                    if same_topology and not np.array_equal(handle.mesh.positions,mesh.positions):
+                        handle.update_positions(mesh.positions)
+                    handle.update_scalar_fields(element_scalars=mesh.element_scalars,node_scalars=mesh.node_scalars)
+                    handle.update_appearance(scalar_range=scene.result_scalar_range, colormap=scene.result_colormap)
+            except (ValueError,FloatingPointError):
+                # Validated with what the earlier drawing still had, such as its
+                # range. The complete drawing below is validated on its own.
+                reusable = False
+            except Exception:
+                # Some batches have the new contour and others the earlier one.
+                SceneViewport._drop_retained_result(self)
+                raise
+        if reusable:
             current=(retained[0],previous[1],previous[2],scene.result_mesh,retained[4] if len(retained)>4 else (None,)*len(previous[1]))
             styles=getattr(self,"_retained_styles",None)
             if styles is not None and styles[0] is previous:

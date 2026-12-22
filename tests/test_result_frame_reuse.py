@@ -302,3 +302,43 @@ def test_the_camera_sample_follows_a_quick_switch():
     view.show(scene(mesh))
     assert view.update_result_field(Field('sy','Pa',element_values={1:10.}),**options) is True
     assert view._interaction_scene is None
+
+
+def validating(view):
+    """The value checks of the WebGPU backend, on upload and on every change."""
+    from any3dview.webgpu.renderer import scalar_payload
+    upload=view.canvas.add_mesh_arrays
+    def add_mesh_arrays(mesh,**options):
+        handle=upload(mesh,**options)
+        handle.update_appearance(scalar_range=options.get('scalar_range'),colormap=options.get('colormap'))
+        scalar_payload(mesh,handle.appearance)
+        handle._validate_mesh=lambda candidate:scalar_payload(candidate,handle.appearance)
+        return handle
+    view.canvas.add_mesh_arrays=add_mesh_arrays
+
+
+@pytest.mark.parametrize('before,after',[((1e-21,0.),(0.,2e19)),((2e19,0.),(0.,1e-30))])
+def test_a_redraw_of_the_same_geometry_accepts_what_a_new_drawing_accepts(before,after):
+    # As after another request reopened the saved result: no layout is passed on.
+    view,mesh=setup();validating(view);mesh.beams={2:(1,2)}
+    def drawing(values):
+        made=scene(mesh);points=made.faces[0].polygons[0]
+        made.lines.append(Polyline(MeshEntityRef('element',2),points[:2]+(0.,0.,1.),color='red'))
+        made.result_field=Field('sx','Pa',element_values=dict(enumerate(values,1)));made.result_scalar_range=(0.,max(values))
+        prepare_frame(snapshot(view),made);return made
+    first,second=drawing(before),drawing(after)
+    assert first._prepared_result_batches[0]==second._prepared_result_batches[0]
+    assert len(first._prepared_result_batches[1])==2
+    with np.errstate(under='raise'):view.show(first);view.show(second)
+    handles=view._retained_result[1]
+    assert {handle.appearance.scalar_range for handle in handles}=={(0.,max(after))}
+    assert sorted(value for handle in handles for value in handle.mesh.element_scalars.tolist())==sorted(float(np.float32(value)) for value in after)
+    assert view._scene is second and not any(handle.removed for handle in handles)
+
+
+def test_a_redraw_that_fails_midway_leaves_no_mixed_contour():
+    view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first);handles=list(view._retained_result[1])
+    second=scene(mesh,value=9);prepare_frame(snapshot(view),second)
+    with patch.object(MeshHandle,'update_appearance',side_effect=RuntimeError('lost')),pytest.raises(RuntimeError,match='lost'):view.show(second)
+    assert view._retained_result is None and all(handle.removed for handle in handles)
+    view.show(second);assert view._retained_result[1][0].mesh.element_scalars.tolist()==[9.]
