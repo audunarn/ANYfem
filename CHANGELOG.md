@@ -11,6 +11,7 @@
   one; a saved result too large for the quick switch is drawn anew instead of refused. A redraw that fails midway clears the view
   instead of leaving two contours. Pin ANYpostFE 23000b3 (ANYpostFE #3) and ANYfatigue b14ea16 (ANYfatigue #7); both also
   include their new MCP provider.
+- ANYfem can be used by any LLM through MCP: `anyfem.automation` registers the domain `fem` for the `anymcp` host (entry point group `anymcp.providers`; no new dependency). It covers projects, about 60 modelling commands, undo, checks, meshing, solving, results, saving and the report. Nothing changes for the GUI or for scripts.
 - Pin ANYmesher 793e946 (ANYmesher #48) for faster mesh quality checks, mapped connectivity and local repair.
 - Pin ANYgeometry b3c6b17 for planar spline boundaries and the sector60 support and seam proofs from ANYgeometry #84. Sampling angular pipe intersections very close to a fold endpoint remains unreliable.
 - The solve build creates all shells in one batch with `anyfesolver.create_shell_elements` (ANYfeSolver#110, its stated guard limits apply); pin ANYfeSolver bbd9e1f. A solver without the function builds them one at a time, as before. The model is unchanged: on the floating tripod (63,309 Q4 and 972 S3) the shell build took 3.42 s instead of 6.57 s (median of 7, unprofiled), with the same element digest. A refused build reports the same error and leaves the same shells as before.

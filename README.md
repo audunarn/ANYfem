@@ -542,6 +542,48 @@ stack.redo()          # and comes back with the same IDs
 Undo restores IDs exactly, which is what keeps loads and sections pointing at
 the things the user attached them to.
 
+## Use from an LLM (MCP)
+
+ANYfem registers the domain `fem` for the `anymcp` host, an MCP server that any MCP
+client can start. ANYfem itself gets no MCP or LLM dependency: the operations are plain
+data in `anyfem.automation`, and the host finds them through the entry point group
+`anymcp.providers`. The other ANY* packages register their own domains, so one server
+offers them all.
+
+```
+python -m anymcp serve --root C:/path/to/work --allow-write
+```
+
+- `describe_commands` and `run_commands` use the same undoable commands as the GUI and a
+  script. A list of commands is one step: if one is refused, the model is unchanged. A
+  command can name what it creates, and later commands in the list use `$name`, or
+  `$name.id` for a field of a record. Undo puts back the whole saved project.
+  A list that would leave a record naming something that is gone, such as a combination
+  of a deleted load case, is refused.
+- Known limit: analyses and output requests saved in ANYfem's window cannot be edited
+  here. The common edits that would break one are refused, but not all: extending a load
+  series renames its steps, a series can replace a load case of the same name, the last
+  load case can be deleted, and so can the feature an output request refers to. Solving
+  such an analysis then gives an error. The window's own commands have the same limit.
+  If an opened project already has a broken reference, mend all of that record at once.
+  After a refused edit, a punched hole may be shown as `frozen`; its geometry is unchanged.
+- `check_model`, `mesh` and `solve` run ANYfem's own checks, mesher and analyses. Long work
+  runs in a worker process and is followed with `job` and stopped with `cancel_job`. A
+  nonlinear solve that stops before the final load is reported as `partial`, with the load
+  factor it reached. `mesh` does not change the project.
+- `result_summary`, `result_extremes` and `result_at` return numbers with units, never whole
+  fields. They say `current: false` after any change of the project, loads included, and
+  after a new mesh.
+- Files are read only under `--root`, and written only with `--allow-write`. This also holds
+  for the files beside a project (`.bak`, `.lock`, the `-data` folder) and for pressure
+  tables that a project refers to.
+- Python pressure code cannot be added, and is never run: `solve` refuses a project that has
+  it, also when you approved the code in ANYfem.
+- The server has its own open project. It does not connect to a running ANYfem window; use
+  a saved project to move between them.
+
+Client configuration is described in the `anymcp` README.
+
 ## Loads
 
 Loads attach to geometry and live in named cases, which combine with factors:
