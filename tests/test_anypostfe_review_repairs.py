@@ -319,6 +319,7 @@ def test_storage_records_belong_to_the_open_reader(tmp_path):
     assert field.read_component('ux',0)[0]!=first[0]
     np.testing.assert_array_equal(field.read(0)[0,0],field.read_component('ux',0)[0])
     field.read_component('uy',1);assert reader.asked==1  # once per reader
+    assert all('provenance' not in record for record in dataset._transport[1]['displacement'])
     dataset.close();assert dataset._transport is None
 
 
@@ -349,8 +350,43 @@ def test_a_component_switch_checks_its_source_inside_the_request(tmp_path,monkey
         def __eq__(self,other):return True
         __hash__=None
     app._persisted_geometry_key=Same();app._persisted_component=('displacement','ux')
+    app._persisted_generation=dataset.open_generation()
     app.show_persisted_result('displacement',component='ux',scale=0.)
     assert requests[-1][0](threading.Event())[0].node_values
     app.show_persisted_result('displacement',component='uy',scale=0.)
     with pytest.raises(ValueError,match='submitted mesh is unavailable'):requests[-1][0](threading.Event())
+    dataset.close()
+
+
+def test_a_reopened_result_is_not_drawn_on_the_earlier_geometry(tmp_path,monkeypatch):
+    import h5py
+    import anyfem.application.workflow as workflow
+    from anyfem.application.workflow import WorkbenchWorkflow
+    from anyfem.ui.scene import Scene
+    dataset=sidecar(tmp_path);dataset.prepare_metadata();built=[]
+    mesh=SimpleNamespace(nodes={17:(0.,0.,0.)},beams={},shells={})
+    def build(*args,**kwargs):
+        built.append(kwargs['component']);return Scene(result_field=Field('displacement','m',node_values={17:1.}),result_mesh=mesh)
+    monkeypatch.setattr(workflow,'build_persisted_result_scene',build)
+    class App(WorkbenchWorkflow):
+        solution=None;project=SimpleNamespace(jobs={});mesh=None;result_datasets={'job':dataset};active_job_id='job';_view_mode='results'
+        def _request_result(self,load,publish,**kwargs):publish(load(threading.Event()))
+        def retained_result_mesh(self,job):return mesh
+        def _job_is_stale(self,job):return False
+        def active_case(self):return None
+        def _with_attributes(self,scene,**kwargs):return scene
+        def _update_view_label(self):pass
+        def set_status(self,*args,**kwargs):pass
+    app=App();app._show_attributes=SimpleNamespace(get=lambda:False);switched=[]
+    app.viewport=SimpleNamespace(visualization=VisualizationStyle(show_beam_sections=False),active_backend='gpu',
+        _retained_result=(b'',[],()),show=lambda scene:None,update_result_field=lambda field,**kwargs:switched.append(field) or True)
+    app.panels={'Results':SimpleNamespace(colormap=lambda:None,display_units=lambda:'SI (m / Pa)',
+        show_result_nodes=lambda:False,show_result_supports=lambda:False,show_result_loads=lambda:False,
+        show_result_masses=lambda:False,show_imperfect_reference=lambda:False)}
+    show=lambda component:app.show_persisted_result('displacement',component=component,scale=1.)
+    show('ux');show('uy');assert built==['ux'] and len(switched)==1
+    dataset.release_reader()
+    with h5py.File(dataset.path,'r+') as handle:handle['fields/displacement/values'][...]+=100.
+    show('uz');assert built==['ux','uz'] and len(switched)==1
+    show('ux');assert built==['ux','uz'] and switched[-1].node_values[17]==100.
     dataset.close()

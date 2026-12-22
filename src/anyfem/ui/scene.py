@@ -1863,16 +1863,12 @@ def persisted_reference_positions(dataset, mesh, ordered_nodes, *, perfect_stage
     return np.asarray([mesh.nodes[node] for node in ordered_nodes], dtype=float)
 
 
-def persisted_display_positions(dataset, mesh, field_key, descriptor, *, frame=0, scale=1.0, reference=None):
-    """Drawn coordinates in sorted node order: saved reference plus scaled displacement.
-
-    ``reference`` passes the coordinates already resolved for an ordinary field
-    of the same result, so that stepping frames does not look them up again.
-    """
+def persisted_display_positions(dataset, mesh, field_key, descriptor, *, frame=0, scale=1.0):
+    """Drawn coordinates in sorted node order: saved reference plus scaled displacement."""
 
     ordered_nodes = sorted(mesh.nodes)
     perfect_stage = descriptor.provenance.get("capacity_stage") in _PERFECT_STAGES
-    positions = reference if reference is not None and not perfect_stage else persisted_reference_positions(
+    positions = persisted_reference_positions(
         dataset, mesh, ordered_nodes, perfect_stage=perfect_stage
     )
     # A stage solved on the unmoved model is deformed by its own vector, not by

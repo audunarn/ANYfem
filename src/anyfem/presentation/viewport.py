@@ -131,29 +131,6 @@ def line_colour_snapper(styles, maximum: int = MAX_LINE_STYLE_GROUPS):
 _DISPLAYED_STATE = ("_scene", "_interaction_scene", "_interaction_scene_active", "_grouped_face_hits", "_grouped_face_hover_keys")
 
 
-def _move_together(moves):
-    """Give all batches of one frame their coordinates, or leave all as they were.
-
-    Returns whether anything moved.
-    """
-    done=[]
-    try:
-        for handle,positions in moves:
-            before=handle.mesh.positions
-            if np.array_equal(before,positions):continue
-            done.append((handle,before));handle.update_positions(positions)
-    except Exception as error:
-        for handle,before in reversed(done):
-            if handle.mesh.positions is before:continue
-            # A refusing redraw reports again after taking the coordinates back.
-            try:handle.update_positions(before)
-            except Exception:pass
-        # Otherwise parts of two frames are shown: the caller draws one anew.
-        error._frame_unmoved=all(np.array_equal(handle.mesh.positions,before) for handle,before in done)
-        raise
-    return bool(done)
-
-
 def _shows(handle, mesh, appearance):
     """Whether a batch has the values and colouring it had."""
     def same(a,b):return a is b or a is not None and b is not None and np.array_equal(a,b,equal_nan=True)
@@ -356,9 +333,7 @@ class SceneViewport:
         try:
             self._render_scene(scene, reset_view=reset_view)
         except Exception as error:
-            # A refused frame moved nothing: the earlier one is still shown.
-            if getattr(error, "_frame_unmoved", False):self.__dict__.update(displayed)
-            else:self._draw_earlier_result(displayed, error)
+            self._draw_earlier_result(displayed, error)
             raise
 
     def _draw_earlier_result(self, displayed, error) -> None:
@@ -413,19 +388,21 @@ class SceneViewport:
                 and SceneViewport._retained_result_is_current(self, previous)):
             styles=getattr(self,"_retained_styles",None)
             if styles is not None and styles[0] is not previous:styles=None
-            if same_topology:
-                moved=[(handle,mesh.positions) for handle,(mesh,options) in zip(previous[1],retained[1])]
-                if styles is not None:moved.extend((handle,mesh.positions) for handle,mesh in zip(styles[3],retained[3]))
-                # The pointer may no longer be over what it was over.
-                if _move_together(moved):self._forget_hover()
             try:
+                if same_topology:
+                    moves=[(handle,mesh.positions) for handle,(mesh,options) in zip(previous[1],retained[1])]
+                    if styles is not None:moves.extend((handle,mesh.positions) for handle,mesh in zip(styles[3],retained[3]))
+                    moves=[(handle,positions) for handle,positions in moves if not np.array_equal(handle.mesh.positions,positions)]
+                    for handle,positions in moves:handle.update_positions(positions)
+                    # The pointer may no longer be over what it was over.
+                    if moves:self._forget_hover()
                 for handle, (mesh, options) in zip(previous[1], retained[1]):
                     handle.update_scalar_fields(element_scalars=mesh.element_scalars,node_scalars=mesh.node_scalars)
                     handle.update_appearance(scalar_range=scene.result_scalar_range, colormap=scene.result_colormap)
                 accepted=True
             except Exception:
-                # Values were checked against the earlier range, or refused:
-                # draw this frame as a new model, which checks them together.
+                # Coordinates and values were checked against the earlier frame:
+                # draw this one as a new model, which checks them together.
                 accepted=False
             if accepted:
                 current=(retained[0],previous[1],previous[2],scene.result_mesh,retained[4] if len(retained)>4 else (None,)*len(previous[1]))
@@ -448,6 +425,8 @@ class SceneViewport:
         self._retained_styles = None
         self._retained_opacity = None
         self.canvas.clear(keep_canvas=True)
+        # Overlays kept by others, such as annotations, went with it.
+        self._drawing_count = getattr(self, "_drawing_count", 0) + 1
         self._clear_hover_state()
         if retained is None:
             self._draw(scene)
@@ -1788,6 +1767,9 @@ class SceneViewport:
         # The viewer reports a hover once per key; unused here, this resets it.
         reset=getattr(self.canvas,"set_hover_callback",None)
         if callable(reset):reset(None)
+        # Repeated clicks cycle through what was under one point; start again.
+        config=getattr(self.canvas,"update_selection_config",None)
+        if callable(config):config()
 
 
     def _clear_hover_state(self) -> None:

@@ -82,21 +82,29 @@ def test_custom_preparation_methods_stay_on_conservative_path():
 
 
 @pytest.mark.parametrize('when',['before','after'])
-def test_refused_coordinates_leave_the_earlier_frame_complete(when):
+@pytest.mark.parametrize('upload',['accepted','refused'])
+def test_refused_coordinates_are_drawn_as_a_new_model(when,upload):
     view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first)
     handles=(*view._retained_result[1],*view._retained_styles[3]);assert len(handles)>1
-    shown=[handle.mesh for handle in handles]
     second=scene(mesh,.25,7);prepare_frame(snapshot(view),second,first._retained_frame_layout)
     accept=MeshHandle.update_positions
     def update(handle,positions):
         if when=='after':accept(handle,positions)
         if handle is handles[-1]:raise ValueError('outside the coordinate range')
         if when=='before':accept(handle,positions)
-    with patch.object(MeshHandle,'update_positions',update),pytest.raises(ValueError,match='coordinate range'):view.show(second)
-    for handle,old in zip(handles,shown):
-        np.testing.assert_array_equal(handle.mesh.positions,old.positions)
-        np.testing.assert_array_equal(handle.mesh.element_scalars,old.element_scalars)
-    assert view._scene is first
+    add=view.canvas.add_mesh_arrays
+    def limited(mesh_,**options):
+        if upload=='refused' and mesh_.positions[:,2].any():raise ValueError('no such model')
+        return add(mesh_,**options)
+    view.canvas.add_mesh_arrays=limited
+    with patch.object(MeshHandle,'update_positions',update):
+        if upload=='accepted':view.show(second)
+        else:
+            with pytest.raises(ValueError,match='no such model'):view.show(second)
+    shown=(*view._retained_result[1],*view._retained_styles[3])
+    assert len(shown)==len(handles) and all(handle.removed for handle in handles)
+    assert view._scene is (second if upload=='accepted' else first)
+    for handle in shown:np.testing.assert_array_equal(handle.mesh.positions[:,2],.25 if upload=='accepted' else 0.)
 
 
 def test_values_refused_in_place_are_drawn_as_a_new_model():
@@ -182,20 +190,6 @@ def test_large_arrays_are_identified_without_a_copy():
     finally:tracemalloc.stop()
 
 
-def test_a_refused_way_back_draws_the_earlier_contour_anew():
-    view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first)
-    handles=(*view._retained_result[1],*view._retained_styles[3]);assert len(handles)>1
-    second=scene(mesh,.25,7);prepare_frame(snapshot(view),second,first._retained_frame_layout)
-    accept=MeshHandle.update_positions;moved=[]
-    def update(handle,positions):
-        if handle is handles[-1] or moved:raise ValueError('refused')
-        moved.append(handle);accept(handle,positions)
-    with patch.object(MeshHandle,'update_positions',update),pytest.raises(ValueError,match='refused'):view.show(second)
-    assert moved and view._scene is first and all(handle.removed for handle in handles)
-    shown=(*view._retained_result[1],*view._retained_styles[3]);assert len(shown)==len(handles)
-    for handle in shown:np.testing.assert_array_equal(handle.mesh.positions[:,2],0.)
-
-
 def test_hover_is_cleared_when_the_drawing_moves_and_kept_when_it_does_not():
     view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first)
     view._clear_hover_state=lambda:SceneViewport._clear_hover_state(view)
@@ -206,7 +200,7 @@ def test_hover_is_cleared_when_the_drawing_moves_and_kept_when_it_does_not():
     assert view._hovered is None and left==[None]
 
 
-@pytest.mark.parametrize('cap',['colours of the new frame','too small','settings changed'])
+@pytest.mark.parametrize('cap',['colours of the new frame','too small','settings changed','software'])
 def test_a_prepared_live_frame_is_charged_for_its_own_colours(cap):
     from anyfem.application.workflow import WorkbenchWorkflow
     from anypostfe.errors import WorkingSetError
@@ -239,6 +233,14 @@ def test_a_prepared_live_frame_is_charged_for_its_own_colours(cap):
     app._live_result_access=SimpleNamespace(reserve_publication=reserve,commit_publication=lambda size:None,discard_publication=lambda:None)
     geometry_of,appearance=app._live_scene_keys(app.panels['Results'],shape,'sx')
     field._live_scene=((geometry_of(0),appearance),sparse)
+    if cap=='software':
+        import anyfem.application.workflow as workflow
+        app.viewport.active_backend='software';built=scene(mesh,.25,7);limit=10**9
+        app.project=None;app._with_attributes=lambda scene_,**kwargs:scene_
+        with patch.object(workflow,'build_result_scene',lambda *args,**kwargs:built):
+            assert app._publish_results_field(field) is True
+        assert shown==[built] and set(charged)=={prepared_publication_bytes(field,built,0)}
+        return
     if cap=='settings changed':
         # Neither switched in place nor charged for the colours of another contour.
         import anyfem.application.workflow as workflow
@@ -281,8 +283,9 @@ def test_moving_the_drawing_also_resets_the_hover_of_the_viewer():
     calls=[];canvas=view.canvas;canvas.preselected_key='element:1'
     canvas.set_preselection=lambda key:calls.append(('preselection',key))
     canvas.set_hover_callback=lambda callback:calls.append(('hover',callback))
+    canvas.update_selection_config=lambda **changes:calls.append(('clicks',tuple(changes)))
     moved=scene(mesh,.25,7);prepare_frame(snapshot(view),moved,first._retained_frame_layout);view.show(moved)
-    assert calls==[('preselection',None),('hover',None)]
+    assert calls==[('preselection',None),('hover',None),('clicks',())]
 
 
 def test_the_viewer_reports_the_same_owner_again_after_the_reset():
@@ -296,3 +299,16 @@ def test_a_line_without_a_segment_is_prepared():
     view,mesh=setup();drawn=scene(mesh);drawn.lines=[Polyline(MeshEntityRef('element',2),np.zeros((1,3)))]
     batches=prepare(view,drawn)[1]
     assert [len(batch.positions) for batch,_ in batches]==[4,0]
+
+
+def test_annotations_are_drawn_again_when_the_canvas_was_cleared():
+    view,mesh=setup();first=scene(mesh);view.show(first)
+    count=view._drawing_count
+    second=scene(mesh,0,1e20);add=view.canvas.add_mesh_arrays
+    def limited(mesh_,**options):
+        if np.nanmax(np.nan_to_num(mesh_.element_scalars) if mesh_.element_scalars is not None else 0.)>100.:raise ValueError('refused')
+        return add(mesh_,**options)
+    view.canvas.add_mesh_arrays=limited
+    def refuse(handle,**values):raise ValueError('refused')
+    with patch.object(MeshHandle,'update_scalar_fields',refuse),pytest.raises(ValueError):view.show(second)
+    assert view._scene is first and view._drawing_count>count

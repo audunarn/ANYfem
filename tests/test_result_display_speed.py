@@ -153,10 +153,9 @@ def test_a_scene_the_template_cannot_prove_is_left_to_the_rebuild(stored):
     base = scenes.build_persisted_result_scene(stored.project, stored.mesh, stored.dataset, "stress_von_mises", frame=0)
     count = len(base.faces), len(base.lines), len(base.points)
     prepare_frame(camera, base, None)
-    layout, positions = base._retained_frame_layout, scenes.persisted_reference_positions(
-        stored.dataset, stored.mesh, sorted(stored.mesh.nodes))
+    layout = base._retained_frame_layout
     capture = lambda scene=base, layout=layout, count=count: frame_template.capture(
-        stored.project, scene, layout, positions, count, sections=True)
+        stored.project, scene, layout, count, sections=True)
     assert capture() is not None
     assert capture(count=(count[0], count[1], 1)) is None                    # points that move
     assert capture(count=(count[0] - 1, count[1], 0)) is None                # a face too few
@@ -354,3 +353,38 @@ def test_a_frame_refused_after_its_positions_were_read_uses_them(stored, monkeyp
     monkeypatch.setattr(scenes, "persisted_display_positions", lambda *a, **k: pytest.fail("displacement read again"))
     monkeypatch.setattr(scenes, "read_persisted_display_field", lambda *a, **k: pytest.fail("field read again"))
     assert drawn(canonical(2, loaded=loaded)[0]) == expected
+
+
+def frame_scene(move):
+    return move.__closure__[[c.cell_contents.__class__ for c in move.__closure__].index(FrameScene)].cell_contents
+
+
+def test_editing_a_drawn_frame_does_not_reach_the_next(stored):
+    canonical, move = first_and_mover(stored, "stress_von_mises", None, scale=50.)
+    for patch in move(1).faces:
+        for records in (patch.polygon_owners, patch.polygon_node_ids):
+            if records:
+                records.reverse()
+    assert drawn(move(2)) == drawn(canonical(2)[0])
+
+
+def test_edited_connectivity_is_not_drawn_from_the_template(stored):
+    _canonical, move = first_and_mover(stored, "stress_von_mises", None, scale=50.)
+    assert move(1) is not None
+    name = "quads" if stored.mesh.quads else "tris"
+    elements = getattr(stored.mesh, name)
+    element, nodes = next(iter(elements.items()))
+    elements[element] = (*nodes[1:], nodes[0])
+    try:
+        assert move(2) is None and frame_scene(move).loaded is not None
+    finally:
+        elements[element] = nodes
+    assert move(2) is not None
+
+
+def test_the_saved_reference_is_read_for_every_frame(stored, monkeypatch):
+    _canonical, move = first_and_mover(stored, "stress_von_mises", None, scale=50.)
+    move(1)
+    monkeypatch.setattr(scenes, "persisted_reference_positions", lambda *a, **k: (_ for _ in ()).throw(ValueError("malformed")))
+    with pytest.raises(ValueError, match="malformed"):
+        move(2)

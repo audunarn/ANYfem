@@ -595,6 +595,11 @@ class ResultField:
 
 
 
+def _storage_records(records):
+    """What reading rows needs; the provenance of a field can be large."""
+    return tuple({name:record[name] for name in ("component","component_shape","case_ids") if name in record} for record in records)
+
+
 class LazyResultDataset:
     def __init__(self, path: str | Path, *, validator=None) -> None:
         self._path = Path(path)
@@ -604,6 +609,7 @@ class LazyResultDataset:
         self._reader_lock = RLock()
         self._post_reader = None
         self._transport = None  # (reader, storage records per field)
+        self._generation = 0  # readers opened so far
         self._closed = False
 
     @property
@@ -627,7 +633,14 @@ class LazyResultDataset:
                 # One active desktop reader leaves room for old/new published
                 # Field/scalar buffers, each admitted by the query-work cap.
                 self._post_reader = open_results(self.path,cache_bytes=CACHE_BYTES-WORKING_BYTES,working_bytes=WORKING_BYTES)
+                self._generation += 1
             return self._post_reader
+
+    def open_generation(self):
+        """Number of the open reader; what an earlier one read may have changed."""
+        with self._reader_lock:
+            self.result_reader()
+            return self._generation
 
     @property
     def metadata_ready(self):return self._header is not None
@@ -647,7 +660,7 @@ class LazyResultDataset:
                           descriptors=descriptors,
                           originals={d["source_key"]:d for d in metadata.get("original_descriptors",())},
                           frames=reader.frames(),tables=reader.table_keys())
-        self._transport=(reader,{key:tuple(records) for key,records in transport.items()})
+        self._transport=(reader,{key:_storage_records(records) for key,records in transport.items()})
         return self
 
     def _transport_descriptors(self,key,reader):
@@ -659,7 +672,7 @@ class LazyResultDataset:
         """
         kept=self._transport
         if kept is None or kept[0] is not reader:kept=self._transport=(reader,{})
-        if key not in kept[1]:kept[1][key]=tuple(reader.components(key))
+        if key not in kept[1]:kept[1][key]=_storage_records(reader.components(key))
         return kept[1][key]
 
     def close(self):

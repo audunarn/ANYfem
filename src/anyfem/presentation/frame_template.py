@@ -21,7 +21,6 @@ from .retained_results import (_decoded_ramp, _digest_value, _has_native_mesh, _
 class FrameTemplate:
     scene: object
     layout: FrameLayout
-    reference: np.ndarray          # undeformed coordinates in sorted node order
     shells: list                   # (face index, polygon count, corners) of consecutive vertices
     shell_rows: np.ndarray         # node row of every shell vertex
     beam_rows: np.ndarray          # (beam, 2) node rows
@@ -65,7 +64,7 @@ def _section_corners(section):
     return prepared.corners
 
 
-def capture(project, scene, layout, reference, base, *, sections):
+def capture(project, scene, layout, base, *, sections):
     """Describe ``scene`` for reuse; ``None`` when a part is not understood.
 
     ``base`` counts the faces, lines and points drawn from the result itself; whatever
@@ -146,7 +145,7 @@ def capture(project, scene, layout, reference, base, *, sections):
     kept = scene.copy()
     kept.result_field = None
     kept._element_index = scene._element_index
-    template = FrameTemplate(kept, layout, reference, shells, shell_rows, beam_rows, sections, line_count, [])
+    template = FrameTemplate(kept, layout, shells, shell_rows, beam_rows, sections, line_count, [])
     if not _locate_batches(template, face_ids, line_ids):
         return None
     _drop_coordinates(template, face_count)
@@ -258,10 +257,12 @@ def redraw(template, field, positions, *, metadata, colouring):
             polygons = []
             for size in width:
                 polygons.append(shells[start:start + size]); start += size
-        scene.faces[index] = replace(old.faces[index], polygons=polygons, colors=colour_of[index])
+        scene.faces[index] = replace(old.faces[index], polygons=polygons, colors=colour_of[index],
+                                     **_own_records(old.faces[index]))
     for (_corners, _z, _members, faces), made in zip(template.sections, sections):
         for index, block in zip(faces, made):
-            scene.faces[index] = replace(old.faces[index], polygons=list(block), colors=colour_of[index])
+            scene.faces[index] = replace(old.faces[index], polygons=list(block), colors=colour_of[index],
+                                     **_own_records(old.faces[index]))
     for (index, colour), points in zip(line_colours, beams):
         scene.lines[index] = replace(old.lines[index], points=points, color=colour)
     scene.legend = legend
@@ -296,6 +297,20 @@ def redraw(template, field, positions, *, metadata, colouring):
     return scene
 
 
+def _own_records(patch):
+    """Copies of the lists that a drawn patch would otherwise share with others."""
+    return {name: list(value) for name in ("polygon_owners", "polygon_visibility_owners", "polygon_node_ids", "outline_groups")
+            if (value := getattr(patch, name)) is not None}
+
+
+def _connectivity(mesh):
+    """What the template's vertex rows were derived from; the mesh may be edited."""
+    native = _native_connectivity(mesh)
+    return None if native is None else (
+        *map(dict, native), list(mesh.nodes), *({key: tuple(ids) for key, ids in groups.items()}
+                                               for groups in (mesh.elements_of_face, mesh.elements_of_edge)))
+
+
 class FrameScene:
     """The prepared scene of one displayed result, captured when first moved."""
 
@@ -307,10 +322,11 @@ class FrameScene:
         kept.result_field = None
         for index in range(base[0]):
             patch = kept.faces[index]
-            kept.faces[index] = replace(patch, colors=[scenes.COLOR_MESH_FILL] * len(patch.colors))
+            kept.faces[index] = replace(patch, colors=[scenes.COLOR_MESH_FILL] * len(patch.colors), **_own_records(patch))
         for index in range(base[1]):
             kept.lines[index] = replace(kept.lines[index], color=scenes.COLOR_BEAM)
         self._source = (project, kept, scene._retained_frame_layout, base, sections)
+        self._connectivity = _connectivity(scene.result_mesh)
         self._template = None
 
     def move(self, dataset, field_key, mesh, *, frame, component, scale, limits, colormap, display_units):
@@ -318,14 +334,12 @@ class FrameScene:
         if self._source is not None:
             project, scene, layout, base, sections = self._source
             self._source = None
-            reference = scenes.persisted_reference_positions(dataset, mesh, sorted(mesh.nodes))
-            self._template = capture(project, scene, layout, reference, base, sections=sections)
+            self._template = capture(project, scene, layout, base, sections=sections)
         template = self._template
-        if template is None or template.scene.result_mesh is not mesh:
+        if template is None or template.scene.result_mesh is not mesh or self._connectivity != _connectivity(mesh):
             self.loaded = field, descriptor, None
             return None
-        positions = scenes.persisted_display_positions(dataset, mesh, field_key, descriptor, frame=frame,
-                                                       scale=scale, reference=template.reference)
+        positions = scenes.persisted_display_positions(dataset, mesh, field_key, descriptor, frame=frame, scale=scale)
         metadata = scenes.persisted_display_metadata(
             field, descriptor, component, limits=limits, display_units=display_units, colormap=colormap)
         scene = redraw(template, field, positions, metadata=metadata,

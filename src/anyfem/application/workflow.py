@@ -2257,30 +2257,36 @@ class WorkbenchWorkflow:
         preparation_view=snapshot(self.viewport) if getattr(self.viewport,'active_backend',None)=='gpu' else None
         prior_layout=getattr(self,'_persisted_frame_layout',None)
         # Another frame of the displayed geometry moves the prepared scene.
-        prior_frame=getattr(self,'_persisted_frame_scene',None)
+        displayed_frame=getattr(self,'_persisted_frame_scene',None)
         frame_key=None if own_geometry is not None or drawn_frame is None else geometry_of('any frame')
-        if (preparation_view is None or prior_frame is None or prior_frame.key!=frame_key
-                or prior_frame.view!=(preparation_view.visualization,preparation_view._commercial_selection)):prior_frame=None
+        if (preparation_view is None or displayed_frame is None or displayed_frame.key!=frame_key
+                or displayed_frame.view!=(preparation_view.visualization,preparation_view._commercial_selection)):displayed_frame=None
         mesh_verified=getattr(self,'_persisted_component',None)==(field_key,component)
         attribute_project=self.project
         attribute_enabled=bool(self._show_attributes.get() and not stale)
         attribute_case=self.active_case() if attribute_enabled else None
         attribute_options=dict(show_supports=panel.show_result_supports(),show_loads=panel.show_result_loads(),
             show_masses=panel.show_result_masses(),show_imperfections=panel.show_imperfect_reference())
+        drawn_generation=getattr(self,'_persisted_generation',None)
         def load(cancel):
-            if warm:
+            # What was drawn from an earlier reader is not combined with this one's.
+            generation=dataset.open_generation() if hasattr(dataset,'open_generation') else None
+            current=generation==drawn_generation
+            if warm and current:
                 from ..ui.scene import read_persisted_display_field
                 # The drawn mesh is reused only while the submitted one is available.
                 if not mesh_verified:self.retained_result_mesh(job_id)
                 field,descriptor=read_persisted_display_field(dataset,field_key,frame=frame,component=component)
                 return field,descriptor
             result_mesh=self.retained_result_mesh(job_id);loaded={}
+            prior_frame=displayed_frame if current else None
             if prior_frame is not None and frame_key is not None:
                 scene=prior_frame.move(dataset,field_key,result_mesh,frame=frame,component=component,scale=scale,limits=limits,
                     colormap=options["colormap"],display_units=options["display_units"])
                 if scene is not None:
                     scene._persisted_frame_scene=prior_frame
                     scene._result_attributes_prepared=True
+                    scene._reader_generation=generation
                     return scene
                 if prior_frame.loaded is not None:loaded['loaded'],prior_frame.loaded=prior_frame.loaded,None
             scene = build_persisted_result_scene(
@@ -2298,6 +2304,7 @@ class WorkbenchWorkflow:
                 show_beam_sections=options["show_beam_sections"],
                 **loaded,
             )
+            scene._reader_generation=generation
             if preparation_view is not None and not cancel.is_set():
                 drawn=len(scene.faces),len(scene.lines),len(scene.points)
                 if attribute_enabled:
@@ -2318,6 +2325,7 @@ class WorkbenchWorkflow:
         def apply(scene):
             panel = self.panels["Results"]
             access=getattr(self,"_live_result_access",None)
+            warm=isinstance(scene,tuple)
             field=scene[0] if warm else scene.result_field
             scalar_bytes=0
             retained=getattr(self.viewport,"_retained_result",None)
@@ -2377,6 +2385,7 @@ class WorkbenchWorkflow:
             if reservation is not None:access.commit_publication(reservation)
             self._result_geometry_key=None
             self._persisted_geometry_key=geometry_key
+            self._persisted_generation=scene.__dict__.pop('_reader_generation',None)
             self._persisted_component=(field_key,component)
             self._persisted_frame_layout=getattr(scene,'_retained_frame_layout',None)
             self._persisted_frame_scene=scene.__dict__.pop('_persisted_frame_scene',None)
@@ -2913,7 +2922,8 @@ class WorkbenchWorkflow:
                   panel.show_result_masses(),panel.show_imperfect_reference(),
                   self._show_attributes.get(),self._result_case_name(shape))
         appearance=(name,panel.colour_limits(),panel.display_units(),panel.colormap(),self.viewport.visualization,
-                    getattr(self.viewport,"_commercial_selection",None),getattr(self,"shape_index",None))
+                    getattr(self.viewport,"_commercial_selection",None),getattr(self,"shape_index",None),
+                    getattr(self.viewport,"active_backend",None))
         return lambda scale:(*fixed,scale,*controls),appearance
 
     def _schedule_result_inventory(self, solution, panel, token, revision, source_epoch):

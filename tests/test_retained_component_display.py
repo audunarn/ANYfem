@@ -131,8 +131,15 @@ def test_qt_view_passes_the_topology_identity_so_frames_move_buffers(monkeypatch
     instance.__dict__.update(_window=SimpleNamespace(project=SimpleNamespace(document_id="d"), mesh=None, active_job_id=None), _visibility_mesh=None,
                              _visibility_job=None, _visibility_scene=None, _visibility_interaction_scene=None,
                              visibility=SelectionVisibility())
+    instance.canvas = SimpleNamespace(_entries={}, _world_text=[], _selection_press=None, highlighted_tags=())
+    instance._drawn_content = instance._canvas_content()
     QtViewport.show(instance, scene)
     assert seen[0]._retained_topology_key == b"topology"
+    # Something else was drawn on the canvas since: uploading anew removes it.
+    instance.canvas._world_text.append({})
+    scene._prepared_result_batches = object()
+    QtViewport.show(instance, scene)
+    assert seen[1]._prepared_result_batches is not None and "_retained_topology_key" not in seen[1].__dict__
 
 
 def test_notes_of_other_results_do_not_visit_the_model():
@@ -172,7 +179,7 @@ def test_qt_visibility_does_not_keep_a_refused_frame(monkeypatch):
     instance = QtViewport.__new__(QtViewport)
     instance.__dict__.update(_window=SimpleNamespace(project=SimpleNamespace(document_id="d"), mesh=None, active_job_id=None),
                              _visibility_mesh=None, _visibility_job=None, _visibility_scene=earlier,
-                             _visibility_interaction_scene=earlier, visibility=SelectionVisibility())
+                             _visibility_interaction_scene=earlier, visibility=SelectionVisibility(), canvas=SimpleNamespace())
     with pytest.raises(ValueError):
         QtViewport.show(instance, refused)
     assert instance._visibility_scene is earlier and instance._visibility_interaction_scene is earlier
@@ -271,3 +278,41 @@ def test_an_overflow_in_display_units_is_left_to_the_per_element_route():
     field = Field("e", "m", element_values={eid: 1e308 for eid in mesh.shells})
     with np.errstate(all="raise"):
         assert results.element_display_colors(field, mesh, PALETTES[0], 0., 1., 1000.) is None
+
+
+def test_an_underflow_is_no_refusal_and_limits_keep_their_precision():
+    from anyfem.presentation import retained_results as results
+    mesh = model()
+    field = Field("e", "Pa", element_values={eid: 1e-305 for eid in mesh.shells})
+    with np.errstate(all="raise"):
+        assert results.element_display_colors(field, mesh, PALETTES[0], 0., 1., 1e-6)
+    low, span = np.float32(1e8), np.float32(8.)
+    assert results.element_display_colors(field, mesh, PALETTES[0], low, span, 1.) is None
+    scene = drawing(mesh, field)
+    monkey = []
+    original = results._prepare_native
+    results._prepare_native = lambda *a, **k: monkey.append(1) or original(*a, **k)
+    try:
+        prepare_warm_field(field, scene, (None, (), (), mesh), include_scalars=False, colouring=(1., low, low + span))
+    finally:
+        results._prepare_native = original
+    assert not monkey
+
+
+@pytest.mark.parametrize("state", ["quiet", "annotated", "selected", "pressed", "unknown viewer"])
+def test_qt_moves_a_frame_only_in_a_quiet_view(state):
+    pytest.importorskip("PySide6")
+    from anyfem.ui.qt.viewport import QtViewport
+    instance = QtViewport.__new__(QtViewport)
+    canvas = SimpleNamespace(_entries={1: None}, _world_text=[], _selection_press=None, highlighted_tags=lambda: ())
+    instance.canvas = canvas
+    instance._drawn_content = instance._canvas_content()
+    if state == "annotated":
+        canvas._world_text.append({})
+    elif state == "selected":
+        canvas.highlighted_tags = lambda: ("ent_face1",)
+    elif state == "pressed":
+        canvas._selection_press = (1, 1)
+    elif state == "unknown viewer":
+        del canvas._entries
+    assert instance._only_shows_the_result() is (state == "quiet")

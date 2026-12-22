@@ -632,7 +632,7 @@ class PresentationControls(QWidget):
     def update_annotations(self):
         scene=getattr(self.app.viewport,'_scene',None);field=getattr(scene,'result_field',None)
         records=getattr(self.app.project,'presentation',{}).get('annotations',[])
-        signature=(id(scene),id(self.app.viewport.canvas),self.annotations_visible.isChecked(),repr(records))
+        signature=(id(scene),id(self.app.viewport.canvas),getattr(self.app.viewport,'_drawing_count',0),self.annotations_visible.isChecked(),repr(records))
         if signature==getattr(self,'_annotation_signature',None):return
         old=getattr(self,'_annotation_group',None)
         if old is not None:old.remove();self._annotation_group=None

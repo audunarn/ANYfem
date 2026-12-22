@@ -151,7 +151,7 @@ def _missing_color(mesh, eid):
 
 
 _VALUE_BLOCK=65536
-_SPECULATIVE=dict(over='ignore',invalid='ignore')  # the result is checked
+_SPECULATIVE=dict(all='ignore')  # the result is checked
 
 
 def _double_samples(field):
@@ -209,7 +209,7 @@ def element_display_colors(field, mesh, palette, low, span, factor):
     connectivity=_native_connectivity(mesh)
     if (connectivity is None or type(field.element_values) not in (dict,MappingProxyType)
             or type(field.node_values) not in (dict,MappingProxyType)
-            or not all(math.isfinite(x) for x in (low,span,factor)) or not _double_samples(field)):return None
+            or not all(type(x) in (float,np.float64) and math.isfinite(x) for x in (low,span,factor)) or not _double_samples(field)):return None
     segments=_decoded_ramp(palette)
     if segments is None:return None
     colors={};elements=chain(*connectivity)
@@ -420,7 +420,8 @@ def prepare_warm_field(field, scene, retained, *, limits=None, display_units='SI
             and (per_element or gpu_connectivity is not None) and _has_native_mesh(scene.result_mesh)
             and _native_estimate(scene,retained,field)<=working_bytes):
         range_,palette,legend=result_display_metadata(field,limits=limits,display_units=display_units,colormap=colormap)
-        if type(range_[0]) is float and type(range_[1]) is float and all(map(math.isfinite,(*range_,factor,shade_low,shade_high))):
+        if (type(range_[0]) is float and type(range_[1]) is float and all(map(math.isfinite,(*range_,factor,shade_low,shade_high)))
+                and all(type(x) in (float,np.float64) for x in (factor,shade_low,shade_high))):
             segments=_decoded_ramp(palette)
     native=None if segments is None else _prepare_native(
         field,scene,retained,shade_low,shade_high,segments,gpu_connectivity,include_scalars,factor)

@@ -195,7 +195,7 @@ def _receiving_sheet_groups(mesh, geometry, thicknesses):
                 continue
             normals /= lengths[:, None]
             node_ids = {n for ring in rings for n in ring}
-            points = np.array([mesh.nodes[n] for n in node_ids])
+            points = np.array([mesh.nodes[n] for n in node_ids], dtype=float)
             normal = normals[0]
             if np.any(normals @ normal < 1 - 1.e-10):
                 continue

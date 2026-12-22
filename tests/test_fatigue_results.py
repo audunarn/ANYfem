@@ -391,3 +391,15 @@ def test_receiving_sheet_does_not_depend_on_the_coordinate_type(corner):
     geometry = SimpleNamespace(sheets={1: SimpleNamespace(id=1, face_use_ids=(1, 2))},
                                face_uses={fid: SimpleNamespace(face_id=fid) for fid in (1, 2)})
     assert _receiving_sheet_groups(mesh, geometry, {1: .01, 2: .01}) == {1: (1, 2), 2: (1, 2)}
+
+
+def test_receiving_sheet_plane_test_is_in_double_precision():
+    e = 2. ** -23
+    xyz = {1: (-.25 + e, -.75, -1 + e), 2: (-.25, -.25, -.5), 3: (-1, -.25, -1.25), 4: (.5, 1.5, 2)}
+    nodes = {n: tuple(np.float32(v) for v in p) for n, p in xyz.items()}
+    assert all(z == x + y for x, y, z in (map(float, p) for p in nodes.values()))
+    rings = {1: (1, 2, 3), 2: (2, 1, 4)}
+    mesh = SimpleNamespace(nodes=nodes, elements_of_face={1: [1], 2: [2]}, corners_of=rings.__getitem__)
+    geometry = SimpleNamespace(sheets={1: SimpleNamespace(id=1, face_use_ids=(1, 2))},
+                               face_uses={fid: SimpleNamespace(face_id=fid) for fid in (1, 2)})
+    assert _receiving_sheet_groups(mesh, geometry, {1: .01, 2: .01}) == {1: (1, 2), 2: (1, 2)}
