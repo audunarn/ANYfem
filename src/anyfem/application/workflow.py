@@ -2238,11 +2238,12 @@ class WorkbenchWorkflow:
         # Keep the source revision/attributes gates, but do not key identical
         # reference geometry by an unrelated scalar-frame number.
         deforming=bool(scale and "displacement" in dataset.field_keys and "displacement_node_ids" in dataset.table_keys)
-        try:own_geometry=persisted_geometry_source(dataset,field_key,frame)
-        except Exception:own_geometry=(field_key,component,frame)  # the request itself reports it
+        from ..ui.scene import persisted_reference_key
+        try:own_geometry,reference=persisted_geometry_source(dataset,field_key,frame),persisted_reference_key(dataset)
+        except Exception:own_geometry=reference=(field_key,component,frame)  # the request itself reports it
         drawn_frame=frame if deforming else None
         geometry_of=lambda drawn:(getattr(self,"_result_source_epoch",0),getattr(getattr(self,"session",None),"revision",None),
-                      id(dataset),self.active_job_id,own_geometry,self.active_case() if self._show_attributes.get() else None,
+                      id(dataset),self.active_job_id,own_geometry,reference,self.active_case() if self._show_attributes.get() else None,
                       drawn,
                       scale,geometry_style_key(self.viewport.visualization),self._show_attributes.get(),stale,
                       options["show_nodes"],panel.show_result_supports(),panel.show_result_loads(),
@@ -2310,7 +2311,7 @@ class WorkbenchWorkflow:
                 if attribute_enabled:
                     scene.merge(build_attribute_overlay(attribute_project,case_name=attribute_case,mesh=result_mesh,**attribute_options))
                 scene._result_attributes_prepared=True
-                prepare_frame(preparation_view,scene,prior_layout)
+                prepare_frame(preparation_view,scene,prior_layout if current else None)
                 if prior_frame is not None and frame_key is not None and prior_frame.mesh is result_mesh:
                     # Not tried anew for every frame of a drawing it cannot move.
                     scene._persisted_frame_scene=prior_frame
@@ -3006,7 +3007,8 @@ class WorkbenchWorkflow:
             # A scene prepared for this field has its own colours to charge.
             candidate_scene=scene if drawn else getattr(self.viewport,"_scene",None)
             reservation=access.reserve_publication(result_field,scalar_bytes if candidate_scene is None else prepared_publication_bytes(result_field,candidate_scene,scalar_bytes))
-        if geometry_key == getattr(self,"_result_geometry_key",None) and not outdated:
+        # A drawing the worker made is shown as it was charged, whatever changed since.
+        if geometry_key == getattr(self,"_result_geometry_key",None) and not outdated and not drawn:
             from ..ui.scene import result_display_metadata
             range_,palette,legend=result_display_metadata(result_field,limits=panel.colour_limits(),
                                                           display_units=panel.display_units(),colormap=panel.colormap())

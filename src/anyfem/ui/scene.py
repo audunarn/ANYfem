@@ -1827,6 +1827,11 @@ def _reference_record(dataset):
     return kind, record
 
 
+def persisted_reference_key(dataset):
+    """Identity of the reference geometry a drawing of this result is based on."""
+    return repr(_reference_record(dataset))
+
+
 def persisted_reference_positions(dataset, mesh, ordered_nodes, *, perfect_stage=False) -> np.ndarray:
     """Coordinates a saved result's displacements are measured from.
 

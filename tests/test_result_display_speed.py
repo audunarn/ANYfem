@@ -388,3 +388,47 @@ def test_the_saved_reference_is_read_for_every_frame(stored, monkeypatch):
     monkeypatch.setattr(scenes, "persisted_reference_positions", lambda *a, **k: (_ for _ in ()).throw(ValueError("malformed")))
     with pytest.raises(ValueError, match="malformed"):
         move(2)
+
+
+def test_editing_a_drawn_overlay_does_not_reach_the_next_frame(stored):
+    overlay = lambda: scenes.Scene(lines=[scenes.Polyline(None, np.array([[0., 0., 0.], [1., 0., 0.]]), annotation=True)],
+                                   points=[scenes.PointMarker(None, np.array([1., 0., 0.]))])
+    canonical, move = first_and_mover(stored, "stress_von_mises", None, scale=50., overlay=overlay)
+    for shown in (move(1), move(2)):
+        for scene in (shown, shown._prepared_result_batches[2]):
+            assert scene.lines[-1].points[1].tolist() == scene.points[-1].position.tolist() == [1., 0., 0.]
+            scene.lines[-1].points[1] = scene.points[-1].position[:] = 9.
+
+
+def test_moved_frame_keeps_single_precision_limits(stored):
+    _canonical, move = first_and_mover(stored, "stress_von_mises", None, scale=50.)
+    assert move(1) is not None
+    assert move(2, limits=(np.float32(1e8), np.float32(1e8 + 8))) is None  # drawn by the complete route
+
+
+def test_playback_stores_a_recurring_schema_once(stored, tmp_path, monkeypatch):
+    from anyfem.presentation import frame_cache, frame_updates
+    camera, dumped = view(), []
+    monkeypatch.setattr(frame_cache, "_dump", lambda path, value: dumped.append(path.name))
+    schemas = iter((("a",), ("b",)) * 3)
+    prepare = frame_updates.prepare_frame
+
+    def recurring(view_, scene, previous=None):
+        made = prepare(view_, scene, None)
+        scene._retained_frame_layout = replace(scene._retained_frame_layout, schema=next(schemas))
+        return made
+
+    monkeypatch.setattr(frame_updates, "prepare_frame", recurring)
+    directory = tmp_path / "playback"
+    directory.mkdir()
+    options = dict(field="stress_von_mises", component=None, scale=1., limits=None, colormap=None, units=SI,
+                   show_nodes=False, show_beam_sections=True, attributes=False, case=None, attribute_options={})
+    policy = dict(visualization=camera.visualization, commercial=True)
+    request = tmp_path / "playback" / "request.pkl.gz"
+    data = dict(project={}, mesh=stored.mesh, path=str(stored.dataset.path), identity=stored.dataset.identity,
+                policy=policy, options=options, frames=(0, 1, 2) * 2)
+    monkeypatch.setattr(frame_cache, "_load", lambda path: data)
+    monkeypatch.setattr("anyfem.io.project_file.project_from_dict", lambda value: stored.project)
+    assert frame_cache.prepare(request) == 0
+    assert sum(name.startswith("layout-") for name in dumped) == 2
+    assert sum(name.startswith("frame-") for name in dumped) == 6

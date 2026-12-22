@@ -293,39 +293,20 @@ class QtViewport(SceneViewport):
             visible._prepared_result_batches = prepared
             # The batches' topology identity travels with them: without it every
             # frame is uploaded as a new model instead of moving its vertices.
-            if '_retained_topology_key' in scene.__dict__ and self._only_shows_the_result():
+            if '_retained_topology_key' in scene.__dict__ and self._canvas_content() is not None:
                 visible._retained_topology_key = scene._retained_topology_key
         try:
             super().show(visible, interaction_scene=self.visibility.filter_scene(interaction_scene),
                          reset_view=reset_view)
         except Exception as error:
             # Show and Hide must not publish a frame that was refused.
-            self._drawn_content = self._canvas_content()
             if getattr(error, "_frame_unmoved", False):
                 self._visibility_scene, self._visibility_interaction_scene = displayed
             raise
-        self._drawn_content = self._canvas_content()
         if scene.result_mesh is None:
             self.displayed_result_identity = None
         elif new_result:
             self.displayed_result_identity = (self._window.project.document_id, job)
-
-    def _canvas_content(self):
-        """Number of models and texts on the canvas; ``None`` where unknown."""
-        entries = getattr(self.canvas, "_entries", None)
-        texts = getattr(self.canvas, "_world_text", None)
-        return None if entries is None or texts is None else (len(entries), len(texts))
-
-    def _only_shows_the_result(self):
-        """Whether a frame may move the model instead of drawing it anew.
-
-        Drawing anew also ends a selection gesture, outlines the selection again
-        and drops what others added at the earlier coordinates: annotations,
-        previews and linked markers.
-        """
-        content = self._canvas_content()
-        return (content is not None and content == getattr(self, "_drawn_content", None)
-                and not self.highlighted_tags() and getattr(self.canvas, "_selection_press", None) is None)
 
     def refresh_visibility(self):
         if self._visibility_scene is not None:

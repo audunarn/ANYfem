@@ -200,7 +200,7 @@ def test_hover_is_cleared_when_the_drawing_moves_and_kept_when_it_does_not():
     assert view._hovered is None and left==[None]
 
 
-@pytest.mark.parametrize('cap',['colours of the new frame','too small','settings changed','software'])
+@pytest.mark.parametrize('cap',['colours of the new frame','too small','settings changed','shown again','software'])
 def test_a_prepared_live_frame_is_charged_for_its_own_colours(cap):
     from anyfem.application.workflow import WorkbenchWorkflow
     from anypostfe.errors import WorkingSetError
@@ -240,6 +240,12 @@ def test_a_prepared_live_frame_is_charged_for_its_own_colours(cap):
         with patch.object(workflow,'build_result_scene',lambda *args,**kwargs:built):
             assert app._publish_results_field(field) is True
         assert shown==[built] and set(charged)=={prepared_publication_bytes(field,built,0)}
+        return
+    if cap=='shown again':
+        # Something was hidden when the worker drew, and is no longer.
+        app._result_geometry_key=geometry_of(0);switched=[]
+        app.viewport.update_result_field=lambda *args,**kwargs:switched.append(1) or True
+        assert app._publish_results_field(field) is True and shown==[sparse] and not switched
         return
     if cap=='settings changed':
         # Neither switched in place nor charged for the colours of another contour.
@@ -312,3 +318,25 @@ def test_annotations_are_drawn_again_when_the_canvas_was_cleared():
     def refuse(handle,**values):raise ValueError('refused')
     with patch.object(MeshHandle,'update_scalar_fields',refuse),pytest.raises(ValueError):view.show(second)
     assert view._scene is first and view._drawing_count>count
+
+
+@pytest.mark.parametrize('what',['marker','gesture','nothing'])
+def test_only_a_quiet_view_is_moved_in_any_frontend(what):
+    view,mesh=setup();canvas=view.canvas;canvas._entries={};canvas._world_text=[];canvas._selection_press=None
+    add=canvas.add_mesh_arrays;clear=canvas.clear
+    def added(mesh_,**options):
+        handle=add(mesh_,**options);canvas._entries[len(canvas._entries)]=handle;return handle
+    def cleared(**options):
+        canvas._entries.clear();canvas._world_text.clear();canvas._selection_press=None;clear(**options)
+    canvas.add_mesh_arrays=added;canvas.clear=cleared
+    layout=None;frames=[]
+    for z in (0.,1.,1.,2.):
+        frame=scene(mesh,z);prepare_frame(snapshot(view),frame,layout);layout=frame._retained_frame_layout
+        view.show(frame);frames.append(tuple(view._retained_result[1]))
+        if len(frames)==2:
+            # The next frame has the same coordinates and does not clear the canvas.
+            if what=='marker':canvas._world_text.append({'at':1.})
+            elif what=='gesture':canvas._selection_press=(12,34)
+    assert frames[0]==frames[1]==frames[2]
+    assert (frames[3]==frames[2])==(what=='nothing')
+    assert not canvas._world_text and canvas._selection_press is None

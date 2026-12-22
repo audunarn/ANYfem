@@ -381,7 +381,8 @@ class SceneViewport:
         scene.__dict__.pop("_prepared_result_batches",None)
         previous = getattr(self, "_retained_result", None)
         topology=getattr(scene,"_retained_topology_key",None)
-        same_topology=(topology is not None and topology==getattr(self,"_retained_result_topology",None))
+        same_topology=(topology is not None and topology==getattr(self,"_retained_result_topology",None)
+                       and self._only_shows_the_result())
         if (retained is not None and previous is not None
                 and (previous[0] == retained[0] or same_topology)
                 and len(previous[1]) == len(retained[1])
@@ -467,6 +468,8 @@ class SceneViewport:
             guard = lifetime_guard(self.canvas)
             if guard is not None:
                 self._retained_scene = (self.canvas, key, guard)
+        # What a complete drawing put there; anything later belongs to others.
+        self._drawn_content = self._canvas_content()
         if reset_view:
             self.canvas.fit_to_scene()
         self._apply_highlight()
@@ -1758,6 +1761,24 @@ class SceneViewport:
             self.canvas.set_preselection(self._hover_key)
         if self._on_hover is not None:
             self._on_hover(ref)
+
+
+    def _canvas_content(self):
+        """Number of models and texts on the canvas; ``None`` where unknown."""
+        entries = getattr(self.canvas, "_entries", None)
+        texts = getattr(self.canvas, "_world_text", None)
+        return None if entries is None or texts is None else (len(entries), len(texts))
+
+
+    def _only_shows_the_result(self):
+        """Whether a frame may move the model instead of drawing it anew.
+
+        Drawing anew also ends a selection gesture, outlines the selection again
+        and drops what others added at the earlier coordinates: annotations,
+        previews and linked markers.
+        """
+        return (self._canvas_content() == getattr(self, "_drawn_content", None)
+                and not self.highlighted_tags() and getattr(self.canvas, "_selection_press", None) is None)
 
 
     def _forget_hover(self) -> None:

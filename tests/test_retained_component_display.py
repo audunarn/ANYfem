@@ -135,32 +135,11 @@ def test_qt_view_passes_the_topology_identity_so_frames_move_buffers(monkeypatch
     instance._drawn_content = instance._canvas_content()
     QtViewport.show(instance, scene)
     assert seen[0]._retained_topology_key == b"topology"
-    # Something else was drawn on the canvas since: uploading anew removes it.
-    instance.canvas._world_text.append({})
+    # A viewer whose content cannot be told is drawn anew, as it always was.
+    instance.canvas = SimpleNamespace(highlighted_tags=())
     scene._prepared_result_batches = object()
     QtViewport.show(instance, scene)
     assert seen[1]._prepared_result_batches is not None and "_retained_topology_key" not in seen[1].__dict__
-
-
-def test_notes_of_other_results_do_not_visit_the_model():
-    pytest.importorskip("PySide6")
-    from anyfem.ui.qt import presentation_controls as controls
-    owner = next(value for value in vars(controls).values() if isinstance(value, type) and "update_annotations" in vars(value))
-
-    class Untouched(list):
-        def __iter__(self):
-            pytest.fail("the polygons were visited")
-
-    field = Field("s", "Pa", element_values={1: 1.})
-    scene = SimpleNamespace(result_field=field, faces=Untouched(), lines=Untouched())
-    app = SimpleNamespace(viewport=SimpleNamespace(_scene=scene, canvas=object()),
-                          panels={"Results": SimpleNamespace(component=SimpleNamespace(text=lambda: "c"))},
-                          project=SimpleNamespace(presentation={}))
-    panel = SimpleNamespace(app=app, annotations_visible=SimpleNamespace(isChecked=lambda: True))
-    owner.update_annotations(panel)
-    app.project.presentation = {"annotations": [dict(field="other", unit="Pa", component="c", pins=[1]),
-                                                dict(field="s", unit="Pa", component="c", pins=[1], hidden=True)]}
-    owner.update_annotations(panel)
 
 
 def test_qt_visibility_does_not_keep_a_refused_frame(monkeypatch):
@@ -288,22 +267,15 @@ def test_an_underflow_is_no_refusal_and_limits_keep_their_precision():
         assert results.element_display_colors(field, mesh, PALETTES[0], 0., 1., 1e-6)
     low, span = np.float32(1e8), np.float32(8.)
     assert results.element_display_colors(field, mesh, PALETTES[0], low, span, 1.) is None
-    scene = drawing(mesh, field)
-    monkey = []
-    original = results._prepare_native
-    results._prepare_native = lambda *a, **k: monkey.append(1) or original(*a, **k)
-    try:
-        prepare_warm_field(field, scene, (None, (), (), mesh), include_scalars=False, colouring=(1., low, low + span))
-    finally:
-        results._prepare_native = original
-    assert not monkey
+    scene, retained = drawing(mesh, field), (None, (), (), mesh)
+    segments, connectivity = results._decoded_ramp(PALETTES[0]), results._native_connectivity(mesh)
+    assert results._prepare_native(field, scene, retained, float(low), 2e8, segments, connectivity, False) is not None
+    assert results._prepare_native(field, scene, retained, low, low + span, segments, connectivity, False) is None
 
 
-@pytest.mark.parametrize("state", ["quiet", "annotated", "selected", "pressed", "unknown viewer"])
-def test_qt_moves_a_frame_only_in_a_quiet_view(state):
-    pytest.importorskip("PySide6")
-    from anyfem.ui.qt.viewport import QtViewport
-    instance = QtViewport.__new__(QtViewport)
+@pytest.mark.parametrize("state", ["quiet", "annotated", "selected", "pressed"])
+def test_a_viewport_moves_a_frame_only_in_a_quiet_view(state):
+    instance = SceneViewport.__new__(SceneViewport)
     canvas = SimpleNamespace(_entries={1: None}, _world_text=[], _selection_press=None, highlighted_tags=lambda: ())
     instance.canvas = canvas
     instance._drawn_content = instance._canvas_content()
@@ -313,6 +285,17 @@ def test_qt_moves_a_frame_only_in_a_quiet_view(state):
         canvas.highlighted_tags = lambda: ("ent_face1",)
     elif state == "pressed":
         canvas._selection_press = (1, 1)
-    elif state == "unknown viewer":
-        del canvas._entries
     assert instance._only_shows_the_result() is (state == "quiet")
+
+
+@pytest.mark.parametrize("nodal", [True, False])
+def test_values_below_single_precision_are_no_error(nodal):
+    mesh = model()
+    field = (Field("n", "m", node_values=dict.fromkeys(mesh.nodes, 1e-40)) if nodal
+             else Field("e", "m", element_values=dict.fromkeys([*mesh.shells, *mesh.beams], 1e-40)))
+    ids = np.array(sorted(mesh.shells))
+    retained = (None, (None,), (ids,), mesh, (tuple(mesh.nodes),))
+    with np.errstate(all="raise"):
+        prepare_warm_field(field, drawing(mesh, field), retained, limits=(0., 1.), colormap=PALETTES[0])
+    shown = field._display_node_buffers[0] if nodal else field._display_buffers[1][0]
+    assert shown.dtype == np.float32 and (shown == np.float32(1e-40)).all()

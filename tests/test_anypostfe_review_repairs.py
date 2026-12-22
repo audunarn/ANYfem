@@ -383,10 +383,22 @@ def test_a_reopened_result_is_not_drawn_on_the_earlier_geometry(tmp_path,monkeyp
     app.panels={'Results':SimpleNamespace(colormap=lambda:None,display_units=lambda:'SI (m / Pa)',
         show_result_nodes=lambda:False,show_result_supports=lambda:False,show_result_loads=lambda:False,
         show_result_masses=lambda:False,show_imperfect_reference=lambda:False)}
+    record=dataset._header['metadata']['provenance'].setdefault('provenance',{})
+    from anyfem.presentation import frame_template,frame_updates
+    layouts=[]
+    def prepare(view,scene,previous=None):
+        layouts.append((previous,SimpleNamespace(remaining=None)));scene._retained_frame_layout=layouts[-1][1]
+    monkeypatch.setattr(frame_updates,'prepare_frame',prepare)
+    monkeypatch.setattr(frame_updates,'snapshot',lambda viewport:SimpleNamespace(visualization=None,_commercial_selection=True))
+    monkeypatch.setattr(frame_template,'FrameScene',lambda *args,**kwargs:SimpleNamespace(key=None))
     show=lambda component:app.show_persisted_result('displacement',component=component,scale=1.)
     show('ux');show('uy');assert built==['ux'] and len(switched)==1
     dataset.release_reader()
     with h5py.File(dataset.path,'r+') as handle:handle['fields/displacement/values'][...]+=100.
     show('uz');assert built==['ux','uz'] and len(switched)==1
+    assert [previous for previous,_made in layouts]==[None,None]
     show('ux');assert built==['ux','uz'] and switched[-1].node_values[17]==100.
+    # Another reference geometry in the record: the drawing is not of that.
+    record['reference_geometry']={'kind':'unbound_imperfect'}
+    show('uy');assert built==['ux','uz','uy'] and layouts[-1][0] is layouts[-2][1]
     dataset.close()

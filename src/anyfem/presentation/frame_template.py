@@ -6,6 +6,7 @@ prepared, so the first complete scene is the template of the later ones.
 Anything this module does not recognise returns ``None`` and is rebuilt by the
 canonical route in :mod:`anyfem.ui.scene`.
 """
+from copy import copy
 from dataclasses import dataclass, fields, replace
 from itertools import chain
 import hashlib
@@ -246,7 +247,7 @@ def redraw(template, field, positions, *, metadata, colouring):
     _none, (face_colours, line_colours) = colours
     shells, sections, beams = primitives
     vertices = _joined(shells, sections, beams)
-    scene = old.copy()
+    scene = _private_overlay(old, len(template.shells) + sum(len(faces) for *_rest, faces in template.sections), template.lines)
     colour_of = dict(face_colours)
     start = 0
     for index, count, width in template.shells:
@@ -287,7 +288,7 @@ def redraw(template, field, positions, *, metadata, colouring):
     digest = hashlib.sha256(layout.topology)
     for batch, _options in batches:
         _digest_value(digest, batch.positions)
-    remaining = layout.remaining.copy()
+    remaining = _private_overlay(layout.remaining)
     remaining.legend = legend
     remaining.result_colormap, remaining.result_scalar_range = palette, range_
     scene._prepared_result_batches = (digest.digest(), batches, remaining, edges, layout.node_maps)
@@ -301,6 +302,27 @@ def _own_records(patch):
     """Copies of the lists that a drawn patch would otherwise share with others."""
     return {name: list(value) for name in ("polygon_owners", "polygon_visibility_owners", "polygon_node_ids", "outline_groups")
             if (value := getattr(patch, name)) is not None}
+
+
+def _private(item):
+    """An overlay record that shares no list or array with the one given."""
+    made = copy(item)
+    for name, value in vars(item).items():
+        if isinstance(value, np.ndarray):
+            made.__dict__[name] = value.copy()
+        elif isinstance(value, list):
+            made.__dict__[name] = [part.copy() if isinstance(part, np.ndarray) else part for part in value]
+    return made
+
+
+def _private_overlay(scene, faces=0, lines=0):
+    """A copy whose records after the first ``faces`` and ``lines`` are its own."""
+    made = scene.copy()
+    made.faces[faces:] = map(_private, made.faces[faces:])
+    made.lines[lines:] = map(_private, made.lines[lines:])
+    for name in ("points", "arrows", "spheres"):
+        setattr(made, name, list(map(_private, getattr(made, name))))
+    return made
 
 
 def _connectivity(mesh):
@@ -318,14 +340,17 @@ class FrameScene:
         self.key, self.view, self.mesh = key, view, scene.result_mesh
         self.loaded = None  # values read for a frame that must be rebuilt
         # Its values are published, and charged, by the viewport alone.
-        kept = scene.copy()
+        kept = _private_overlay(scene, *base[:2])
         kept.result_field = None
         for index in range(base[0]):
             patch = kept.faces[index]
             kept.faces[index] = replace(patch, colors=[scenes.COLOR_MESH_FILL] * len(patch.colors), **_own_records(patch))
         for index in range(base[1]):
             kept.lines[index] = replace(kept.lines[index], color=scenes.COLOR_BEAM)
-        self._source = (project, kept, scene._retained_frame_layout, base, sections)
+        layout = scene._retained_frame_layout
+        if layout.remaining is not None:
+            layout = replace(layout, remaining=_private_overlay(layout.remaining))
+        self._source = (project, kept, layout, base, sections)
         self._connectivity = _connectivity(scene.result_mesh)
         self._template = None
 
