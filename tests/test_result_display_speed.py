@@ -1,4 +1,5 @@
 """Fast result display draws exactly what the complete rebuild draws."""
+import sys
 import threading
 from dataclasses import replace
 from types import MethodType, SimpleNamespace
@@ -451,3 +452,24 @@ def test_a_cancelled_frame_is_not_prepared(stored, monkeypatch, when):
     assert not redrawn
     # The next request steps as if nothing had been asked.
     assert drawn(move(2)) == drawn(canonical(2)[0])
+
+
+@pytest.mark.parametrize("sections", [True, False])
+@pytest.mark.parametrize("engineering", [True, False])
+def test_a_step_or_switch_is_charged_no_more_than_a_complete_drawing(stored, sections, engineering):
+    from anyfem.presentation import retained_results as results
+    from anyfem.ui.result_display import ENGINEERING_DISPLAY
+    units = ENGINEERING_DISPLAY if engineering else SI
+    canonical, move = first_and_mover(stored, "stress_von_mises", None, sections=sections, scale=50., display_units=units)
+    def charge(scene):
+        batches = scene._prepared_result_batches
+        return results.prepared_publication_bytes(scene.result_field, scene, sum(results.scalar_buffer_bytes(m) for m, _ in batches[1]))
+    for frame in (1, 2):
+        moved, complete = move(frame), canonical(frame)[0]
+        assert charge(moved) <= charge(complete)
+    field = complete.result_field
+    batches = complete._prepared_result_batches
+    retained = (batches[0], batches[1], tuple(mesh.element_ids for mesh, _ in batches[1]), complete.result_mesh, batches[4])
+    results.prepare_warm_field(field, complete, retained, display_units=units)
+    colours = field._display_buffers[2]
+    assert all(sys.getsizeof(made) <= sys.getsizeof(list(patch.colors)) for (_, made), patch in zip(colours[0], complete.faces))

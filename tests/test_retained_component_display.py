@@ -365,3 +365,16 @@ def test_an_overflowing_mean_is_not_taken_for_a_missing_value(strict):
     assert results.element_display_colors(field, mesh, palette, 0., 10., 1.) == {1: _ramp_color(.1, palette)}
     field = Field("n", "Pa", node_values=dict(enumerate([1.] * 7, 1)))
     assert results.element_display_colors(field, mesh, palette, 0., 10., 1.) == {}
+
+
+def test_an_underflowing_mean_is_judged_by_the_caller():
+    from anyfem.presentation import retained_results as results
+    from anyfem.ui.scene import RESULT_COLORMAPS
+    mesh = Mesh()
+    mesh.nodes.update({1: (0., 0., 0.), 2: (1., 0., 0.), 3: (0., 1., 0.)})
+    mesh.tris[1] = (1, 2, 3)
+    field, palette = Field("n", "Pa", node_values={1: 1e-323, 2: 0., 3: 0.}), RESULT_COLORMAPS["Cool-warm"]
+    colours = lambda: results.element_display_colors(field, mesh, palette, 0., 2e-323, 1.)
+    assert set(colours()) == {1}
+    with np.errstate(under="raise"):
+        assert colours() is None  # left to the element route, which reports it

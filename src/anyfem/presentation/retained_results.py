@@ -152,6 +152,7 @@ def _missing_color(mesh, eid):
 
 _VALUE_BLOCK=65536
 _SPECULATIVE=dict(all='ignore')  # the result is checked
+_AVERAGING=dict(over='ignore',invalid='ignore',divide='ignore')  # checked too; an underflow is the caller's to judge
 
 
 def _single(values):
@@ -228,7 +229,9 @@ def element_display_colors(field, mesh, palette, low, span, factor):
         try:ids=np.fromiter(islice(elements,_VALUE_BLOCK),dtype=np.int64)
         except OverflowError:return None  # IDs beyond 64 bits: element by element
         if not len(ids):return colors
-        with np.errstate(**_SPECULATIVE):values=_element_values(field,connectivity,ids)
+        try:
+            with np.errstate(**_AVERAGING):values=_element_values(field,connectivity,ids)
+        except FloatingPointError:return None
         # An overflowing mean saturates or is left out, by kind of element.
         if np.isinf(values).any():return None
         finite=np.isfinite(values)
@@ -249,7 +252,9 @@ def _prepare_native(field, scene, retained, low, high, segments, connectivity, i
     batches=[np.asarray(ids,dtype=np.int64) for ids in retained[2]] if include_scalars else []
     parts=[*batches,*face_ids,line_ids]
     unique,inverse=np.unique(np.concatenate(parts),return_inverse=True)
-    with np.errstate(**_SPECULATIVE):values=_element_values(field,connectivity,unique)
+    try:
+        with np.errstate(**_AVERAGING):values=_element_values(field,connectivity,unique)
+    except FloatingPointError:return None
     if np.isinf(values).any():return None
     offsets=np.cumsum([0,*map(len,parts)])
     rows=[inverse[a:b] for a,b in zip(offsets,offsets[1:])]
@@ -263,7 +268,8 @@ def _prepare_native(field, scene, retained, low, high, segments, connectivity, i
     absent=~finite
     faces=[]
     for index,(patch,row) in enumerate(zip(scene.faces,rows[len(batches):-1])):
-        colors=list(map(strings.__getitem__,row.tolist()))
+        # Of exact size, as in a complete drawing: its storage is charged.
+        colors=[None]*len(row);colors[:]=map(strings.__getitem__,row.tolist())
         for i in np.flatnonzero(absent[row]).tolist():
             colors[i]=patch.colors[i] if face_ids[index][i]==_NO_ELEMENT else _missing_color(scene.result_mesh,int(face_ids[index][i]))
         faces.append((index,colors))
