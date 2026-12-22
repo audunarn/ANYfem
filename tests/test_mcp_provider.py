@@ -153,7 +153,7 @@ def test_pattern_and_copy_return_the_new_entities(fem):
     (command("AssignPlate", face_id=1, section="deck"), "'face:N'"),
     (command("AddSupport", ref="edge:1", constraints={"ux": True}), "finite number"),
     (command("AddWetPressure", case="c", code="def pressure(x, y, z): return 0"), "unknown ['code']"),
-    (command("SetAcceleration", case="c", vector=[0, 0, -9.81], coordinate_system_id="tilted"), "unknown ['coordinate_system_id']"),
+    (command("SetAcceleration", case="c", vector=[0, 0, -9.81], coordinate_system_id="tilted"), "only 'global' is possible"),
     (command("AddRegion"), "regions are not covered"),
     (command("AddPlat"), "no command 'AddPlat'"),
 ])
@@ -417,6 +417,142 @@ def test_a_batch_that_leaves_a_broken_reference_is_refused(fem, name):
     fem.call("undo", {})
     fem.call("redo", {})
     assert whole_state(fem) == before
+
+
+def opened(fem, root, change):
+    """The workshop with something set that has no command, saved as ANYfem's window would and opened."""
+
+    from anyfem.io.project_file import load_project, save_project
+
+    fem.call("run_commands", {"commands": workshop() + attached()})
+    fem.call("save_project", {"path": "made.anyfem"})
+    project = load_project(root / "made.anyfem")
+    change(project)
+    save_project(project, root / "window.anyfem")
+    fem.call("open_project", {"path": "window.anyfem", "discard_changes": True})
+
+
+def analysis(**given):
+    from anyfem.model.records import AnalysisDefinition
+
+    def add(project):
+        made = AnalysisDefinition(name="storm", **given)
+        project.analyses[made.id] = made
+    return add
+
+
+@pytest.mark.parametrize("given, step", [
+    ({"target_kind": "load_case", "target_id": "hist_1"}, command("SetLoadSeriesTimes", name="hist", times=[0])),
+    ({"target_kind": "load_cases", "target_id": "batch", "settings": {"load_cases": ["old", "new"]}}, command("DeleteLoadCase", name="new")),
+])
+@pytest.mark.parametrize("by_id", [False, True])
+def test_a_saved_analysis_keeps_its_load_cases(fem, tmp_path, given, step, by_id):
+    def change(project):
+        project.combinations.clear()
+        project.load_case("new")
+        made = json.loads(json.dumps(given))
+        if by_id:
+            named = lambda name: project.load_cases[name].id  # noqa: E731
+            if "settings" in made:
+                made["settings"]["load_cases"] = [named(name) for name in made["settings"]["load_cases"]]
+            else:
+                made["target_id"] = named(made["target_id"])
+        analysis(**made)(project)
+
+    opened(fem, tmp_path, change)
+    before = whole_state(fem)
+    fem.call("run_commands", {"commands": [command("AddPoint", x=9, y=9, z=9)]})  # an unrelated edit is accepted
+    fem.call("undo", {})
+    error = refused(fem, "run_commands", commands=[step])
+    assert error.code == "BROKEN_REFERENCE" and "analysis 'storm'" in str(error) and "ANYfem's window" in str(error)
+    assert whole_state(fem) == before
+
+
+def test_a_batch_of_all_load_cases_and_a_modal_analysis_name_none(fem, tmp_path):
+    def change(project):
+        project.combinations.clear()
+        analysis(target_kind="load_cases", target_id="batch")(project)
+        analysis(target_kind="none", target_id="", type="modal")(project)
+
+    opened(fem, tmp_path, change)
+    fem.call("run_commands", {"commands": [command("SetLoadSeriesTimes", name="hist", times=[0])]})
+
+
+def unnamed(project):
+    project.load_case("old").add_wet_pressure(value=10, name="", surfaces=[item.id for item in project.wet_surfaces if item.name == "hull"])
+    project.load_case("old").add_connection_load(project.connections[0].id, force=(1, 0, 0), name="")
+
+
+def test_loads_without_a_name_do_not_block_edits(fem, tmp_path):
+    opened(fem, tmp_path, unnamed)
+    fem.call("run_commands", {"commands": [command("AddPoint", x=9, y=9, z=9)]})
+    hull = next(item.id for item in fem.project.wet_surfaces if item.name == "hull")
+    nameless = next(item for item in fem.project.load_cases["old"].wet_pressures if not item.name)
+    assert nameless.surfaces == (hull,)
+    error = refused(fem, "run_commands", commands=[command("DeleteAttribute", item_id=hull)])
+    assert error.code == "BROKEN_REFERENCE" and f"wet pressure '{nameless.id}'" in str(error)
+    sea = next(item.id for item in fem.project.load_cases["hist"].wet_pressures)
+    fem.call("run_commands", {"commands": [command("DeleteAttribute", item_id=item) for item in (nameless.id, sea, hull)]})
+
+
+def named_nowhere(project):
+    """Every field of a record that names another record."""
+
+    old = project.load_cases["old"]
+    return {
+        "coordinate system of gravity": lambda: setattr(old, "gravity_coordinate_system_id", "nowhere"),
+        "load series": lambda: setattr(project.load_cases["hist_1"], "parent", "nowhere"),
+        "material": lambda: object.__setattr__(project.plate_sections["deck"], "material", "nowhere"),
+        "material of a beam": lambda: object.__setattr__(project.beam_sections["fb"], "material", "nowhere"),
+        "section": lambda: project.face_sections.update({1: "nowhere"}),
+        "section of a beam": lambda: project.edge_sections.update({1: "nowhere"}),
+        "section of an assignment": lambda: object.__setattr__(next(iter(project.section_assignments.values())), "section_id", "nowhere"),
+        "load case": lambda: analysis(target_id="nowhere")(project),
+        "combination": lambda: analysis(target_kind="combination", target_id="nowhere")(project),
+        "output request": lambda: analysis(target_id="old", output_request_ids=("nowhere",))(project),
+    }
+
+
+@pytest.mark.parametrize("what", named_nowhere(type("Any", (), {"load_cases": {"old": None}})))
+def test_every_field_that_names_a_record_is_checked(fem, what):
+    from anyfem.automation.session import _broken_references
+
+    fem.call("run_commands", {"commands": workshop() + attached()})
+    assert _broken_references(fem.project) == []
+    named_nowhere(fem.project)[what]()
+    found = _broken_references(fem.project)
+    assert found and all("nowhere" in text for text in found) and what.split(" of ")[0] in found[0], found
+
+
+def test_a_hole_is_the_same_after_undo_and_redo(fem):
+    fem.call("run_commands", {"commands": plate(2.0, 1.0)})
+    hole = command("PunchHole", face_id="face:1", centre=[1, 0.5, 0], radius=0.2)
+    fem.call("run_commands", {"commands": [hole]})
+
+    def said():
+        return [(item.feature_id, item.state, item.diagnostic, dict(item.outputs)["boundary/0"] if item.kind.endswith("hole") else None)
+                for item in fem.project.geometry.features.records]
+
+    made = said()
+    assert {item[1] for item in made} == {"ok"}
+    fem.call("undo", {})
+    fem.call("redo", {})
+    assert said() == made
+    fem.call("run_commands", {"commands": [command("AddPoint", x=9, y=9, z=9)]})
+    fem.call("undo", {})
+    assert said() == made
+    # The feature can still be run.
+    fem.call("run_commands", {"commands": [command("PunchHole", face_id="face:2", centre=[0.2, 0.5, 0], radius=0.05)]})
+
+
+def test_an_acceleration_may_name_the_global_system_only(fem):
+    ask = {"vector": [0, 0, -9.81], "case": "sea"}
+    fem.call("run_commands", {"commands": [command("SetAcceleration", coordinate_system_id="global", **ask)]})
+    assert fem.project.load_cases["sea"].gravity_coordinate_system_id == "global"
+    fem.call("run_commands", {"commands": [command("AddCoordinateSystem", "t", name="t", kind="cartesian", origin=[0, 0, 0], axis=[0, 1, 0], reference=[1, 0, 0])]})
+    system = next(key for key in fem.project.coordinate_systems if key != "global")
+    error = refused(fem, "run_commands", commands=[command("SetAcceleration", coordinate_system_id=system, **ask)])
+    assert "global" in str(error)
 
 
 def test_a_batch_may_mend_the_reference_it_breaks(fem):

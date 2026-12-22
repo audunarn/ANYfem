@@ -166,7 +166,7 @@ COMMANDS: dict[str, Spec] = {
                                {"ref": ("each:ref", "plate or list of plates"), "traction": ("vec3", "Pa"), "case": _CASE, "coordinate_system_id?": _SYSTEM}, ("envelope",)),
     # ANYfem's reader puts an acceleration in another system back in the global one, also for a solve.
     "SetAcceleration": Spec("Gravity or other acceleration field of a case, in global axes", "none",
-                            {"vector": ("vec3", "m/s2, e.g. [0,0,-9.81]"), "case": _CASE}, ("coordinate_system_id",)),
+                            {"vector": ("vec3", "m/s2, e.g. [0,0,-9.81]"), "case": _CASE, "coordinate_system_id?": ("global", "only 'global'")}),
     "SetFollowerPressure": Spec("Let pressures of a case follow the deformed plate", "none", {"follower": ("boolean", "true to follow"), "case": _CASE}),
     "AddWetSurface": Spec("Mark plates as wetted", "record",
                           {"ref": ("each:ref", "plate or list of plates"), "name?": _NAME, "fluid_side?": ("string", "positive_normal, negative_normal or away_from_point"),
@@ -255,7 +255,7 @@ def type_text(kind: str) -> str:
 
     names: dict[str, Any] = {
         "vec3": "[x,y,z]", "numbers": "list of numbers", "integers": "list of integers", "strings": "list of strings",
-        "map": "object of numbers", "path": "file path", "ref": "'vertex:N', 'edge:N' or 'face:N'", "refs": "list of 'kind:N'",
+        "map": "object of numbers", "global": "string", "path": "file path", "ref": "'vertex:N', 'edge:N' or 'face:N'", "refs": "list of 'kind:N'",
         "vertex": "'vertex:N'", "edge": "'edge:N'", "face": "'face:N'",
         "vertices": "list of 'vertex:N'", "edges": "list of 'edge:N'", "faces": "list of 'face:N'",
     }

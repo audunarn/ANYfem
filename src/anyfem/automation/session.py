@@ -71,6 +71,12 @@ def _string(value: Any, path: str) -> str:
     return value
 
 
+def _global(value: Any, path: str) -> str:
+    if value != "global":
+        raise _bad(path, f"only 'global' is possible here, got {value!r}")
+    return value
+
+
 def _boolean(value: Any, path: str) -> bool:
     if not isinstance(value, bool):
         raise _bad(path, f"expected true or false, got {value!r}")
@@ -97,7 +103,7 @@ def _map(value: Any, path: str) -> dict[str, float]:
 
 
 _CONVERT: dict[str, Callable[[Any, str], Any]] = {
-    "number": _number, "integer": _integer, "string": _string, "boolean": _boolean, "vec3": _vec3, "map": _map,
+    "number": _number, "integer": _integer, "string": _string, "global": _global, "boolean": _boolean, "vec3": _vec3, "map": _map,
     "numbers": lambda value, path: _items(value, path, _number),
     "integers": lambda value, path: _items(value, path, _integer),
     "strings": lambda value, path: _items(value, path, _string),
@@ -322,8 +328,25 @@ def _settle_order(project: Project) -> None:
         setattr(project, store, {name: item for name, item in sorted(getattr(project, store).items(), key=lambda pair: key(pair[1]))})
 
 
+def _feature_states(project: Project) -> dict[int, tuple[str, str | None]]:
+    return {item.feature_id: (item.state, item.diagnostic) for item in project.geometry.features.records}
+
+
+def _restore_feature_states(project: Project, states: Mapping[int, tuple[str, str | None]]) -> None:
+    """A reading calls ANYfem's own feature kinds frozen, though ANYfem can still run them; keep what was said before."""
+
+    history = project.geometry.features
+    for feature_id, (state, diagnostic) in states.items():
+        record = history._get_record(feature_id)  # noqa: SLF001 - the public ones are copies
+        if record.state == "frozen" and state == "ok":
+            record.state, record.diagnostic = state, diagnostic
+
+
 def _broken_references(project: Project) -> list[str]:
-    """Records that name another record which does not exist."""
+    """Records that name another record which does not exist, for every field of the model that names one.
+
+    Records on geometry are looked after by ``_settle_references``.
+    """
 
     found = []
 
@@ -339,12 +362,37 @@ def _broken_references(project: Project) -> list[str]:
         check(f"support {support.name!r}", "coordinate system", (support.coordinate_system_id,), systems)
     for case in project.load_cases.values():
         for kind, load in _loads_of(case):
-            owner = f"{kind.replace('_', ' ')} {(getattr(load, 'name', None) or str(load.ref))!r} in load case {case.name!r}"
+            label = getattr(load, "name", None) or getattr(load, "ref", None) or load.id  # some have no ref, and a name may be empty
+            owner = f"{kind.replace('_', ' ')} {str(label)!r} in load case {case.name!r}"
             check(owner, "coordinate system", (getattr(load, "coordinate_system_id", "global"),), systems)
             if kind == "wet_pressure":
                 check(owner, "wet surface", load.surfaces, surfaces)
             elif kind == "connection":
                 check(owner, "connection", (load.connection,), connections)
+        if case.gravity is not None:
+            check(f"the acceleration of load case {case.name!r}", "coordinate system", (case.gravity_coordinate_system_id,), systems)
+        if case.parent is not None:
+            check(f"load case {case.name!r}", "load series", (case.parent,), project.load_cases)
+    sections = {"plate": project.plate_sections, "beam": project.beam_sections}
+    for kind, known in sections.items():
+        for section in known.values():
+            check(f"{kind} section {section.name!r}", "material", (section.material,), project.materials)
+    for kind, used in (("plate", project.face_sections), ("beam", project.edge_sections)):
+        for entity, name in used.items():
+            if name not in sections[kind]:
+                check(f"{'face' if kind == 'plate' else 'edge'}:{entity}", "section", (name,), ())
+    for item in project.section_assignments.values():
+        check(f"assignment {item.name!r}", "section", (item.section_id,), {section.id for section in sections[item.kind].values()})
+    for item in project.analyses.values():
+        owner = f"analysis {item.name!r} (saved analyses are changed in ANYfem's window only)"
+        if item.target_kind in ("load_case", "combination"):
+            wanted = (item.target_id,)
+        else:  # a batch names its cases in the settings, or takes them all
+            wanted = map(str, item.settings.get("load_cases") or ()) if item.target_kind == "load_cases" else ()
+        targets = project.combinations if item.target_kind == "combination" else project.load_cases
+        check(owner, "combination" if item.target_kind == "combination" else "load case", wanted,
+              {*targets, *(target.id for target in targets.values())})
+        check(owner, "output request", item.output_request_ids, project.output_requests)
     return found
 
 
@@ -362,18 +410,22 @@ class _Batch(CompositeCommand):
         super().__init__((), label=label)
         self._entries = tuple(entries)
         self._before = self._after = b""
+        self._states_before: dict[int, tuple[str, str | None]] = {}
+        self._states_after: dict[int, tuple[str, str | None]] = {}
 
     def undo(self, project: Project) -> None:
-        after = _packed(project)
+        after, states = _packed(project), _feature_states(project)
         _restore(project, self._before)
-        self._after = after
+        _restore_feature_states(project, self._states_before)
+        self._after, self._states_after = after, states
 
     def redo(self, project: Project) -> list[Any]:
         _restore(project, self._after)
+        _restore_feature_states(project, self._states_after)
         return []
 
     def do(self, project: Project) -> list[Any]:
-        self._before = _packed(project)
+        self._before, self._states_before = _packed(project), _feature_states(project)
         already_broken = _broken_references(project)
         results: list[Any] = []
         for path, build, publish in self._entries:
