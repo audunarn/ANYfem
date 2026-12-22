@@ -2339,9 +2339,10 @@ class WorkbenchWorkflow:
                 self._persisted_geometry_key=None
                 if access is not None:access.discard_publication()
                 if callable(selection_of) and selection_of()!=requested_selection:
-                    # Another result was chosen meanwhile: draw that one.
+                    # Another result was chosen meanwhile: draw that one. A
+                    # history or table being inspected keeps its selection.
                     if on_cancel is not None:on_cancel()
-                    panel.show_results()
+                    if not getattr(panel,"_inspection_active",False):panel.show_results()
                     return _DRAWN_LATER
                 self.show_persisted_result(field_key,frame=frame,component=component,scale=scale,limits=limits,on_ready=on_ready,on_cancel=on_cancel)
                 return _DRAWN_LATER
