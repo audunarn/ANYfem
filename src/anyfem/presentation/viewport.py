@@ -128,9 +128,6 @@ def line_colour_snapper(styles, maximum: int = MAX_LINE_STYLE_GROUPS):
     return lambda colour: _snap_hex_colour(colour, step)
 
 
-_DISPLAYED_STATE = ("_scene", "_interaction_scene", "_interaction_scene_active", "_grouped_face_hits", "_grouped_face_hover_keys")
-
-
 def _shows(handle, mesh, appearance):
     """Whether a batch has the values and colouring it had."""
     def same(a,b):return a is b or a is not None and b is not None and np.array_equal(a,b,equal_nan=True)
@@ -317,7 +314,6 @@ class SceneViewport:
         """
 
         self._cancel_interaction_restore()
-        displayed = {name: self.__dict__[name] for name in _DISPLAYED_STATE if name in self.__dict__}
         self._scene = scene
         self._grouped_face_hits = {}
         self._grouped_face_hover_keys = {}
@@ -330,31 +326,7 @@ class SceneViewport:
             self._grouped_face_hover_keys.update((ref,key) for ref in group)
         self._interaction_scene = interaction_scene
         self._interaction_scene_active = False
-        try:
-            self._render_scene(scene, reset_view=reset_view)
-        except Exception as error:
-            self._draw_earlier_result(displayed, error)
-            raise
-
-    def _draw_earlier_result(self, displayed, error) -> None:
-        """Put back the contour that a refused upload removed from the canvas."""
-        earlier = displayed.get("_scene")
-        if self.active_backend != "gpu" or getattr(earlier, "result_field", None) is None:return
-        refused = {name: self.__dict__[name] for name in displayed}
-        self.__dict__.update(displayed)
-        # Whatever part of the refused model was uploaded is not reused.
-        self._forget_drawn_result()
-        try:
-            self._render_scene(earlier)
-            error._frame_unmoved = True
-        except Exception:
-            self.__dict__.update(refused)
-            self._forget_drawn_result()
-
-    def _forget_drawn_result(self) -> None:
-        """Nothing on the canvas is complete enough to be recoloured or moved."""
-        self._retained_result = self._retained_result_topology = None
-        self._retained_styles = self._retained_opacity = None
+        self._render_scene(scene, reset_view=reset_view)
 
 
     def _render_scene(self, scene: Scene, *, reset_view: bool = False) -> None:
@@ -391,36 +363,28 @@ class SceneViewport:
                 and (previous[0] == retained[0] or same_topology)
                 and len(previous[1]) == len(retained[1])
                 and SceneViewport._retained_result_is_current(self, previous)):
+            for handle, (mesh, options) in zip(previous[1], retained[1]):
+                if same_topology and not np.array_equal(handle.mesh.positions,mesh.positions):
+                    handle.update_positions(mesh.positions)
+                handle.update_scalar_fields(element_scalars=mesh.element_scalars,node_scalars=mesh.node_scalars)
+                handle.update_appearance(scalar_range=scene.result_scalar_range, colormap=scene.result_colormap)
+            current=(retained[0],previous[1],previous[2],scene.result_mesh,retained[4] if len(retained)>4 else (None,)*len(previous[1]))
             styles=getattr(self,"_retained_styles",None)
-            if styles is not None and styles[0] is not previous:styles=None
-            try:
+            if styles is not None and styles[0] is previous:
                 if same_topology:
-                    moves=[(handle,mesh.positions) for handle,(mesh,options) in zip(previous[1],retained[1])]
-                    if styles is not None:moves.extend((handle,mesh.positions) for handle,mesh in zip(styles[3],retained[3]))
-                    moves=[(handle,positions) for handle,positions in moves if not np.array_equal(handle.mesh.positions,positions)]
-                    for handle,positions in moves:handle.update_positions(positions)
-                for handle, (mesh, options) in zip(previous[1], retained[1]):
-                    handle.update_scalar_fields(element_scalars=mesh.element_scalars,node_scalars=mesh.node_scalars)
-                    handle.update_appearance(scalar_range=scene.result_scalar_range, colormap=scene.result_colormap)
-                accepted=True
-            except Exception:
-                # Coordinates and values were checked against the earlier frame:
-                # draw this one as a new model, which checks them together.
-                accepted=False
-            if accepted:
-                current=(retained[0],previous[1],previous[2],scene.result_mesh,retained[4] if len(retained)>4 else (None,)*len(previous[1]))
-                if styles is not None:
-                    self._retained_styles=(current,*styles[1:])
-                opacity=getattr(self,"_retained_opacity",None)
-                if opacity is not None and opacity[0] is previous:self._retained_opacity=(current,*opacity[1:])
-                self._retained_result=current
-                from .retained_results import snapshot_appearance_field
-                scene._appearance_field=snapshot_appearance_field(scene.result_field)
-                self._draw_legend(scene)
-                self._apply_highlight()
-                self.canvas.redraw()
-                if reset_view:self.canvas.fit_to_scene()
-                return
+                    for handle,mesh in zip(styles[3],retained[3]):
+                        if not np.array_equal(handle.mesh.positions,mesh.positions):handle.update_positions(mesh.positions)
+                self._retained_styles=(current,*styles[1:])
+            opacity=getattr(self,"_retained_opacity",None)
+            if opacity is not None and opacity[0] is previous:self._retained_opacity=(current,*opacity[1:])
+            self._retained_result=current
+            from .retained_results import snapshot_appearance_field
+            scene._appearance_field=snapshot_appearance_field(scene.result_field)
+            self._draw_legend(scene)
+            self._apply_highlight()
+            self.canvas.redraw()
+            if reset_view:self.canvas.fit_to_scene()
+            return
         self._retained_result = None
         self._retained_result_canvas = None
         self._retained_result_topology = topology
@@ -428,8 +392,6 @@ class SceneViewport:
         self._retained_styles = None
         self._retained_opacity = None
         self.canvas.clear(keep_canvas=True)
-        # Overlays kept by others, such as annotations, went with it.
-        self._drawing_count = getattr(self, "_drawing_count", 0) + 1
         self._clear_hover_state()
         if retained is None:
             self._draw(scene)
@@ -526,10 +488,11 @@ class SceneViewport:
                     try:restore()
                     except Exception:pass
             if not all(_shows(*state) for state in changed):
-                # Part of two contours is shown: upload the earlier one anew.
-                self._forget_drawn_result()
-                try:self._render_scene(self._scene)
-                except Exception:self._forget_drawn_result()
+                # Part of two contours is shown: show nothing until the redraw.
+                self._retained_result=self._retained_result_topology=None
+                self._retained_styles=self._retained_opacity=self._retained_scene=None
+                self.canvas.clear(keep_canvas=True)
+                self._clear_hover_state()
             return False
         # Colours changed, never the drawn primitives or their owners.
         if '_element_index' in self._scene.__dict__:scene._element_index=self._scene._element_index

@@ -169,8 +169,10 @@ def test_the_batches_left_after_hiding_are_charged_and_drawn(monkeypatch):
     monkeypatch.setattr(SceneViewport, "show", lambda self, visible, **options: seen.append(visible))
     type(view).show(view, scene)
     assert charged == size(seen[0]._prepared_result_batches) > size(complete)
+    # Show all draws the complete scene without another reservation.
+    view.visibility.hidden = {("element", eid) for eid in range(2, 52)}
+    assert drawn_scalar_bytes(view, scene, complete) == size(complete)
     # Shown again before it is drawn: those batches are of another view.
-    drawn_scalar_bytes(view, scene, complete)
     view.visibility.hidden = set()
     type(view).show(view, scene)
     assert "_prepared_result_batches" not in seen[1].__dict__
@@ -199,28 +201,6 @@ def test_conversion_of_many_small_patches_stays_within_its_estimate(nodal, monke
         tracemalloc.stop()
     assert used
     assert peak <= results._native_estimate(scene, retained, field)
-
-
-def test_qt_visibility_does_not_keep_a_refused_frame(monkeypatch):
-    pytest.importorskip("PySide6")
-    from anyfem.presentation.visibility import SelectionVisibility
-    from anyfem.ui.qt.viewport import QtViewport
-    mesh = model()
-    earlier, refused = object(), drawing(mesh, fields(mesh)[0])
-
-    def show(self, visible, **options):
-        error = ValueError("coordinates")
-        error._frame_unmoved = True
-        raise error
-
-    monkeypatch.setattr(SceneViewport, "show", show)
-    instance = QtViewport.__new__(QtViewport)
-    instance.__dict__.update(_window=SimpleNamespace(project=SimpleNamespace(document_id="d"), mesh=None, active_job_id=None),
-                             _visibility_mesh=None, _visibility_job=None, _visibility_scene=earlier,
-                             _visibility_interaction_scene=earlier, visibility=SelectionVisibility(), canvas=SimpleNamespace())
-    with pytest.raises(ValueError):
-        QtViewport.show(instance, refused)
-    assert instance._visibility_scene is earlier and instance._visibility_interaction_scene is earlier
 
 
 @pytest.mark.parametrize("nodal", [True, False])

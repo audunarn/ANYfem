@@ -2570,7 +2570,7 @@ class WorkbenchWorkflow:
         self._result_revision = getattr(self, "_result_revision", 0) + 1
         if source:
             self._result_source_epoch=getattr(self,'_result_source_epoch',0)+1
-            self._persisted_frame_layout=self._persisted_frame_scene=self._live_frame_layout=None
+            self._persisted_frame_layout=self._persisted_frame_scene=None
         loader=getattr(self,"_result_loader",None)
         if loader is not None:
             loader.invalidate(source=source,reads=reads)
@@ -2885,7 +2885,8 @@ class WorkbenchWorkflow:
         """
         viewport=getattr(self,"viewport",None)
         if getattr(viewport,"active_backend",None)!="gpu":return None
-        from ..presentation.frame_updates import snapshot,prepare_frame
+        from ..presentation.frame_updates import snapshot
+        from ..presentation.retained_results import prepare
         view=snapshot(viewport)
         if view is None:return None
         geometry_of,appearance=WorkbenchWorkflow._live_scene_keys(self,panel,shape,name)
@@ -2902,7 +2903,6 @@ class WorkbenchWorkflow:
                 **self._cached_trim_display(project)))
         hidden=bool(getattr(getattr(viewport,"visibility",None),"hidden",()))
         solution,shape_index=self.solution,self.shape_index
-        layout=getattr(self,"_live_frame_layout",None)
         def build(field,scale):
             key=geometry_of(scale)
             if key==shown and not hidden:return None
@@ -2911,9 +2911,9 @@ class WorkbenchWorkflow:
             if overlay is not None:scene.merge(build_attribute_overlay(overlay[0],**overlay[1]))
             if getattr(solution,"sphere_positions",None) is not None:
                 scene.merge(build_collision_overlay(solution,shape_index))
-            prepare_frame(view,scene,layout)
-            # Drawn anew each time: the drawn model is never moved.
-            scene.__dict__.pop('_retained_topology_key',None)
+            # Identified as when drawn directly: an unchanged drawing stays.
+            prepared=prepare(view,scene)
+            if prepared is not None:scene._prepared_result_batches=prepared
             return (key,appearance),scene
         return build
 
@@ -3059,7 +3059,6 @@ class WorkbenchWorkflow:
             reservation=access.reserve_publication(result_field,prepared_publication_bytes(result_field,scene,scalar_bytes))
         self.viewport.show(scene)
         discard_prepared_field(result_field)
-        self._live_frame_layout=scene.__dict__.pop('_retained_frame_layout',None)
         self._persisted_geometry_key=None
         self._result_geometry_key = geometry_key
         if reservation is not None:access.commit_publication(reservation)

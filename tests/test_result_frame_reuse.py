@@ -81,44 +81,6 @@ def test_custom_preparation_methods_stay_on_conservative_path():
     assert snapshot(view) is None
 
 
-@pytest.mark.parametrize('when',['before','after'])
-@pytest.mark.parametrize('upload',['accepted','refused'])
-def test_refused_coordinates_are_drawn_as_a_new_model(when,upload):
-    view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first)
-    handles=(*view._retained_result[1],*view._retained_styles[3]);assert len(handles)>1
-    second=scene(mesh,.25,7);prepare_frame(snapshot(view),second,first._retained_frame_layout)
-    accept=MeshHandle.update_positions
-    def update(handle,positions):
-        if when=='after':accept(handle,positions)
-        if handle is handles[-1]:raise ValueError('outside the coordinate range')
-        if when=='before':accept(handle,positions)
-    add=view.canvas.add_mesh_arrays
-    def limited(mesh_,**options):
-        if upload=='refused' and mesh_.positions[:,2].any():raise ValueError('no such model')
-        return add(mesh_,**options)
-    view.canvas.add_mesh_arrays=limited
-    with patch.object(MeshHandle,'update_positions',update):
-        if upload=='accepted':view.show(second)
-        else:
-            with pytest.raises(ValueError,match='no such model'):view.show(second)
-    shown=(*view._retained_result[1],*view._retained_styles[3])
-    assert len(shown)==len(handles) and all(handle.removed for handle in handles)
-    assert view._scene is (second if upload=='accepted' else first)
-    for handle in shown:np.testing.assert_array_equal(handle.mesh.positions[:,2],.25 if upload=='accepted' else 0.)
-
-
-def test_values_refused_in_place_are_drawn_as_a_new_model():
-    view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first)
-    handles=tuple(view._retained_result[1])
-    second=scene(mesh,.25,7);prepare_frame(snapshot(view),second,first._retained_frame_layout)
-    def refuse(handle,**values):raise ValueError('outside the earlier range')
-    with patch.object(MeshHandle,'update_scalar_fields',refuse):view.show(second)
-    assert all(handle.removed for handle in handles)
-    for handle in view._retained_result[1]:
-        np.testing.assert_array_equal(handle.mesh.positions[:,2],.25)
-        np.testing.assert_array_equal(handle.mesh.element_scalars,[7])
-
-
 def test_component_refused_in_place_restores_the_contour_and_asks_for_a_drawing():
     view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first)
     handles=tuple(view._retained_result[1]);before=[(h.mesh.element_scalars.copy(),h.appearance) for h in handles]
@@ -133,48 +95,6 @@ def test_component_refused_in_place_restores_the_contour_and_asks_for_a_drawing(
     for handle,(values,appearance) in zip(handles,before):
         np.testing.assert_array_equal(handle.mesh.element_scalars,values);assert handle.appearance==appearance
     assert view._scene is first
-
-
-def test_a_contour_refused_twice_leaves_the_earlier_one_drawn():
-    view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first)
-    add=view.canvas.add_mesh_arrays
-    def limited(mesh_,**options):
-        values=mesh_.element_scalars
-        if values is not None and np.nanmax(values)>100.:raise ValueError('outside the normalized domain')
-        return add(mesh_,**options)
-    view.canvas.add_mesh_arrays=limited
-    change=MeshHandle.update_scalar_fields
-    def refuse(handle,**values):
-        if values['element_scalars'] is not None and np.nanmax(values['element_scalars'])>100.:raise ValueError('refused')
-        change(handle,**values)
-    second=scene(mesh,.25,1e20);prepare_frame(snapshot(view),second,first._retained_frame_layout)
-    with patch.object(MeshHandle,'update_scalar_fields',refuse),pytest.raises(ValueError,match='normalized'):view.show(second)
-    assert view._scene is first
-    shown=view._retained_result[1]
-    assert shown and not any(handle.removed for handle in shown)
-    for handle in shown:
-        np.testing.assert_array_equal(handle.mesh.positions[:,2],0.)
-        np.testing.assert_array_equal(handle.mesh.element_scalars,[2])
-
-
-def test_earlier_contour_is_restored_with_its_edges():
-    view,mesh=setup();first=scene(mesh);view.show(first)
-    drawn=len([h for h in view.canvas.handles if not h.removed]);assert drawn>1
-    add=view.canvas.add_mesh_arrays;uploads=[]
-    def limited(mesh_,**options):
-        uploads.append(mesh_)
-        if len(uploads)==2:raise ValueError('edges refused')
-        return add(mesh_,**options)
-    view.canvas.add_mesh_arrays=limited
-    accept=MeshHandle.update_scalar_fields;refusals=[]
-    def refuse(handle,**values):
-        if not refusals:refusals.append(1);raise ValueError('refused')
-        accept(handle,**values)
-    second=scene(mesh,0,3)
-    with patch.object(MeshHandle,'update_scalar_fields',refuse),pytest.raises(ValueError,match='edges'):view.show(second)
-    assert view._scene is first
-    assert len([h for h in view.canvas.handles if not h.removed])==drawn
-    np.testing.assert_array_equal(view._retained_result[1][0].mesh.element_scalars,[2])
 
 
 def test_large_arrays_are_identified_without_a_copy():
@@ -256,7 +176,7 @@ def test_a_prepared_live_frame_is_charged_for_its_own_colours(cap):
     else:assert app._publish_results_field(field) is True and shown==[sparse] and sparse.result_field is field
 
 
-def test_a_component_that_cannot_be_taken_back_is_replaced_by_the_earlier_contour():
+def test_a_component_that_cannot_be_taken_back_leaves_nothing_to_switch():
     view,mesh=setup();mesh.beams={2:(1,2)};first=scene(mesh)
     first.lines=[Polyline(MeshEntityRef('element',2),np.array([[0.,0.,0.],[1.,0.,0.]]))]
     first.result_field=Field('sx','Pa',element_values={1:2.,2:3.})
@@ -270,7 +190,10 @@ def test_a_component_that_cannot_be_taken_back_is_replaced_by_the_earlier_contou
     field=Field('sy','Pa',element_values={1:8.,2:9.})
     with patch.object(MeshHandle,'update_appearance',refuse):
         assert view.update_result_field(field,scalar_range=(1.,9.),colormap=((0.,'#000000'),(1.,'#ffffff')),legend={}) is False
-    assert view._scene is first and all(handle.removed for handle in handles)
+    # Not part of two contours: nothing, until the caller has drawn it anew.
+    assert view._scene is first and all(handle.removed for handle in view.canvas.handles)
+    assert view.update_result_field(field,scalar_range=(1.,9.),colormap=((0.,'#000000'),(1.,'#ffffff')),legend={}) is False
+    view._render_scene(first)
     assert [handle.mesh.element_scalars.tolist() for handle in view._retained_result[1]]==[[2.],[3.]]
 
 
@@ -280,37 +203,38 @@ def test_a_line_without_a_segment_is_prepared():
     assert [len(batch.positions) for batch,_ in batches]==[4,0]
 
 
-def test_annotations_are_drawn_again_when_the_canvas_was_cleared():
-    view,mesh=setup();first=scene(mesh);view.show(first)
-    count=view._drawing_count
-    second=scene(mesh,0,1e20);add=view.canvas.add_mesh_arrays
+def test_a_refused_frame_is_never_drawn_or_switched_later():
+    view,mesh=setup();add_=view.canvas.add_mesh_arrays;view.show(scene(mesh));refusing=[]
     def limited(mesh_,**options):
-        if np.nanmax(np.nan_to_num(mesh_.element_scalars) if mesh_.element_scalars is not None else 0.)>100.:raise ValueError('refused')
-        return add(mesh_,**options)
+        if refusing:refusing.pop();raise ValueError('refused')
+        return add_(mesh_,**options)
     view.canvas.add_mesh_arrays=limited
-    def refuse(handle,**values):raise ValueError('refused')
-    with patch.object(MeshHandle,'update_scalar_fields',refuse),pytest.raises(ValueError):view.show(second)
-    assert view._scene is first and view._drawing_count>count
+    options=dict(scalar_range=(0.,10.),colormap=((0.,'#000000'),(1.,'#ffffff')),legend=None)
+    for z in (1.,2.):
+        # One upload is refused, the next would be accepted: nothing is drawn with it.
+        refusing.append(1)
+        with pytest.raises(ValueError,match='refused'):view.show(scene(mesh,z))
+        assert all(handle.removed for handle in view.canvas.handles) and view._retained_result is None
+        assert view.update_result_field(Field('sy','Pa',element_values={1:7.}),**options) is False
 
 
-@pytest.mark.parametrize('step',['frame','component'])
-def test_a_drawing_that_cannot_be_restored_is_not_switched(step):
-    view,mesh=setup();first=scene(mesh);view.show(first)
-    add=view.canvas.add_mesh_arrays;uploads=[]
-    def limited(mesh_,**options):
-        # The model is accepted, its edges are not: also not when put back.
-        uploads.append(mesh_)
-        if len(uploads)%2==0:raise ValueError('edges refused')
-        return add(mesh_,**options)
-    view.canvas.add_mesh_arrays=limited
-    other=Field('sy','Pa',element_values={1:7.});options=dict(scalar_range=(0.,10.),colormap=first.result_colormap,legend=None)
-    if step=='frame':
-        with pytest.raises(ValueError,match='edges'):view.show(scene(mesh,1.))
-        assert len(uploads)==4
-    else:
-        def refuse(handle,**values):raise ValueError('refused')
-        with patch.object(MeshHandle,'update_scalar_fields',refuse),patch('anyfem.presentation.viewport._shows',lambda *state:False):
-            assert view.update_result_field(other,**options) is False
-        assert len(uploads)==2
-    assert view._retained_result is None
-    assert view.update_result_field(other,**options) is False
+def test_an_unchanged_live_drawing_prepared_by_the_worker_stays():
+    import anyfem.application.workflow as workflow
+    from anyfem.application.workflow import WorkbenchWorkflow
+    view,mesh=setup();view.show(scene(mesh))
+    class App(WorkbenchWorkflow):
+        solution=project=None;shape_index=0
+        def _result_case_name(self,shape):return 'case'
+    app=App();app.viewport=view;app.solution=SimpleNamespace();app._show_attributes=SimpleNamespace(get=lambda:False)
+    panel=SimpleNamespace(colour_limits=lambda:None,colormap=lambda:None,display_units=lambda:'SI (m / Pa)',
+        show_result_nodes=lambda:False,show_result_supports=lambda:False,show_result_loads=lambda:False,
+        show_result_masses=lambda:False,show_imperfect_reference=lambda:False)
+    shape=SimpleNamespace(built=SimpleNamespace(mesh=mesh));handles=tuple(view._retained_result[1])
+    for value in (3.,4.,5.):
+        built=scene(mesh,0,value)
+        with patch.object(workflow,'build_result_scene',lambda *args,**kwargs:built):
+            _key,ready=app._live_drawing_policy(panel,shape,'sx')(built.result_field,0.)
+        assert '_retained_topology_key' not in ready.__dict__
+        view.show(ready);app._live_frame_layout=ready.__dict__.get('_retained_frame_layout')
+        assert tuple(view._retained_result[1])==handles and not any(handle.removed for handle in handles)
+        np.testing.assert_array_equal(handles[0].mesh.element_scalars,[value])

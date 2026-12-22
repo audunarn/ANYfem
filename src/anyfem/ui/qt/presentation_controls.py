@@ -632,7 +632,7 @@ class PresentationControls(QWidget):
     def update_annotations(self):
         scene=getattr(self.app.viewport,'_scene',None);field=getattr(scene,'result_field',None)
         records=getattr(self.app.project,'presentation',{}).get('annotations',[])
-        signature=(id(scene),id(self.app.viewport.canvas),getattr(self.app.viewport,'_drawing_count',0),self.annotations_visible.isChecked(),repr(records))
+        signature=(id(scene),id(self.app.viewport.canvas),self.annotations_visible.isChecked(),repr(records))
         if signature==getattr(self,'_annotation_signature',None):return
         old=getattr(self,'_annotation_group',None)
         if old is not None:old.remove();self._annotation_group=None
@@ -901,7 +901,10 @@ class PresentationControls(QWidget):
             self.pause_glyphs();return
         context=self._glyph_context()
         published=getattr(self,'_glyph_published_context',None);pending=getattr(self,'_glyph_pending_context',None)
-        if published==context or pending==context:return
+        group=getattr(self,'_glyph_group',None)
+        # Drawing the result anew also removed its glyphs, whatever the context.
+        cleared=group is not None and any(getattr(handle,'removed',False) for handle in getattr(group,'handles',()))
+        if (published==context and not cleared) or pending==context and published is None:return
         if published is not None or pending is not None:self.clear_glyphs(disable=False,explicit=False)
         stable=getattr(self,'_glyph_stable',None)
         if stable is None or stable[0]!=context:self._glyph_stable=(context,time.monotonic());return

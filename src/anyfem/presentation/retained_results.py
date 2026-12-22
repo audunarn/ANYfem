@@ -271,14 +271,17 @@ def drawn_scalar_bytes(viewport, scene, batches):
 
     While entities are hidden it draws the remaining ones, whose batches can
     hold more than those of the complete scene. They are prepared here, once,
-    and handed over with the scene.
+    and handed over with the scene. Show all draws the complete scene without
+    asking again, so the larger of the two is charged.
     """
+    size=lambda drawn:sum(scalar_buffer_bytes(mesh) for mesh,options in drawn[1])
     visibility=getattr(viewport,'visibility',None);hidden=getattr(visibility,'hidden',())
     if hidden:
         remaining=prepare(viewport,visibility.filter_scene(scene))
         if remaining is not None:
-            scene._prepared_visible_batches=(set(hidden),remaining);batches=remaining
-    return sum(scalar_buffer_bytes(mesh) for mesh,options in batches[1])
+            scene._prepared_visible_batches=(set(hidden),remaining)
+            return max(size(batches),size(remaining))
+    return size(batches)
 
 
 def prepare(viewport, scene):

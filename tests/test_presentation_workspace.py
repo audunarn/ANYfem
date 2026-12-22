@@ -523,3 +523,20 @@ def test_glyph_worker_anchors_follow_displayed_deformation_not_reference_mesh():
         with pytest.raises(ValueError,match='displayed position'):
             prepare_glyphs(harness.dataset,harness.mesh,harness.scene,settings,threading.Event(),harness.access.working_bytes)
     finally:harness.coordinator.close();harness.access.close()
+
+
+def test_glyphs_removed_with_the_drawing_are_drawn_again():
+    from types import SimpleNamespace
+    harness=glyph_harness(count=4)
+    try:
+        harness.controls._request_glyphs('vector');harness.settle();old=harness.controls._glyph_group
+        drawn=SimpleNamespace(removed=False);old.handles=[drawn]
+        stable=lambda:setattr(harness.controls,'_glyph_stable',(harness.controls._glyph_context(),time.monotonic()-.3))
+        stable();harness.controls.maintain_glyphs();harness.settle()
+        assert harness.controls._glyph_group is old
+        drawn.removed=True  # the result was drawn anew in the same context
+        harness.controls.maintain_glyphs();assert old.removed and harness.controls._glyph_group is None
+        stable();harness.controls.maintain_glyphs();harness.settle()
+        assert old.removed and harness.controls._glyph_group is not old and len(harness.handles)==2
+        harness.controls.clear_glyphs()
+    finally:harness.coordinator.close();harness.access.close()
