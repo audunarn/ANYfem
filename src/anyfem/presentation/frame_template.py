@@ -1,0 +1,283 @@
+"""Redraw another frame of a displayed result without rebuilding its scene.
+
+Between frames of one result only coordinates and values change. Element
+order, pick owners, styles and overlays are those of the scene already
+prepared, so the first complete scene is the template of the later ones.
+Anything this module does not recognise returns ``None`` and is rebuilt by the
+canonical route in :mod:`anyfem.ui.scene`.
+"""
+from dataclasses import dataclass, replace
+from itertools import chain
+import hashlib
+import numpy as np
+
+from ..ui import scene as scenes
+from .frame_updates import FrameLayout
+from .retained_results import (_decoded_ramp, _digest_value, _has_native_mesh, _native_connectivity,
+                               _prepare_native, _scene_elements, _NO_ELEMENT, scalar_values)
+
+
+@dataclass
+class FrameTemplate:
+    scene: object
+    layout: FrameLayout
+    reference: np.ndarray          # undeformed coordinates in sorted node order
+    shells: list                   # (face index, polygon count, corners) of consecutive vertices
+    shell_rows: np.ndarray         # node row of every shell vertex
+    beam_rows: np.ndarray          # (beam, 2) node rows
+    sections: list                 # (corners, reference z, beam indices, face indices)
+    lines: int
+    batch_rows: list               # vertex rows of every retained batch
+
+
+def _unit(vectors):
+    # A stacked product applies the same dot kernel per row as ``a @ b``.
+    length = np.sqrt((vectors[:, None, :] @ vectors[:, :, None])[:, 0, 0])
+    return length
+
+
+def _section_vertices(points, corners, reference_z):
+    """Batched form of ``_beam_section_polygons``; ``None`` for degenerate axes."""
+    start, end = points[:, 0], points[:, 1]
+    axis = end - start
+    length = _unit(axis)
+    if not (length > 0.0).all():
+        return None
+    axis /= length[:, None]
+    local_z = reference_z - (reference_z[:, None, :] @ axis[:, :, None])[:, 0] * axis
+    z_length = _unit(local_z)
+    if not (z_length > 1.0e-12).all():
+        return None
+    local_z /= z_length[:, None]
+    local_y = np.cross(local_z, axis)
+    local_y /= _unit(local_y)[:, None]
+    offsets = (corners[None, :, :, 0, None] * local_y[:, None, None, :]
+               + corners[None, :, :, 1, None] * local_z[:, None, None, :])
+    vertices = np.concatenate((start[:, None, None, :] + offsets, end[:, None, None, :] + offsets), axis=2)
+    return vertices[:, :, scenes._BEAM_FACE_INDICES, :].reshape(len(points), -1, 4, 3)
+
+
+def _section_corners(section):
+    prepared = scenes._PreparedBeamSection(section)
+    prepared.polygons(np.zeros(3), np.zeros(3), np.zeros(3), np.zeros(3))
+    return prepared.corners
+
+
+def capture(project, scene, layout, reference, base):
+    """Describe ``scene`` for reuse; ``None`` when a part is not understood.
+
+    ``base`` counts the faces, lines and points drawn from the result itself; whatever
+    follows them is an overlay that does not depend on the frame.
+    """
+    mesh = scene.result_mesh
+    face_count, line_count, moving_points = base
+    if (moving_points or layout is None or layout.source_mesh is not mesh or not _has_native_mesh(mesh)
+            or _native_connectivity(mesh) is None):
+        return None
+    face_ids, line_ids = _scene_elements(scene)
+    if any((ids == _NO_ELEMENT).any() for ids in face_ids[:face_count]) or (line_ids[:line_count] == _NO_ELEMENT).any():
+        return None
+    # Overlay primitives never belong to a retained batch.
+    if any((ids != _NO_ELEMENT).all() and len(ids) for ids in face_ids[face_count:]):
+        return None
+    if any(eid != _NO_ELEMENT and not line.annotation
+           for eid, line in zip(line_ids[line_count:].tolist(), scene.lines[line_count:])):
+        return None
+    row_of = dict(zip(sorted(mesh.nodes), range(len(mesh.nodes))))
+    shells, corners, index = [], [], 0
+    while index < face_count and scene.faces[index].polygon_node_ids is not None:
+        patch = scene.faces[index]
+        widths = {len(nodes) for nodes in patch.polygon_node_ids}
+        if (len(patch.polygon_node_ids) != len(patch.polygons)
+                or any(len(a) != len(b) for a, b in zip(patch.polygon_node_ids, patch.polygons))):
+            return None
+        shells.append((index, len(patch.polygons), widths.pop() if len(widths) == 1 else tuple(map(len, patch.polygons))))
+        corners.extend(patch.polygon_node_ids)
+        index += 1
+    beam_nodes, sections, grouped = [], [], {}
+    line_index = 0
+    for edge_id, element_ids in sorted(mesh.elements_of_edge.items()):
+        frame = None
+        for element_id in element_ids:
+            if element_id not in mesh.beams:
+                continue
+            if line_index >= line_count:
+                return None
+            line = scene.lines[line_index]
+            nodes = line.point_node_ids
+            if (int(line_ids[line_index]) != int(element_id) or line.annotation or nodes is None or len(nodes) != 2
+                    or tuple(map(int, mesh.beams[element_id])) != tuple(nodes)):
+                return None
+            beam_nodes.append(nodes)
+            if line.width == 1:                 # a drawn section narrows its centre line
+                if index >= face_count:
+                    return None
+                section = project.beam_section_of(edge_id)
+                if not scenes._can_prepare_beam_section(section):
+                    return None
+                if frame is None:
+                    frame = np.asarray(project.beam_section_frame(edge_id)[2], dtype=float)
+                    shape = _section_corners(section)
+                patch = scene.faces[index]
+                if (frame.shape != (3,) or not len(shape) or len(patch.polygons) != 6 * len(shape)
+                        or not (face_ids[index] == element_id).all()):
+                    return None
+                group = grouped.setdefault(shape.tobytes(), (shape, [], [], []))
+                group[1].append(frame); group[2].append(line_index); group[3].append(index)
+                index += 1
+            line_index += 1
+    if index != face_count or line_index != line_count:
+        return None
+    try:
+        shell_rows = np.fromiter(map(row_of.__getitem__, chain.from_iterable(corners)), dtype=np.intp)
+        beam_rows = np.fromiter(map(row_of.__getitem__, chain.from_iterable(beam_nodes)), dtype=np.intp).reshape(-1, 2)
+    except KeyError:
+        return None
+    sections = [(shape, np.asarray(z), np.asarray(beams, dtype=np.intp), faces) for shape, z, beams, faces in grouped.values()]
+    # Keep structure only: the displayed scene and its values stay the viewport's.
+    kept = scene.copy()
+    kept.result_field = None
+    kept._element_index = scene._element_index
+    template = FrameTemplate(kept, layout, reference, shells, shell_rows, beam_rows, sections, line_count, [])
+    return template if _locate_batches(template, face_ids, line_ids) else None
+
+
+def _primitives(template, positions):
+    """Shell vertices, section vertices and beam points of one frame."""
+    shells = positions[template.shell_rows]
+    beams = positions[template.beam_rows]
+    sections = []
+    for corners, reference_z, members, _faces in template.sections:
+        made = _section_vertices(beams[members], corners, reference_z)
+        if made is None:
+            return None
+        sections.append(made)
+    return shells, sections, beams
+
+
+def _joined(shells, sections, beams):
+    return np.concatenate([part.reshape(-1, 3) for part in (shells, *sections, beams)])
+
+
+def _locate_batches(template, face_ids, line_ids):
+    """Find each retained vertex among the frame's primitives, then prove it."""
+    scene, layout = template.scene, template.layout
+    spans = {}
+    start = 0
+    for index, count, width in template.shells:
+        size = count * width if type(width) is int else sum(width)
+        spans[index] = np.arange(start, start + size); start += size
+    for corners, _z, members, faces in template.sections:
+        size = len(corners) * 24
+        for index in faces:
+            spans[index] = np.arange(start, start + size); start += size
+    lines = np.arange(start, start + 2 * template.lines).reshape(-1, 2)
+    placed = layout.members
+    if placed is None or len(placed) != len(layout.batches):
+        return False
+    for kind, members in placed:
+        rows = [spans.get(i) if kind == 'face' else lines[i] if i < len(lines) else None for i in members]
+        if not rows or any(row is None for row in rows):
+            return False
+        template.batch_rows.append(np.concatenate(rows))
+    drawn = [np.concatenate([np.asarray(p, dtype=float).reshape(-1, 3) for p in scene.faces[i].polygons])
+             for i, _count, _width in template.shells]
+    drawn += [np.concatenate(scene.faces[i].polygons) for _c, _z, _m, faces in template.sections for i in faces]
+    drawn += [np.asarray(line.points, dtype=float) for line in scene.lines[:template.lines]]
+    if not drawn:
+        return False
+    vertices = np.concatenate(drawn)
+    return len(vertices) == start + 2 * template.lines and all(
+        np.array_equal(vertices[rows], mesh.positions)
+        for rows, (mesh, _options) in zip(template.batch_rows, layout.batches))
+
+
+def redraw(template, field, positions, *, metadata, colouring):
+    """The canonical scene and retained batches of another frame, or ``None``."""
+    old, layout = template.scene, template.layout
+    mesh = old.result_mesh
+    range_, palette, legend = metadata
+    factor, low, high = colouring
+    segments = _decoded_ramp(palette)
+    connectivity = _native_connectivity(mesh)
+    if segments is None or connectivity is None or not np.isfinite((*range_, *colouring)).all():
+        return None
+    retained = (None, None, tuple(batch.element_ids for batch, _ in layout.batches), mesh)
+    colours = _prepare_native(field, old, retained, low, high, segments, connectivity, False, factor)
+    primitives = _primitives(template, positions)
+    if colours is None or primitives is None:
+        return None
+    _none, (face_colours, line_colours) = colours
+    shells, sections, beams = primitives
+    vertices = _joined(shells, sections, beams)
+    scene = old.copy()
+    colour_of = dict(face_colours)
+    start = 0
+    for index, count, width in template.shells:
+        if type(width) is int:
+            block = shells[start:start + count * width].reshape(count, width, 3)
+            polygons = list(block); start += count * width
+        else:
+            polygons = []
+            for size in width:
+                polygons.append(shells[start:start + size]); start += size
+        scene.faces[index] = replace(old.faces[index], polygons=polygons, colors=colour_of[index])
+    for (_corners, _z, _members, faces), made in zip(template.sections, sections):
+        for index, block in zip(faces, made):
+            scene.faces[index] = replace(old.faces[index], polygons=list(block), colors=colour_of[index])
+    for (index, colour), points in zip(line_colours, beams):
+        scene.lines[index] = replace(old.lines[index], points=points, color=colour)
+    scene.legend = legend
+    scene.result_field = field
+    scene.result_colormap = palette
+    scene.result_scalar_range = range_
+    # Owner records are shared with the template, so its element index holds.
+    scene._element_index = old._element_index
+    batches, edges, edge_index = [], [], 0
+    for batch_index, ((prior, options), rows) in enumerate(zip(layout.batches, template.batch_rows)):
+        points = vertices[rows]
+        node_ids = None if layout.node_maps is None else layout.node_maps[batch_index]
+        by_node = not field.per_element and node_ids is not None
+        batches.append((replace(
+            prior, positions=points,
+            element_scalars=None if by_node else scalar_values(field, mesh, prior.element_ids),
+            node_scalars=np.asarray([field.node_values.get(node, np.nan) for node in node_ids], dtype=np.float32) if by_node else None),
+            dict(options, scalar_range=range_, colormap=palette)))
+        if layout.members[batch_index][0] == 'face':
+            edges.append(replace(layout.edges[edge_index], positions=points)); edge_index += 1
+    digest = hashlib.sha256(layout.topology)
+    for batch, _options in batches:
+        _digest_value(digest, batch.positions)
+    remaining = layout.remaining.copy()
+    remaining.legend = legend
+    remaining.result_colormap, remaining.result_scalar_range = palette, range_
+    scene._prepared_result_batches = (digest.digest(), batches, remaining, edges, layout.node_maps)
+    scene._retained_topology_key = layout.topology
+    scene._retained_frame_layout = layout
+    return scene
+
+
+class FrameScene:
+    """The prepared scene of one displayed result, captured when first moved."""
+
+    def __init__(self, key, view, project, scene, base):
+        self.key, self.view = key, view
+        self._source = (project, scene, scene._retained_frame_layout, base)
+        self._template = None
+
+    def move(self, dataset, field_key, mesh, *, frame, component, scale, limits, colormap, display_units):
+        field, descriptor = scenes.read_persisted_display_field(dataset, field_key, frame=frame, component=component)
+        if self._source is not None:
+            project, scene, layout, base = self._source
+            self._source = None
+            reference = scenes.persisted_reference_positions(dataset, mesh, sorted(mesh.nodes))
+            self._template = capture(project, scene, layout, reference, base)
+        template = self._template
+        if template is None or template.scene.result_mesh is not mesh:
+            return None
+        positions = scenes.persisted_display_positions(dataset, mesh, field_key, descriptor, frame=frame,
+                                                       scale=scale, reference=template.reference)
+        metadata = scenes.persisted_display_metadata(
+            field, descriptor, component, limits=limits, display_units=display_units, colormap=colormap)
+        return redraw(template, field, positions, metadata=metadata,
+                      colouring=scenes.display_scaling(field, limits, display_units))

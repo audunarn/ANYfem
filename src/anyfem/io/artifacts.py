@@ -552,7 +552,7 @@ class ResultField:
 
     def read_component(self, component, frame=0):
         reader=self.dataset.result_reader()
-        descriptor=next(d for d in reader.components(self.key) if d["component"]==component)
+        descriptor=next(d for d in self.dataset.transport_descriptors(self.key) if d["component"]==component)
         cases=descriptor.get("case_ids",tuple(c["case_id"] for c in reader.cases()))
         index=0 if frame is None else int(frame)
         if index<0 or index>=len(cases):raise IndexError("quantity-local frame is unavailable")
@@ -579,7 +579,7 @@ class ResultField:
             matches=[i for i,current in enumerate(frames) if current==value]
             if len(matches)!=1:raise UnavailableFieldError(f"{self.key}: no quantity row at root frame {index}")
             return matches[0]
-        transport=self.dataset.result_reader().components(self.key)[0]
+        transport=self.dataset.transport_descriptors(self.key)[0]
         if len(self.shape)==1 and tuple(transport["component_shape"])==self.shape:
             if len(root)>1:raise UnavailableFieldError(f"{self.key}: source frame association is undeclared")
             return None
@@ -589,7 +589,8 @@ class ResultField:
 
     def read(self, frame: int | slice | None = None) -> np.ndarray:
         from ..post.access import read_sidecar_field
-        return read_sidecar_field(self.dataset.path, self.key, self.shape, frame, reader=self.dataset.result_reader())
+        return read_sidecar_field(self.dataset.path, self.key, self.shape, frame, reader=self.dataset.result_reader(),
+                                  descriptors=self.dataset.transport_descriptors(self.key))
 
 
 
@@ -638,11 +639,22 @@ class LazyResultDataset:
         if components is None:
             components = reader.components()
         descriptors = {d["quantity_id"]: d for d in components}
+        transport = {}
+        for d in components:transport.setdefault(d["quantity_id"],[]).append(d)
         self._header=dict(identity=identity,metadata=metadata,fields=tuple(sorted(descriptors)),
-                          descriptors=descriptors,
+                          descriptors=descriptors,transport=transport,
                           originals={d["source_key"]:d for d in metadata.get("original_descriptors",())},
                           frames=reader.frames(),tables=reader.table_keys())
         return self
+
+    def transport_descriptors(self,key):
+        """Per-component storage records of one field, for reading only.
+
+        The reader hands out deep copies, and stress provenance grows with
+        elements x cases. The prepared header already owns one such copy.
+        """
+        transport=None if self._header is None else self._header.get("transport",{}).get(key)
+        return tuple(self.result_reader().components(key)) if transport is None else tuple(transport)
 
     def close(self):
         with self._reader_lock:

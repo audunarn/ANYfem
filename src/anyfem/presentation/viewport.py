@@ -461,12 +461,24 @@ class SceneViewport:
         for handle, values,nodes in zip(retained[1],prepared[1],node_buffers):
             handle.update_scalar_fields(element_scalars=values if nodes is None else None,node_scalars=nodes)
             handle.update_appearance(scalar_range=scalar_range,colormap=colormap)
+        # Colours changed, never the drawn primitives or their owners.
+        if '_element_index' in self._scene.__dict__:scene._element_index=self._scene._element_index
         self._scene=scene
         from .retained_results import snapshot_appearance_field
         scene._appearance_field=snapshot_appearance_field(field)
+        complete=getattr(self, '_visibility_scene', None)
         if (hasattr(self, '_visibility_scene')
                 and not getattr(getattr(self, 'visibility', None), 'hidden', ())):
             self._visibility_scene = scene
+        elif complete is not None and complete.result_mesh is not None:
+            # Show restores the complete scene: it must carry this contour, not
+            # the one displayed when its entities were hidden. Its colours are
+            # recomputed only if it is shown.
+            complete=complete.copy()
+            complete.result_field=field;complete.result_scalar_range=scalar_range
+            complete.result_colormap=colormap;complete.legend=legend
+            complete._colors_outdated=True
+            self._visibility_scene=complete
         from .retained_results import discard_prepared_field
         discard_prepared_field(field)
         self._draw_legend(self._scene)

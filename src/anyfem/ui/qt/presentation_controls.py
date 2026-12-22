@@ -638,6 +638,12 @@ class PresentationControls(QWidget):
         if old is not None:old.remove();self._annotation_group=None
         self._annotation_signature=signature
         if field is None or not self.annotations_visible.isChecked():return
+        # Locating pins visits every polygon on the GUI thread. Do that only
+        # for a record that this contour can actually show.
+        component=self.app.panels['Results'].component.text() if records else ''
+        if not any(not record.get('hidden',False) and record.get('pins')
+                   and (record.get('field'),record.get('unit'),record.get('component',''))==(field.name,field.unit,component)
+                   for record in records):return
         positions={}
         for patch in scene.faces:
             if patch.polygon_node_ids is not None:

@@ -7,6 +7,8 @@ import hashlib
 import math
 import struct
 from dataclasses import fields, is_dataclass, replace
+from itertools import chain, repeat
+from types import MappingProxyType
 from uuid import UUID
 import numpy as np
 from ..ui.scene import _ramp_color as _REFERENCE_RAMP_COLOR, _blend as _REFERENCE_BLEND
@@ -30,6 +32,10 @@ def _digest_value(digest, value):
     elif isinstance(value, dict):
         for key in sorted(value):_digest_value(digest,key);_digest_value(digest,value[key])
     elif isinstance(value, (tuple,list)):
+        if type(value) in (tuple,list) and len(value)>8 and set(map(type,value)) in ({int},{str}):
+            # Long key columns: one exact, self-delimiting text.
+            digest.update(b"column:"+repr(list(value)).encode()+b";")
+            return
         digest.update(b"sequence:"+str(len(value)).encode()+b"[")
         for item in value:_digest_value(digest,item)
         digest.update(b"]")
@@ -108,6 +114,131 @@ def _native_connectivity(mesh):
     return None
 
 
+_NO_ELEMENT = np.iinfo(np.int64).min
+
+
+def _scene_elements(scene):
+    """Element IDs of every coloured primitive, kept with the scene.
+
+    Resolving owners visits each polygon. The arrays are reused only while the
+    very same owner records and primitive counts are drawn.
+    """
+    key=[(patch.polygon_owners,patch.owners,patch.ref,len(patch.polygons)) for patch in scene.faces]
+    lines=[(line.owners,line.ref) for line in scene.lines]
+    cached=scene.__dict__.get('_element_index')
+    if (cached is not None and len(cached[0])==len(key) and len(cached[1])==len(lines)
+            and all(a is b for old,new in zip(cached[0],key) for a,b in zip(old[:3],new))
+            and all(old[3]==new[3] for old,new in zip(cached[0],key))
+            and all(a is b for old,new in zip(cached[1],lines) for a,b in zip(old,new))):
+        return cached[2],cached[3]
+    faces=[]
+    for patch in scene.faces:
+        ids=[element_id(patch.owners_for_polygon(i)) for i in range(len(patch.polygons))]
+        faces.append(np.asarray([_NO_ELEMENT if eid is None else eid for eid in ids],dtype=np.int64))
+    ids=[element_id(line.pick_owners) for line in scene.lines]
+    line_ids=np.asarray([_NO_ELEMENT if eid is None else eid for eid in ids],dtype=np.int64)
+    scene._element_index=(key,lines,faces,line_ids)
+    return faces,line_ids
+
+
+def _missing_color(mesh, eid):
+    """A beam section without a value stays beam coloured, as when first drawn."""
+    from ..ui.scene import COLOR_MESH_FILL, COLOR_BEAM
+    native=_native_connectivity(mesh)
+    if native is None:return COLOR_MESH_FILL
+    tris,quads,beams=native
+    return COLOR_BEAM if eid in beams and eid not in tris and eid not in quads else COLOR_MESH_FILL
+
+
+def _element_values(field, connectivity, ids):
+    """Full-precision display value per element ID; NaN where unavailable.
+
+    Same reductions as the per-element route: numpy means over each complete
+    finite nodal set, computed in blocks of equal connectivity width.
+    """
+    keys=ids.tolist()
+    if field.per_element:
+        return np.fromiter(map(field.element_values.get,keys,repeat(np.nan)),dtype=np.float64,count=len(keys))
+    tris,quads,beams=connectivity
+    rows=[tris[eid] if eid in tris else quads[eid] if eid in quads else beams.get(eid,()) for eid in keys]
+    widths=np.fromiter(map(len,rows),dtype=np.int64,count=len(rows))
+    values=np.full(len(rows),np.nan)
+    get=field.node_values.get
+    for width in np.unique(widths).tolist():
+        if not width:continue
+        members=np.flatnonzero(widths==width)
+        nodes=chain.from_iterable(rows[i] for i in members.tolist())
+        samples=np.fromiter(map(get,nodes,repeat(np.nan)),dtype=np.float64,count=width*len(members)).reshape(-1,width)
+        complete=np.isfinite(samples).all(axis=1)
+        values[members[complete]]=np.mean(samples[complete],axis=1)
+    return values
+
+
+def _ramp_strings(positions, segments):
+    """Vector form of _decoded_color: identical float64 operations and order."""
+    value=np.minimum(np.maximum(positions,0.),1.)
+    channels=np.empty((len(value),3),dtype=np.uint8)
+    low,high,span,start,delta=(np.asarray(column) for column in zip(*segments))
+    # The first stop with value <= high owns the value.
+    segment=np.searchsorted(high,value,side='left')
+    local=(value-low[segment])/span[segment]
+    for axis in range(3):
+        channels[:,axis]=np.minimum(np.maximum(start[segment,axis]+delta[segment,axis]*local,0.),255.).astype(np.int64)
+    text=channels.tobytes().hex()
+    return ['#'+text[i:i+6] for i in range(0,len(text),6)]
+
+
+def element_display_colors(field, mesh, palette, low, span, factor):
+    """Colours of all elements with a value, as the per-element route draws them.
+
+    ``None`` when the mesh, field or palette is not the plain native form.
+    """
+    connectivity=_native_connectivity(mesh)
+    if (connectivity is None or type(field.element_values) not in (dict,MappingProxyType)
+            or type(field.node_values) not in (dict,MappingProxyType)
+            or not all(math.isfinite(x) for x in (low,span,factor))):return None
+    segments=_decoded_ramp(palette)
+    if segments is None:return None
+    ids=np.fromiter(chain(*connectivity),dtype=np.int64)
+    values=_element_values(field,connectivity,ids)
+    finite=np.isfinite(values)
+    positions=(values[finite]*factor-low)/span
+    if not np.isfinite(positions).all():return None
+    return dict(zip(ids[finite].tolist(),_ramp_strings(positions,segments)))
+
+
+def _prepare_native(field, scene, retained, low, high, segments, connectivity, include_scalars, factor=1.):
+    """Array route of prepare_warm_field for native meshes and decoded ramps.
+
+    ``low``/``high`` are in units ``factor`` times those of the field.
+    """
+    from ..ui.scene import COLOR_BEAM
+    face_ids,line_ids=_scene_elements(scene)
+    batches=[np.asarray(ids,dtype=np.int64) for ids in retained[2]] if include_scalars else []
+    parts=[*batches,*face_ids,line_ids]
+    unique,inverse=np.unique(np.concatenate(parts),return_inverse=True)
+    values=_element_values(field,connectivity,unique)
+    offsets=np.cumsum([0,*map(len,parts)])
+    rows=[inverse[a:b] for a,b in zip(offsets,offsets[1:])]
+    scalars=tuple(values[row].astype(np.float32) for row in rows[:len(batches)])
+    finite=np.isfinite(values)&(unique!=_NO_ELEMENT)
+    positions=(values[finite]*factor-low)/(high-low)
+    if not np.isfinite(positions).all():return None
+    strings=[None]*len(unique)
+    for index,text in zip(np.flatnonzero(finite).tolist(),_ramp_strings(positions,segments)):
+        strings[index]=text
+    absent=~finite
+    faces=[]
+    for index,(patch,row) in enumerate(zip(scene.faces,rows[len(batches):-1])):
+        colors=list(map(strings.__getitem__,row.tolist()))
+        for i in np.flatnonzero(absent[row]).tolist():
+            colors[i]=patch.colors[i] if face_ids[index][i]==_NO_ELEMENT else _missing_color(scene.result_mesh,int(face_ids[index][i]))
+        faces.append((index,colors))
+    lines=[(index,COLOR_BEAM if strings[row] is None else strings[row])
+           for index,row in enumerate(rows[-1].tolist()) if line_ids[index]!=_NO_ELEMENT]
+    return scalars,(faces,lines)
+
+
 def prepare(viewport, scene):
     from any3dview import MeshArrays, PackedOwnerTable
     field, source_mesh = scene.result_field, scene.result_mesh
@@ -152,22 +283,33 @@ def prepare(viewport, scene):
     _digest_value(digest,viewport.visualization)
     for key, primitives in groups.items():
         # Preserve original geometry dtype/shape/bytes before mesh conversion.
-        for points, eid, binding, nodes in primitives:_digest_value(digest, points)
-        positions, indices, mappings, bindings, edges,vertex_nodes = [], [], [], [], [],[]
+        signatures = [(points.dtype.str, points.shape) for points, eid, binding, nodes in primitives]
+        digest.update(repr((len(signatures), signatures if len(set(signatures)) > 1 else signatures[:1])).encode())
+        digest.update(b''.join([points.tobytes() for points, eid, binding, nodes in primitives]))
         complete_nodes=all(nodes is not None and len(nodes)==len(points) for points,eid,binding,nodes in primitives)
+        vertex_nodes=[node for points,eid,binding,nodes in primitives for node in nodes] if complete_nodes else []
         ids = tuple(dict.fromkeys(eid for points,eid,binding,nodes in primitives))
         dense = {eid:i for i,eid in enumerate(ids)}
-        for points,eid,binding,nodes in primitives:
-            offset = len(positions);positions.extend(points)
-            if complete_nodes:vertex_nodes.extend(nodes)
-            if key[0]=="face":
-                edges.extend((offset+i,offset+(i+1)%len(points)) for i in range(len(points)))
-                for index in range(1,len(points)-1):
-                    indices.append((offset,offset+index,offset+index+1));mappings.append(dense[eid]);bindings.append(binding)
-            else:indices.append((offset,offset+1));mappings.append(dense[eid]);bindings.append(binding)
-        positions = np.asarray(positions,dtype=np.float64).reshape(-1,3)
-        indices = np.asarray(indices,dtype=np.uint32).reshape(-1,3 if key[0]=="face" else 2)
-        mappings = np.asarray(mappings,dtype=np.uint32)
+        rows = np.asarray([dense[eid] for points,eid,binding,nodes in primitives],dtype=np.uint32)
+        bindings = [binding for points,eid,binding,nodes in primitives]
+        lengths = np.fromiter((len(points) for points,eid,binding,nodes in primitives),dtype=np.int64,count=len(primitives))
+        positions = np.concatenate([points.reshape(-1,3) for points,eid,binding,nodes in primitives]).astype(np.float64)
+        first = np.cumsum(lengths)-lengths
+        edges = []
+        if key[0]=="face":
+            # Close every outline, then fan each polygon from its first vertex.
+            following = np.arange(1,len(positions)+1)
+            following[(first+lengths-1)[lengths>0]] = first[lengths>0]
+            edges = np.column_stack((np.arange(len(positions)),following)).astype(np.uint32)
+            fans = np.maximum(lengths-2,0)
+            polygon = np.repeat(np.arange(len(primitives)),fans)
+            corner = np.arange(len(polygon))-np.repeat(np.cumsum(fans)-fans,fans)+1
+            indices = np.column_stack((first[polygon],first[polygon]+corner,first[polygon]+corner+1)).astype(np.uint32)
+            mappings = rows[polygon]
+            if len(polygon)!=len(primitives) or (fans!=1).any():
+                bindings = [binding for binding,count in zip(bindings,fans.tolist()) for _ in range(count)]
+        else:
+            indices = np.column_stack((first,first+1)).astype(np.uint32);mappings = rows
         owners = PackedOwnerTable.from_owners(**{ "triangles" if key[0]=="face" else "lines":bindings})
         # Hash the complete deduplicated table, including document/key/priority
         # columns and every primitive mapping, rather than recursively hashing
@@ -224,7 +366,7 @@ def prepare_warm_field(field, scene, retained, *, limits=None, display_units='SI
     """Worker-side scalar conversion and software fallback colours."""
     import sys
     from anypostfe.errors import WorkingSetError
-    from ..ui.scene import result_display_metadata, _ramp_color, COLOR_MESH_FILL, COLOR_BEAM
+    from ..ui.scene import result_display_metadata, _ramp_color, COLOR_BEAM
     count=sum(len(patch.polygons) for patch in scene.faces)+len(scene.lines)
     # Scalar outputs, temporary mean rows and retained colour strings/lists.
     estimate=count*128+sum(len(ids)*32 for ids in retained[2])+16384
@@ -245,6 +387,19 @@ def prepare_warm_field(field, scene, retained, *, limits=None, display_units='SI
     cpu_connectivity=gpu_connectivity
     if retained[3] is not scene.result_mesh and not per_element:
         cpu_connectivity=_native_connectivity(scene.result_mesh)
+    segments=None
+    if (color_workspace and retained[3] is scene.result_mesh and type(field.element_values) in (dict,MappingProxyType)
+            and type(field.node_values) in (dict,MappingProxyType)
+            and (per_element or gpu_connectivity is not None) and _has_native_mesh(scene.result_mesh)
+            and _native_estimate(scene,retained,field)<=working_bytes):
+        range_,palette,legend=result_display_metadata(field,limits=limits,display_units=display_units,colormap=colormap)
+        if type(range_[0]) is float and type(range_[1]) is float and all(map(math.isfinite,range_)):
+            segments=_decoded_ramp(palette)
+    native=None if segments is None else _prepare_native(
+        field,scene,retained,*range_,segments,gpu_connectivity,include_scalars)
+    if native is not None:
+        _publish_buffers(field,retained,*native,include_scalars)
+        return
     def element_mean(eid,mesh,means,native_connectivity):
         nonlocal cache_slots
         eid=int(eid)
@@ -293,20 +448,48 @@ def prepare_warm_field(field, scene, retained, *, limits=None, display_units='SI
         colors=list(patch.colors)
         for i in range(len(patch.polygons)):
             eid=element_id(patch.owners_for_polygon(i))
-            if eid is not None:colors[i]=color(eid,COLOR_MESH_FILL)
+            if eid is not None:colors[i]=color(eid,None) or _missing_color(scene.result_mesh,eid)
         faces.append((len(faces),colors))
     for index,line in enumerate(scene.lines):
         eid=element_id(line.pick_owners)
         if eid is not None:lines.append((index,color(eid,COLOR_BEAM)))
-    colors=(faces,lines)
-    resident=sum(a.nbytes for a in scalars)+sum(sys.getsizeof(c)+sum(sys.getsizeof(v) for v in c) for p,c in faces)+sum(sys.getsizeof(c) for p,c in lines)
+    _publish_buffers(field,retained,scalars,(faces,lines),include_scalars)
+
+
+def _has_native_mesh(mesh):
+    return _native_connectivity(mesh) is not None
+
+
+def _native_estimate(scene,retained,field):
+    """Workspace of the array route: ID/value/colour arrays, rows and strings."""
+    primitives=sum(len(patch.polygons) for patch in scene.faces)+len(scene.lines)+sum(map(len,retained[2]))
+    return primitives*320+(0 if field.per_element else primitives*96)+65536
+
+
+def _publish_buffers(field,retained,scalars,colors,include_scalars):
+    import sys
+    faces,lines=colors
+    resident=sum(a.nbytes for a in scalars)+sum(sys.getsizeof(c)+sum(map(sys.getsizeof,c)) for p,c in faces)+sum(sys.getsizeof(c) for p,c in lines)
     node_maps=retained[4] if len(retained)>4 else (None,)*len(retained[1])
-    nodes=tuple(None if not include_scalars or field.per_element or ids is None else np.asarray([field.node_values.get(int(node),np.nan) for node in ids],dtype=np.float32) for ids in node_maps)
+    nodes=tuple(None if not include_scalars or field.per_element or ids is None else np.fromiter(map(field.node_values.get,map(int,ids),repeat(np.nan)),dtype=np.float64,count=len(ids)).astype(np.float32) for ids in node_maps)
     field._display_node_buffers=nodes
     resident+=sum(value.nbytes for value in nodes if value is not None)
     gpu_elements=tuple(None if nodes[index] is not None else values for index,values in enumerate(scalars))
     field._display_buffers=(retained[0],gpu_elements,colors)
     field._display_buffer_bytes=resident
+
+
+def refresh_scene_colors(scene):
+    """Give a scene that kept an earlier contour's colours those of its field."""
+    if not scene.__dict__.pop('_colors_outdated',False):return
+    limits=scene.result_scalar_range
+    field=replace(scene.result_field)
+    prepare_warm_field(field,scene,(b'',(),(),scene.result_mesh,()),limits=limits,
+                       display_units=None,colormap=scene.result_colormap,include_scalars=False,
+                       working_bytes=2**40)
+    faces,lines=field._display_buffers[2]
+    for index,colors in faces:scene.faces[index]=replace(scene.faces[index],colors=colors)
+    for index,color in lines:scene.lines[index]=replace(scene.lines[index],color=color)
 
 
 def cpu_color_bytes(scene,updates=None):
@@ -315,6 +498,13 @@ def cpu_color_bytes(scene,updates=None):
     def count(value):
         nonlocal total
         if id(value) not in seen:seen.add(id(value));total+=sys.getsizeof(value)
+    if updates is not None and type(updates) is tuple:
+        # Distinct objects are found in C; this runs on the GUI owner.
+        distinct={}
+        for index,colors in updates[0]:
+            distinct[id(colors)]=colors;distinct.update(zip(map(id,colors),colors))
+        for index,color in updates[1]:distinct[id(color)]=color
+        return sum(map(sys.getsizeof,distinct.values()))
     faces,lines=updates if updates is not None else (tuple((i,p.colors) for i,p in enumerate(scene.faces)),tuple((i,p.color) for i,p in enumerate(scene.lines)))
     for i,colors in faces:
         count(colors)

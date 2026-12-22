@@ -187,22 +187,23 @@ def _receiving_sheet_groups(mesh, geometry, thicknesses):
             # Native corner orientation is available before a live result has
             # recovered any stresses. Physical directors are checked by the
             # plate stress source when preparing the assessment.
-            polygons = [np.array([mesh.nodes[n] for n in mesh.corners_of(eid)]) for eid in elements]
-            normals = np.array([np.cross(p[1] - p[0], p[2] - p[0]) for p in polygons])
+            rings = [mesh.corners_of(eid) for eid in elements]
+            first, second, third = (np.array([mesh.nodes[ring[i]] for ring in rings]) for i in range(3))
+            normals = np.cross(second - first, third - first)
             lengths = np.linalg.norm(normals, axis=1)
             if np.any(lengths == 0):
                 continue
             normals /= lengths[:, None]
-            node_ids = {n for eid in elements for n in mesh.corners_of(eid)}
+            node_ids = {n for ring in rings for n in ring}
             points = np.array([mesh.nodes[n] for n in node_ids])
             normal = normals[0]
             if np.any(normals @ normal < 1 - 1.e-10):
                 continue
             if np.max(np.abs((points - points[0]) @ normal)) > 1.e-8:
                 continue
-            sides = {frozenset((a, b)) for eid in elements
-                     for ring in (mesh.corners_of(eid),)
-                     for a, b in zip(ring, ring[1:] + ring[:1])}
+            # Sides only join two faces of one sheet; a lone face needs none.
+            sides = {(a, b) if a < b else (b, a) for ring in rings
+                     for a, b in zip(ring, ring[1:] + ring[:1])} if len(faces) > 1 else frozenset()
             compatible[fid] = (points[0], normal, sides)
         remaining = set(compatible)
         while remaining:

@@ -268,6 +268,8 @@ class QtViewport(SceneViewport):
 
     def show(self, scene, *, interaction_scene=None, reset_view=False):
         from ...presentation.interaction_scene import camera_scene
+        from ...presentation.retained_results import refresh_scene_colors
+        refresh_scene_colors(scene)
         systems=getattr(getattr(self._window,"project",None),"coordinate_systems",{})
         self._reference_plane_ids=tuple(identifier for identifier,system in systems.items()
                                         if identifier!="global" and system.kind=="cartesian")
@@ -290,6 +292,10 @@ class QtViewport(SceneViewport):
         prepared = scene.__dict__.pop('_prepared_result_batches', None)
         if not self.visibility.hidden and prepared is not None:
             visible._prepared_result_batches = prepared
+            # The batches' topology identity travels with them: without it every
+            # frame is uploaded as a new model instead of moving its vertices.
+            if '_retained_topology_key' in scene.__dict__:
+                visible._retained_topology_key = scene._retained_topology_key
         super().show(visible, interaction_scene=self.visibility.filter_scene(interaction_scene),
                      reset_view=reset_view)
         if scene.result_mesh is None:

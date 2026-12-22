@@ -2,6 +2,7 @@
 from dataclasses import dataclass,replace
 from types import SimpleNamespace
 import hashlib
+import os
 import numpy as np
 from .retained_results import prepare,element_id,_digest_value,scalar_values
 
@@ -14,6 +15,8 @@ class FrameLayout:
     edges: object
     source_mesh: object
     node_maps: object = None
+    members: object = None     # per batch: kind and the scene faces/lines it draws
+    remaining: object = None
 
 
 def snapshot(viewport):
@@ -53,14 +56,28 @@ def _collect(view,scene):
     return groups,remaining,schema
 
 
+def _members(view,scene):
+    """Which scene faces/lines each batch of ``_collect`` is made of, in order."""
+    groups={}
+    for index,patch in enumerate(scene.faces):
+        if not patch.polygons or any(element_id(patch.owners_for_polygon(i)) is None for i in range(len(patch.polygons))):continue
+        groups.setdefault(('face',)+view._face_style(patch),[]).append(index)
+    for index,line in enumerate(scene.lines):
+        if element_id(line.pick_owners) is None or line.annotation:continue
+        groups.setdefault(('line',int(line.width),bool(line.draw_overlay)),[]).append(index)
+    return [(key[0],members) for key,members in groups.items()]
+
+
 def prepare_frame(view,scene,previous=None):
     if scene.result_field is None or scene.result_mesh is None:return None
     groups,remaining,schema=_collect(view,scene)
     if previous is None or schema!=previous.schema or len(groups)!=len(previous.batches):
         prepared=prepare(view,scene)
         if prepared is None:return None
-        digest=hashlib.sha256();_digest_value(digest,schema)
-        layout=FrameLayout(schema,digest.digest(),prepared[1],prepared[3],scene.result_mesh,prepared[4] if len(prepared)>4 else None)
+        # Later frames recognise this layout by comparing ``schema``; the key
+        # only has to differ from that of every other layout.
+        layout=FrameLayout(schema,os.urandom(32),prepared[1],prepared[3],scene.result_mesh,prepared[4] if len(prepared)>4 else None,
+                           _members(view,scene),prepared[2])
     else:
         batches=[];edges=[];edge_index=0
         for batch_index,((key,items),(old,options)) in enumerate(zip(groups.items(),previous.batches)):
@@ -75,7 +92,7 @@ def prepare_frame(view,scene,previous=None):
         digest=hashlib.sha256(previous.topology)
         for mesh,options in batches:_digest_value(digest,mesh.positions)
         prepared=(digest.digest(),batches,remaining,edges,previous.node_maps)
-        layout=FrameLayout(schema,previous.topology,batches,edges,scene.result_mesh,previous.node_maps)
+        layout=FrameLayout(schema,previous.topology,batches,edges,scene.result_mesh,previous.node_maps,_members(view,scene),remaining)
     scene._prepared_result_batches=prepared
     scene._retained_topology_key=layout.topology
     scene._retained_frame_layout=layout

@@ -49,6 +49,7 @@ from ..solve.run import (
 )
 
 from ..presentation.scene import (Polyline, Scene, build_attribute_overlay, build_collision_overlay, build_geometry_scene, build_mesh_scene, build_persisted_result_scene, build_result_scene, display_ownership, geometry_display_resolution, trimmed_face_meshes)
+from ..ui.scene import persisted_geometry_source
 from .worker import JobWorkerFacade
 from .mesh_publication import (
     PublicationTicket, check_ticket, commit_generated_mesh, publication_ticket, retained_mesh, unchanged_record,
@@ -2230,12 +2231,15 @@ class WorkbenchWorkflow:
         # Keep the source revision/attributes gates, but do not key identical
         # reference geometry by an unrelated scalar-frame number.
         deforming=bool(scale and "displacement" in dataset.field_keys and "displacement_node_ids" in dataset.table_keys)
-        geometry_key=(getattr(self,"_result_source_epoch",0),getattr(getattr(self,"session",None),"revision",None),
-                      id(dataset),self.active_job_id,field_key,component,self.active_case() if self._show_attributes.get() else None,
-                      frame if deforming else None,
+        own_geometry=persisted_geometry_source(dataset,field_key,frame)
+        drawn_frame=frame if deforming else None
+        geometry_of=lambda drawn:(getattr(self,"_result_source_epoch",0),getattr(getattr(self,"session",None),"revision",None),
+                      id(dataset),self.active_job_id,own_geometry,self.active_case() if self._show_attributes.get() else None,
+                      drawn,
                       scale,geometry_style_key(self.viewport.visualization),self._show_attributes.get(),stale,
                       options["show_nodes"],panel.show_result_supports(),panel.show_result_loads(),
                       panel.show_result_masses(),panel.show_imperfect_reference())
+        geometry_key=geometry_of(drawn_frame)
         warm=(geometry_key==getattr(self,"_persisted_geometry_key",None) and
               getattr(self.viewport,'active_backend',None)=='gpu' and
               getattr(self.viewport,'_retained_result',None) is not None)
@@ -2243,6 +2247,11 @@ class WorkbenchWorkflow:
         from ..presentation.frame_updates import snapshot,prepare_frame
         preparation_view=snapshot(self.viewport) if getattr(self.viewport,'active_backend',None)=='gpu' else None
         prior_layout=getattr(self,'_persisted_frame_layout',None)
+        # Another frame of the displayed geometry moves the prepared scene.
+        prior_frame=getattr(self,'_persisted_frame_scene',None)
+        frame_key=None if own_geometry is not None or drawn_frame is None else geometry_of('any frame')
+        if (preparation_view is None or prior_frame is None or prior_frame.key!=frame_key
+                or prior_frame.view!=(preparation_view.visualization,preparation_view._commercial_selection)):prior_frame=None
         attribute_project=self.project
         attribute_enabled=bool(self._show_attributes.get() and not stale)
         attribute_case=self.active_case() if attribute_enabled else None
@@ -2254,6 +2263,13 @@ class WorkbenchWorkflow:
                 field,descriptor=read_persisted_display_field(dataset,field_key,frame=frame,component=component)
                 return field,descriptor
             result_mesh=self.retained_result_mesh(job_id)
+            if prior_frame is not None and frame_key is not None:
+                scene=prior_frame.move(dataset,field_key,result_mesh,frame=frame,component=component,scale=scale,limits=limits,
+                    colormap=options["colormap"],display_units=options["display_units"])
+                if scene is not None:
+                    scene._persisted_frame_scene=prior_frame
+                    scene._result_attributes_prepared=True
+                    return scene
             scene = build_persisted_result_scene(
                 self.project,
                 result_mesh,
@@ -2269,10 +2285,15 @@ class WorkbenchWorkflow:
                 show_beam_sections=options["show_beam_sections"],
             )
             if preparation_view is not None and not cancel.is_set():
+                drawn=len(scene.faces),len(scene.lines),len(scene.points)
                 if attribute_enabled:
                     scene.merge(build_attribute_overlay(attribute_project,case_name=attribute_case,mesh=result_mesh,**attribute_options))
                 scene._result_attributes_prepared=True
                 prepare_frame(preparation_view,scene,prior_layout)
+                if frame_key is not None and getattr(scene,'_retained_frame_layout',None) is not None:
+                    from ..presentation.frame_template import FrameScene
+                    scene._persisted_frame_scene=FrameScene(frame_key,(preparation_view.visualization,
+                        preparation_view._commercial_selection),self.project,scene,drawn)
             return scene
         def apply(scene):
             panel = self.panels["Results"]
@@ -2324,6 +2345,7 @@ class WorkbenchWorkflow:
             self._result_geometry_key=None
             self._persisted_geometry_key=geometry_key
             self._persisted_frame_layout=getattr(scene,'_retained_frame_layout',None)
+            self._persisted_frame_scene=scene.__dict__.pop('_persisted_frame_scene',None)
             if on_ready is not None:on_ready()
             self._update_view_label()
             if stale:self.set_status("Stale retained result on its submitted mesh; current sections and model attributes are omitted")
@@ -2503,7 +2525,7 @@ class WorkbenchWorkflow:
         self._result_revision = getattr(self, "_result_revision", 0) + 1
         if source:
             self._result_source_epoch=getattr(self,'_result_source_epoch',0)+1
-            self._persisted_frame_layout=None
+            self._persisted_frame_layout=self._persisted_frame_scene=None
         loader=getattr(self,"_result_loader",None)
         if loader is not None:
             loader.invalidate(source=source,reads=reads)
@@ -2638,7 +2660,7 @@ class WorkbenchWorkflow:
                 finally:
                     if not self._closing:self.scheduler.call_later(5, drain)
             self.scheduler.call_later(0, drain)
-        revision = getattr(self, "_result_revision", 0)
+        access_epoch = getattr(self, "_result_source_epoch", 0)
         solution, project, mesh = self.solution, self.project, self.mesh
         display_scene=getattr(self.viewport,"_scene",None) if hasattr(self,"viewport") else None
         retained=getattr(self.viewport,"_retained_result",None) if hasattr(self,"viewport") else None
@@ -2718,18 +2740,21 @@ class WorkbenchWorkflow:
             previous_access=access
             if dataset is not None and access is not None:
                 access.close();access=None
-            if access is None or getattr(self,"_live_access_revision",None)!=revision:
+            # The cache belongs to the solved source. Another frame or case of the
+            # same solution keeps it, with its recovered stresses, under the
+            # access's own byte ceiling; a new solution or model retires it.
+            if access is None or getattr(self,"_live_access_revision",None)!=access_epoch:
                 if access is not None:access.close()
                 limits={} if previous_access is None else dict(cache_bytes=previous_access.cache_bytes,working_bytes=previous_access.working_bytes)
                 access=LiveResultAccess(analysis_status=getattr(solution,"status",None),**limits)
                 if previous_access is not None:previous_access.migrate_publications_to(access)
                 else:access.commit_publication(accepted_bytes)
                 self._live_result_access=access
-                self._live_access_revision=revision
+                self._live_access_revision=access_epoch
             with result_access_scope(access):
                 value=load(cancel)
                 field=getattr(value,"field",value[0] if isinstance(value,tuple) and value else value)
-                if display_options is not None and retained is not None and display_scene is not None and hasattr(field,"node_values") and not cancel.is_set():
+                if display_options is not None and retained is not None and display_scene is not None and hasattr(field,"node_values") and not cancel.is_set() and getattr(field,"_live_scene",None) is None:
                     from ..presentation.retained_results import prepare_warm_field
                     prepare_warm_field(field,display_scene,retained,working_bytes=access.working_bytes,**display_options)
                 return value
@@ -2754,6 +2779,7 @@ class WorkbenchWorkflow:
         use_envelope = checkbox is not None and (checkbox.isChecked() if hasattr(checkbox, "isChecked") else checkbox.get())
         revision = getattr(self, "_result_revision", 0)
         scale_text=self._result_scale_text(panel)
+        drawing=WorkbenchWorkflow._live_drawing_policy(self,panel,shape,name)
         def load(cancel):
             from ..post.access import LiveResultAccess
             access = getattr(self, "_live_result_access", None)
@@ -2774,6 +2800,12 @@ class WorkbenchWorkflow:
                 value = evaluate_envelope(solution, name,cancel_event=cancel)
             else:
                 value = access.field(shape, name, cancel_event=cancel)
+            prepared_scale=getattr(self,"_prepared_result_scale",(None,None))
+            if drawing is not None and not cancel.is_set() and prepared_scale[0]==(revision,id(shape),scale_text):
+                field=getattr(value,"field",value)
+                # A refusal here is met again, and reported, by publication.
+                try:field._live_scene=drawing(field,prepared_scale[1])
+                except Exception:pass
             return value
         def publish(field):
             coverage=field if hasattr(field,"admitted_case_ids") else None
@@ -2791,6 +2823,55 @@ class WorkbenchWorkflow:
                     WorkbenchWorkflow._schedule_result_inventory(
                         self, solution, panel, token, revision, source_epoch)
         return self._request_result(load,publish,on_cancel=on_cancel)
+
+    def _live_drawing_policy(self, panel, shape, name):
+        """Capture the controls so that a worker can build the next live scene.
+
+        Returns ``build(field, scale)`` giving ``(key, scene)``, or ``None``
+        where publication must build the scene itself. Publication compares the
+        key with its own controls, so a scene of other settings is never shown.
+        """
+        viewport=getattr(self,"viewport",None)
+        if getattr(viewport,"active_backend",None)!="gpu":return None
+        from ..presentation.frame_updates import snapshot,prepare_frame
+        view=snapshot(viewport)
+        if view is None:return None
+        geometry_of,appearance=WorkbenchWorkflow._live_scene_keys(self,panel,shape,name)
+        shown=getattr(self,"_result_geometry_key",None)
+        limits,display_units,colormap=appearance[1:4]
+        show_nodes=panel.show_result_nodes()
+        show_beam_sections=viewport.visualization.show_beam_sections
+        overlay=None
+        if self._show_attributes.get():
+            project=getattr(shape.built,"project",self.project)
+            overlay=(project,dict(case_name=self._result_case_name(shape),mesh=shape.built.mesh,
+                show_supports=panel.show_result_supports(),show_loads=panel.show_result_loads(),
+                show_masses=panel.show_result_masses(),show_imperfections=panel.show_imperfect_reference(),
+                **self._cached_trim_display(project)))
+        solution,shape_index=self.solution,self.shape_index
+        layout=getattr(self,"_live_frame_layout",None)
+        def build(field,scale):
+            key=geometry_of(scale)
+            if key==shown:return None
+            scene=build_result_scene(shape,field=name,scale=scale,limits=limits,values=field,colormap=colormap,
+                display_units=display_units,show_nodes=show_nodes,show_beam_sections=show_beam_sections)
+            if overlay is not None:scene.merge(build_attribute_overlay(overlay[0],**overlay[1]))
+            if getattr(solution,"sphere_positions",None) is not None:
+                scene.merge(build_collision_overlay(solution,shape_index))
+            prepare_frame(view,scene,layout)
+            return (key,appearance),scene
+        return build
+
+    def _live_scene_keys(self, panel, shape, name):
+        """``(geometry key of a scale, appearance key)`` of a live result scene."""
+        fixed=(getattr(self,"_result_revision",0),id(shape))
+        controls=(panel.show_result_nodes(),geometry_style_key(self.viewport.visualization),
+                  panel.show_result_supports(),panel.show_result_loads(),
+                  panel.show_result_masses(),panel.show_imperfect_reference(),
+                  self._show_attributes.get(),self._result_case_name(shape))
+        appearance=(name,panel.colour_limits(),panel.display_units(),panel.colormap(),self.viewport.visualization,
+                    getattr(self.viewport,"_commercial_selection",None),getattr(self,"shape_index",None))
+        return lambda scale:(*fixed,scale,*controls),appearance
 
     def _schedule_result_inventory(self, solution, panel, token, revision, source_epoch):
         """Discover ancillary menus after publication, retaining canonical checks.
@@ -2850,11 +2931,9 @@ class WorkbenchWorkflow:
             if prepared[0] != key:
                 return False
             scale=prepared[1]
-        geometry_key = (getattr(self,"_result_revision",0),id(shape),scale,
-                        panel.show_result_nodes(),geometry_style_key(self.viewport.visualization),
-                        panel.show_result_supports(),panel.show_result_loads(),
-                        panel.show_result_masses(),panel.show_imperfect_reference(),
-                        self._show_attributes.get(),self._result_case_name(shape))
+        geometry_of,appearance=WorkbenchWorkflow._live_scene_keys(self,panel,shape,panel.field_name())
+        geometry_key=geometry_of(scale)
+        ready=result_field.__dict__.pop("_live_scene",None) if hasattr(result_field,"__dict__") else None
         access=getattr(self,"_live_result_access",None)
         reservation=None
         if access is not None:
@@ -2878,7 +2957,9 @@ class WorkbenchWorkflow:
                 return True
         from ..presentation.retained_results import discard_prepared_field
         discard_prepared_field(result_field)
-        scene = build_result_scene(
+        scene = ready[1] if ready is not None and ready[0]==(geometry_key,appearance) else None
+        drawn = scene is not None
+        if not drawn:scene = build_result_scene(
             shape,
             field=panel.field_name(),
             scale=scale,
@@ -2889,7 +2970,7 @@ class WorkbenchWorkflow:
             show_nodes=panel.show_result_nodes(),
             show_beam_sections=self.viewport.visualization.show_beam_sections,
         )
-        scene = self._with_attributes(
+        if not drawn:scene = self._with_attributes(
             scene,
             project=getattr(shape.built,"project",self.project),
             mesh=shape.built.mesh,
@@ -2899,11 +2980,11 @@ class WorkbenchWorkflow:
             show_masses=panel.show_result_masses(),
             show_imperfections=panel.show_imperfect_reference(),
         )
-        if getattr(self.solution, "sphere_positions", None) is not None:
+        if not drawn and getattr(self.solution, "sphere_positions", None) is not None:
             scene.merge(build_collision_overlay(self.solution, self.shape_index))
         if access is not None and getattr(self.viewport,"active_backend",None)=="gpu":
             from ..presentation.retained_results import prepare
-            prepared=prepare(self.viewport,scene)
+            prepared=getattr(scene,'_prepared_result_batches',None) or prepare(self.viewport,scene)
             if prepared is not None:
                 scalar_bytes=sum(scalar_buffer_bytes(mesh) for mesh,options in prepared[1])
                 access.discard_publication()
@@ -2916,6 +2997,7 @@ class WorkbenchWorkflow:
             reservation=access.reserve_publication(result_field,prepared_publication_bytes(result_field,scene,scalar_bytes))
         self.viewport.show(scene)
         discard_prepared_field(result_field)
+        self._live_frame_layout=scene.__dict__.pop('_retained_frame_layout',None)
         self._persisted_geometry_key=None
         self._result_geometry_key = geometry_key
         if reservation is not None:access.commit_publication(reservation)

@@ -5,6 +5,8 @@ A reader belongs to one query snapshot, so mutable legacy ShapeView objects are
 observed afresh on the next query rather than retaining stale engine cache data.
 """
 from __future__ import annotations
+from itertools import chain
+import operator
 import numpy as np
 from contextvars import ContextVar
 from contextlib import contextmanager
@@ -36,7 +38,7 @@ def source_case_metadata(shape,analysis_status=None):
 class ShapeProvider:
     provider_work_bytes = 0
 
-    def __init__(self, shape, name, *, stresses=None, working_bytes=WORKING_BYTES, cancel_event=None):
+    def __init__(self, shape, name, *, stresses=None, working_bytes=WORKING_BYTES, cancel_event=None, qualify=None):
         from .fields import DISPLACEMENT_FIELDS, PLASTICITY_FIELDS, _SURFACE_COMPONENTS, field_unit, recover
         from .results import ImportedSolution
         from .solver_data import resolve_solution_quantity
@@ -111,7 +113,8 @@ class ShapeProvider:
             # not represented as an ANYpostFE query-workspace guarantee.
             recovered = recover(shape) if stresses is None else stresses
             check()
-            resolved = resolve_solution_quantity(shape, "stress", recovered=recovered)
+            resolved = (resolve_solution_quantity(shape, "stress", recovered=recovered) if qualify is None
+                        else qualify(shape, recovered))
             self.unit = str(resolved.descriptor.unit or self.unit)
             self.basis = str(getattr(resolved.descriptor,"basis","source"))
             from .fields import STRESS_FIELDS, reported_fields
@@ -214,12 +217,12 @@ def evaluate_shape_field(shape, name="magnitude", *, reduction="mean", stresses=
                  missing=provider.missing, reduction=provider.reduction_label or reduction)
 
 
-def read_sidecar_field(path, key, shape, frame=None, *, reader=None):
+def read_sidecar_field(path, key, shape, frame=None, *, reader=None, descriptors=None):
     """Retain the historical frame/component array contract through ANYpostFE."""
     from anypostfe import open_results
     from contextlib import nullcontext
     with (open_results(path, cache_bytes=CACHE_BYTES, working_bytes=WORKING_BYTES) if reader is None else nullcontext(reader)) as reader:
-        descriptors = reader.components(key)
+        if descriptors is None:descriptors = reader.components(key)
         cases = reader.cases()
         component_shape=tuple(descriptors[0]["component_shape"])
         unframed_vector=len(shape)==1 and component_shape==tuple(shape)
@@ -303,6 +306,17 @@ def retained_recovery_bytes(shape):
     return size(root)
 
 
+def _recovery_contents(recovered):
+    """Identity-bearing records of a plain native recovery, else ``None``."""
+    records=getattr(recovered,"element_stresses",None)
+    attributes=getattr(recovered,"__dict__",None)
+    if type(records) is not dict or attributes is None:return None
+    rows=list(records.values())
+    if set(map(type,rows))-{dict}:return None
+    # Every retained array by identity: a replaced sample is a changed recovery.
+    return [*rows,*chain.from_iterable(map(dict.values,rows)),*attributes.values()],(len(attributes),*map(len,rows))
+
+
 class LiveResultAccess:
     """Bounded per-revision native snapshots and retained ANYpostFE field cache.
 
@@ -324,6 +338,39 @@ class LiveResultAccess:
         self._cache_lock=RLock()
         self._publication_lock=RLock()
         self._recovery_resident = {}
+        self._recovery_facts = {}
+
+    def _unchanged_recovery(self, shape, recovered):
+        """The per-recovery record while the same element records are held.
+
+        Checking the recovery's stress frames and measuring its memory visit
+        every retained array. Neither depends on the component asked for, so
+        one shape does both once, until its recovery holds other records.
+        """
+        contents=_recovery_contents(recovered)
+        if contents is None:return None
+        known=self._recovery_facts.get(id(shape))
+        if (known is None or known["shape"] is not shape or known["recovery"] is not recovered
+                or known["sizes"]!=contents[1] or len(known["records"])!=len(contents[0])
+                or not all(map(operator.is_,known["records"],contents[0]))):
+            known=dict(shape=shape,recovery=recovered,records=contents[0],sizes=contents[1])
+            self._recovery_facts[id(shape)]=known
+        return known
+
+    def _qualified_stress(self, shape, recovered):
+        from types import SimpleNamespace
+        from .solver_data import resolve_solution_quantity
+        known=self._unchanged_recovery(shape,recovered)
+        if known is not None and "descriptor" in known:return SimpleNamespace(descriptor=known["descriptor"])
+        resolved=resolve_solution_quantity(shape,"stress",recovered=recovered)
+        if known is not None:known["descriptor"]=resolved.descriptor
+        return resolved
+
+    def _recovery_bytes(self, shape):
+        known=self._unchanged_recovery(shape,getattr(shape,"_stress",None))
+        if known is None:return retained_recovery_bytes(shape)
+        if "bytes" not in known:known["bytes"]=retained_recovery_bytes(shape)
+        return known["bytes"]
 
     def field(self, shape, name, *, reduction="mean", cancel_event=None):
         with self._cache_operation(cancel_event=cancel_event):
@@ -353,7 +400,8 @@ class LiveResultAccess:
         if item is None:
             previous_recovery=getattr(shape,"_stress",None)
             try:
-                provider = ShapeProvider(shape, name, working_bytes=self.working_bytes,cancel_event=cancel_event)
+                provider = ShapeProvider(shape, name, working_bytes=self.working_bytes,cancel_event=cancel_event,
+                                         qualify=self._qualified_stress)
             except BaseException:
                 current_recovery=getattr(shape,"_stress",None)
                 if previous_recovery is None and current_recovery is not None:
@@ -367,7 +415,7 @@ class LiveResultAccess:
             current_recovery=getattr(shape,"_stress",None)
             old=self._recovery_resident.get(id(shape))
             owned=(old is not None and old[3] and old[1] is current_recovery) or (previous_recovery is None and current_recovery is not None)
-            self._recovery_resident[id(shape)]=(shape,current_recovery,retained_recovery_bytes(shape),owned)
+            self._recovery_resident[id(shape)]=(shape,current_recovery,self._recovery_bytes(shape),owned)
             required = provider.values.nbytes + provider.ids.nbytes + getattr(provider, "counts", np.empty(0)).nbytes
             while self._readers and self.cache_bytes - self._publication_bytes - self._pending_publication_bytes - sum(value[2] for value in self._recovery_resident.values()) - sum(v[2].diagnostics["cache_resident_bytes"] for v in self._readers.values()) < required * 2 + 16384:
                 old_key, (_, _, old_reader) = self._readers.popitem(last=False)
@@ -482,6 +530,7 @@ class LiveResultAccess:
         self._pending_publication_bytes=0
 
     def _release_recovery(self, shape_id):
+        self._recovery_facts.pop(shape_id,None)
         entry=self._recovery_resident.pop(shape_id,None)
         if entry is not None:
             shape,recovery,bytes_,owned=entry
@@ -515,6 +564,7 @@ class LiveResultAccess:
             reader.close()
         self._readers.clear()
         for shape_id in tuple(self._recovery_resident):self._release_recovery(shape_id)
+        self._recovery_facts.clear()
 
 
 class EnvelopeProvider:
