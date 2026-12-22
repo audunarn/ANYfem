@@ -2661,6 +2661,7 @@ class WorkbenchWorkflow:
                 finally:
                     if not self._closing:self.scheduler.call_later(5, drain)
             self.scheduler.call_later(0, drain)
+        revision = getattr(self, "_result_revision", 0)
         access_epoch = getattr(self, "_result_source_epoch", 0)
         solution, project, mesh = self.solution, self.project, self.mesh
         display_scene=getattr(self.viewport,"_scene",None) if hasattr(self,"viewport") else None
@@ -2741,17 +2742,18 @@ class WorkbenchWorkflow:
             previous_access=access
             if dataset is not None and access is not None:
                 access.close();access=None
-            # The cache belongs to the solved source. Another frame or case of the
-            # same solution keeps it, with its recovered stresses, under the
-            # access's own byte ceiling; a new solution or model retires it.
-            if access is None or getattr(self,"_live_access_revision",None)!=access_epoch:
-                if access is not None:access.close()
+            if access is None or getattr(self,"_live_access_revision",None)!=revision:
                 limits={} if previous_access is None else dict(cache_bytes=previous_access.cache_bytes,working_bytes=previous_access.working_bytes)
                 access=LiveResultAccess(analysis_status=getattr(solution,"status",None),**limits)
                 if previous_access is not None:previous_access.migrate_publications_to(access)
                 else:access.commit_publication(accepted_bytes)
+                if previous_access is not None and dataset is None:
+                    # Another case of the same solution need not be recovered again.
+                    if getattr(self,"_live_access_source",None)==access_epoch:access.keep_recoveries_of(previous_access)
+                    previous_access.close()
+                self._live_access_source=access_epoch
                 self._live_result_access=access
-                self._live_access_revision=access_epoch
+                self._live_access_revision=revision
             with result_access_scope(access):
                 value=load(cancel)
                 field=getattr(value,"field",value[0] if isinstance(value,tuple) and value else value)

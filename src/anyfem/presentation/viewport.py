@@ -387,22 +387,29 @@ class SceneViewport:
                 moved=[(handle,mesh.positions) for handle,(mesh,options) in zip(previous[1],retained[1])]
                 if styles is not None:moved.extend((handle,mesh.positions) for handle,mesh in zip(styles[3],retained[3]))
                 _move_together(moved)
-            for handle, (mesh, options) in zip(previous[1], retained[1]):
-                handle.update_scalar_fields(element_scalars=mesh.element_scalars,node_scalars=mesh.node_scalars)
-                handle.update_appearance(scalar_range=scene.result_scalar_range, colormap=scene.result_colormap)
-            current=(retained[0],previous[1],previous[2],scene.result_mesh,retained[4] if len(retained)>4 else (None,)*len(previous[1]))
-            if styles is not None:
-                self._retained_styles=(current,*styles[1:])
-            opacity=getattr(self,"_retained_opacity",None)
-            if opacity is not None and opacity[0] is previous:self._retained_opacity=(current,*opacity[1:])
-            self._retained_result=current
-            from .retained_results import snapshot_appearance_field
-            scene._appearance_field=snapshot_appearance_field(scene.result_field)
-            self._draw_legend(scene)
-            self._apply_highlight()
-            self.canvas.redraw()
-            if reset_view:self.canvas.fit_to_scene()
-            return
+            try:
+                for handle, (mesh, options) in zip(previous[1], retained[1]):
+                    handle.update_scalar_fields(element_scalars=mesh.element_scalars,node_scalars=mesh.node_scalars)
+                    handle.update_appearance(scalar_range=scene.result_scalar_range, colormap=scene.result_colormap)
+                accepted=True
+            except Exception:
+                # Values were checked against the earlier range, or refused:
+                # draw this frame as a new model, which checks them together.
+                accepted=False
+            if accepted:
+                current=(retained[0],previous[1],previous[2],scene.result_mesh,retained[4] if len(retained)>4 else (None,)*len(previous[1]))
+                if styles is not None:
+                    self._retained_styles=(current,*styles[1:])
+                opacity=getattr(self,"_retained_opacity",None)
+                if opacity is not None and opacity[0] is previous:self._retained_opacity=(current,*opacity[1:])
+                self._retained_result=current
+                from .retained_results import snapshot_appearance_field
+                scene._appearance_field=snapshot_appearance_field(scene.result_field)
+                self._draw_legend(scene)
+                self._apply_highlight()
+                self.canvas.redraw()
+                if reset_view:self.canvas.fit_to_scene()
+                return
         self._retained_result = None
         self._retained_result_canvas = None
         self._retained_result_topology = topology

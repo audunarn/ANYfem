@@ -97,3 +97,15 @@ def test_refused_coordinates_leave_the_earlier_frame_complete(when):
         np.testing.assert_array_equal(handle.mesh.positions,old.positions)
         np.testing.assert_array_equal(handle.mesh.element_scalars,old.element_scalars)
     assert view._scene is first
+
+
+def test_values_refused_in_place_are_drawn_as_a_new_model():
+    view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first)
+    handles=tuple(view._retained_result[1])
+    second=scene(mesh,.25,7);prepare_frame(snapshot(view),second,first._retained_frame_layout)
+    def refuse(handle,**values):raise ValueError('outside the earlier range')
+    with patch.object(MeshHandle,'update_scalar_fields',refuse):view.show(second)
+    assert all(handle.removed for handle in handles)
+    for handle in view._retained_result[1]:
+        np.testing.assert_array_equal(handle.mesh.positions[:,2],.25)
+        np.testing.assert_array_equal(handle.mesh.element_scalars,[7])

@@ -202,75 +202,98 @@ def test_component_switch_in_engineering_units_has_the_colours_of_a_full_drawing
             assert [c for _, c in lines] == [full.lines[i].color for i, _ in lines]
 
 
-def test_replaced_samples_are_not_answered_from_an_earlier_reader(stored):
-    from anyfem.post.access import LiveResultAccess
-    first, second = stored.solution.shapes[:2]
-    live = LiveResultAccess()
-    eid, record = next(iter(first._stress.element_stresses.items()))
-    kept = record["von_mises"]
-    try:
-        before = live.field(first, "von_mises").element_values[eid]
-        live.field(second, "von_mises")
-        record["von_mises"] = np.array(kept) * 3.
-        assert live.field(first, "von_mises").element_values[eid] == pytest.approx(3. * before)
-    finally:
-        record["von_mises"] = kept
-        live.close()
-
-
-def test_changed_recovery_retires_all_its_readers(stored):
-    from anyfem.post.access import LiveResultAccess
-    shape = stored.solution.shapes[2]
-    recovery, live = shape._stress, LiveResultAccess()
-    try:
-        for name in ("von_mises", "membrane_xx", "uz"):
-            live.field(shape, name)
-        eid, record = next(iter(recovery.element_stresses.items()))
-        changed = {**recovery.element_stresses, eid: dict(record)}
-        shape._stress = SimpleNamespace(**{**vars(recovery), "element_stresses": changed})
-        live.field(shape, "von_mises")
-        assert sorted(name for _, name in live._readers) == ["uz", "von_mises"]
-        shape._stress = None  # cleared by its owner: recovered anew, not answered from the old one
-        live.field(shape, "membrane_xx")
-        assert shape._stress is not None and sorted(name for _, name in live._readers) == ["membrane_xx", "uz"]
-    finally:
-        live.close()
+@pytest.fixture
+def cases(stored):
+    """The solved cases without a recovery of their own, as after a solve."""
+    held = [(shape, shape._stress) for shape in stored.solution.shapes]
+    for shape, _ in held:
+        shape._stress = None
+    yield [shape for shape, _ in held]
+    for shape, recovery in held:
         shape._stress = recovery
 
 
-def test_a_refused_query_keeps_no_recovery(stored):
+def count_recoveries(monkeypatch):
+    from anyfem.post import fields
+    recovered, original = [], fields.recover
+
+    def recover(shape, *args, **options):
+        if shape._stress is None:
+            recovered.append(shape)
+        return original(shape, *args, **options)
+
+    monkeypatch.setattr(fields, "recover", recover)
+    return recovered
+
+
+def test_returning_to_a_case_does_not_recover_it_again(cases, monkeypatch):
+    from anyfem.post.access import LiveResultAccess
+    recovered = count_recoveries(monkeypatch)
+    first, second = cases[:2]
+    one = LiveResultAccess()
+    before = one.field(first, "von_mises")
+    kept = first._stress
+    two = LiveResultAccess()
+    two.keep_recoveries_of(one)
+    one.close()
+    # As after closing: a saved solution must not depend on what was viewed.
+    assert first._stress is None and not two._readers and not two._recovery_facts
+    two.field(second, "von_mises")
+    two.field(first, "uz")
+    assert first._stress is None
+    three = LiveResultAccess()
+    three.keep_recoveries_of(two)
+    two.close()
+    after = three.field(first, "von_mises")
+    assert recovered == [first, second] and first._stress is kept
+    assert dict(after.element_values) == dict(before.element_values)
+    three.close()
+    assert first._stress is None and second._stress is None and not three._kept_recoveries
+
+
+def test_kept_recoveries_are_charged_and_given_up_first(cases, monkeypatch):
+    from anyfem.post.access import LiveResultAccess
+    recovered = count_recoveries(monkeypatch)
+    one = LiveResultAccess()
+    one.field(cases[0], "von_mises")
+    size = one._recovery_resident[id(cases[0])][2]
+    two = LiveResultAccess()
+    two.keep_recoveries_of(one)
+    one.close()
+    assert two._charged() == size > 0
+    two.field(cases[1], "von_mises")
+    two.resize_cache_budget(two.cache_bytes)
+    used = two._charged() - size + sum(v[2].diagnostics["cache_resident_bytes"] for v in two._readers.values())
+    two.resize_cache_budget(used + size // 2)
+    assert not two._kept_recoveries and two._readers
+    two.close()
+    three = LiveResultAccess()
+    three.field(cases[0], "von_mises")
+    assert recovered == [cases[0], cases[1], cases[0]]
+    three.close()
+
+
+def test_a_recovery_supplied_by_the_caller_is_left_alone(stored):
+    from anyfem.post.access import LiveResultAccess
+    shape = stored.solution.shapes[0]
+    one, two = LiveResultAccess(), LiveResultAccess()
+    one.field(shape, "von_mises")
+    recovery = shape._stress
+    two.keep_recoveries_of(one)
+    one.close()
+    assert shape._stress is recovery and not two._kept_recoveries
+    two.close()
+
+
+def test_a_refused_query_keeps_no_recovery_facts(stored):
     from anypostfe.errors import WorkingSetError
     from anyfem.post.access import LiveResultAccess
     live = LiveResultAccess(working_bytes=2000)
-    try:
-        for shape in stored.solution.shapes:
-            with pytest.raises(WorkingSetError):
-                live.field(shape, "von_mises")
-            assert not live._recovery_facts and live._used_recovery is None
-            assert shape._stress is not None
-    finally:
-        live.close()
-
-
-@pytest.mark.parametrize("first", ["von_mises", "uz"])
-def test_a_refused_query_of_a_larger_recovery_charges_it(stored, first):
-    from anypostfe.errors import WorkingSetError
-    from anyfem.post.access import LiveResultAccess
-    shape = stored.solution.shapes[1]
-    recovery, live = shape._stress, LiveResultAccess()
-    try:
-        live.field(shape, first)
-        records = {eid: dict(record) for eid, record in recovery.element_stresses.items()}
-        next(iter(records.values()))["von_mises"] = np.ones(1_000_000)
-        shape._stress = SimpleNamespace(**{**vars(recovery), "element_stresses": records})
-        live.working_bytes = 2000
+    for shape in stored.solution.shapes:
         with pytest.raises(WorkingSetError):
             live.field(shape, "von_mises")
-        assert live._recovery_resident[id(shape)][1] is shape._stress
-        assert live._recovery_resident[id(shape)][2] > 8_000_000
-    finally:
-        live.close()
-        shape._stress = recovery
+        assert not live._recovery_facts and shape._stress is not None
+    live.close()
 
 
 def test_a_renamed_entry_is_a_changed_recovery():
