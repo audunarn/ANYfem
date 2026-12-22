@@ -221,7 +221,7 @@ def test_persisted_switch_too_large_for_the_drawn_batches_is_drawn_anew(tmp_path
     import anyfem.application.workflow as workflow
     from anyfem.application.workflow import WorkbenchWorkflow
     from anyfem.ui.scene import Scene,Polyline,MeshEntityRef
-    dataset=sidecar(tmp_path);dataset.prepare_metadata();calls=[];legends=[];shown=[]
+    dataset=sidecar(tmp_path);dataset.prepare_metadata();calls=[];outcomes=[];legends=[];shown=[]
     mesh=SimpleNamespace(nodes={17:(0.,0.,0.),91:(1.,0.,0.)},beams={1:(17,91)},shells={})
     def build(*args,**kwargs):
         calls.append(kwargs)
@@ -230,7 +230,7 @@ def test_persisted_switch_too_large_for_the_drawn_batches_is_drawn_anew(tmp_path
     monkeypatch.setattr(workflow,'build_persisted_result_scene',build)
     class App(WorkbenchWorkflow):
         solution=None;project=None;mesh=None;result_datasets={};active_job_id=None;_view_mode=None
-        def _request_result(self,load,publish,**kwargs):publish(load(threading.Event()))
+        def _request_result(self,load,publish,**kwargs):outcomes.append(publish(load(threading.Event())))
         def retained_result_mesh(self,job):return mesh
         def _with_attributes(self,scene,**kwargs):return scene
         def _update_view_label(self):pass
@@ -277,4 +277,6 @@ def test_persisted_switch_too_large_for_the_drawn_batches_is_drawn_anew(tmp_path
     switched=len(legends)
     app.show_persisted_result('stress',frame=1,component='xx',scale=0)
     assert len(calls)==2 and len(shown)==2 and len(legends)==switched
+    # The redraw finishes inside the refused switch, which records nothing.
+    assert outcomes==[None,None,None,workflow._DRAWN_LATER]
     dataset.close()

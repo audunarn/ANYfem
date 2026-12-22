@@ -303,17 +303,6 @@ def retained_recovery_bytes(shape):
     return size(root)
 
 
-def _linear_recovery_inputs(shape):
-    """Digest of the displacements a linear recovery is computed from, else ``None``."""
-    values=getattr(shape,"displacements",None)
-    # A nonlinear recovery also reads solver state that is not followed here.
-    if getattr(shape,"raw_result",None) is not None or type(values) is not np.ndarray or values.dtype.hasobject:return None
-    import hashlib
-    digest=hashlib.sha256(repr((values.dtype.str,values.shape)).encode())
-    digest.update(memoryview(np.ascontiguousarray(values)).cast("B") if values.size else b"")
-    return digest.digest()
-
-
 class LiveResultAccess:
     """Bounded per-revision native snapshots and retained ANYpostFE field cache.
 
@@ -335,70 +324,10 @@ class LiveResultAccess:
         self._cache_lock=RLock()
         self._publication_lock=RLock()
         self._recovery_resident = {}
-        self._kept_recoveries = {}
-        self._recovery_inputs = {}
-
-    def _charged(self):
-        """Bytes of recovered stresses: those in use and those kept for a return."""
-        return sum(v[2] for v in self._recovery_resident.values())+sum(v[2] for v in self._kept_recoveries.values())
-
-    def _evict(self, keep=None):
-        """Give up the least useful retained data; ``False`` when none is left."""
-        if self._kept_recoveries:
-            self._kept_recoveries.pop(next(iter(self._kept_recoveries)))
-            return True
-        if not self._readers:return False
-        key,(_,_,reader)=self._readers.popitem(last=False);reader.close()
-        if key[0]!=keep and not any(k[0]==key[0] for k in self._readers):self._release_recovery(key[0])
-        return True
-
-    def keep_recoveries_of(self, previous):
-        """Take over the stresses an earlier access of the same solution recovered.
-
-        Recovery costs seconds, so stepping back to a case must not repeat it.
-        Only that is kept: it is taken off the shape, as closing the access
-        would, and every reader and check is made anew when the case returns.
-        A case whose displacements have changed since is recovered again.
-        """
-        with previous._cache_operation():
-            self._kept_recoveries.update(previous._kept_recoveries)
-            previous._kept_recoveries.clear()
-            for shape_id,(shape,recovery,bytes_,owned) in tuple(previous._recovery_resident.items()):
-                if owned and recovery is not None and getattr(shape,"_stress",None) is recovery:
-                    shape._stress=None
-                    inputs=previous._recovery_inputs.get(shape_id)
-                    if inputs is not None:self._kept_recoveries[shape_id]=(shape,recovery,bytes_,inputs)
-
-    def _return_recovery(self, shape, name):
-        from .fields import DISPLACEMENT_FIELDS, PLASTICITY_FIELDS
-        if name in DISPLACEMENT_FIELDS or name in PLASTICITY_FIELDS or (id(shape),name) in self._readers:return None
-        kept=self._kept_recoveries.pop(id(shape),None)
-        if kept is None or getattr(shape,"_stress",None) is not None:return None
-        if _linear_recovery_inputs(shape)!=kept[3]:return None
-        before=self._recovery_resident.get(id(shape))
-        shape._stress=kept[1]
-        self._recovery_resident[id(shape)]=(*kept[:3],True)
-        self._recovery_inputs[id(shape)]=kept[3]
-        def undo():
-            # A refused or cancelled query puts it back, where eviction finds it.
-            candidate=self._readers.pop((id(shape),name),None)
-            if candidate is not None:candidate[2].close()
-            shape._stress=None
-            if before is not None and any(key[0]==id(shape) for key in self._readers):self._recovery_resident[id(shape)]=before
-            else:self._recovery_resident.pop(id(shape),None)
-            shape._stress=kept[1]
-            try:unchanged=retained_recovery_bytes(shape)==kept[2]
-            finally:shape._stress=None
-            if unchanged:self._kept_recoveries[id(shape)]=kept
-        return undo
 
     def field(self, shape, name, *, reduction="mean", cancel_event=None):
         with self._cache_operation(cancel_event=cancel_event):
-            undo_return=self._return_recovery(shape,name)
-            try:return self._field(shape,name,reduction=reduction,cancel_event=cancel_event)
-            except BaseException:
-                if undo_return is not None:undo_return()
-                raise
+            return self._field(shape,name,reduction=reduction,cancel_event=cancel_event)
 
     @contextmanager
     def _cache_operation(self,*,wait=True,cancel_event=None):
@@ -423,7 +352,6 @@ class LiveResultAccess:
         item = self._readers.pop(key, None)
         if item is None:
             previous_recovery=getattr(shape,"_stress",None)
-            if previous_recovery is None:self._recovery_inputs[id(shape)]=_linear_recovery_inputs(shape)
             try:
                 provider = ShapeProvider(shape, name, working_bytes=self.working_bytes,cancel_event=cancel_event)
             except BaseException:
@@ -441,10 +369,12 @@ class LiveResultAccess:
             owned=(old is not None and old[3] and old[1] is current_recovery) or (previous_recovery is None and current_recovery is not None)
             self._recovery_resident[id(shape)]=(shape,current_recovery,retained_recovery_bytes(shape),owned)
             required = provider.values.nbytes + provider.ids.nbytes + getattr(provider, "counts", np.empty(0)).nbytes
-            while (self.cache_bytes - self._publication_bytes - self._pending_publication_bytes - self._charged()
-                   - sum(v[2].diagnostics["cache_resident_bytes"] for v in self._readers.values()) < required * 2 + 16384
-                   and self._evict(id(shape))):pass
-            available = self.cache_bytes - self._publication_bytes - self._pending_publication_bytes - self._charged() - sum(v[2].diagnostics["cache_resident_bytes"] for v in self._readers.values())
+            while self._readers and self.cache_bytes - self._publication_bytes - self._pending_publication_bytes - sum(value[2] for value in self._recovery_resident.values()) - sum(v[2].diagnostics["cache_resident_bytes"] for v in self._readers.values()) < required * 2 + 16384:
+                old_key, (_, _, old_reader) = self._readers.popitem(last=False)
+                old_reader.close()
+                if old_key[0] != id(shape) and not any(key[0] == old_key[0] for key in self._readers):
+                    self._release_recovery(old_key[0])
+            available = self.cache_bytes - self._publication_bytes - self._pending_publication_bytes - sum(value[2] for value in self._recovery_resident.values()) - sum(v[2].diagnostics["cache_resident_bytes"] for v in self._readers.values())
             if available < required * 2 + 16384:
                 self._release_recovery(id(shape))
                 from anypostfe.errors import WorkingSetError
@@ -459,19 +389,22 @@ class LiveResultAccess:
                 raise
             item = (shape, provider, reader)
         _, provider, reader = item
-        available = self.cache_bytes - self._publication_bytes - self._pending_publication_bytes - self._charged() - sum(v[2].diagnostics["cache_resident_bytes"] for v in self._readers.values())
+        available = self.cache_bytes - self._publication_bytes - self._pending_publication_bytes - sum(value[2] for value in self._recovery_resident.values()) - sum(v[2].diagnostics["cache_resident_bytes"] for v in self._readers.values())
         from anypostfe.errors import WorkingSetError
         while True:
-            available=self.cache_bytes-self._publication_bytes-self._pending_publication_bytes-self._charged()-sum(v[2].diagnostics["cache_resident_bytes"] for v in self._readers.values())
+            available=self.cache_bytes-self._publication_bytes-self._pending_publication_bytes-sum(v[2] for v in self._recovery_resident.values())-sum(v[2].diagnostics["cache_resident_bytes"] for v in self._readers.values())
             try:
                 if available<0:raise WorkingSetError("publication/recovery exceeds cache budget")
                 reader.resize_cache(available)
                 break
             except WorkingSetError:
-                if not self._evict(key[0]):
+                if not self._readers:
                     reader.close()
                     if not any(k[0]==key[0] for k in self._readers):self._release_recovery(key[0])
                     raise
+                old_key,(_,_,old_reader)=self._readers.popitem(last=False)
+                old_reader.close()
+                if old_key[0]!=key[0] and not any(k[0]==old_key[0] for k in self._readers):self._release_recovery(old_key[0])
         self._readers[key] = item
         values = _reader_values(reader, provider, name, reduction, cancel_event)
         mapping = {int(i): float(v) for i, v in zip(provider.ids, values)}
@@ -492,9 +425,10 @@ class LiveResultAccess:
         required=sys.getsizeof(field)+sum(sys.getsizeof(m)+sum(sys.getsizeof(k)+sys.getsizeof(v) for k,v in m.items()) for m in mappings)+sys.getsizeof(field.missing)+scalar_buffer_bytes
         # Candidate dictionaries and conversion arrays coexist until accepted.
         if required*2 > self.working_bytes:raise WorkingSetError("field publication conversion exceeds working cap")
-        while (required+self._publication_bytes+self._charged()
-               +sum(v[2].diagnostics["cache_resident_bytes"] for v in self._readers.values())>self.cache_bytes and self._evict()):pass
-        if required+self._publication_bytes+self._charged()>self.cache_bytes:
+        while self._readers and required+self._publication_bytes+sum(v[2].diagnostics["cache_resident_bytes"] for v in self._readers.values())+sum(v[2] for v in self._recovery_resident.values())>self.cache_bytes:
+            old_key,(_,_,reader)=self._readers.popitem(last=False);reader.close()
+            if not any(key[0]==old_key[0] for key in self._readers):self._release_recovery(old_key[0])
+        if required+self._publication_bytes+sum(v[2] for v in self._recovery_resident.values())>self.cache_bytes:
             raise WorkingSetError("old and candidate field publication exceed cache ceiling")
         self._pending_publication_bytes=required
         return required
@@ -558,15 +492,16 @@ class LiveResultAccess:
         with self._cache_operation():
             for key in tuple(self._readers):
                 if key[0]==id(shape):self._readers.pop(key)[2].close()
-            self._kept_recoveries.pop(id(shape),None)
             self._release_recovery(id(shape))
 
     def resize_cache_budget(self,budget):
         with self._cache_operation():
             self.cache_bytes=int(budget)
             def resident():
-                return self._publication_bytes+self._pending_publication_bytes+self._charged()+sum(v[2].diagnostics["cache_resident_bytes"] for v in self._readers.values())
-            while resident()>self.cache_bytes and self._evict():pass
+                return self._publication_bytes+self._pending_publication_bytes+sum(v[2] for v in self._recovery_resident.values())+sum(v[2].diagnostics["cache_resident_bytes"] for v in self._readers.values())
+            while self._readers and resident()>self.cache_bytes:
+                key,(_,_,reader)=self._readers.popitem(last=False);reader.close()
+                if not any(k[0]==key[0] for k in self._readers):self._release_recovery(key[0])
             if resident()>self.cache_bytes:
                 from anypostfe.errors import WorkingSetError
                 raise WorkingSetError("retained publication/recovery exceeds envelope cache budget")
@@ -580,7 +515,6 @@ class LiveResultAccess:
             reader.close()
         self._readers.clear()
         for shape_id in tuple(self._recovery_resident):self._release_recovery(shape_id)
-        self._kept_recoveries.clear();self._recovery_inputs.clear()
 
 
 class EnvelopeProvider:

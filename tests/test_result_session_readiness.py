@@ -577,3 +577,13 @@ def test_worker_refusal_of_the_quick_switch_reaches_publication_for_saved_result
     # A live result has no complete drawing to fall back to here, as before.
     assert (out==[field] and field._warm_refused) if persisted else (not out)
     app.close_result_access();app._result_retirement.result(timeout=2)
+
+@pytest.mark.parametrize('later',[False,True])
+def test_only_the_drawing_that_is_shown_records_its_selection(later):
+    from anyfem.application import workflow
+    app=host();done=[]
+    panel=SimpleNamespace(_display_selection=lambda:'yy',_displayed_selection='xx');app.panels={'Results':panel}
+    app._request_result(lambda cancel:1,lambda value:(done.append(value),workflow._DRAWN_LATER if later else None)[1])
+    pump(app,lambda:bool(done))
+    assert panel._displayed_selection==('xx' if later else 'yy')
+    app.close_result_access();app._result_retirement.result(timeout=2)

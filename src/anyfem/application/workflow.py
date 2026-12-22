@@ -158,6 +158,10 @@ class _WorkbenchField:
         workbench.update(self.field, value)
 
 
+#: Returned by a publication that asked for another drawing instead.
+_DRAWN_LATER = object()
+
+
 class WorkbenchWorkflow:
     """Shared workflow with presentation hooks supplied by the desktop adapter.
 
@@ -2333,7 +2337,7 @@ class WorkbenchWorkflow:
                 self._persisted_geometry_key=None
                 if access is not None:access.discard_publication()
                 self.show_persisted_result(field_key,frame=frame,component=component,scale=scale,limits=limits,on_ready=on_ready,on_cancel=on_cancel)
-                return
+                return _DRAWN_LATER
             result_mesh=scene.result_mesh
             scene = scene if stale or getattr(scene,'_result_attributes_prepared',False) else self._with_attributes(
                 scene,
@@ -2675,7 +2679,6 @@ class WorkbenchWorkflow:
                     if not self._closing:self.scheduler.call_later(5, drain)
             self.scheduler.call_later(0, drain)
         revision = getattr(self, "_result_revision", 0)
-        access_epoch = getattr(self, "_result_source_epoch", 0)
         solution, project, mesh = self.solution, self.project, self.mesh
         display_scene=getattr(self.viewport,"_scene",None) if hasattr(self,"viewport") else None
         retained=getattr(self.viewport,"_retained_result",None) if hasattr(self,"viewport") else None
@@ -2732,8 +2735,8 @@ class WorkbenchWorkflow:
                     # than publishing mismatched colours or accepting its
                     # old selection as the newly displayed result.
                     cancel_capture();panel.show_results();return
-                publish(result.value)
-                if requested_selection is not None:panel._displayed_selection=requested_selection
+                # The later drawing records its own selection once it is shown.
+                if publish(result.value) is not _DRAWN_LATER and requested_selection is not None:panel._displayed_selection=requested_selection
             except Exception as error:
                 access=getattr(self,"_live_result_access",None)
                 if access is not None:access.discard_publication()
@@ -2756,15 +2759,11 @@ class WorkbenchWorkflow:
             if dataset is not None and access is not None:
                 access.close();access=None
             if access is None or getattr(self,"_live_access_revision",None)!=revision:
+                if access is not None:access.close()
                 limits={} if previous_access is None else dict(cache_bytes=previous_access.cache_bytes,working_bytes=previous_access.working_bytes)
                 access=LiveResultAccess(analysis_status=getattr(solution,"status",None),**limits)
                 if previous_access is not None:previous_access.migrate_publications_to(access)
                 else:access.commit_publication(accepted_bytes)
-                if previous_access is not None and dataset is None:
-                    # Another case of the same solution need not be recovered again.
-                    if getattr(self,"_live_access_source",None)==access_epoch:access.keep_recoveries_of(previous_access)
-                    previous_access.close()
-                self._live_access_source=access_epoch
                 self._live_result_access=access
                 self._live_access_revision=revision
             with result_access_scope(access):
@@ -2836,6 +2835,7 @@ class WorkbenchWorkflow:
                 WorkbenchWorkflow._set_result_warning(self,f"Envelope coverage: {coverage.admitted_count}/{coverage.shape_count} admitted; {coverage.failed_count} failed {coverage.failed_case_ids}",error=bool(coverage.failed_count))
             if accepted is False:
                 if self.solution is not None:self.show_results(on_ready=on_ready,on_cancel=on_cancel)
+                return _DRAWN_LATER
             else:
                 token = getattr(self, "_result_inventory_token", None)
                 source_epoch = getattr(self, "_result_source_epoch", 0)
