@@ -2251,10 +2251,16 @@ class WorkbenchWorkflow:
         geometry_key=geometry_of(drawn_frame)
         # Playback, dialogs and refused uploads draw without this method: the
         # drawing is only recoloured while it is the one this key belongs to.
-        drawing_of=lambda:(getattr(self.viewport,'_retained_result',None) or (None,))[0]
+        # Meshes that look alike, as with other midside nodes, are not the same.
+        def drawing():
+            retained=getattr(self.viewport,'_retained_result',None)
+            return None if retained is None else (retained[0],retained[3] if len(retained)>3 else None)
         drawn_identity=getattr(self,'_persisted_drawing',None)
+        def still_drawn():
+            now=drawing()
+            return None not in (now,drawn_identity) and now[0]==drawn_identity[0] and now[1] is drawn_identity[1]
         warm=(geometry_key==getattr(self,"_persisted_geometry_key",None) and
-              drawn_identity is not None and drawing_of()==drawn_identity and
+              still_drawn() and
               getattr(self.viewport,'active_backend',None)=='gpu' and
               getattr(self.viewport,'_retained_result',None) is not None and
               not getattr(getattr(self.viewport,'visibility',None),'hidden',()))
@@ -2339,7 +2345,7 @@ class WorkbenchWorkflow:
             if warm and retained:scalar_bytes=switched_scalar_bytes(field,retained)
             from ..presentation.retained_results import prepared_publication_bytes,scalar_buffer_bytes
             from anypostfe.errors import WorkingSetError
-            refused=warm and (getattr(field,"_warm_refused",False) or drawing_of()!=drawn_identity)
+            refused=warm and (getattr(field,"_warm_refused",False) or not still_drawn())
             reservation=None
             if access is not None and not refused:
                 try:reservation=access.reserve_publication(field,prepared_publication_bytes(field,getattr(self.viewport,"_scene",None) if warm else scene,scalar_bytes))
@@ -2395,7 +2401,7 @@ class WorkbenchWorkflow:
             if reservation is not None:access.commit_publication(reservation)
             self._result_geometry_key=None
             self._persisted_geometry_key=geometry_key
-            self._persisted_drawing=drawing_of()
+            self._persisted_drawing=drawing()
             self._persisted_generation=scene.__dict__.pop('_reader_generation',None)
             self._persisted_component=(field_key,component)
             self._persisted_frame_layout=getattr(scene,'_retained_frame_layout',None)

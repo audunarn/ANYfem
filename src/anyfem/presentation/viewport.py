@@ -131,17 +131,16 @@ def line_colour_snapper(styles, maximum: int = MAX_LINE_STYLE_GROUPS):
 def _recolour(handle, elements, nodes, scalar_range, colormap):
     """Give a drawn batch other values and their range.
 
-    A backend validates each step against what the batch still has, and may
-    refuse values far outside the earlier range. Without values any range is
-    valid, so a contour that can be drawn at all is accepted that way.
+    A backend validates values with the range that the batch still has, and may
+    refuse those far outside it. Without values any range is valid, so what can
+    be drawn with its own range is accepted that way. Any other failure is one.
     """
-    try:
-        handle.update_scalar_fields(element_scalars=elements,node_scalars=nodes)
-        handle.update_appearance(scalar_range=scalar_range,colormap=colormap)
-    except Exception:
+    try:handle.update_scalar_fields(element_scalars=elements,node_scalars=nodes)
+    except ValueError:
         handle.update_scalar_fields(element_scalars=None,node_scalars=None)
         handle.update_appearance(scalar_range=scalar_range,colormap=colormap)
         handle.update_scalar_fields(element_scalars=elements,node_scalars=nodes)
+    else:handle.update_appearance(scalar_range=scalar_range,colormap=colormap)
 
 
 def _shows(handle, mesh, appearance):
@@ -504,9 +503,11 @@ class SceneViewport:
         # Colours changed, never the drawn primitives or their owners.
         if '_element_index' in self._scene.__dict__:scene._element_index=self._scene._element_index
         self._scene=scene
-        # The sampled drawing for camera gestures has the previous contour.
-        self._interaction_scene=None
-        if hasattr(self,'_visibility_interaction_scene'):self._visibility_interaction_scene=None
+        # The sampled drawing for camera gestures shows this contour too.
+        if getattr(self,'_interaction_scene',None) is not None:
+            from .interaction_scene import camera_scene
+            self._interaction_scene=camera_scene(scene)
+            if hasattr(self,'_visibility_interaction_scene'):self._visibility_interaction_scene=self._interaction_scene
         from .retained_results import snapshot_appearance_field
         scene._appearance_field=snapshot_appearance_field(field)
         if (hasattr(self, '_visibility_scene')

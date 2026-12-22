@@ -81,13 +81,15 @@ def test_custom_preparation_methods_stay_on_conservative_path():
     assert snapshot(view) is None
 
 
-def test_component_refused_in_place_restores_the_contour_and_reports_it():
+@pytest.mark.parametrize('times',[1,9])
+def test_component_refused_in_place_restores_the_contour_and_reports_it(times):
     view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first)
     handles=tuple(view._retained_result[1]);before=[(h.mesh.element_scalars.copy(),h.appearance) for h in handles]
-    accept=MeshHandle.update_appearance
+    accept=MeshHandle.update_appearance;refusals=[]
     def refuse(handle,**values):
         accept(handle,**values)
-        if handle is handles[-1] and values['scalar_range']==(1.,9.):raise ValueError('refused')
+        if handle is handles[-1] and values['scalar_range']==(1.,9.) and len(refusals)<times:
+            refusals.append(1);raise ValueError('refused')
     field=Field('sy','Pa',element_values={1:5.})
     with patch.object(MeshHandle,'update_appearance',refuse),pytest.raises(ValueError,match='refused'):
         view.update_result_field(field,scalar_range=(1.,9.),colormap=((0.,'#000000'),(1.,'#ffffff')),legend={})
@@ -283,3 +285,15 @@ def test_values_refused_with_the_earlier_range_are_accepted_with_their_own():
     assert view._scene is first
     assert switch('sz',2e19,2e19) is True and view._scene.result_field.name=='sz'
     assert handle.mesh.element_scalars.tolist()==[np.float32(2e19)] and handle.appearance.scalar_range==(0.,2e19)
+
+
+def test_the_camera_sample_follows_a_quick_switch():
+    from anyfem.presentation.interaction_scene import camera_scene
+    view,mesh=setup();first=scene(mesh);view.show(first,interaction_scene=camera_scene(first))
+    options=dict(scalar_range=(0.,10.),colormap=((0.,'#000000'),(1.,'#ffffff')),legend=None)
+    assert view.update_result_field(Field('sy','Pa',element_values={1:10.}),**options) is True
+    assert view._interaction_scene.faces[0].colors==view._scene.faces[0].colors==['#ffffff']
+    # A view that is drawn without one gets none.
+    view.show(scene(mesh))
+    assert view.update_result_field(Field('sy','Pa',element_values={1:10.}),**options) is True
+    assert view._interaction_scene is None
