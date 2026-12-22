@@ -176,3 +176,22 @@ def test_qt_visibility_does_not_keep_a_refused_frame(monkeypatch):
     with pytest.raises(ValueError):
         QtViewport.show(instance, refused)
     assert instance._visibility_scene is earlier and instance._visibility_interaction_scene is earlier
+
+
+@pytest.mark.parametrize("nodal", [True, False])
+def test_values_and_colours_do_not_depend_on_the_block_size(monkeypatch, nodal):
+    from anyfem.presentation import retained_results as results
+    mesh = model()
+    rng = np.random.default_rng(4)
+    field = (Field("n", "m", node_values={node: float(v) for node, v in zip(mesh.nodes, rng.normal(size=len(mesh.nodes)))}) if nodal
+             else Field("e", "Pa", element_values={eid: float(v) for eid, v in zip([*mesh.shells, *mesh.beams], rng.normal(size=10**4))}))
+    connectivity = results._native_connectivity(mesh)
+    ids = np.array([*mesh.shells, *mesh.beams], dtype=np.int64)
+    whole = results._element_values(field, connectivity, ids)
+    colours = results.element_display_colors(field, mesh, PALETTES[0], -1., 2., 1.)
+    seen, original = [], results._element_values
+    monkeypatch.setattr(results, "_VALUE_BLOCK", 3)
+    assert original(field, connectivity, ids).tobytes() == whole.tobytes()
+    monkeypatch.setattr(results, "_element_values", lambda f, c, i: seen.append(len(i)) or original(f, c, i))
+    assert results.element_display_colors(field, mesh, PALETTES[0], -1., 2., 1.) == colours and colours
+    assert max(seen) <= 3

@@ -2209,7 +2209,10 @@ class WorkbenchWorkflow:
         limits=None,
         on_ready=None,
         on_cancel=None,
+        _retry_of=None,
     ) -> None:
+        # ``_retry_of`` holds the selection of a refused quick switch, whose
+        # complete drawing this is: a choice queued since then stays queued.
         if self.active_job_id is None:
             raise ValueError("this persisted result has no available mesh")
         dataset = self.result_datasets.get(self.active_job_id)
@@ -2221,13 +2224,13 @@ class WorkbenchWorkflow:
                 if on_cancel is not None:on_cancel()
                 return
             self.show_persisted_result(field_key,frame=frame,scale=scale,component=component,
-                limits=limits,on_ready=on_ready,on_cancel=on_cancel)
+                limits=limits,on_ready=on_ready,on_cancel=on_cancel,_retry_of=_retry_of)
         if self.prepare_result_dataset(dataset,on_ready=metadata_ready,on_cancel=on_cancel):return
         job=self.project.jobs.get(self.active_job_id)
         stale=job is not None and self._job_is_stale(job)
         panel = self.panels["Results"]
         cancel_pending=getattr(panel,"cancel_pending_display",None)
-        if callable(cancel_pending):cancel_pending()
+        if callable(cancel_pending) and _retry_of is None:cancel_pending()
         options = dict(colormap=panel.colormap(), display_units=panel.display_units(),
                        show_nodes=panel.show_result_nodes(),
                        show_beam_sections=self.viewport.visualization.show_beam_sections and not stale)
@@ -2302,7 +2305,7 @@ class WorkbenchWorkflow:
                         sections=options["show_beam_sections"])
             return scene
         selection_of=getattr(panel,"_display_selection",None)
-        requested_selection=selection_of() if callable(selection_of) else None
+        selection=_retry_of or (selection_of() if callable(selection_of) else None,)
         def apply(scene):
             panel = self.panels["Results"]
             access=getattr(self,"_live_result_access",None)
@@ -2338,13 +2341,7 @@ class WorkbenchWorkflow:
                     return
                 self._persisted_geometry_key=None
                 if access is not None:access.discard_publication()
-                if callable(selection_of) and selection_of()!=requested_selection:
-                    # Another result was chosen meanwhile: draw that one. A
-                    # history or table being inspected keeps its selection.
-                    if on_cancel is not None:on_cancel()
-                    if not getattr(panel,"_inspection_active",False):panel.show_results()
-                    return _DRAWN_LATER
-                self.show_persisted_result(field_key,frame=frame,component=component,scale=scale,limits=limits,on_ready=on_ready,on_cancel=on_cancel)
+                self.show_persisted_result(field_key,frame=frame,component=component,scale=scale,limits=limits,on_ready=on_ready,on_cancel=on_cancel,_retry_of=selection)
                 return _DRAWN_LATER
             result_mesh=scene.result_mesh
             scene = scene if stale or getattr(scene,'_result_attributes_prepared',False) else self._with_attributes(
@@ -2382,7 +2379,8 @@ class WorkbenchWorkflow:
                 access=getattr(self,"_live_result_access",None)
                 if access is not None:access.discard_publication()
                 raise
-        return self._request_result(load, publish,dataset=dataset,on_cancel=on_cancel,display_options=dict(limits=limits,display_units=options["display_units"],colormap=options["colormap"]))
+        return self._request_result(load, publish,dataset=dataset,on_cancel=on_cancel,display_options=dict(limits=limits,display_units=options["display_units"],colormap=options["colormap"]),
+            **({} if _retry_of is None else dict(selection=_retry_of)))
 
     def _set_result_warning(self,text=None,*,error=False):
         previous=getattr(self,'_result_warning_stamp',None)
@@ -2622,7 +2620,7 @@ class WorkbenchWorkflow:
             try:datasets.append(queue.get_nowait())
             except Empty:return tuple(datasets)
 
-    def _request_result(self, load, publish, *, dataset=None, channel="display", ordered=False, on_cancel=None, display_options=None, _retry_id=None, _status_stamp=None, _source_epoch=None):
+    def _request_result(self, load, publish, *, dataset=None, channel="display", ordered=False, on_cancel=None, display_options=None, selection=None, _retry_id=None, _status_stamp=None, _source_epoch=None):
         if channel == "display" and _retry_id is None:
             self._result_inventory_token = object()
         request_status=WorkbenchWorkflow._result_status_stamp(self) if _status_stamp is None else _status_stamp
@@ -2658,7 +2656,7 @@ class WorkbenchWorkflow:
                         if ordered and channel=='export' and not valid and not self._closing:
                             WorkbenchWorkflow._result_export_notice(self,'Export cancelled before publication',request_status)
                         return
-                    self._request_result(load,publish,dataset=dataset,channel=channel,ordered=ordered,on_cancel=on_cancel,display_options=display_options,_retry_id=token,_status_stamp=request_status,_source_epoch=source_epoch)
+                    self._request_result(load,publish,dataset=dataset,channel=channel,ordered=ordered,on_cancel=on_cancel,display_options=display_options,selection=selection,_retry_id=token,_status_stamp=request_status,_source_epoch=source_epoch)
                 if not self._closing:self.scheduler.call_later(5,retry)
                 elif on_cancel is not None:on_cancel()
                 return None
@@ -2695,7 +2693,7 @@ class WorkbenchWorkflow:
         appearance_guard=(channel=='display' and panel is not None
                           and all(callable(getattr(panel,name,None)) for name in ('colour_limits','display_units','colormap')))
         requested_appearance=appearance_stamp() if appearance_guard else None
-        requested_selection=panel._display_selection() if channel=='display' and callable(getattr(panel,'_display_selection',None)) else None
+        requested_selection=selection[0] if selection is not None else panel._display_selection() if channel=='display' and callable(getattr(panel,'_display_selection',None)) else None
         if display_options is None and channel=="display" and retained is not None and display_scene is not None and panel is not None:
             display_options=dict(limits=panel.colour_limits(),display_units=panel.display_units(),colormap=panel.colormap())
         datasets=tuple(getattr(self,"result_datasets",{}).values())
@@ -2832,7 +2830,11 @@ class WorkbenchWorkflow:
             if drawing is not None and not cancel.is_set() and prepared_scale[0]==(revision,id(shape),scale_text):
                 field=getattr(value,"field",value)
                 # A refusal here is met again, and reported, by publication.
-                try:field._live_scene=drawing(field,prepared_scale[1])
+                try:
+                    ready=drawing(field,prepared_scale[1])
+                    # No cycle: a request dropped here frees its scene at once.
+                    if ready is not None:ready[1].result_field=None
+                    field._live_scene=ready
                 except Exception:pass
             return value
         def publish(field):
@@ -2988,6 +2990,7 @@ class WorkbenchWorkflow:
         discard_prepared_field(result_field)
         scene = ready[1] if ready is not None and ready[0]==(geometry_key,appearance) else None
         drawn = scene is not None
+        if drawn:scene.result_field=result_field
         if not drawn:scene = build_result_scene(
             shape,
             field=panel.field_name(),

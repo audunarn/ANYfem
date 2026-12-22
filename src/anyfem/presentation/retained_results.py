@@ -7,7 +7,7 @@ import hashlib
 import math
 import struct
 from dataclasses import fields, is_dataclass, replace
-from itertools import chain, repeat
+from itertools import islice, chain, repeat
 from types import MappingProxyType
 from uuid import UUID
 import numpy as np
@@ -152,12 +152,19 @@ def _missing_color(mesh, eid):
     return COLOR_BEAM if eid in beams and eid not in tris and eid not in quads else COLOR_MESH_FILL
 
 
+_VALUE_BLOCK=65536
+
+
 def _element_values(field, connectivity, ids):
     """Full-precision display value per element ID; NaN where unavailable.
 
     Same reductions as the per-element route: numpy means over each complete
     finite nodal set, computed in blocks of equal connectivity width.
     """
+    if len(ids)>_VALUE_BLOCK:
+        # Element by element the same values, with bounded working arrays.
+        return np.concatenate([_element_values(field,connectivity,ids[start:start+_VALUE_BLOCK])
+                               for start in range(0,len(ids),_VALUE_BLOCK)])
     keys=ids.tolist()
     if field.per_element:
         return np.fromiter(map(field.element_values.get,keys,repeat(np.nan)),dtype=np.float64,count=len(keys))
@@ -201,12 +208,15 @@ def element_display_colors(field, mesh, palette, low, span, factor):
             or not all(math.isfinite(x) for x in (low,span,factor))):return None
     segments=_decoded_ramp(palette)
     if segments is None:return None
-    ids=np.fromiter(chain(*connectivity),dtype=np.int64)
-    values=_element_values(field,connectivity,ids)
-    finite=np.isfinite(values)
-    positions=(values[finite]*factor-low)/span
-    if not np.isfinite(positions).all():return None
-    return dict(zip(ids[finite].tolist(),_ramp_strings(positions,segments)))
+    colors={};elements=chain(*connectivity)
+    while True:
+        ids=np.fromiter(islice(elements,_VALUE_BLOCK),dtype=np.int64)
+        if not len(ids):return colors
+        values=_element_values(field,connectivity,ids)
+        finite=np.isfinite(values)
+        positions=(values[finite]*factor-low)/span
+        if not np.isfinite(positions).all():return None
+        colors.update(zip(ids[finite].tolist(),_ramp_strings(positions,segments)))
 
 
 def _prepare_native(field, scene, retained, low, high, segments, connectivity, include_scalars, factor=1.):

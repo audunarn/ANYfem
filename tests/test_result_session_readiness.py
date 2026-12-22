@@ -587,3 +587,11 @@ def test_only_the_drawing_that_is_shown_records_its_selection(later):
     pump(app,lambda:bool(done))
     assert panel._displayed_selection==('xx' if later else 'yy')
     app.close_result_access();app._result_retirement.result(timeout=2)
+
+def test_a_retried_drawing_records_the_selection_it_was_requested_for():
+    app=host();done=[]
+    panel=SimpleNamespace(_display_selection=lambda:'zz',_displayed_selection='xx');app.panels={'Results':panel}
+    app._request_result(lambda cancel:1,done.append,selection=('yy',))
+    pump(app,lambda:bool(done))
+    assert panel._displayed_selection=='yy'
+    app.close_result_access();app._result_retirement.result(timeout=2)

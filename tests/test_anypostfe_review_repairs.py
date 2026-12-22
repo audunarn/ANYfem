@@ -216,7 +216,7 @@ def test_persisted_overlay_change_rebuilds_and_warm_legend_keeps_component(tmp_p
     assert len(calls)==2 and calls[-1]['show_nodes']
     dataset.close()
 
-@pytest.mark.parametrize('refusal',['worker','update','reserve','newer selection','inspection'])
+@pytest.mark.parametrize('refusal',['worker','update','reserve','newer selection'])
 def test_persisted_switch_too_large_for_the_drawn_batches_is_drawn_anew(tmp_path,monkeypatch,refusal):
     import anyfem.application.workflow as workflow
     from anyfem.application.workflow import WorkbenchWorkflow
@@ -267,7 +267,7 @@ def test_persisted_switch_too_large_for_the_drawn_batches_is_drawn_anew(tmp_path
                 return value
             return load(marked,publish,**kwargs)
         app._request_result=mark
-    elif refusal in ('update','newer selection','inspection'):app.viewport.update_result_field=refuse
+    elif refusal in ('update','newer selection'):app.viewport.update_result_field=refuse
     else:
         reserve=access.reserve_publication;refusals=[]
         def once(*args,**kwargs):
@@ -275,15 +275,21 @@ def test_persisted_switch_too_large_for_the_drawn_batches_is_drawn_anew(tmp_path
             return reserve(*args,**kwargs)
         access.reserve_publication=once
     switched=len(legends)
-    if refusal in ('newer selection','inspection'):
-        panel._inspection_active=refusal=='inspection'
-        chosen=['yy'];newer=[]
+    if refusal=='newer selection':
+        # A choice queued during the refused switch, a contour or a history, is
+        # neither discarded nor recorded by the drawing of the earlier one.
+        chosen=['yy'];queued=[True];finished=[];selections=[]
         panel._display_selection=lambda:chosen[0]
-        panel.show_results=lambda:newer.append(chosen[0])
-        def late(*args,**kwargs):chosen[0]='zz';refuse()
+        panel.cancel_pending_display=lambda:queued.clear()
+        panel.show_results=lambda:pytest.fail('the panel was asked to change its selection')
+        request=app._request_result
+        def record(load_,publish,**kwargs):selections.append(kwargs.get('selection'));return request(load_,publish,**kwargs)
+        app._request_result=record
+        def late(*args,**kwargs):chosen[0]='zz';queued[:]=[True];refuse()
         app.viewport.update_result_field=late
-        app.show_persisted_result('stress',frame=1,component='xx',scale=0)
-        assert newer==([] if refusal=='inspection' else ['zz']) and len(calls)==1 and outcomes[-1] is workflow._DRAWN_LATER
+        app.show_persisted_result('stress',frame=1,component='xx',scale=0,on_ready=lambda:finished.append('ready'),
+                                  on_cancel=lambda:finished.append('cancelled'))
+        assert queued==[True] and selections==[None,('yy',)] and finished==['ready'] and len(calls)==2
         dataset.close();return
     app.show_persisted_result('stress',frame=1,component='xx',scale=0)
     assert len(calls)==2 and len(shown)==2 and len(legends)==switched
