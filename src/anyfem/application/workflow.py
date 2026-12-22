@@ -2270,7 +2270,7 @@ class WorkbenchWorkflow:
                 from ..ui.scene import read_persisted_display_field
                 field,descriptor=read_persisted_display_field(dataset,field_key,frame=frame,component=component)
                 return field,descriptor
-            result_mesh=self.retained_result_mesh(job_id)
+            result_mesh=self.retained_result_mesh(job_id);loaded={}
             if prior_frame is not None and frame_key is not None:
                 scene=prior_frame.move(dataset,field_key,result_mesh,frame=frame,component=component,scale=scale,limits=limits,
                     colormap=options["colormap"],display_units=options["display_units"])
@@ -2278,6 +2278,7 @@ class WorkbenchWorkflow:
                     scene._persisted_frame_scene=prior_frame
                     scene._result_attributes_prepared=True
                     return scene
+                if prior_frame.loaded is not None:loaded['loaded'],prior_frame.loaded=prior_frame.loaded,None
             scene = build_persisted_result_scene(
                 self.project,
                 result_mesh,
@@ -2291,6 +2292,7 @@ class WorkbenchWorkflow:
                 display_units=options["display_units"],
                 show_nodes=options["show_nodes"],
                 show_beam_sections=options["show_beam_sections"],
+                **loaded,
             )
             if preparation_view is not None and not cancel.is_set():
                 drawn=len(scene.faces),len(scene.lines),len(scene.points)
@@ -2298,7 +2300,10 @@ class WorkbenchWorkflow:
                     scene.merge(build_attribute_overlay(attribute_project,case_name=attribute_case,mesh=result_mesh,**attribute_options))
                 scene._result_attributes_prepared=True
                 prepare_frame(preparation_view,scene,prior_layout)
-                if frame_key is not None and getattr(scene,'_retained_frame_layout',None) is not None:
+                if prior_frame is not None and frame_key is not None and prior_frame.mesh is result_mesh:
+                    # Not tried anew for every frame of a drawing it cannot move.
+                    scene._persisted_frame_scene=prior_frame
+                elif frame_key is not None and not drawn[2] and getattr(scene,'_retained_frame_layout',None) is not None:
                     from ..presentation.frame_template import FrameScene
                     scene._persisted_frame_scene=FrameScene(frame_key,(preparation_view.visualization,
                         preparation_view._commercial_selection),self.project,scene,drawn,
@@ -2966,17 +2971,21 @@ class WorkbenchWorkflow:
         geometry_of,appearance=WorkbenchWorkflow._live_scene_keys(self,panel,shape,panel.field_name())
         geometry_key=geometry_of(scale)
         ready=result_field.__dict__.pop("_live_scene",None) if hasattr(result_field,"__dict__") else None
+        scene = ready[1] if ready is not None and ready[0]==(geometry_key,appearance) else None
+        drawn = scene is not None
         access=getattr(self,"_live_result_access",None)
         reservation=None
         if access is not None:
             retained=getattr(self.viewport,"_retained_result",None)
             scalar_bytes=0
             from ..presentation.retained_results import scalar_buffer_bytes
-            if retained and geometry_key == getattr(self,"_result_geometry_key",None):
+            if drawn:scalar_bytes=sum(scalar_buffer_bytes(mesh) for mesh,options in (getattr(scene,'_prepared_result_batches',None) or (None,()))[1])
+            elif retained and geometry_key == getattr(self,"_result_geometry_key",None):
                 from ..presentation.retained_results import switched_scalar_bytes
                 scalar_bytes=switched_scalar_bytes(result_field,retained)
             from ..presentation.retained_results import prepared_publication_bytes,scalar_buffer_bytes
-            candidate_scene=getattr(self.viewport,"_scene",None)
+            # A scene prepared for this field has its own colours to charge.
+            candidate_scene=scene if drawn else getattr(self.viewport,"_scene",None)
             reservation=access.reserve_publication(result_field,scalar_bytes if candidate_scene is None else prepared_publication_bytes(result_field,candidate_scene,scalar_bytes))
         if geometry_key == getattr(self,"_result_geometry_key",None):
             from ..ui.scene import result_display_metadata
@@ -2988,8 +2997,6 @@ class WorkbenchWorkflow:
                 return True
         from ..presentation.retained_results import discard_prepared_field
         discard_prepared_field(result_field)
-        scene = ready[1] if ready is not None and ready[0]==(geometry_key,appearance) else None
-        drawn = scene is not None
         if drawn:scene.result_field=result_field
         if not drawn:scene = build_result_scene(
             shape,

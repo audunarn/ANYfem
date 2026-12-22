@@ -300,7 +300,8 @@ class FrameScene:
     """The prepared scene of one displayed result, captured when first moved."""
 
     def __init__(self, key, view, project, scene, base, *, sections):
-        self.key, self.view = key, view
+        self.key, self.view, self.mesh = key, view, scene.result_mesh
+        self.loaded = None  # values read for a frame that must be rebuilt
         # Its values are published, and charged, by the viewport alone.
         kept = scene.copy()
         kept.result_field = None
@@ -321,10 +322,14 @@ class FrameScene:
             self._template = capture(project, scene, layout, reference, base, sections=sections)
         template = self._template
         if template is None or template.scene.result_mesh is not mesh:
+            self.loaded = field, descriptor
             return None
         positions = scenes.persisted_display_positions(dataset, mesh, field_key, descriptor, frame=frame,
                                                        scale=scale, reference=template.reference)
         metadata = scenes.persisted_display_metadata(
             field, descriptor, component, limits=limits, display_units=display_units, colormap=colormap)
-        return redraw(template, field, positions, metadata=metadata,
-                      colouring=scenes.display_scaling(field, limits, display_units))
+        scene = redraw(template, field, positions, metadata=metadata,
+                       colouring=scenes.display_scaling(field, limits, display_units))
+        if scene is None:
+            self.loaded = field, descriptor
+        return scene

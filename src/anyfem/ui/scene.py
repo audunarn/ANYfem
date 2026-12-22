@@ -1917,12 +1917,16 @@ def build_persisted_result_scene(
     display_units: str = "SI (m / Pa)",
     show_nodes: bool = False,
     show_beam_sections: bool = True,
+    loaded=None,
 ) -> Scene:
-    """Render one lazily-read artifact field without inventing quantities."""
+    """Render one lazily-read artifact field without inventing quantities.
+
+    ``loaded`` is the ``(field, descriptor)`` already read for this frame.
+    """
 
     from ..post.fields import Field
 
-    field,descriptor = read_persisted_display_field(dataset,field_key,frame=frame,component=component)
+    field,descriptor = loaded or read_persisted_display_field(dataset,field_key,frame=frame,component=component)
     positions = persisted_display_positions(dataset, mesh, field_key, descriptor, frame=frame, scale=scale)
 
     shape = SimpleNamespace(

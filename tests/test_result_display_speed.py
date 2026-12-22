@@ -303,3 +303,42 @@ def test_mesh_read_from_json_has_the_hash_of_the_complete_conversion(stored, mon
         assert not jobs.matches_mesh_hash(mesh, expected, **inputs, from_json=True)
     finally:
         mesh.nodes[node] = kept
+
+
+@pytest.mark.parametrize("nodes", [False, True])
+def test_every_frame_is_read_once(stored, monkeypatch, nodes):
+    """Also where moving node markers, or a refused template, need the complete drawing."""
+    from anyfem.application import workflow
+    from anyfem.application.workflow import WorkbenchWorkflow
+    reads, captures = [], []
+    read, capture = scenes.read_persisted_display_field, frame_template.capture
+    monkeypatch.setattr(scenes, "read_persisted_display_field", lambda *a, **k: reads.append(k["frame"]) or read(*a, **k))
+    monkeypatch.setattr(frame_template, "capture", lambda *a, **k: captures.append(1) and None)
+
+    class App(WorkbenchWorkflow):
+        solution = project = mesh = active_job_id = None
+        result_datasets = {}
+        _view_mode = "results"
+        def _request_result(self, load, publish, **kwargs): publish(load(SimpleNamespace(is_set=lambda: False)))
+        def retained_result_mesh(self, job): return stored.mesh
+        def _job_is_stale(self, job): return False
+        def active_case(self): return None
+        def _update_view_label(self): pass
+        def set_status(self, *args, **kwargs): pass
+
+    app = App()
+    app.project, app.mesh, app.active_job_id = stored.project, stored.mesh, "job"
+    app.result_datasets = {"job": stored.dataset}
+    app._show_attributes = SimpleNamespace(get=lambda: False)
+    shown = []
+    camera = view()
+    camera.show, camera.active_backend = shown.append, "gpu"
+    app.viewport = camera
+    app.panels = {"Results": SimpleNamespace(
+        colormap=lambda: None, display_units=lambda: SI, show_result_nodes=lambda: nodes,
+        show_result_supports=lambda: False, show_result_loads=lambda: False,
+        show_result_masses=lambda: False, show_imperfect_reference=lambda: False)}
+    for frame in (0, 1, 2):
+        app.show_persisted_result("stress_von_mises", frame=frame, scale=50.)
+    assert len(shown) == 3 and reads == [0, 1, 2]
+    assert len(captures) == (0 if nodes else 1)

@@ -180,3 +180,66 @@ def test_large_arrays_are_identified_without_a_copy():
     tracemalloc.start()
     try:_digest_value(hashlib.sha256(),large);assert tracemalloc.get_traced_memory()[1]<4_000_000
     finally:tracemalloc.stop()
+
+
+def test_a_refused_way_back_draws_the_earlier_contour_anew():
+    view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first)
+    handles=(*view._retained_result[1],*view._retained_styles[3]);assert len(handles)>1
+    second=scene(mesh,.25,7);prepare_frame(snapshot(view),second,first._retained_frame_layout)
+    accept=MeshHandle.update_positions;moved=[]
+    def update(handle,positions):
+        if handle is handles[-1] or moved:raise ValueError('refused')
+        moved.append(handle);accept(handle,positions)
+    with patch.object(MeshHandle,'update_positions',update),pytest.raises(ValueError,match='refused'):view.show(second)
+    assert moved and view._scene is first and all(handle.removed for handle in handles)
+    shown=(*view._retained_result[1],*view._retained_styles[3]);assert len(shown)==len(handles)
+    for handle in shown:np.testing.assert_array_equal(handle.mesh.positions[:,2],0.)
+
+
+def test_hover_is_cleared_when_the_drawing_moves_and_kept_when_it_does_not():
+    view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first)
+    view._clear_hover_state=lambda:SceneViewport._clear_hover_state(view)
+    left=[];view._on_hover=left.append;view._hovered=view._hover_key='element:1'
+    same=scene(mesh,0,5);prepare_frame(snapshot(view),same,first._retained_frame_layout);view.show(same)
+    assert view._hovered=='element:1' and not left
+    moved=scene(mesh,.25,7);prepare_frame(snapshot(view),moved,first._retained_frame_layout);view.show(moved)
+    assert view._hovered is None and left==[None]
+
+
+@pytest.mark.parametrize('cap',['colours of the new frame','too small'])
+def test_a_prepared_live_frame_is_charged_for_its_own_colours(cap):
+    from anyfem.application.workflow import WorkbenchWorkflow
+    from anypostfe.errors import WorkingSetError
+    from anyfem.presentation.retained_results import prepared_publication_bytes
+    view,mesh=setup()
+    dense=scene(mesh);dense.faces=[replace(dense.faces[0],polygons=dense.faces[0].polygons*500,
+        colors=['#%06x'%i for i in range(500)])]
+    sparse=scene(mesh,.25,7);prepare_frame(snapshot(view),sparse)
+    field=sparse.result_field;sparse.result_field=None
+    class App(WorkbenchWorkflow):
+        solution=None;_view_mode='results'
+        def current_shape(self):return shape
+        def _result_case_name(self,shape):return 'case'
+        def _update_view_label(self):pass
+        def set_status(self,*args,**kwargs):pass
+    shape=SimpleNamespace(status='ok',built=SimpleNamespace(mesh=mesh))
+    app=App();app.solution=shape;app._show_attributes=SimpleNamespace(get=lambda:False);shown=[];charged=[]
+    app.viewport=SimpleNamespace(visualization=view._visualization,_commercial_selection=True,active_backend='gpu',
+        _scene=dense,_retained_result=None,show=shown.append)
+    app.panels={'Results':SimpleNamespace(ensure_compatible_field=lambda:None,field_name=lambda:'sx',scale_value=lambda shape:0,
+        colour_limits=lambda:None,colormap=lambda:None,display_units=lambda:'SI (m / Pa)',
+        show_result_nodes=lambda:False,show_result_supports=lambda:False,show_result_loads=lambda:False,
+        show_result_masses=lambda:False,show_imperfect_reference=lambda:False)}
+    limit=prepared_publication_bytes(field,sparse,0)+1000 if cap!='too small' else 1
+    assert limit<prepared_publication_bytes(field,dense,0)
+    def reserve(field_,size):
+        charged.append(size)
+        if size>limit:raise WorkingSetError('cap')
+        return size
+    app._live_result_access=SimpleNamespace(reserve_publication=reserve,commit_publication=lambda size:None,discard_publication=lambda:None)
+    geometry_of,appearance=app._live_scene_keys(app.panels['Results'],shape,'sx')
+    field._live_scene=((geometry_of(0),appearance),sparse)
+    if cap=='too small':
+        with pytest.raises(WorkingSetError):app._publish_results_field(field)
+        assert not shown
+    else:assert app._publish_results_field(field) is True and shown==[sparse] and sparse.result_field is field

@@ -218,3 +218,23 @@ def test_a_conversion_over_the_cap_is_refused_before_the_values_are_read(monkeyp
     monkeypatch.setattr(scenes, "display_scaling", lambda *args: pytest.fail("values were read"))
     with pytest.raises(WorkingSetError):
         prepare_warm_field(field, drawing(mesh, field), (None, (), (), mesh), working_bytes=1)
+
+
+@pytest.mark.filterwarnings("ignore:overflow")
+def test_an_overflowing_mean_has_the_colour_of_the_per_element_route():
+    from anyfem.presentation import retained_results as results
+    mesh = Mesh()
+    mesh.nodes.update({1: (0., 0., 0.), 2: (1., 0., 0.)})
+    mesh.beams[1] = (1, 2)
+    mesh.elements_of_edge[1] = [1]
+    field = Field("n", "m", node_values={1: 1e308, 2: 1e308})
+    assert results.element_display_colors(field, mesh, PALETTES[0], 0., 1., 1.) is None
+    shown = scenes_of_beam(mesh, field)
+    assert shown.lines[0].color == PALETTES[0][-1][1]
+
+
+def scenes_of_beam(mesh, field):
+    from anyfem.ui import scene as scenes
+    shape = SimpleNamespace(built=SimpleNamespace(mesh=mesh, project=None), deformed_positions=lambda _scale=1.: np.array([mesh.nodes[n] for n in sorted(mesh.nodes)]))
+    return scenes.build_result_scene(shape, field="n", values=field, limits=(0., 1.), colormap=PALETTES[0],
+                                     show_beam_sections=False)

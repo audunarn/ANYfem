@@ -214,6 +214,8 @@ def element_display_colors(field, mesh, palette, low, span, factor):
         except OverflowError:return None  # IDs beyond 64 bits: element by element
         if not len(ids):return colors
         values=_element_values(field,connectivity,ids)
+        # An overflowing mean saturates or is left out, by kind of element.
+        if np.isinf(values).any():return None
         finite=np.isfinite(values)
         positions=(values[finite]*factor-low)/span
         if not np.isfinite(positions).all():return None
@@ -232,6 +234,7 @@ def _prepare_native(field, scene, retained, low, high, segments, connectivity, i
     parts=[*batches,*face_ids,line_ids]
     unique,inverse=np.unique(np.concatenate(parts),return_inverse=True)
     values=_element_values(field,connectivity,unique)
+    if np.isinf(values).any():return None
     offsets=np.cumsum([0,*map(len,parts)])
     rows=[inverse[a:b] for a,b in zip(offsets,offsets[1:])]
     scalars=tuple(values[row].astype(np.float32) for row in rows[:len(batches)])

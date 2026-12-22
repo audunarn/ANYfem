@@ -132,7 +132,10 @@ _DISPLAYED_STATE = ("_scene", "_interaction_scene", "_interaction_scene_active",
 
 
 def _move_together(moves):
-    """Give all batches of one frame their coordinates, or leave all as they were."""
+    """Give all batches of one frame their coordinates, or leave all as they were.
+
+    Returns whether anything moved.
+    """
     done=[]
     try:
         for handle,positions in moves:
@@ -145,8 +148,10 @@ def _move_together(moves):
             # A refusing redraw reports again after taking the coordinates back.
             try:handle.update_positions(before)
             except Exception:pass
-        error._frame_unmoved=True
+        # Otherwise parts of two frames are shown: the caller draws one anew.
+        error._frame_unmoved=all(np.array_equal(handle.mesh.positions,before) for handle,before in done)
         raise
+    return bool(done)
 
 
 class SceneViewport:
@@ -402,7 +407,8 @@ class SceneViewport:
             if same_topology:
                 moved=[(handle,mesh.positions) for handle,(mesh,options) in zip(previous[1],retained[1])]
                 if styles is not None:moved.extend((handle,mesh.positions) for handle,mesh in zip(styles[3],retained[3]))
-                _move_together(moved)
+                # The pointer may no longer be over what it was over.
+                if _move_together(moved):self._clear_hover_state()
             try:
                 for handle, (mesh, options) in zip(previous[1], retained[1]):
                     handle.update_scalar_fields(element_scalars=mesh.element_scalars,node_scalars=mesh.node_scalars)
