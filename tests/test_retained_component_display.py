@@ -195,3 +195,26 @@ def test_values_and_colours_do_not_depend_on_the_block_size(monkeypatch, nodal):
     monkeypatch.setattr(results, "_element_values", lambda f, c, i: seen.append(len(i)) or original(f, c, i))
     assert results.element_display_colors(field, mesh, PALETTES[0], -1., 2., 1.) == colours and colours
     assert max(seen) <= 3
+
+
+def test_element_ids_beyond_64_bits_are_coloured_element_by_element():
+    from anyfem.presentation import retained_results as results
+    mesh, field = Mesh(), Field("e", "Pa", element_values={2**63: 1., 2: 0.})
+    mesh.nodes.update({1: (0., 0., 0.), 2: (1., 0., 0.), 3: (0., 1., 0.)})
+    mesh.tris.update({2**63: (1, 2, 3), 2: (1, 2, 3)})
+    assert results.element_display_colors(field, mesh, PALETTES[0], 0., 1., 1.) is None
+    scene = drawing(mesh, field)
+    retained = (None, (), (), mesh)
+    segments = results._decoded_ramp(PALETTES[0])
+    assert results._prepare_native(field, scene, retained, 0., 1., segments, results._native_connectivity(mesh), False) is None
+    prepare_warm_field(field, scene, retained, include_scalars=False)
+
+
+def test_a_conversion_over_the_cap_is_refused_before_the_values_are_read(monkeypatch):
+    from anypostfe.errors import WorkingSetError
+    from anyfem.ui import scene as scenes
+    mesh = model()
+    field = Field("n", "m", node_values=dict.fromkeys(mesh.nodes, 1.))
+    monkeypatch.setattr(scenes, "display_scaling", lambda *args: pytest.fail("values were read"))
+    with pytest.raises(WorkingSetError):
+        prepare_warm_field(field, drawing(mesh, field), (None, (), (), mesh), working_bytes=1)

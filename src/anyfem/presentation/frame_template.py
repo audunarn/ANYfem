@@ -77,7 +77,10 @@ def capture(project, scene, layout, reference, base, *, sections):
     if (moving_points or layout is None or layout.source_mesh is not mesh or not _has_native_mesh(mesh)
             or _native_connectivity(mesh) is None):
         return None
-    face_ids, line_ids = _scene_elements(scene)
+    try:
+        face_ids, line_ids = _scene_elements(scene)
+    except OverflowError:  # IDs beyond 64 bits
+        return None
     if any((ids == _NO_ELEMENT).any() for ids in face_ids[:face_count]) or (line_ids[:line_count] == _NO_ELEMENT).any():
         return None
     # Overlay primitives never belong to a retained batch.

@@ -210,7 +210,8 @@ def element_display_colors(field, mesh, palette, low, span, factor):
     if segments is None:return None
     colors={};elements=chain(*connectivity)
     while True:
-        ids=np.fromiter(islice(elements,_VALUE_BLOCK),dtype=np.int64)
+        try:ids=np.fromiter(islice(elements,_VALUE_BLOCK),dtype=np.int64)
+        except OverflowError:return None  # IDs beyond 64 bits: element by element
         if not len(ids):return colors
         values=_element_values(field,connectivity,ids)
         finite=np.isfinite(values)
@@ -225,7 +226,8 @@ def _prepare_native(field, scene, retained, low, high, segments, connectivity, i
     ``low``/``high`` are in units ``factor`` times those of the field.
     """
     from ..ui.scene import COLOR_BEAM
-    face_ids,line_ids=_scene_elements(scene)
+    try:face_ids,line_ids=_scene_elements(scene)
+    except OverflowError:return None  # IDs beyond 64 bits: element by element
     batches=[np.asarray(ids,dtype=np.int64) for ids in retained[2]] if include_scalars else []
     parts=[*batches,*face_ids,line_ids]
     unique,inverse=np.unique(np.concatenate(parts),return_inverse=True)
@@ -380,13 +382,13 @@ def prepare_warm_field(field, scene, retained, *, limits=None, display_units='SI
     import sys
     from anypostfe.errors import WorkingSetError
     from ..ui.scene import display_scaling, result_display_metadata, _ramp_color, COLOR_BEAM
-    # Colour in display units, with the arithmetic of a complete drawing.
-    factor,shade_low,shade_high=colouring or display_scaling(field,limits,display_units)
-    field._display_colouring=(factor,shade_low,shade_high)
     count=sum(len(patch.polygons) for patch in scene.faces)+len(scene.lines)
     # Scalar outputs, temporary mean rows and retained colour strings/lists.
     estimate=count*128+sum(len(ids)*32 for ids in retained[2])+16384
     if estimate>working_bytes:raise WorkingSetError('retained display conversion exceeds working cap')
+    # Colour in display units, with the arithmetic of a complete drawing.
+    factor,shade_low,shade_high=colouring or display_scaling(field,limits,display_units)
+    field._display_colouring=(factor,shade_low,shade_high)
     # Share full-precision means across GPU batches and software primitives.
     # This is call-local: fields/connectivity may mutate between preparations.
     # Reserve conservative dict/key/value overhead within the existing estimate's
