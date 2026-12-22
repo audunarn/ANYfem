@@ -476,6 +476,8 @@ class SceneViewport:
         if (retained is None or self.active_backend != "gpu"
                 or not SceneViewport._retained_result_is_current(self, retained)):
             return False
+        from .retained_results import hidden_color_bytes
+        if hidden_color_bytes(self)*2>128*1024*1024:return False    # too large to recolour on Show all
         prepared=getattr(field,"_display_buffers",None)
         valid=prepared is not None and prepared[0]==retained[0]
         from dataclasses import replace
@@ -495,9 +497,21 @@ class SceneViewport:
         for index,colors in faces:scene.faces[index]=replace(scene.faces[index],colors=colors)
         for index,color in lines:scene.lines[index]=replace(scene.lines[index],color=color)
         node_buffers=getattr(field,'_display_node_buffers',(None,)*len(retained[1]))
-        for handle, values,nodes in zip(retained[1],prepared[1],node_buffers):
-            handle.update_scalar_fields(element_scalars=values if nodes is None else None,node_scalars=nodes)
-            handle.update_appearance(scalar_range=scalar_range,colormap=colormap)
+        changed=[]
+        try:
+            for handle, values,nodes in zip(retained[1],prepared[1],node_buffers):
+                changed.append((handle,handle.mesh,getattr(handle,'appearance',None)))
+                handle.update_scalar_fields(element_scalars=values if nodes is None else None,node_scalars=nodes)
+                handle.update_appearance(scalar_range=scalar_range,colormap=colormap)
+        except Exception:
+            # The backend may still accept these values as a new model. Until
+            # the caller has drawn it the earlier contour stays complete.
+            for handle,mesh,appearance in reversed(changed):
+                try:
+                    handle.update_appearance(scalar_range=appearance.scalar_range,colormap=appearance.colormap)
+                    handle.update_scalar_fields(element_scalars=mesh.element_scalars,node_scalars=mesh.node_scalars)
+                except Exception:pass
+            return False
         # Colours changed, never the drawn primitives or their owners.
         if '_element_index' in self._scene.__dict__:scene._element_index=self._scene._element_index
         self._scene=scene

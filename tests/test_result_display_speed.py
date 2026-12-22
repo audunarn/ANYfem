@@ -273,6 +273,37 @@ def test_kept_recoveries_are_charged_and_given_up_first(cases, monkeypatch):
     three.close()
 
 
+def test_a_cancelled_return_leaves_the_recovery_where_eviction_finds_it(cases):
+    import threading
+    from anypostfe.errors import RequestCancelled
+    from anyfem.post.access import LiveResultAccess, ShapeProvider
+    one, two = LiveResultAccess(), LiveResultAccess()
+    one.field(cases[0], "von_mises")
+    two.keep_recoveries_of(one)
+    one.close()
+    two.field(cases[0], "uz")
+    entry = two._recovery_resident[id(cases[0])]
+    token = threading.Event()
+    qualify = two._qualified_stress
+    two._qualified_stress = lambda *args: (token.set(), qualify(*args))[1]
+    with pytest.raises(RequestCancelled):
+        two.field(cases[0], "von_mises", cancel_event=token)
+    assert cases[0]._stress is None and list(two._kept_recoveries) == [id(cases[0])]
+    assert two._recovery_resident[id(cases[0])] is entry and not two._recovery_facts
+    two._qualified_stress = qualify
+    assert two.field(cases[0], "von_mises").element_values
+    two.close()
+
+
+def test_the_frame_template_keeps_no_contour(stored):
+    _canonical, move = first_and_mover(stored, "stress_von_mises", None, scale=50.)
+    move(1)
+    kept = move.__closure__[[c.cell_contents.__class__ for c in move.__closure__].index(FrameScene)].cell_contents._template.scene
+    assert kept.result_field is None
+    assert {c for patch in kept.faces for c in patch.colors} == {scenes.COLOR_MESH_FILL}
+    assert {line.color for line in kept.lines} == {scenes.COLOR_BEAM}
+
+
 def test_a_recovery_supplied_by_the_caller_is_left_alone(stored):
     from anyfem.post.access import LiveResultAccess
     shape = stored.solution.shapes[0]

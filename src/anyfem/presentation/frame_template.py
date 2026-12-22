@@ -268,6 +268,11 @@ class FrameScene:
         # Its values are published, and charged, by the viewport alone.
         kept = scene.copy()
         kept.result_field = None
+        for index in range(base[0]):
+            patch = kept.faces[index]
+            kept.faces[index] = replace(patch, colors=[scenes.COLOR_MESH_FILL] * len(patch.colors))
+        for index in range(base[1]):
+            kept.lines[index] = replace(kept.lines[index], color=scenes.COLOR_BEAM)
         self._source = (project, kept, scene._retained_frame_layout, base, sections)
         self._template = None
 

@@ -109,3 +109,28 @@ def test_values_refused_in_place_are_drawn_as_a_new_model():
     for handle in view._retained_result[1]:
         np.testing.assert_array_equal(handle.mesh.positions[:,2],.25)
         np.testing.assert_array_equal(handle.mesh.element_scalars,[7])
+
+
+def test_component_refused_in_place_restores_the_contour_and_asks_for_a_drawing():
+    view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first)
+    handles=tuple(view._retained_result[1]);before=[(h.mesh.element_scalars.copy(),h.appearance) for h in handles]
+    accept=MeshHandle.update_appearance;calls=[]
+    def refuse(handle,**values):
+        calls.append(handle)
+        if len(calls)==len(handles):accept(handle,**values);raise ValueError('refused')
+        accept(handle,**values)
+    field=Field('sy','Pa',element_values={1:5.})
+    with patch.object(MeshHandle,'update_appearance',refuse):
+        assert view.update_result_field(field,scalar_range=(1.,9.),colormap=((0.,'#000000'),(1.,'#ffffff')),legend={}) is False
+    for handle,(values,appearance) in zip(handles,before):
+        np.testing.assert_array_equal(handle.mesh.element_scalars,values);assert handle.appearance==appearance
+    assert view._scene is first
+
+
+def test_reservation_covers_the_colours_of_hidden_entities():
+    from anyfem.presentation.retained_results import hidden_color_bytes
+    _view,mesh=setup();complete=scene(mesh)
+    shown=SimpleNamespace(_visibility_scene=complete,visibility=SimpleNamespace(hidden=set()))
+    assert hidden_color_bytes(shown)==0
+    shown.visibility.hidden.add(('element',1))
+    assert hidden_color_bytes(shown)>=sum(len(p.polygons) for p in complete.faces)*64

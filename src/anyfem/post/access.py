@@ -403,11 +403,21 @@ class LiveResultAccess:
 
     def _return_recovery(self, shape, name):
         from .fields import DISPLACEMENT_FIELDS, PLASTICITY_FIELDS
-        if name in DISPLACEMENT_FIELDS or name in PLASTICITY_FIELDS:return
+        if name in DISPLACEMENT_FIELDS or name in PLASTICITY_FIELDS:return None
         kept=self._kept_recoveries.pop(id(shape),None)
-        if kept is not None and getattr(shape,"_stress",None) is None:
-            shape._stress=kept[1]
-            self._recovery_resident[id(shape)]=(*kept,True)
+        if kept is None or getattr(shape,"_stress",None) is not None:return None
+        before=self._recovery_resident.get(id(shape))
+        shape._stress=kept[1]
+        self._recovery_resident[id(shape)]=(*kept,True)
+        def undo():
+            # No reader owns it yet: a refused or cancelled query puts it back,
+            # where eviction finds it.
+            shape._stress=None
+            self._recovery_facts.pop(id(shape),None)
+            if before is None:self._recovery_resident.pop(id(shape),None)
+            else:self._recovery_resident[id(shape)]=before
+            self._kept_recoveries[id(shape)]=kept
+        return undo
 
     def _recovery_bytes(self, shape):
         known=self._unchanged_recovery(shape,getattr(shape,"_stress",None))
@@ -448,12 +458,13 @@ class LiveResultAccess:
         key = (id(shape), name)
         item = self._readers.pop(key, None)
         if item is None:
-            self._return_recovery(shape,name)
+            undo_return=self._return_recovery(shape,name)
             previous_recovery=getattr(shape,"_stress",None)
             try:
                 provider = ShapeProvider(shape, name, working_bytes=self.working_bytes,cancel_event=cancel_event,
                                          qualify=self._qualified_stress)
             except BaseException:
+                if undo_return is not None:undo_return();raise
                 current_recovery=getattr(shape,"_stress",None)
                 if previous_recovery is None and current_recovery is not None:
                     # This extraction created it; a failed snapshot cannot turn
