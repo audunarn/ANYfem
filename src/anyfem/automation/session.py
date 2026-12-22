@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import islice
 import json
 from pathlib import Path
@@ -264,8 +264,94 @@ def _restore(project: Project, packed: bytes) -> None:
     vars(project).update({**vars(restored), **kept})
 
 
+def _broken(text: str) -> FemRefusal:
+    return FemRefusal("BROKEN_REFERENCE", f"these commands would leave a record that names something missing: {_cut(text)}"
+                      ". Correct, change or remove it in the same run_commands call", model_changed=False)
+
+
+def _settle_references(project: Project, *, finished: bool) -> None:
+    """Leave the records as ANYfem's reader would, by the reader's own rule.
+
+    A geometry command can leave a record on a plate or line that it replaced,
+    or without its region, until the project is read from a file.  What is
+    saved, solved and put back by an undo is always the project as read.
+    Until a batch is ``finished``, a later command may still mend a record.
+    """
+
+    from ..io.project_file import ProjectFileError, _existing_ref, _ref
+
+    if project.mesh_only:
+        return
+    known = {kind: getattr(project.geometry, store) for kind, store in _STORES.items()}
+
+    def settle(items: list[Any], what: str, *, scoped: bool = True) -> None:
+        for index, item in enumerate(items):
+            ref, region = item.ref, getattr(item, "region", None)
+            if not isinstance(ref, EntityRef) or (ref.id in known[ref.kind] and (region is not None or not scoped)):
+                continue
+            if not scoped:
+                project.adopt_geometry_attachment_regions()  # as the writer does
+            try:
+                ref = _existing_ref(project, _ref(ref), what, region=None if region is None else region.id, raw_attachment=not scoped)
+            except ProjectFileError:
+                if not finished:
+                    continue
+                text = f"{what} {getattr(item, 'name', '')!r}" if getattr(item, "name", "") else what
+                raise _broken(f"{text} names {ref.kind}:{ref.id}, which does not exist") from None
+            items[index] = replace(item, ref=ref, **({"region": project.singleton_region(ref)} if scoped and region is None else {}))
+
+    for store in ("supports", "masses", "wet_surfaces", "connections"):
+        settle(getattr(project, store), "mass" if store == "masses" else store[:-1].replace("_", " "))
+    for case in project.load_cases.values():
+        for store in ("point_loads", "pressures", "line_loads", "surface_tractions"):
+            settle(getattr(case, store), f"{store[:-1].replace('_', ' ')} in load case {case.name!r}")
+    for store in ("imperfections", "refinements"):
+        settle(getattr(project, store), store[:-1], scoped=False)
+
+
+def _settle_order(project: Project) -> None:
+    """The order the reader gives, so that an undo or a refused batch does not reorder lists."""
+
+    def by_name(item: Any) -> Any:
+        return item.name
+
+    keys = {**dict.fromkeys(("materials", "plate_sections", "beam_sections", "combinations"), by_name),
+            "coordinate_systems": lambda system: system.id,
+            "load_cases": lambda case: (case.parent is not None, case.parent or case.name, case.step or 0)}
+    for store, key in keys.items():
+        setattr(project, store, {name: item for name, item in sorted(getattr(project, store).items(), key=lambda pair: key(pair[1]))})
+
+
+def _broken_references(project: Project) -> list[str]:
+    """Records that name another record which does not exist."""
+
+    found = []
+
+    def check(owner: str, what: str, wanted: Iterable[str], known: Iterable[str]) -> None:
+        if missing := sorted(set(wanted).difference(known)):
+            found.append(f"{owner} names the missing {what} {', '.join(map(repr, missing))}")
+
+    surfaces, connections = {item.id for item in project.wet_surfaces}, {item.id for item in project.connections}
+    systems = project.coordinate_systems
+    for item in project.combinations.values():
+        check(f"combination {item.name!r}", "load case", item.factors, project.load_cases)
+    for support in project.supports:
+        check(f"support {support.name!r}", "coordinate system", (support.coordinate_system_id,), systems)
+    for case in project.load_cases.values():
+        for kind, load in _loads_of(case):
+            owner = f"{kind.replace('_', ' ')} {(getattr(load, 'name', None) or str(load.ref))!r} in load case {case.name!r}"
+            check(owner, "coordinate system", (getattr(load, "coordinate_system_id", "global"),), systems)
+            if kind == "wet_pressure":
+                check(owner, "wet surface", load.surfaces, surfaces)
+            elif kind == "connection":
+                check(owner, "connection", (load.connection,), connections)
+    return found
+
+
 class _Batch(CompositeCommand):
     """Commands made one by one, so that a later one can use an earlier result.
+
+    A refused batch is put back by the transaction of the document around it.
 
     Undo and redo put back the whole saved project.  The commands' own undo can
     leave load cases, regions or members behind that they made on first use,
@@ -288,30 +374,28 @@ class _Batch(CompositeCommand):
 
     def do(self, project: Project) -> list[Any]:
         self._before = _packed(project)
-        self.commands, self._completed = (), 0
+        already_broken = _broken_references(project)
         results: list[Any] = []
-        try:
-            for path, build, publish in self._entries:
-                made: list[Any] = []
-                try:
-                    for command in build(project):
-                        self.commands += (command,)
-                        made.append(command.do(project))
-                        self._completed += 1
-                    publish(made)
-                except FemRefusal:
-                    raise
-                except Exception as error:
-                    code = "COMMAND_REFUSED" if isinstance(error, _REFUSALS) else "COMMAND_FAILED"
-                    raise FemRefusal(code, f"{path}: {type(error).__name__}: {error}", path=path, model_changed=False) from error
-                results.append(made)
-        except BaseException:
-            for command in reversed(self.commands[: self._completed]):
-                command.undo(project)
-            self._completed = 0
-            raise
-        # Undo does not need them, and they hold copies of the geometry.
-        self.commands, self._completed, self._entries = (), 0, ()
+        for path, build, publish in self._entries:
+            made: list[Any] = []
+            try:
+                for command in build(project):
+                    revision = project.geometry.revision
+                    made.append(command.do(project))
+                    if project.geometry.revision != revision:
+                        _settle_references(project, finished=False)
+                publish(made)
+            except FemRefusal:
+                raise
+            except Exception as error:
+                code = "COMMAND_REFUSED" if isinstance(error, _REFUSALS) else "COMMAND_FAILED"
+                raise FemRefusal(code, f"{path}: {type(error).__name__}: {error}", path=path, model_changed=False) from error
+            results.append(made)
+        _settle_references(project, finished=True)
+        if broken := [text for text in _broken_references(project) if text not in already_broken]:
+            raise _broken("; ".join(broken))
+        _settle_order(project)
+        self._entries = ()
         return results
 
 
@@ -548,9 +632,13 @@ class FemSession:
 
         if not path.lower().endswith(".anyfem"):
             raise FemRefusal("BAD_PATH", "the file name must end in .anyfem")
-        destination = self._write(path, overwrite)
+        allowed = self._write(path, overwrite)
+        # The file ANYfem really writes: behind an alias it can get another ending.
+        lock = ProjectLock(allowed)
+        destination = lock.project_path
+        if destination != allowed:
+            self._write(str(destination), overwrite)
         self._check_companions(destination, writing=True)
-        lock = ProjectLock(destination)
         if not lock.acquire().acquired:
             raise FemRefusal("LOCKED", "the project file is open in ANYfem or has a leftover lock; save under another name")
         try:
@@ -613,9 +701,12 @@ class FemSession:
                     if case is not None and case.parent is not None:
                         raise _bad(where, f"{case.name!r} is a derived step of the load series {case.parent!r}; use {case.parent!r}, which holds the loads")
             make = _constructor(name)
-            if several is None:
-                return [make(**values)]
-            return [make(**{**values, several: item}) for item in values[several]]
+            made = [make(**values)] if several is None else [make(**{**values, several: item}) for item in values[several]]
+            store = {"AddPlateSection": project.plate_sections, "AddBeamSection": project.beam_sections}.get(name, {})
+            if (old := store.get(values.get("name"))) is not None:
+                # A new definition of a section keeps the ID by which its plates or beams know it.
+                made[0].section = replace(made[0].section, id=old.id)
+            return made
 
         many = any(kind.startswith("each:") for _optional, kind, _text in known.values())
 
@@ -629,6 +720,10 @@ class FemSession:
         return label, build, publish
 
     def _do_run_commands(self, commands: Sequence[Mapping[str, Any]], dry_run: bool = False, expected_revision: str | None = None) -> dict[str, Any]:
+        from anygeometry.errors import GeometryError
+
+        from ..io.project_file import ProjectFileError
+
         document = self.document
         if expected_revision is not None and expected_revision != self._revision():
             raise FemRefusal("STALE_REVISION", f"the model is at revision {self._revision()}", revision=self._revision())
@@ -646,7 +741,10 @@ class FemSession:
         if dry_run:
             document = DocumentSession(document.snapshot().thaw())
         before = {store: set(getattr(document.project.geometry, store)) for store in _STORES.values()}
-        document.execute(_Batch(entries, f"{len(commands)} commands" if len(commands) > 1 else commands[0]["command"]))
+        try:
+            document.execute(_Batch(entries, f"{len(commands)} commands" if len(commands) > 1 else commands[0]["command"]))
+        except (GeometryError, ProjectFileError) as error:  # from writing the changed project, which every edit ends with
+            raise FemRefusal("COMMAND_REFUSED", f"the changed model could not be saved: {error}", model_changed=False) from error
         made: dict[str, Any] = _bounded_results(output)
         for text, difference in (("created", lambda old, new: new - old), ("removed", lambda old, new: old - new)):
             changes = {store: _cut(_ranges(ids)) for store, old in before.items() if (ids := difference(old, set(getattr(document.project.geometry, store))))}
@@ -728,7 +826,9 @@ class FemSession:
             "coordinate_systems": (project.coordinate_systems.values, lambda item: _fields(item, "id", "name", "kind", "origin", "axis", "reference")),
             "refinements": (lambda: project.refinements, lambda item: _fields(item, "name", "size", "radius", "ref", "center", "growth")),
             "features": (lambda: project.geometry.features.records,
-                         lambda item: _fields(item, "feature_id", "kind", "name", "parameters", "suppressed", "state")),
+                         # "ok" and "frozen" both mean usable here: ANYgeometry calls some of ANYfem's kinds frozen after every reading.
+                         lambda item: _fields(item, "feature_id", "kind", "name", "parameters", "suppressed",
+                                              *(() if item.state in ("ok", "active", "frozen") else ("state",)))),
             "groups": (project.geometry.groups.items, lambda item: {"name": item[0], **_grouped(item[1])}),
             "assignments": (lambda: [("plates", *item) for item in _by_section(project.face_sections)] +
                             [("beams", *item) for item in _by_section(project.edge_sections)],

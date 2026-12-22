@@ -558,6 +558,8 @@ python -m anymcp serve --root C:/path/to/work --allow-write
   script. A list of commands is one step: if one is refused, the model is unchanged. A
   command can name what it creates, and later commands in the list use `$name`, or
   `$name.id` for a field of a record. Undo puts back the whole saved project.
+  A list that would leave a record naming something that is gone, such as a combination
+  of a deleted load case, is refused.
 - `check_model`, `mesh` and `solve` run ANYfem's own checks, mesher and analyses. Long work
   runs in a worker process and is followed with `job` and stopped with `cancel_job`. A
   nonlinear solve that stops before the final load is reported as `partial`, with the load

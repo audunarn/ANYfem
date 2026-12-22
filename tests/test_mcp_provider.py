@@ -153,6 +153,7 @@ def test_pattern_and_copy_return_the_new_entities(fem):
     (command("AssignPlate", face_id=1, section="deck"), "'face:N'"),
     (command("AddSupport", ref="edge:1", constraints={"ux": True}), "finite number"),
     (command("AddWetPressure", case="c", code="def pressure(x, y, z): return 0"), "unknown ['code']"),
+    (command("SetAcceleration", case="c", vector=[0, 0, -9.81], coordinate_system_id="tilted"), "unknown ['coordinate_system_id']"),
     (command("AddRegion"), "regions are not covered"),
     (command("AddPlat"), "no command 'AddPlat'"),
 ])
@@ -200,6 +201,20 @@ def saved_state(fem, reread=False):
     return json.dumps(_document_payload(project_to_dict(project)), sort_keys=True)
 
 
+def whole_state(fem):
+    """Everything a save keeps, geometry bookkeeping and the hash included, and the records as they are in memory and as listed."""
+
+    from anyfem.io.project_file import project_to_dict
+
+    project = fem.project
+    holders = [(store, getattr(project, store)) for store in ("supports", "masses", "wet_surfaces", "connections", "imperfections", "refinements")]
+    holders += [(f"{case.name}.{store}", getattr(case, store)) for case in project.load_cases.values()
+                for store in ("point_loads", "pressures", "line_loads", "surface_tractions")]
+    named = [(store, getattr(item, "id", None), str(item.ref), str(getattr(item, "region", None))) for store, items in holders for item in items]
+    listed = {kind: fem.call("list_records", {"kind": kind, "limit": 200}) for kind in RECORDS}
+    return json.dumps(project_to_dict(project), sort_keys=True), named, listed, fem.document.revision.document_hash
+
+
 def pressure_file(folder):
     rows = [f"{x},{y},0,{1000 + 100 * x},{time}" for time in (0, 1) for x in (0, 1, 2) for y in (0, 1)]
     (folder / "p.csv").write_text("\n".join(["x,y,z,pressure,time", *rows]), encoding="utf-8")
@@ -217,6 +232,26 @@ def workshop():
         command("AddConnection", refs=["edge:2"], kind="rigid", name="grip"), command("AddWetSurface", ref="face:1", name="bottom"),
         command("AddPressure", ref="face:1", value=5.0, case="old"), command("AddLoadSeries", name="hist", times=[0, 1]),
         command("AddRefinement", size=0.1, radius=0.5, center=[0, 0, 0]),
+    ]
+
+
+def attached():
+    """Records of every kind on the plate, line and point that the samples split, move, copy or remove."""
+
+    return [
+        command("AddCoordinateSystem", "tilted", name="tilted", kind="cartesian", origin=[0, 0, 0], axis=[0, 1, 0], reference=[1, 0, 0]),
+        command("AddWetSurface", "hull", ref="face:1", name="hull", fluid_side="negative_normal"),
+        command("AddSupport", ref="face:1", constraints={"uz": 0}), command("AddSupport", ref="vertex:1", constraints={"ux": 0}, coordinate_system_id="$tilted.id"),
+        command("AddMass", ref="face:1", value=3), command("AddMass", ref="edge:1", value=3),
+        command("AddConnection", refs=["edge:1"], kind="rigid", name="line grip"), command("AddConnection", refs=["vertex:1", "vertex:2"], kind="distributing", name="point grip"),
+        command("AddConnectionLoad", connection="grip", force=[1, 0, 0], moment=[0, 0, 1], case="old"),
+        command("AddConnectionLoad", connection="line grip", force=[1, 0, 0], moment=[0, 0, 1], case="hist"),
+        command("AddPointLoad", ref="vertex:1", force=[1, 2, 3], case="old", coordinate_system_id="$tilted.id"),
+        command("AddLineLoad", ref="edge:1", force_per_length=[1, 0, 0], case="old"), command("AddSurfaceTraction", ref="face:1", traction=[1, 0, 0], case="hist"),
+        command("AddWetPressure", value=1, case="hist", surfaces=["$hull.id"], name="sea"), command("SetAcceleration", vector=[0, 0, -9.81], case="old"),
+        command("AddLoadCaseSeries", name="copies", times=[0, 1], template="old"),
+        command("AddRefinement", size=0.1, radius=0.2, ref="face:1"), command("AddRefinement", size=0.1, radius=0.2, ref="edge:1"),
+        command("AddCombination", name="both", factors={"hist_1": 1.2, "copies_0": 1}),
     ]
 
 
@@ -268,13 +303,18 @@ SAMPLES = {
 }
 
 
-def sample(fem, tmp_path, name):
+def sample(fem, tmp_path, name, attachments=()):
     pressure_file(tmp_path)
     before, arguments = SAMPLES[name] if isinstance(SAMPLES[name], tuple) else ([], SAMPLES[name])
     if name == "DeleteEntity":  # only for geometry that no feature made
         fem.project.geometry.add_point(0, 0, 0)
+        fem.call("run_commands", {"commands": [command("AddPoint", x=1, y=0, z=0)] + (attachments and [
+            command("AddSupport", ref="vertex:1", constraints={"uz": 0}), command("AddMass", ref="vertex:1", value=3),
+            command("AddConnection", refs=["vertex:1"], kind="rigid", name="grip"), command("AddRefinement", size=0.1, radius=0.2, ref="vertex:1"),
+            command("AddConnectionLoad", connection="grip", force=[1, 0, 0], moment=[0, 0, 1], case="old"),
+            command("AddPointLoad", ref="vertex:1", force=[1, 2, 3], case="old"), command("AddCombination", name="uls", factors={"old": 1})])})
         return command(name, ref="vertex:1")
-    fem.call("run_commands", {"commands": workshop() + CORNERS + before})
+    fem.call("run_commands", {"commands": workshop() + CORNERS + before + list(attachments)})
     arguments = dict(arguments)
     if arguments.get("feature_id") == "last":
         arguments["feature_id"] = max(item.feature_id for item in fem.project.geometry.features.records)
@@ -287,21 +327,137 @@ def test_every_command_has_a_sample():
     assert set(SAMPLES) == set(COMMANDS)
 
 
+@pytest.mark.parametrize("attachments", [[], attached()], ids=["bare", "attached"])
 @pytest.mark.parametrize("name", COMMANDS)
-def test_undo_and_redo_restore_the_project_exactly(fem, tmp_path, name):
-    step = sample(fem, tmp_path, name)
-    before = saved_state(fem)
+def test_undo_and_redo_restore_the_project_exactly(fem, tmp_path, name, attachments):
+    if name in ("SetLoadSeriesTimes", "DeleteLoadCase"):  # these would leave the combination on a missing case
+        attachments = attachments[:-1]
+    step = sample(fem, tmp_path, name, attachments)
+    before = whole_state(fem)
     fem.call("run_commands", {"commands": [step]})
-    # ANYfem updates some references, e.g. of a wet surface on a split plate, only when it reads the project.
-    after = saved_state(fem, reread=True)
+    after = whole_state(fem)
     assert after != before
+    assert saved_state(fem) == saved_state(fem, reread=True), "what is saved, read and solved is what the command left"
+    for _ in range(2):
+        fem.call("undo", {})
+        assert whole_state(fem) == before
+        fem.call("redo", {})
+        assert whole_state(fem) == after
+
+
+@pytest.mark.parametrize("name", ["SplitEdge", "SplitFace", "StripFace", "PunchHole", "NeutralTrimHole", "MirrorEntities", "JoinSheet", "DeleteFeature", "SuppressFeature"])
+def test_undo_of_an_unrelated_edit_changes_nothing_else(fem, tmp_path, name):
+    fem.call("run_commands", {"commands": [sample(fem, tmp_path, name, attached())]})
+    before = whole_state(fem)
+    for _ in range(2):
+        fem.call("run_commands", {"commands": [command("AddPoint", x=50, y=0, z=0)]})
+        fem.call("undo", {})
+        assert whole_state(fem) == before
+    refused(fem, "run_commands", commands=[command("AddPoint", x=0, y=0, z=7), command("AssignPlate", face_id="face:1", section="missing")])
+    assert whole_state(fem) == before
+
+
+def test_a_split_wet_plate_stays_solved_after_an_unrelated_undo(fem):
+    fem.call("run_commands", {"commands": cantilever() + [command("AddWetSurface", ref="face:1", name="hull"), command("AddWetPressure", value=10.0, case="tip")]})
+    fem.call("run_commands", {"commands": [command("SplitFace", face_id="face:1", axis=0, fraction=0.5)]})
+    assert str(fem.project.wet_surfaces[0].ref.id) in _ids(fem, "face")
+    mesh(fem, 0.1)
+    solve(fem, analysis="linear_static", load_case="tip")
+    for _ in range(2):
+        fem.call("run_commands", {"commands": [command("AddPoint", x=9, y=9, z=9)]})
+        assert fem.call("result_summary", {})["current"] is False
+        fem.call("undo", {})
+        assert fem.call("result_summary", {})["current"] is True and fem.call("summary", {})["mesh"]["current"] is True
+
+
+def _ids(fem, kind):
+    return [item["ref"].partition(":")[2] for item in fem.call("list_entities", {"kind": kind})["items"]]
+
+
+def test_a_file_saved_by_anyfem_with_old_references_is_not_changed_by_an_undo(fem, tmp_path):
+    from anyfem.document import DocumentSession
+    from anyfem.io import save_project
+
+    fem.call("run_commands", {"commands": plate() + [command("AddWetSurface", ref="face:1", name="hull")]})
+    window = DocumentSession(fem.project)
+    window.execute(command_types.SplitFace(1, 0, 0.5))
+    assert window.project.wet_surfaces[0].ref.id == 1
+    save_project(window.project, tmp_path / "window.anyfem")
+    fem.call("open_project", {"path": "window.anyfem", "discard_changes": True})
+    before = whole_state(fem)
+    fem.call("run_commands", {"commands": [command("AddPoint", x=9, y=9, z=9)]})
+    assert fem.call("undo", {})["unsaved_changes"] is False and whole_state(fem) == before
+
+
+BROKEN = {
+    "shorter series": (command("SetLoadSeriesTimes", name="hist", times=[0]), ["combination 'both'", "'hist_1'"]),
+    "renumbered series": (command("SetLoadSeriesTimes", name="hist", times=list(range(11))), ["combination 'both'", "'hist_1'"]),
+    "deleted series": (command("DeleteLoadCase", name="hist"), ["combination 'both'", "'hist_1'"]),
+    "deleted wet surface": (command("DeleteAttribute", item_id="hull"), ["wet pressure 'sea'", "wet surface"]),
+    "unknown wet surface": (command("AddWetPressure", value=1, case="new", surfaces=["nowhere"], name="spray"), ["wet pressure 'spray'", "'nowhere'"]),
+    "load on a missing plate": (command("AddPressure", ref="face:99", value=1, case="new"), ["pressure in load case 'new'", "face:99"]),
+    "unknown system of a support": (command("AddSupport", ref="vertex:2", constraints={"ux": 0}, coordinate_system_id="nowhere", name="leg"), ["support 'leg'", "'nowhere'"]),
+    "unknown system of a load": (command("AddPointLoad", ref="vertex:2", force=[1, 0, 0], case="new", coordinate_system_id="nowhere"), ["load case 'new'", "'nowhere'"]),
+}
+
+
+@pytest.mark.parametrize("name", BROKEN)
+def test_a_batch_that_leaves_a_broken_reference_is_refused(fem, name):
+    step, words = BROKEN[name]
+    fem.call("run_commands", {"commands": workshop() + attached()})
+    fem.call("run_commands", {"commands": [command("AddPoint", x=9, y=9, z=9)]})
+    if step["arguments"].get("item_id") == "hull":
+        step = command("DeleteAttribute", item_id=next(item.id for item in fem.project.wet_surfaces if item.name == "hull"))
+    before, revision = whole_state(fem), fem.document.revision
+    error = refused(fem, "run_commands", commands=[command("AddPoint", x=0, y=0, z=7), step])
+    assert error.code == "BROKEN_REFERENCE" and error.details["model_changed"] is False
+    assert all(word in str(error) for word in words), str(error)
+    assert whole_state(fem) == before and fem.document.revision == revision
+    assert refused(fem, "run_commands", commands=[step], dry_run=True).code == "BROKEN_REFERENCE"
     fem.call("undo", {})
-    assert saved_state(fem) == before
     fem.call("redo", {})
-    redone = saved_state(fem)
+    assert whole_state(fem) == before
+
+
+def test_a_batch_may_mend_the_reference_it_breaks(fem):
+    fem.call("run_commands", {"commands": workshop() + attached()})
+    before = whole_state(fem)
+    fem.call("run_commands", {"commands": [command("SetLoadSeriesTimes", name="hist", times=[0]), command("AddCombination", name="both", factors={"hist_0": 1})]})
+    fem.call("run_commands", {"commands": [command("AddPoint", x=9, y=9, z=9)]})
+    after = whole_state(fem)
     fem.call("undo", {})
-    assert saved_state(fem) == before
-    assert redone == after
+    fem.call("undo", {})
+    assert whole_state(fem) == before
+    fem.call("redo", {})
+    fem.call("redo", {})
+    assert whole_state(fem) == after
+
+
+def test_a_reference_that_was_broken_in_the_opened_file_does_not_stop_other_edits(fem):
+    fem.call("run_commands", {"commands": workshop() + attached()})
+    fem.project.wet_surfaces.clear()
+    fem.call("run_commands", {"commands": [command("AddPoint", x=9, y=9, z=9)]})
+    assert "wet surface" in fem.call("check_model", {"analysis": "modal"})["problems"]
+
+
+def test_an_edit_that_cannot_be_saved_is_refused(fem):
+    fem.call("run_commands", {"commands": plate()})
+    before = whole_state(fem)
+    error = refused(fem, "run_commands", commands=[command("DeleteEntity", ref="face:1")])
+    assert error.code == "COMMAND_REFUSED" and "face1" in str(error) and error.details["model_changed"] is False
+    assert whole_state(fem) == before
+
+
+def test_a_new_definition_of_a_section_keeps_its_plates_and_beams(fem):
+    fem.call("run_commands", {"commands": workshop()})
+    ids = fem.project.plate_sections["deck"].id, fem.project.beam_sections["fb"].id
+    fem.call("run_commands", {"commands": [
+        command("AddPlateSection", name="deck", thickness=0.02, material="steel"),
+        command("AddBeamSection", name="fb", profile="Flatbar", material="steel", flange_width=0.2, flange_thickness=0.01, offset_mode="automatic"),
+        command("CopyEntities", references=["face:1"], translation=[0, 0, 5])]})
+    assert (fem.project.plate_sections["deck"].id, fem.project.beam_sections["fb"].id) == ids
+    assert fem.project.plate_sections["deck"].thickness == 0.02 and fem.project.face_sections[1] == "deck" and fem.project.edge_sections[1] == "fb"
+    assert saved_state(fem) == saved_state(fem, reread=True)
 
 
 @pytest.mark.parametrize("name", ["AddPointLoad", "AddLineLoad", "AddSurfaceTraction", "AddConnectionLoad", "AddRefinement", "AddPressure", "AssignBeam", "Extrude"])
@@ -674,6 +830,36 @@ def test_files_beside_the_project_stay_inside_the_folders(tmp_path, name, reads)
         assert fem.project.geometry.faces
     finally:
         fem.close()
+
+
+@pytest.mark.parametrize("closed_name", ["backing.anyfem.lock", "backing.anyfem.bak", "backing.anyfem", "backing.anyfem-data"])
+def test_the_files_beside_the_real_target_of_an_alias_are_checked(tmp_path, closed_name):
+    """ANYfem adds the ending to a real file name that has none, as behind a link."""
+
+    closed = {closed_name}
+    fem = limited_session(tmp_path, closed)
+    resolve = fem._write
+    fem._write = lambda path, overwrite=False: resolve("backing" if path == "alias.anyfem" else path, overwrite)
+    try:
+        fem.call("run_commands", {"commands": plate()})
+        with pytest.raises(ValueError) as caught:
+            fem.call("save_project", {"path": "alias.anyfem"})
+        assert caught.value.code == "OUTSIDE_ROOT" and not list(tmp_path.iterdir())
+        closed.clear()
+        assert fem.call("save_project", {"path": "alias.anyfem"})["saved"].endswith("backing.anyfem")
+        assert [path.name for path in tmp_path.iterdir()] == ["backing.anyfem"]
+    finally:
+        fem.close()
+
+
+def test_an_alias_does_not_overwrite_a_file_unasked(fem, tmp_path):
+    fem.call("run_commands", {"commands": plate()})
+    (tmp_path / "backing.anyfem").write_text("keep", encoding="utf-8")
+    resolve = fem._write
+    fem._write = lambda path, overwrite=False: resolve("backing" if path == "alias.anyfem" else path, overwrite)
+    with pytest.raises(FileExistsError):
+        fem.call("save_project", {"path": "alias.anyfem"})
+    assert (tmp_path / "backing.anyfem").read_text(encoding="utf-8") == "keep"
 
 
 def test_the_data_folder_of_the_opened_file_is_checked_when_saving_elsewhere(tmp_path):

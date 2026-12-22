@@ -232,3 +232,29 @@ def test_discard_releases_a_finished_job_and_keeps_an_active_or_queued_one():
     with pytest.raises(KeyError):
         manager.log(first.id)
     assert manager.result(second.id) == "result" and manager.log(second.id)
+
+
+def test_discard_also_drops_the_queued_events_of_the_job():
+    import gc
+    import weakref
+
+    class Result:
+        pass
+
+    session = DocumentSession(Project("discard"))
+    manager = JobManager()
+
+    def solve(*, project, progress, cancellation_token):
+        progress("half way")
+        return Result()
+
+    first, second = (manager.submit(AnalysisDefinition("Static"), session.snapshot(), solve) for _ in range(2))
+    manager.wait(first.id, timeout=5.0)
+    manager.wait(second.id, timeout=5.0)
+    held = weakref.ref(manager.result(first.id))
+    assert manager.discard(first.id)
+    gc.collect()
+    assert held() is None
+    events = manager.poll()
+    assert {event.job_id for event in events} == {second.id}
+    assert [event.kind for event in events if event.kind not in ("queued", "started")] == ["progress", "completed"]

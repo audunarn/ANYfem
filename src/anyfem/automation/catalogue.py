@@ -41,7 +41,7 @@ _TABLE = {
     "max_distance?": ("number", "refuse points farther away than this, m"),
     "interpolate_time?": ("boolean", "interpolate between times in the file"),
     "scale?": ("number", "factor on the pressure"),
-    "surfaces?": ("strings", "wet surface names; all when left out"),
+    "surfaces?": ("strings", "IDs of wet surfaces, e.g. $hull.id; all when left out"),
 }
 _TIMES = {
     "duration?": ("number", "s; a whole number of steps. Give duration and step, or times"),
@@ -164,15 +164,16 @@ COMMANDS: dict[str, Spec] = {
                         {"ref": ("each:ref", "plate or list of plates"), "value": ("number", "Pa"), "case": _CASE}, ("envelope",)),
     "AddSurfaceTraction": Spec("Force per area on plates", "record",
                                {"ref": ("each:ref", "plate or list of plates"), "traction": ("vec3", "Pa"), "case": _CASE, "coordinate_system_id?": _SYSTEM}, ("envelope",)),
-    "SetAcceleration": Spec("Gravity or other acceleration field of a case", "none",
-                            {"vector": ("vec3", "m/s2, e.g. [0,0,-9.81]"), "case": _CASE, "coordinate_system_id?": _SYSTEM}),
+    # ANYfem's reader puts an acceleration in another system back in the global one, also for a solve.
+    "SetAcceleration": Spec("Gravity or other acceleration field of a case, in global axes", "none",
+                            {"vector": ("vec3", "m/s2, e.g. [0,0,-9.81]"), "case": _CASE}, ("coordinate_system_id",)),
     "SetFollowerPressure": Spec("Let pressures of a case follow the deformed plate", "none", {"follower": ("boolean", "true to follow"), "case": _CASE}),
     "AddWetSurface": Spec("Mark plates as wetted", "record",
                           {"ref": ("each:ref", "plate or list of plates"), "name?": _NAME, "fluid_side?": ("string", "positive_normal, negative_normal or away_from_point"),
                            "interior_point?": ("vec3", "point inside the structure, m")}),
     "AddWetPressure": Spec("Fluid pressure on wet surfaces from a value or an equation", "record",
                            {"value?": ("number", "Pa"), "expression?": ("string", "equation in x, y, z (m) and case parameters, giving Pa"),
-                            "surfaces?": ("strings", "wet surface names; all when left out"), "scale?": ("number", "factor"), "name?": _NAME, "case": _CASE},
+                            "surfaces?": ("strings", "IDs of wet surfaces, e.g. $hull.id; all when left out"), "scale?": ("number", "factor"), "name?": _NAME, "case": _CASE},
                            ("mapping", "mapping_key", "code", "code_vectorized", "envelope")),
     "AddWetPressureTable": Spec("Map pressures from a file onto wet surfaces", "record", {**_TABLE, "name?": _NAME, "case": _CASE}),
     "AddLoadCasesFromTable": Spec("One load case per case in a pressure file", "records", {"name": _NAME, **_TABLE}),
