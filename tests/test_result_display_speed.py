@@ -252,6 +252,27 @@ def test_a_refused_query_keeps_no_recovery(stored):
         live.close()
 
 
+@pytest.mark.parametrize("first", ["von_mises", "uz"])
+def test_a_refused_query_of_a_larger_recovery_charges_it(stored, first):
+    from anypostfe.errors import WorkingSetError
+    from anyfem.post.access import LiveResultAccess
+    shape = stored.solution.shapes[1]
+    recovery, live = shape._stress, LiveResultAccess()
+    try:
+        live.field(shape, first)
+        records = {eid: dict(record) for eid, record in recovery.element_stresses.items()}
+        next(iter(records.values()))["von_mises"] = np.ones(1_000_000)
+        shape._stress = SimpleNamespace(**{**vars(recovery), "element_stresses": records})
+        live.working_bytes = 2000
+        with pytest.raises(WorkingSetError):
+            live.field(shape, "von_mises")
+        assert live._recovery_resident[id(shape)][1] is shape._stress
+        assert live._recovery_resident[id(shape)][2] > 8_000_000
+    finally:
+        live.close()
+        shape._stress = recovery
+
+
 def test_a_renamed_entry_is_a_changed_recovery():
     from anyfem.post.access import LiveResultAccess
     live, shape = LiveResultAccess(), object()

@@ -378,13 +378,17 @@ class LiveResultAccess:
         samples nor keep them alive outside the cache budget. Samples are not
         edited in place; a new recovery holds new arrays.
         """
-        held=[key for key,(owner,provider,_) in self._readers.items()
-              if owner is shape and provider.source_recovery is not None]
-        if not held:return
-        current=self._unchanged_recovery(shape,getattr(shape,"_stress",None))
+        entry=self._recovery_resident.get(id(shape))
+        if entry is None:return
+        stress,known=getattr(shape,"_stress",None),self._recovery_facts.get(id(shape))
+        current=None if stress is None else self._unchanged_recovery(shape,stress)
+        if current is known and entry[1] is stress:return
         if current is None:self._recovery_facts.pop(id(shape),None)
-        for key in held:
-            if self._readers[key][1].source_recovery is not current:self._readers.pop(key)[2].close()
+        for key,(owner,provider,reader) in tuple(self._readers.items()):
+            if owner is shape and provider.source_recovery is not None and provider.source_recovery is not current:
+                del self._readers[key];reader.close()
+        # Charge what is held now, also if the query that follows is refused.
+        self._recovery_resident[id(shape)]=(shape,stress,self._recovery_bytes(shape),entry[3] and entry[1] is stress)
 
     def _recovery_bytes(self, shape):
         known=self._unchanged_recovery(shape,getattr(shape,"_stress",None))
