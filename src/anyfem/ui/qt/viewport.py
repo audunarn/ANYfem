@@ -268,8 +268,6 @@ class QtViewport(SceneViewport):
 
     def show(self, scene, *, interaction_scene=None, reset_view=False):
         from ...presentation.interaction_scene import camera_scene
-        from ...presentation.retained_results import refresh_scene_colors
-        refresh_scene_colors(scene)
         systems=getattr(getattr(self._window,"project",None),"coordinate_systems",{})
         self._reference_plane_ids=tuple(identifier for identifier,system in systems.items()
                                         if identifier!="global" and system.kind=="cartesian")

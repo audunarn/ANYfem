@@ -482,26 +482,6 @@ def _publish_buffers(field,retained,scalars,colors,include_scalars):
     field._display_buffer_bytes=resident
 
 
-def refresh_scene_colors(scene):
-    """Give a scene that kept an earlier contour's colours those of its field."""
-    colouring=scene.__dict__.pop('_colors_outdated',None)
-    if colouring is None:return
-    limits=scene.result_scalar_range
-    field=replace(scene.result_field)
-    prepare_warm_field(field,scene,(b'',(),(),scene.result_mesh,()),limits=limits,
-                       display_units=None,colormap=scene.result_colormap,include_scalars=False,colouring=colouring)
-    faces,lines=field._display_buffers[2]
-    for index,colors in faces:scene.faces[index]=replace(scene.faces[index],colors=colors)
-    for index,color in lines:scene.lines[index]=replace(scene.lines[index],color=color)
-
-
-def hidden_color_bytes(viewport):
-    """Colours that Show all will give the complete scene of a filtered contour."""
-    complete=getattr(viewport,'_visibility_scene',None)
-    if complete is None or not getattr(getattr(viewport,'visibility',None),'hidden',()):return 0
-    return 64*(sum(len(patch.polygons)+1 for patch in complete.faces)+len(complete.lines))
-
-
 def cpu_color_bytes(scene,updates=None):
     import sys
     seen=set();total=0

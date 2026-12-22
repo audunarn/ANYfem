@@ -7,6 +7,8 @@ observed afresh on the next query rather than retaining stale engine cache data.
 from __future__ import annotations
 from itertools import chain
 import operator
+import hashlib
+import marshal
 import sys
 import numpy as np
 from contextvars import ContextVar
@@ -307,17 +309,38 @@ def retained_recovery_bytes(shape):
     return size(root)
 
 
+def _plain_bytes(values):
+    """Contents of plain data and of frozen records of it; ``ValueError`` for others."""
+    parts=[]
+    for value in values:
+        parameters=getattr(type(value),"__dataclass_params__",None)
+        parts.append(value if parameters is None or not parameters.frozen else
+                     (type(value).__qualname__,*(getattr(value,name) for name in value.__dataclass_fields__)))
+    # Version 2 has no references: equal contents give equal bytes.
+    return marshal.dumps(parts,2)
+
+
 def _recovery_contents(recovered):
-    """Identity-bearing records of a plain native recovery, else ``None``."""
+    """Identities and sample digest of a plain native recovery, else ``None``."""
     records=getattr(recovered,"element_stresses",None)
     attributes=getattr(recovered,"__dict__",None)
     if type(records) is not dict or attributes is None:return None
     rows=list(records.values())
     if set(map(type,rows))-{dict}:return None
-    # Every key and retained array by identity: a renamed component or a
-    # replaced sample is a changed recovery.
-    return ([*records,*rows,*chain.from_iterable(rows),*chain.from_iterable(map(dict.values,rows)),
-             *attributes,*attributes.values()],(len(attributes),*map(len,rows)))
+    values=list(chain.from_iterable(map(dict.values,rows)))
+    arrays=[value for value in values if type(value) is np.ndarray]
+    others={id(value):value for value in values if type(value) is not np.ndarray}
+    others.update((id(value),value) for name,value in attributes.items() if name!="element_stresses")
+    try:digest=hashlib.sha256(_plain_bytes(others.values()))
+    except ValueError:return None
+    layouts=[(value.dtype,value.shape) for value in arrays]
+    if any(dtype.hasobject for dtype in {dtype for dtype,_ in layouts}):return None
+    # Every key and retained array by identity, and every sample by content: a
+    # renamed component, a replaced and an edited array are changed recoveries.
+    for start in range(0,len(arrays),4096):
+        digest.update(b"".join([value.tobytes() for value in arrays[start:start+4096]]))
+    return ([*records,*rows,*chain.from_iterable(rows),*values,*attributes,*attributes.values()],
+            (len(attributes),tuple(map(len,rows)),layouts,digest.digest()))
 
 
 class LiveResultAccess:
@@ -403,19 +426,20 @@ class LiveResultAccess:
 
     def _return_recovery(self, shape, name):
         from .fields import DISPLACEMENT_FIELDS, PLASTICITY_FIELDS
-        if name in DISPLACEMENT_FIELDS or name in PLASTICITY_FIELDS:return None
+        if name in DISPLACEMENT_FIELDS or name in PLASTICITY_FIELDS or (id(shape),name) in self._readers:return None
         kept=self._kept_recoveries.pop(id(shape),None)
         if kept is None or getattr(shape,"_stress",None) is not None:return None
         before=self._recovery_resident.get(id(shape))
         shape._stress=kept[1]
         self._recovery_resident[id(shape)]=(*kept,True)
         def undo():
-            # No reader owns it yet: a refused or cancelled query puts it back,
-            # where eviction finds it.
+            # A refused or cancelled query puts it back, where eviction finds it.
+            candidate=self._readers.pop((id(shape),name),None)
+            if candidate is not None:candidate[2].close()
             shape._stress=None
             self._recovery_facts.pop(id(shape),None)
-            if before is None:self._recovery_resident.pop(id(shape),None)
-            else:self._recovery_resident[id(shape)]=before
+            if before is not None and any(key[0]==id(shape) for key in self._readers):self._recovery_resident[id(shape)]=before
+            else:self._recovery_resident.pop(id(shape),None)
             self._kept_recoveries[id(shape)]=kept
         return undo
 
@@ -428,7 +452,11 @@ class LiveResultAccess:
 
     def field(self, shape, name, *, reduction="mean", cancel_event=None):
         with self._cache_operation(cancel_event=cancel_event):
+            undo_return=self._return_recovery(shape,name)
             try:return self._field(shape,name,reduction=reduction,cancel_event=cancel_event)
+            except BaseException:
+                if undo_return is not None:undo_return()
+                raise
             finally:
                 # Facts hold the recovery's arrays: keep them only as charged.
                 for shape_id,known in tuple(self._recovery_facts.items()):
@@ -458,13 +486,11 @@ class LiveResultAccess:
         key = (id(shape), name)
         item = self._readers.pop(key, None)
         if item is None:
-            undo_return=self._return_recovery(shape,name)
             previous_recovery=getattr(shape,"_stress",None)
             try:
                 provider = ShapeProvider(shape, name, working_bytes=self.working_bytes,cancel_event=cancel_event,
                                          qualify=self._qualified_stress)
             except BaseException:
-                if undo_return is not None:undo_return();raise
                 current_recovery=getattr(shape,"_stress",None)
                 if previous_recovery is None and current_recovery is not None:
                     # This extraction created it; a failed snapshot cannot turn

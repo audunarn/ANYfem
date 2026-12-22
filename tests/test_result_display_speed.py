@@ -295,6 +295,46 @@ def test_a_cancelled_return_leaves_the_recovery_where_eviction_finds_it(cases):
     two.close()
 
 
+@pytest.mark.parametrize("refusal", ["query", "admission"])
+def test_a_late_refusal_leaves_a_returned_recovery_parked(cases, monkeypatch, refusal):
+    from anyfem.post import access
+    one, two = access.LiveResultAccess(), access.LiveResultAccess()
+    one.field(cases[0], "von_mises")
+    two.keep_recoveries_of(one)
+    one.close()
+
+    def refuse(*args, **options):
+        raise RuntimeError("refused")
+
+    name = "open_memory_results" if refusal == "admission" else "_reader_values"
+    original = getattr(access, name)
+    monkeypatch.setattr(access, name, refuse)
+    with pytest.raises(RuntimeError, match="refused"):
+        two.field(cases[0], "von_mises")
+    assert cases[0]._stress is None and list(two._kept_recoveries) == [id(cases[0])]
+    assert not two._readers and not two._recovery_resident and not two._recovery_facts
+    monkeypatch.setattr(access, name, original)
+    assert two.field(cases[0], "von_mises").element_values
+    two.close()
+
+
+def test_samples_edited_in_place_are_checked_again(cases):
+    from anyfem.post.access import LiveResultAccess
+    live = LiveResultAccess()
+    live.field(cases[0], "von_mises")
+    known = live._recovery_facts[id(cases[0])]
+    assert live._unchanged_recovery(cases[0], cases[0]._stress) is known
+    record = next(iter(cases[0]._stress.element_stresses.values()))
+    array = next(v for v in record.values() if isinstance(v, np.ndarray) and v.flags.writeable)
+    saved = array.flat[0]
+    array.flat[0] = np.nan
+    try:
+        assert "descriptor" not in live._unchanged_recovery(cases[0], cases[0]._stress)
+    finally:
+        array.flat[0] = saved
+    live.close()
+
+
 def test_the_frame_template_keeps_no_contour(stored):
     _canonical, move = first_and_mover(stored, "stress_von_mises", None, scale=50.)
     move(1)

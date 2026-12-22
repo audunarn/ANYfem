@@ -81,36 +81,25 @@ def test_array_colours_equal_the_colour_of_each_element(which, palette):
     assert {e: c for e, (_i, c) in zip(beams, lines) if e in expected} == {e: expected[e] for e in beams if e in expected}
 
 
-def test_shown_again_after_a_switch_draws_the_current_component():
+def test_a_component_is_drawn_anew_while_entities_are_hidden():
     mesh = model()
     first, second = fields(mesh)[0], Field("t", "Pa", element_values={eid: 1. for eid in [*mesh.shells, *mesh.beams]})
     complete = drawing(mesh, first)
     visible = complete.copy()
-    visible.faces = []
 
     class View(SceneViewport):
         active_backend = "gpu"
-        visibility = SimpleNamespace(hidden={("element", eid) for eid in mesh.shells})
-        _draw_legend = lambda self, *args: None
+        visibility = SimpleNamespace(hidden={("element", 1)})
 
         def __init__(self):
             self._scene, self._visibility_scene = visible, complete
             self._retained_result = (b"g", (), (), mesh, ())
-            self._interaction_scene = self._visibility_interaction_scene = object()  # sampled from the first contour
             self.canvas = self._retained_result_canvas = SimpleNamespace(redraw=lambda: None)
 
     view = View()
-    prepare_warm_field(second, visible, view._retained_result, limits=(-2., 3.), colormap=PALETTES[0])
-    assert view.update_result_field(second, scalar_range=(-2., 3.), colormap=PALETTES[0], legend={"title": "t"})
-    assert view._interaction_scene is None and view._visibility_interaction_scene is None
-    shown = view._visibility_scene
-    assert shown.result_field.name == "t"
-    from anyfem.presentation.retained_results import refresh_scene_colors
-    refresh_scene_colors(shown)
-    assert shown.legend == {"title": "t"}
-    colour = _ramp_color(3. / 5., PALETTES[0])
-    assert set(shown.faces[0].colors) == {colour} and {line.color for line in shown.lines} == {colour}
-    assert set(complete.faces[0].colors) == {"#123456"}  # the earlier scene is not edited
+    # Show all restores the complete scene, which would keep the first contour.
+    assert view.update_result_field(second, scalar_range=(-2., 3.), colormap=PALETTES[0], legend={}) is False
+    assert view._scene is visible and view._visibility_scene is complete
 
 
 def test_qt_view_passes_the_topology_identity_so_frames_move_buffers(monkeypatch):

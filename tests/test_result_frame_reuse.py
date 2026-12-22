@@ -125,12 +125,3 @@ def test_component_refused_in_place_restores_the_contour_and_asks_for_a_drawing(
     for handle,(values,appearance) in zip(handles,before):
         np.testing.assert_array_equal(handle.mesh.element_scalars,values);assert handle.appearance==appearance
     assert view._scene is first
-
-
-def test_reservation_covers_the_colours_of_hidden_entities():
-    from anyfem.presentation.retained_results import hidden_color_bytes
-    _view,mesh=setup();complete=scene(mesh)
-    shown=SimpleNamespace(_visibility_scene=complete,visibility=SimpleNamespace(hidden=set()))
-    assert hidden_color_bytes(shown)==0
-    shown.visibility.hidden.add(('element',1))
-    assert hidden_color_bytes(shown)>=sum(len(p.polygons) for p in complete.faces)*64

@@ -476,8 +476,9 @@ class SceneViewport:
         if (retained is None or self.active_backend != "gpu"
                 or not SceneViewport._retained_result_is_current(self, retained)):
             return False
-        from .retained_results import hidden_color_bytes
-        if hidden_color_bytes(self)*2>128*1024*1024:return False    # too large to recolour on Show all
+        # Show all restores the complete scene, so that must be drawn, and
+        # admitted, with this contour: only a new drawing does both.
+        if getattr(getattr(self,'visibility',None),'hidden',()):return False
         prepared=getattr(field,"_display_buffers",None)
         valid=prepared is not None and prepared[0]==retained[0]
         from dataclasses import replace
@@ -520,19 +521,9 @@ class SceneViewport:
         if hasattr(self,'_visibility_interaction_scene'):self._visibility_interaction_scene=None
         from .retained_results import snapshot_appearance_field
         scene._appearance_field=snapshot_appearance_field(field)
-        complete=getattr(self, '_visibility_scene', None)
         if (hasattr(self, '_visibility_scene')
                 and not getattr(getattr(self, 'visibility', None), 'hidden', ())):
             self._visibility_scene = scene
-        elif complete is not None and complete.result_mesh is not None:
-            # Show restores the complete scene: it must carry this contour, not
-            # the one displayed when its entities were hidden. Its colours are
-            # recomputed only if it is shown.
-            complete=complete.copy()
-            complete.result_field=field;complete.result_scalar_range=scalar_range
-            complete.result_colormap=colormap;complete.legend=legend
-            complete._colors_outdated=field._display_colouring
-            self._visibility_scene=complete
         from .retained_results import discard_prepared_field
         discard_prepared_field(field)
         self._draw_legend(self._scene)

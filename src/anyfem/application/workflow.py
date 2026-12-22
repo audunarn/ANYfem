@@ -2242,7 +2242,8 @@ class WorkbenchWorkflow:
         geometry_key=geometry_of(drawn_frame)
         warm=(geometry_key==getattr(self,"_persisted_geometry_key",None) and
               getattr(self.viewport,'active_backend',None)=='gpu' and
-              getattr(self.viewport,'_retained_result',None) is not None)
+              getattr(self.viewport,'_retained_result',None) is not None and
+              not getattr(getattr(self.viewport,'visibility',None),'hidden',()))
         # Snapshot canonical display policy before dispatch; no Qt reads in worker.
         from ..presentation.frame_updates import snapshot,prepare_frame
         preparation_view=snapshot(self.viewport) if getattr(self.viewport,'active_backend',None)=='gpu' else None
@@ -2304,8 +2305,7 @@ class WorkbenchWorkflow:
             retained=getattr(self.viewport,"_retained_result",None)
             from ..presentation.retained_results import scalar_buffer_bytes
             if warm and retained:scalar_bytes=sum(scalar_buffer_bytes(handle.mesh) for handle in retained[1])
-            from ..presentation.retained_results import hidden_color_bytes,prepared_publication_bytes,scalar_buffer_bytes
-            if warm:scalar_bytes+=hidden_color_bytes(self.viewport)
+            from ..presentation.retained_results import prepared_publication_bytes,scalar_buffer_bytes
             reservation=access.reserve_publication(field,prepared_publication_bytes(field,getattr(self.viewport,"_scene",None) if warm else scene,scalar_bytes)) if access is not None else None
             if warm:
                 from ..ui.scene import persisted_display_metadata
@@ -2852,11 +2852,12 @@ class WorkbenchWorkflow:
                 show_supports=panel.show_result_supports(),show_loads=panel.show_result_loads(),
                 show_masses=panel.show_result_masses(),show_imperfections=panel.show_imperfect_reference(),
                 **self._cached_trim_display(project)))
+        hidden=bool(getattr(getattr(viewport,"visibility",None),"hidden",()))
         solution,shape_index=self.solution,self.shape_index
         layout=getattr(self,"_live_frame_layout",None)
         def build(field,scale):
             key=geometry_of(scale)
-            if key==shown:return None
+            if key==shown and not hidden:return None
             scene=build_result_scene(shape,field=name,scale=scale,limits=limits,values=field,colormap=colormap,
                 display_units=display_units,show_nodes=show_nodes,show_beam_sections=show_beam_sections)
             if overlay is not None:scene.merge(build_attribute_overlay(overlay[0],**overlay[1]))
@@ -2948,8 +2949,7 @@ class WorkbenchWorkflow:
                 for handle in retained[1]:
                     mesh=handle.mesh
                     scalar_bytes += scalar_buffer_bytes(mesh)
-            from ..presentation.retained_results import hidden_color_bytes,prepared_publication_bytes,scalar_buffer_bytes
-            if geometry_key==getattr(self,"_result_geometry_key",None):scalar_bytes+=hidden_color_bytes(self.viewport)
+            from ..presentation.retained_results import prepared_publication_bytes,scalar_buffer_bytes
             candidate_scene=getattr(self.viewport,"_scene",None)
             reservation=access.reserve_publication(result_field,scalar_bytes if candidate_scene is None else prepared_publication_bytes(result_field,candidate_scene,scalar_bytes))
         if geometry_key == getattr(self,"_result_geometry_key",None):
