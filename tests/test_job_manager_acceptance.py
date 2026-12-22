@@ -207,3 +207,28 @@ def test_only_selected_loading_changes_the_analysis_hash():
     assert manager.wait(third.id, timeout=5.0).status == JobStatus.COMPLETED
     assert session.revision.model_hash == baseline_model
     assert third.analysis_hash != first.analysis_hash
+
+
+def test_discard_releases_a_finished_job_and_keeps_an_active_or_queued_one():
+    session = DocumentSession(Project("discard"))
+    manager = JobManager()
+    started, release = Event(), Event()
+
+    def solve(*, project, progress, cancellation_token):
+        started.set()
+        assert release.wait(5.0)
+        return "result"
+
+    first, second = (manager.submit(AnalysisDefinition("Static"), session.snapshot(), solve) for _ in range(2))
+    assert started.wait(5.0)
+    assert not manager.discard(first.id) and not manager.discard(second.id) and not manager.discard("unknown")
+    release.set()
+    manager.wait(first.id, timeout=5.0)
+    manager.wait(second.id, timeout=5.0)
+    assert manager.result(second.id) == "result"
+    assert manager.discard(first.id) and not manager.discard(first.id)
+    with pytest.raises(KeyError):
+        manager.result(first.id)
+    with pytest.raises(KeyError):
+        manager.log(first.id)
+    assert manager.result(second.id) == "result" and manager.log(second.id)

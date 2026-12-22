@@ -525,6 +525,17 @@ class JobManager:
             raise KeyError(f"job {job_id!r} has no completed in-memory result")
         return self._results[job_id]
 
+    def discard(self, job_id: str) -> bool:
+        """Release a finished job's request, result and log; False if it is unknown or not finished."""
+
+        with self._lock:
+            request = self._requests.get(job_id)
+            if request is None or job_id == self._active_id or job_id in self.queued:
+                return False
+            for store in (self._requests, self._results, self._logs, self._activity):
+                store.pop(job_id, None)
+            return True
+
     def log(self, job_id: str) -> tuple[dict[str, Any], ...]:
         """Return an immutable copy of one job's structured JSONL log."""
 

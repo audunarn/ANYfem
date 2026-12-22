@@ -27,7 +27,7 @@ _VEC3 = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems"
 _WAIT = _number("Seconds to wait for the job before returning; default 10", minimum=0, maximum=20)
 _DISCARD = {"type": "boolean", "description": "True: lose unsaved changes. Ask the user first"}
 _JOB = _text("Job ID; default the latest finished solve")
-_SHAPE = {"type": "integer", "minimum": 0, "description": "Index of the mode or step; default 0"}
+_SHAPE = {"type": "integer", "minimum": 0, "description": "Index of the mode, for modal and buckling; default 0. Other analyses have one state: nonlinear_static the last converged step"}
 _REFS = {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 100, "description": "Entities, e.g. ['vertex:3','face:1']"}
 
 ANALYSES = ("linear_static", "modal", "buckling", "nonlinear_static")
@@ -37,11 +37,12 @@ RECORDS = ("materials", "plate_sections", "beam_sections", "supports", "masses",
 GUIDE = """Shell and beam finite elements. SI units: m, N, Pa, kg, s, rad.
 Order: new_project or open_project; run_commands (points, plates, material, sections, assignments, supports, loads); check_model; mesh; solve; result_*.
 describe_commands gives command names, then exact arguments for the names you ask for.
-One run_commands call takes many commands and is all-or-nothing and one undo step. Give a command a name and use '$name' as an argument of a later one ('$name.0' for an item of a list). dry_run tries it without changing the model.
+One run_commands call takes many commands and is all-or-nothing and one undo step. Name a command to use '$name' as an argument of a later one; '$name.0' is an item of a list, '$name.id' or '$name.name' a field of a record. dry_run changes nothing.
 Entities are 'vertex:5', 'edge:3', 'face:1'. Find them with list_entities and a box.
 Pressure acts along the plate normal; check normals with list_entities before loading.
 Plates and beams connect where they share lines and points. Every plate needs a section.
-mesh and solve are jobs: they return after a short wait; then poll job. A model change makes the mesh out of date, and results are marked current=false.
+mesh and solve are jobs: they return after a short wait; then poll job. Any change makes results current=false; any change but of loads needs a new mesh. A partial solve stopped before the final load.
+Pressure loads defined by Python code are never run: solve refuses the project.
 Thickness, material, supports and loads must come from the user. Compare results with a hand calculation and a finer mesh before relying on them.
 Nothing is on disk until save_project. Results and meshes are not saved with it."""
 
@@ -60,7 +61,7 @@ OPERATIONS = (
                       "items": _schema({"command": _text("Command name, e.g. AddPlate"), "arguments": {"type": "object"},
                                         "name": _text("Label for '$name' references", pattern="^[A-Za-z_][A-Za-z0-9_]{0,63}$")}, "command")},
          "dry_run": {"type": "boolean", "description": "Try on a copy and report; default false"},
-         "expected_revision": {"type": "integer", "minimum": 0, "description": "Refuse if the model is at another revision"}}, "commands")},
+         "expected_revision": _text("The revision last returned; refuse if the model is at another one")}, "commands")},
     {"name": "undo", "summary": "Undo the last step", "effect": "edit", "input_schema": _schema()},
     {"name": "redo", "summary": "Redo the last undone step", "effect": "edit", "input_schema": _schema()},
     {"name": "list_entities", "summary": "List points, lines or plates with position, size, normal and section", "effect": "read",
@@ -72,7 +73,7 @@ OPERATIONS = (
      "input_schema": _schema({"kind": {"enum": list(RECORDS)}, "limit": _LIMIT, "offset": _OFFSET}, "kind")},
     {"name": "check_model", "summary": "Check that the model is complete enough to solve", "effect": "read",
      "input_schema": _schema({"analysis": {"enum": list(ANALYSES)}}, "analysis")},
-    {"name": "mesh", "summary": "Start meshing with a target element size", "effect": "compute",
+    {"name": "mesh", "summary": "Start meshing with a target element size; the project itself is not changed", "effect": "compute",
      "input_schema": _schema({"target_size": _number("Element size, m", exclusiveMinimum=0),
                               "strategy": _text("Mesh method; leave out for the project's method, normally automatic"), "wait_s": _WAIT}, "target_size")},
     {"name": "solve", "summary": "Start an analysis on the current mesh", "effect": "compute",
@@ -85,7 +86,7 @@ OPERATIONS = (
     {"name": "job", "summary": "State of a mesh or solve job; can wait for it", "effect": "read",
      "input_schema": _schema({"job_id": _text("Job ID; default the latest job"), "wait_s": _WAIT})},
     {"name": "cancel_job", "summary": "Cancel a running job", "effect": "compute", "input_schema": _schema({"job_id": _text("Job ID")}, "job_id")},
-    {"name": "result_summary", "summary": "Maximum displacement, and frequencies, load factors or steps of a solve", "effect": "read",
+    {"name": "result_summary", "summary": "Maximum displacement, and frequencies or load factors of a solve", "effect": "read",
      "input_schema": _schema({"job_id": _JOB, "limit": _LIMIT, "offset": _OFFSET})},
     {"name": "result_extremes", "summary": "Lowest and highest value of a displacement or stress field, and where", "effect": "read",
      "input_schema": _schema({"field": _text("magnitude, ux..rz, von_mises, top_xx, axial_stress, ...; a wrong name lists all"),

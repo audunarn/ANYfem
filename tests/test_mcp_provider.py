@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import inspect
+import json
 from pathlib import Path
+import re
 
 import pytest
 
 from anyfem import commands as command_types
 from anyfem.automation.catalogue import COMMANDS, NOT_OFFERED, VIRTUAL
-from anyfem.automation.provider import OPERATIONS, provider
+from anyfem.automation.provider import OPERATIONS, RECORDS, provider
 from anyfem.automation.session import FemRefusal, FemSession, _record_type, describe_command
 
 
@@ -160,8 +162,18 @@ def test_bad_commands_are_refused(fem, bad, text):
 
 
 def test_a_stale_expected_revision_is_refused(fem):
-    fem.call("run_commands", {"commands": plate(), "expected_revision": 0})
-    assert refused(fem, "run_commands", commands=[command("ClearRefinements")], expected_revision=0).code == "STALE_REVISION"
+    first = fem.call("summary", {})["revision"]
+    second = fem.call("run_commands", {"commands": plate(), "expected_revision": first})["revision"]
+    assert refused(fem, "run_commands", commands=[command("ClearRefinements")], expected_revision=first).code == "STALE_REVISION"
+    fem.call("run_commands", {"commands": [command("AddPoint", x=0, y=0, z=1)], "expected_revision": second})
+
+
+def test_a_revision_of_a_replaced_project_is_refused(fem):
+    first = fem.call("new_project", {"name": "a"})["revision"]
+    second = fem.call("new_project", {"name": "b"})["revision"]
+    assert first != second
+    error = refused(fem, "run_commands", commands=[command("AddPoint", x=0, y=0, z=0)], expected_revision=first)
+    assert error.code == "STALE_REVISION" and error.details["revision"] == second and not fem.project.geometry.vertices
 
 
 def test_locked_geometry_is_refused_as_the_command_stack_does(fem):
@@ -177,14 +189,232 @@ def test_entities_are_found_by_box(fem):
     assert face["normal"] == [0.0, 0.0, 1.0] and face["section"] == "deck"
 
 
+# -- undo ---------------------------------------------------------------
+def saved_state(fem, reread=False):
+    """The project as it would be saved, without geometry bookkeeping such as revision counters."""
+
+    from anyfem.document import _document_payload
+    from anyfem.io.project_file import project_from_dict, project_to_dict
+
+    project = project_from_dict(json.loads(json.dumps(project_to_dict(fem.project)))) if reread else fem.project
+    return json.dumps(_document_payload(project_to_dict(project)), sort_keys=True)
+
+
+def pressure_file(folder):
+    rows = [f"{x},{y},0,{1000 + 100 * x},{time}" for time in (0, 1) for x in (0, 1, 2) for y in (0, 1)]
+    (folder / "p.csv").write_text("\n".join(["x,y,z,pressure,time", *rows]), encoding="utf-8")
+
+
+def workshop():
+    """A model with something for every command to act on."""
+
+    return plate(2.0, 1.0) + [
+        command("AddBeamSection", name="fb", profile="Flatbar", material="steel", flange_width=0.1, flange_thickness=0.01, offset_mode="automatic"),
+        command("AssignBeam", edge_id="edge:1", section="fb"),
+        command("AddPoint", x=0, y=0, z=2), command("AddPoint", x=2, y=0, z=2), command("AddLine", start="vertex:5", end="vertex:6"),
+        command("AddPoint", x=1, y=1, z=2), command("AddPoint", x=1, y=0, z=0.5),
+        command("AddSupport", ref="edge:4", constraints={"ux": 0, "uy": 0, "uz": 0}),
+        command("AddConnection", refs=["edge:2"], kind="rigid", name="grip"), command("AddWetSurface", ref="face:1", name="bottom"),
+        command("AddPressure", ref="face:1", value=5.0, case="old"), command("AddLoadSeries", name="hist", times=[0, 1]),
+        command("AddRefinement", size=0.1, radius=0.5, center=[0, 0, 0]),
+    ]
+
+
+TABLE = {"path": "p.csv", "key": "time"}
+CORNERS = [command("AddPoint", x=x, y=y, z=9) for x, y in ((0, 0), (2, 0), (3, 1), (1, 2), (0, 2), (1, 0), (3, 0), (3, 2), (2, 2))]
+PANEL = [command("AddStiffenedPanel", length=2, width=1, longitudinal_spacing=0.5, origin=[0, 9, 0])]
+#: One use of every offered command; a pair also gives the commands it needs before it.
+SAMPLES = {
+    "AddPoint": dict(x=9, y=9, z=9), "AddLine": dict(start="vertex:1", end="vertex:5"),
+    "AddArc": dict(start="vertex:5", via="vertex:8", end="vertex:6"), "AddPolyline": dict(vertex_ids=["vertex:1", "vertex:5", "vertex:7"]),
+    "AddPlate": dict(vertex_ids=["vertex:1", "vertex:2", "vertex:6", "vertex:5"]),
+    "AddFace": ([command("AddPolyline", vertex_ids=["vertex:9", "vertex:10", "vertex:13"], close=True)] , dict(edge_ids=["edge:6", "edge:7", "edge:8"])),
+    "Extrude": dict(edge_ids=["edge:5"], vector=[0, 1, 0]), "Revolve": dict(edge_ids=["edge:5"], axis_point=[0, 0, 3], axis_direction=[1, 0, 0], angle=1.0),
+    "Loft": dict(first_edges=["edge:1"], second_edges=["edge:5"]), "SplitEdge": dict(edge_id="edge:1", fraction=0.5),
+    "SplitFace": dict(face_id="face:1", axis=0, fraction=0.5), "StripFace": dict(face_id="face:1", axis=0, count=3, section="fb"),
+    "SetFaceCorners": ([command("AddPlate", vertex_ids=[f"vertex:{item}" for item in range(9, 14)])], dict(face_id="face:2", corners=[0, 1, 2, 4])),
+    "TriangleToQuads": ([command("AddPolyline", vertex_ids=["vertex:9", "vertex:10", "vertex:13"], close=True)], dict(edge_ids=["edge:6", "edge:7", "edge:8"])),
+    "NeutralTrimHole": dict(face_id="face:1", centre=[1, 0.5, 0], radius=0.2), "PunchHole": dict(face_id="face:1", centre=[1, 0.5, 0], radius=0.2),
+    "FragmentPlateOverlaps": ([command("AddPlate", vertex_ids=["vertex:9", "vertex:10", "vertex:17", "vertex:13"]),
+                               command("AddPlate", vertex_ids=["vertex:14", "vertex:15", "vertex:16", "vertex:12"])], dict(face_ids=["face:2", "face:3"])),
+    "MoveEntities": dict(references=["edge:5"], translation=[0, 1, 0]), "CopyEntities": dict(references=["face:1"], translation=[0, 0, 5]),
+    "MirrorEntities": dict(references=["face:1"], plane_point=[0, 0, 5], plane_normal=[0, 0, 1]),
+    "LinearPattern": dict(references=["face:1"], direction=[0, 0, -1], spacing=1, count=2),
+    "CircularPattern": dict(references=["face:1"], axis_point=[0, -3, 0], axis_direction=[1, 0, 0], angle_step=1.0, count=2),
+    "ReverseEntity": dict(reference="face:1"),
+    "JoinSheet": ([command("Extrude", edge_ids=["edge:2"], vector=[1, 0, 0]), command("AssignPlate", face_id="face:2", section="deck")],
+                  dict(references=["face:1", "face:2"])),
+    "MovePoint": dict(vertex_id="vertex:5", x=0, y=0, z=3), "DeleteEntity": dict(ref="last"),
+    "AddStiffenedPanel": dict(length=2, width=1, longitudinal_spacing=0.5, origin=[0, 9, 0], beam_section="fb", plate_section="deck"),
+    "AddCylinder": dict(radius=1, height=2, origin=[20, 0, 0]), "AddCone": dict(radius_start=1, radius_end=0.5, height=2, origin=[30, 0, 0]),
+    "SuppressFeature": ([], dict(feature_id="last", suppressed=True)), "RenameFeature": (PANEL, dict(feature_id="last", name="n")),
+    "DeleteFeature": (PANEL, dict(feature_id="last")), "AddSteel": dict(name="s", grade="S355", thickness=0.01),
+    "AddMaterial": dict(name="steel", elastic_modulus=1e11, poisson_ratio=0.3, density=1), "AddPlateSection": dict(name="deck", thickness=0.02, material="steel"),
+    "AddBeamSection": dict(name="fb", profile="Flatbar", material="steel", flange_width=0.2, flange_thickness=0.01, offset_mode="automatic"),
+    "AssignPlate": ([command("AddPlateSection", name="thick", thickness=0.02, material="steel")], dict(face_id=["face:1"], section="thick")),
+    "AssignBeam": dict(edge_id=["edge:1", "edge:5"], section="fb"), "AddBeamMember": dict(edge_ids=["edge:5"], section="fb"),
+    "AddCoordinateSystem": dict(name="c", kind="cartesian", origin=[0, 0, 0], axis=[0, 0, 1], reference=[1, 0, 0]),
+    "AddSupport": dict(ref=["vertex:1", "edge:2"], constraints={"ux": 0}), "AddMass": dict(ref="face:1", value=10),
+    "AddConnection": dict(refs=["vertex:1", "vertex:2"], kind="rigid"), "AddLoadCase": dict(name="new"),
+    "AddPointLoad": dict(ref="vertex:1", force=[1, 0, 0], case="new"), "AddLineLoad": dict(ref="edge:1", force_per_length=[1, 0, 0], case="new"),
+    "AddPressure": dict(ref=["face:1"], value=1, case="new"), "AddSurfaceTraction": dict(ref="face:1", traction=[1, 0, 0], case="new"),
+    "SetAcceleration": dict(vector=[0, 0, -9.81], case="new"), "SetFollowerPressure": dict(follower=True, case="new"),
+    "AddWetSurface": dict(ref="face:1"), "AddWetPressure": dict(value=1, case="new"), "AddWetPressureTable": dict(**TABLE, case="new"),
+    "AddLoadCasesFromTable": dict(name="tab", **TABLE), "AddLoadSeries": dict(name="new", times=[0, 1]),
+    "SetLoadSeriesTimes": dict(name="hist", times=[0, 1, 2]), "AddLoadCaseSeries": dict(name="new", times=[0, 1], template="old"),
+    "AddConnectionLoad": dict(connection="grip", force=[1, 0, 0], moment=[0, 0, 0], case="new"), "AddCombination": dict(name="uls", factors={"old": 1.3}),
+    "DeleteLoadCase": dict(name="old"), "DeleteAttribute": dict(item_id="last"), "AddRefinement": dict(size=0.1, radius=0.2, ref="face:1"),
+    "ClearRefinements": {}, "SetElementOrder": dict(order="quadratic"),
+}
+
+
+def sample(fem, tmp_path, name):
+    pressure_file(tmp_path)
+    before, arguments = SAMPLES[name] if isinstance(SAMPLES[name], tuple) else ([], SAMPLES[name])
+    if name == "DeleteEntity":  # only for geometry that no feature made
+        fem.project.geometry.add_point(0, 0, 0)
+        return command(name, ref="vertex:1")
+    fem.call("run_commands", {"commands": workshop() + CORNERS + before})
+    arguments = dict(arguments)
+    if arguments.get("feature_id") == "last":
+        arguments["feature_id"] = max(item.feature_id for item in fem.project.geometry.features.records)
+    if arguments.get("item_id") == "last":
+        arguments["item_id"] = fem.project.load_cases["old"].pressures[0].id
+    return command(name, **arguments)
+
+
+def test_every_command_has_a_sample():
+    assert set(SAMPLES) == set(COMMANDS)
+
+
+@pytest.mark.parametrize("name", COMMANDS)
+def test_undo_and_redo_restore_the_project_exactly(fem, tmp_path, name):
+    step = sample(fem, tmp_path, name)
+    before = saved_state(fem)
+    fem.call("run_commands", {"commands": [step]})
+    # ANYfem updates some references, e.g. of a wet surface on a split plate, only when it reads the project.
+    after = saved_state(fem, reread=True)
+    assert after != before
+    fem.call("undo", {})
+    assert saved_state(fem) == before
+    fem.call("redo", {})
+    redone = saved_state(fem)
+    fem.call("undo", {})
+    assert saved_state(fem) == before
+    assert redone == after
+
+
+@pytest.mark.parametrize("name", ["AddPointLoad", "AddLineLoad", "AddSurfaceTraction", "AddConnectionLoad", "AddRefinement", "AddPressure", "AssignBeam", "Extrude"])
+def test_undo_works_after_a_refused_batch(fem, tmp_path, name):
+    step = sample(fem, tmp_path, name)
+    before = saved_state(fem)
+    fem.call("run_commands", {"commands": [step]})
+    after = saved_state(fem)
+    refused(fem, "run_commands", commands=[command("AddPoint", x=0, y=0, z=7), command("AssignPlate", face_id="face:1", section="missing")])
+    assert saved_state(fem) == after
+    assert fem.call("undo", {})["undone"] is True and saved_state(fem) == before
+
+
+def test_undo_of_a_first_load_leaves_no_unsaved_change(fem):
+    fem.call("run_commands", {"commands": cantilever()})
+    fem.call("save_project", {"path": "beam.anyfem"})
+    fem.call("run_commands", {"commands": [command("SetAcceleration", case="sea", vector=[0, 0, -9.81])]})
+    assert fem.call("undo", {})["unsaved_changes"] is False and list(fem.project.load_cases) == ["tip"]
+
+
+@pytest.mark.parametrize("name", [name for name, spec in COMMANDS.items() if {"case", "template"} & {key.rstrip("?") for key in spec.fields}])
+def test_a_derived_step_of_a_load_series_is_not_edited(fem, tmp_path, name):
+    step = sample(fem, tmp_path, name)
+    before = saved_state(fem)
+    key = "case" if "case" in step["arguments"] else "template"
+    step["arguments"][key] = "hist_0"
+    error = refused(fem, "run_commands", commands=[step])
+    assert error.path == f"commands[0].{key}" and "load series 'hist'" in str(error) and saved_state(fem) == before
+
+
+def test_records_can_be_used_by_later_commands(fem):
+    made = fem.call("run_commands", {"commands": cantilever() + [
+        command("AddLoadCase", "case", name="sea"), command("SetAcceleration", case="$case.name", vector=[0, 0, -9.81]),
+        command("AddSupport", "held", ref=["vertex:2", "vertex:3"], constraints={"uz": 0}), command("DeleteAttribute", item_id="$held.1.id"),
+        command("AddStiffenedPanel", "panel", length=2, width=1, longitudinal_spacing=0.5, origin=[0, 9, 0]),
+        command("RenameFeature", feature_id="$panel.feature_id", name="side")]})
+    assert list(made["results"][-2]) == ["feature_id"] and fem.project.load_cases["sea"].gravity is not None
+    assert [str(item.ref.id) for item in fem.project.supports] == ["4", "2"]
+    error = refused(fem, "run_commands", commands=[command("AddLoadCase", "case", name="x"), command("SetAcceleration", case="$case.nme", vector=[0, 0, 1])])
+    assert "no 'nme' in" in str(error) and "'name': 'x'" in str(error)
+
+
+@pytest.mark.parametrize("name, arguments, text", [
+    ("AddLoadCaseSeries", dict(name="s", times=[0, 1]), "missing ['template']"),
+    ("AddLoadSeries", dict(name="s", times=[0, 1], duration=11, step=2), "not both"),
+    ("AddLoadSeries", dict(name="s", times=[0, 1], start=5), "not both"),
+    ("AddLoadSeries", dict(name="s", duration=2), "both duration and step"),
+    ("SetLoadSeriesTimes", dict(name="hist"), "both duration and step"),
+    ("SetLoadSeriesTimes", dict(name="hist", times=[0, 2], step=1), "not both"),
+    ("AddBeamSection", dict(name="b", profile="Flatbar", material="steel", flange_width=0.1, flange_thickness=0.01, offset_mode="automatic", eccentricity=0.1), "manual"),
+    ("AddBeamSection", dict(name="b", profile="Flatbar", material="steel", flange_width=0.1, flange_thickness=0.01, offset_mode="manual"), "manual"),
+    ("AddBeamSection", dict(name="b", profile="Flatbar", material="steel", flange_width=0.1, flange_thickness=0.01, web_height=0.2, offset_mode="automatic"), "web_height"),
+    ("AddConnection", dict(refs=["edge:2"], kind="rigid", weighting="uniform"), "distributing"),
+    ("AddWetPressureTable", dict(**TABLE, case="new", neighbours=7), "idw"),
+])
+def test_arguments_that_would_be_ignored_are_refused(fem, tmp_path, name, arguments, text):
+    pressure_file(tmp_path)
+    fem.call("run_commands", {"commands": workshop()})
+    error = refused(fem, "run_commands", commands=[command(name, **arguments)])
+    assert error.code == "BAD_ARGUMENTS" and text in str(error)
+
+
+def size(reply):
+    return len(json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def test_the_reply_of_a_large_batch_is_bounded(fem):
+    long = [command("AddLoadCase", name=f"{index:03d}" + "ø" * 300) for index in range(230)]
+    made = fem.call("run_commands", {"commands": long})
+    assert size(made) < 60_000 and len(fem.project.load_cases) == 230
+    names = [case.id for case in fem.project.load_cases.values()]
+    assert made.get("results_total", 230) == 230 and made["results"][0]["id"] == names[0]
+    assert made.get("results_last", made["results"])[-1]["id"] == names[-1]
+    assert size(fem.call("summary", {})) < 60_000 and fem.call("summary", {})["load_cases_total"] == 230
+
+
+@pytest.mark.parametrize("results", [
+    [[f"vertex:{item}" for item in range(5000)] for _ in range(500)],
+    [{"id": "x" * 36, "name": "ø" * 50_000} for _ in range(500)],
+    [[{"id": "x" * 36, "name": "ø" * 5000} for _ in range(100)] for _ in range(500)],
+    [[["face:1"] * 900, ["edge:1"] * 900] for _ in range(500)],
+], ids=["entities", "names", "records", "nested"])
+def test_every_kind_of_long_result_is_bounded(results):
+    from anyfem.automation.session import _bounded_results
+
+    made = _bounded_results(results)
+    assert size(made) < 45_000 and made["results"] and made["results_last"] and made["results_total"] == 500
+    few = _bounded_results(results[:1])
+    assert size(few) < 45_000 and len(few["results"]) == 1
+    assert _bounded_results([["vertex:1"] * 100]) == {"results": [["vertex:1"] * 100]}
+
+
+@pytest.mark.parametrize("kind", RECORDS)
+def test_every_kind_of_record_can_be_listed(fem, kind):
+    fem.call("run_commands", {"commands": workshop() + PANEL + [
+        command("AddMass", ref="face:1", value=3), command("AddCombination", name="uls", factors={"old": 1}),
+        command("AddCoordinateSystem", name="c", kind="cartesian", origin=[0, 0, 0], axis=[0, 0, 1], reference=[1, 0, 0])]})
+    made = fem.call("list_records", {"kind": kind, "limit": 1})
+    assert made["total"] > 0 and made["items"][0]
+
+
 # -- mesh, solve and results --------------------------------------------
 def run_cantilever(fem):
     fem.call("run_commands", {"commands": cantilever()})
-    mesh = fem.call("mesh", {"target_size": 0.1, "wait_s": 20})
-    while mesh["status"] == "running":
-        mesh = fem.call("job", {"wait_s": 20})
-    assert mesh["status"] == "completed", mesh
-    return mesh
+    return mesh(fem, 0.1)
+
+
+def mesh(fem, size):
+    made = fem.call("mesh", {"target_size": size, "wait_s": 20})
+    while made["status"] == "running":
+        made = fem.call("job", {"wait_s": 20})
+    assert made["status"] == "completed", made
+    return made
 
 
 def solve(fem, **arguments):
@@ -211,6 +441,8 @@ def test_cantilever_matches_a_direct_solve_and_beam_theory(fem):
     lowest = fem.call("result_extremes", {"field": "uz", "reduction": "max_abs"})
     assert lowest["min"]["value"] == pytest.approx(-summary["max_translation"]["value_m"], rel=1e-6) and lowest["unit"] == "m"
     stress = fem.call("result_extremes", {"field": "von_mises", "reduction": "max_abs", "refs": ["face:1"]})
+    assert fem.call("result_extremes", {"field": "ry", "reduction": "max_abs"})["unit"] == "rad"
+    assert fem.call("summary", {})["mesh"]["quality"]["min_angle_deg"] == pytest.approx(90)
     assert stress["unit"] == "Pa" and stress["max"]["on"] == "face:1"
     at = fem.call("result_at", {"refs": ["vertex:1", "vertex:2"]})
     assert at["items"][0]["displacement"]["uz"] == pytest.approx(0, abs=1e-12)
@@ -221,6 +453,7 @@ def test_modal_shapes_and_a_model_change_makes_results_old(fem):
     run_cantilever(fem)
     job = solve(fem, analysis="modal", num_modes=3)
     made = fem.call("result_summary", {"limit": 2})
+    assert fem.call("result_at", {"refs": ["vertex:2"], "shape": 1})["shape"]["unit"] == "Hz"
     assert made["value_unit"] == "Hz" and made["shapes"]["total"] == 3 and len(made["shapes"]["items"]) == 2
     assert "arbitrary scale" in made["note"]
     assert refused(fem, "result_extremes", field="uz", reduction="mean", shape=3).code == "BAD_ARGUMENTS"
@@ -241,10 +474,137 @@ def test_solve_arguments_are_checked(fem):
     assert refused(fem, "solve", analysis="linear_static", load_case="none").details["known"] == ["tip"]
 
 
-def test_unapproved_python_pressure_code_is_not_run(fem):
+@pytest.mark.parametrize("approved", [True, False])
+def test_python_pressure_code_is_never_run(fem, tmp_path, monkeypatch, approved):
+    """Also not when the user approved it in ANYfem, nor for another case of the project."""
+
+    from anyloads import trust_code
+
+    monkeypatch.setenv("ANYLOADS_TRUSTED_CODE_FILE", str(tmp_path / "trusted.json"))
+    ran = tmp_path / "ran.txt"
+    code = f"open({str(ran)!r}, 'a').write('x')\ndef pressure(x, y, z):\n    return 1000.0\n"
+    fem.call("run_commands", {"commands": cantilever() + [
+        command("AddWetSurface", ref="face:1"), command("AddLoadSeries", name="wave", times=[0, 1]),
+        command("AddWetPressure", case="wave", value=1.0, name="slam")]})
+    fem.call("save_project", {"path": "coded.anyfem"})
+    data = json.loads((tmp_path / "coded.anyfem").read_text(encoding="utf-8"))
+    load = next(case for case in data["load_cases"] if case["name"] == "wave")["wet_pressures"][0]
+    del load["value"]
+    load["code"] = code
+    (tmp_path / "coded.anyfem").write_text(json.dumps(data), encoding="utf-8")
+    if approved:
+        trust_code(code)
+    fem.call("open_project", {"path": "coded.anyfem"})
+    mesh(fem, 0.2)
+    for arguments in ({"analysis": "linear_static", "load_case": "wave_0"}, {"analysis": "linear_static", "load_case": "tip"},
+                      {"analysis": "modal", "num_modes": 1}):
+        error = refused(fem, "solve", **arguments)
+        assert error.code == "PYTHON_PRESSURE_CODE" and "'slam' in case 'wave'" in str(error)
+    made = fem.call("check_model", {"analysis": "linear_static"})
+    assert made["complete"] is False and "'slam'" in made["problems"]
+    assert not ran.exists()
+
+
+def test_a_pressure_table_outside_the_folders_is_not_read(tmp_path):
+    closed = set()
+    fem = limited_session(tmp_path, closed)
+    try:
+        pressure_file(tmp_path)
+        fem.call("run_commands", {"commands": cantilever() + [
+            command("AddWetSurface", ref="face:1"), command("AddWetPressureTable", path="p.csv", key="time", case="sea", name="mapped")]})
+        mesh(fem, 0.2)
+        closed.add("p.csv")
+        error = refused(fem, "solve", analysis="linear_static", load_case="sea")
+        assert error.code == "OUTSIDE_ROOT" and "'mapped' in case 'sea'" in str(error)
+        assert "outside" in fem.call("check_model", {"analysis": "linear_static"})["problems"]
+    finally:
+        fem.close()
+
+
+def test_every_change_makes_results_old_and_undo_brings_them_back(fem):
     run_cantilever(fem)
-    fem.project.untrusted_code = lambda: [("tip", "sea", "code")]
-    assert refused(fem, "solve", analysis="linear_static", load_case="tip").code == "UNTRUSTED_CODE"
+    job = solve(fem, analysis="linear_static", load_case="tip")["job_id"]
+    changes = [
+        (command("AddLineLoad", ref="edge:2", force_per_length=[0, 0, -500.0], case="tip"), True),
+        (command("SetAcceleration", case="tip", vector=[0, 0, -9.81]), True),
+        (command("SetFollowerPressure", case="tip", follower=True), True),
+        (command("AddLoadCase", name="other"), True),
+        (command("AddCombination", name="uls", factors={"tip": 1.5}), True),
+        (command("AddSupport", ref="vertex:2", constraints={"uz": 0}), False),
+        (command("AddMass", ref="vertex:2", value=10.0), False),
+        (command("AddRefinement", size=0.05, radius=0.1, ref="vertex:1"), False),
+        (command("SetElementOrder", order="quadratic"), False),
+    ]
+    for change, mesh_kept in changes:
+        assert fem.call("result_summary", {})["current"] is True
+        fem.call("run_commands", {"commands": [change]})
+        state = fem.call("summary", {})
+        assert fem.call("result_summary", {})["current"] is False, change
+        assert next(item for item in state["jobs"] if item["job_id"] == job)["current"] is False
+        assert state["mesh"]["current"] is mesh_kept, change
+        fem.call("undo", {})
+
+
+def test_a_new_mesh_makes_results_old(fem):
+    run_cantilever(fem)
+    solve(fem, analysis="linear_static", load_case="tip")
+    mesh(fem, 0.1)
+    assert fem.call("result_summary", {})["current"] is True, "the same mesh again"
+    mesh(fem, 0.2)
+    assert fem.call("result_summary", {})["current"] is False
+
+
+def test_meshing_does_not_change_the_project(fem):
+    fem.call("run_commands", {"commands": cantilever()})
+    before = fem.call("summary", {})["revision"], saved_state(fem)
+    first = fem.call("mesh", {"target_size": 0.4, "wait_s": 0})
+    fem.call("cancel_job", {"job_id": first["job_id"]})
+    mesh(fem, 0.2)
+    assert (fem.call("summary", {})["revision"], saved_state(fem)) == before and fem.project.target_size is None
+
+
+def test_a_solve_that_stops_early_is_partial_and_ends_the_job(fem, tmp_path):
+    fem.call("run_commands", {"commands": cantilever()})
+    mesh(fem, 0.2)
+    made = fem.call("solve", {"analysis": "nonlinear_static", "load_case": "tip", "num_steps": 20, "max_load_factor": 5000.0, "wait_s": 20})
+    while made["status"] == "running" and made["seconds"] < 100:
+        made = fem.call("job", {"wait_s": 20})
+    assert made["status"] == "partial" and 0 < made["reached_load_factor"] < 5000 and "stopped" in made["note"]
+    for reply in (fem.call("result_summary", {}), fem.call("result_at", {"refs": ["vertex:2"]}),
+                  fem.call("result_extremes", {"field": "uz", "reduction": "max_abs"}), fem.call("save_report", {"path": "partial.md"})):
+        assert reply["partial"] is True and reply["reached_load_factor"] == made["reached_load_factor"]
+    mesh(fem, 0.2)
+
+
+def test_every_event_kind_of_the_managers_is_known():
+    import anyfem.jobs
+    import anyfem.mesh_jobs
+    from anyfem.automation.session import _FINAL
+
+    found = set()
+    for module in (anyfem.jobs, anyfem.mesh_jobs):
+        for call in re.findall(r"\bJobEvent\((.*?)\)|MeshJobEvent\((.*?)\)", inspect.getsource(module).replace("\n", " ")):
+            found |= {word for word in re.findall(r'"([a-z]+)"', "".join(call).split(", ", 1)[-1]) if word != "cancelled before start"}
+    assert {"queued", "started", "progress", "heartbeat", *_FINAL} <= found
+    ongoing = {"queued", "started", "progress", "heartbeat", "status", "cancelling", "running"}
+    assert found - ongoing == set(_FINAL)
+
+
+def test_old_results_and_meshes_are_released(fem):
+    from anyfem.automation.session import _KEPT_SOLUTIONS
+
+    fem.call("run_commands", {"commands": cantilever()})
+    mesh(fem, 0.4)
+    old = mesh(fem, 0.2)["job_id"]
+    first = solve(fem, analysis="linear_static", load_case="tip")["job_id"]
+    for _ in range(_KEPT_SOLUTIONS):
+        solve(fem, analysis="linear_static", load_case="tip")
+    assert "are kept" in str(refused(fem, "result_summary", job_id=first))
+    manager = fem._solving
+    assert not manager._requests and not manager._results and not manager._logs
+    mesh(fem, 0.4)
+    assert [job.outcome is not None for job in fem._jobs.values() if job.kind == "mesh"] == [False, False, True]
+    assert fem.call("job", {"job_id": old})["mesh"]["elements"] == 10
 
 
 def test_check_model_names_what_is_missing(fem):
@@ -274,6 +634,60 @@ def test_jobs_run_in_worker_processes_and_can_be_cancelled(tmp_path):
 
 
 # -- files --------------------------------------------------------------
+class Outside(ValueError):
+    code = "OUTSIDE_ROOT"
+
+
+def limited_session(folder, closed):
+    """The host's rules, with some file names lying outside the folders, as a link would."""
+
+    def resolve(path):
+        made = folder / path
+        if closed & {part.name for part in (made, *made.parents)}:
+            raise Outside("the path is outside the folders this server may use")
+        return made
+
+    def resolve_read(path):
+        made = resolve(path)
+        if not made.is_file():
+            raise FileNotFoundError(path)
+        return made
+
+    return FemSession({"resolve_read": resolve_read, "resolve_write": lambda path, overwrite=False: resolve(path)}, executor="thread")
+
+
+@pytest.mark.parametrize("name, reads", [("beam.anyfem.bak", False), ("beam.anyfem.lock", False), ("beam.anyfem-data", True), ("prepared-source.npz", True)])
+def test_files_beside_the_project_stay_inside_the_folders(tmp_path, name, reads):
+    closed = set()
+    fem = limited_session(tmp_path, closed)
+    try:
+        fem.call("run_commands", {"commands": plate()})
+        fem.call("save_project", {"path": "beam.anyfem"})
+        before = {path.name: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()}
+        closed.add(name)
+        if reads:
+            assert refused(fem, "open_project", path="beam.anyfem").code == "OUTSIDE_ROOT"
+        if name != "prepared-source.npz":
+            error = refused(fem, "save_project", path="beam.anyfem", overwrite=True)
+            assert error.code == "OUTSIDE_ROOT" and "belongs to the project" in str(error)
+        assert {path.name: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()} == before
+        assert fem.project.geometry.faces
+    finally:
+        fem.close()
+
+
+def test_the_data_folder_of_the_opened_file_is_checked_when_saving_elsewhere(tmp_path):
+    closed = set()
+    fem = limited_session(tmp_path, closed)
+    try:
+        fem.call("run_commands", {"commands": plate()})
+        fem.call("save_project", {"path": "beam.anyfem"})
+        closed.add("beam.anyfem-data")
+        assert refused(fem, "save_project", path="copy.anyfem").code == "OUTSIDE_ROOT" and not (tmp_path / "copy.anyfem").exists()
+    finally:
+        fem.close()
+
+
 def test_save_open_and_unsaved_changes(fem, tmp_path):
     fem.call("run_commands", {"commands": cantilever()})
     assert refused(fem, "new_project", name="other").code == "UNSAVED_CHANGES"

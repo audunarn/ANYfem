@@ -556,13 +556,20 @@ python -m anymcp serve --root C:/path/to/work --allow-write
 
 - `describe_commands` and `run_commands` use the same undoable commands as the GUI and a
   script. A list of commands is one step: if one is refused, the model is unchanged. A
-  command can name what it creates, and later commands in the list use `$name`.
+  command can name what it creates, and later commands in the list use `$name`, or
+  `$name.id` for a field of a record. Undo puts back the whole saved project.
 - `check_model`, `mesh` and `solve` run ANYfem's own checks, mesher and analyses. Long work
-  runs in a worker process and is followed with `job` and stopped with `cancel_job`.
+  runs in a worker process and is followed with `job` and stopped with `cancel_job`. A
+  nonlinear solve that stops before the final load is reported as `partial`, with the load
+  factor it reached. `mesh` does not change the project.
 - `result_summary`, `result_extremes` and `result_at` return numbers with units, never whole
-  fields.
-- Files are read only under `--root`, and written only with `--allow-write`. Python pressure
-  code cannot be added or run this way.
+  fields. They say `current: false` after any change of the project, loads included, and
+  after a new mesh.
+- Files are read only under `--root`, and written only with `--allow-write`. This also holds
+  for the files beside a project (`.bak`, `.lock`, the `-data` folder) and for pressure
+  tables that a project refers to.
+- Python pressure code cannot be added, and is never run: `solve` refuses a project that has
+  it, also when you approved the code in ANYfem.
 - The server has its own open project. It does not connect to a running ANYfem window; use
   a saved project to move between them.
 

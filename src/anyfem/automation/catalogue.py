@@ -36,17 +36,17 @@ _TABLE = {
     "key?": ("string", "case identifier in the file"),
     "sheet?": ("string", "Excel sheet"),
     "length_scale?": ("number", "metres per length unit of the file"),
-    "method?": ("string", "interpolation method"),
-    "neighbours?": ("integer", "points used by the interpolation"),
+    "method?": ("string", "nearest or idw (inverse distance)"),
+    "neighbours?": ("integer", "points used; only for method idw"),
     "max_distance?": ("number", "refuse points farther away than this, m"),
     "interpolate_time?": ("boolean", "interpolate between times in the file"),
     "scale?": ("number", "factor on the pressure"),
     "surfaces?": ("strings", "wet surface names; all when left out"),
 }
 _TIMES = {
-    "duration?": ("number", "s"),
+    "duration?": ("number", "s; a whole number of steps. Give duration and step, or times"),
     "step?": ("number", "s"),
-    "start?": ("number", "s"),
+    "start?": ("number", "s; only with duration and step"),
     "times?": ("numbers", "explicit times, s, instead of duration and step"),
 }
 
@@ -99,7 +99,7 @@ COMMANDS: dict[str, Spec] = {
     "JoinSheet": Spec("Join connected plates into one sheet with one orientation", "sheet", {"references": ("refs", "plates"), "name?": _NAME}),
     "MovePoint": Spec("Move one point to a position", "none",
                       {"vertex_id": ("vertex", "point"), "x": ("number", "m"), "y": ("number", "m"), "z": ("number", "m")}),
-    "DeleteEntity": Spec("Delete one entity and what is attached to it", "none", {"ref": ("each:ref", "entity")}),
+    "DeleteEntity": Spec("Delete one entity and what is attached to it; for one made by a feature, as here, use DeleteFeature", "none", {"ref": ("each:ref", "entity")}),
     # -- generators ----------------------------------------------------
     "AddStiffenedPanel": Spec("Stiffened flat panel", "feature",
                               {"length": ("number", "m"), "width": ("number", "m"), "longitudinal_spacing": ("number", "m"),
@@ -151,7 +151,7 @@ COMMANDS: dict[str, Spec] = {
                           {"refs": ("refs", "points, lines or plates"), "kind": ("string", "rigid, distributing or spring"), "name?": _NAME,
                            "dofs?": ("strings", "full, translations, plane_section_x/y/z, or DOF names"),
                            "reference?": ("string", "centroid, bounding_box or point"), "reference_point?": ("vec3", _POINT),
-                           "weighting?": ("string", "how a distributing connection weights nodes"),
+                           "weighting?": ("string", "how a distributing connection weights nodes; only for distributing"),
                            "stiffness?": ("numbers", "spring: 6 values, N/m and N*m/rad, or 2"), "tie?": ("string", "spring: rigid or distributing")}),
     # -- loads ---------------------------------------------------------
     "AddLoadCase": Spec("Empty load case", "record", {"name": _NAME}),
@@ -179,7 +179,7 @@ COMMANDS: dict[str, Spec] = {
     "AddLoadSeries": Spec("Load case over a time history", "record", {"name": _NAME, **_TIMES, "parameters?": ("map", "parameters for expressions")}),
     "SetLoadSeriesTimes": Spec("Change the times of a load series", "none", {"name": _NAME, **_TIMES}),
     "AddLoadCaseSeries": Spec("One load case per time", "records",
-                              {"name": _NAME, "times": ("numbers", "s"), "template?": ("string", "load case to copy"), "parameters?": ("map", "parameters for expressions")}),
+                              {"name": _NAME, "times": ("numbers", "s"), "template": ("string", "load case to copy"), "parameters?": ("map", "parameters for expressions")}),
     "AddConnectionLoad": Spec("Force and moment at a connection's reference point", "record",
                               {"connection": ("string", "connection name"), "force": ("vec3", "N"), "moment": ("vec3", "N*m"), "case": _CASE, "name?": _NAME}, ("envelope",)),
     "AddCombination": Spec("Factored sum of load cases", "record", {"name": _NAME, "factors": ("map", "factor per load case")}),
@@ -222,6 +222,31 @@ NOT_OFFERED = {
 
 #: Entries here that are not commands of the same name: material built by grade.
 VIRTUAL = {"AddSteel": "AddMaterial"}
+
+
+def argument_conflict(name: str, given: Mapping[str, Any]) -> str | None:
+    """What ANYfem would leave out without a word: arguments that do not go together."""
+
+    def text(key: str, default: str) -> str:
+        return str(given.get(key, default)).strip().lower()
+
+    if name in ("AddLoadSeries", "SetLoadSeriesTimes"):
+        sampled = sorted({"duration", "step", "start"} & set(given))
+        if "times" in given and sampled:
+            return f"give times, or duration and step, not both; got times and {sampled}"
+        if "times" not in given and not {"duration", "step"} <= set(given):
+            return "give times, or both duration and step"
+    if name == "AddBeamSection":
+        if (text("offset_mode", "manual") == "manual") != ("eccentricity" in given):
+            return "eccentricity goes with offset_mode manual, and only with it"
+        unused = sorted({"web_height", "web_thickness"} & set(given))
+        if text("profile", "") == "flatbar" and unused:
+            return f"a Flatbar does not use {unused}; give flange_width and flange_thickness"
+    if name == "AddConnection" and "weighting" in given and "distributing" not in (text("kind", "rigid"), text("tie", "rigid")):
+        return "weighting is only used by a distributing connection"
+    if name in ("AddWetPressureTable", "AddLoadCasesFromTable") and "neighbours" in given and text("method", "nearest") != "idw":
+        return "neighbours is only used by method idw"
+    return None
 
 
 def type_text(kind: str) -> str:

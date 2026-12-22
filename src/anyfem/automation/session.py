@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from itertools import islice
+import json
 from pathlib import Path
 import time
 from typing import Any, Callable, Iterable, Mapping, Sequence
 from uuid import uuid4
+import zlib
 
 import numpy as np
 
@@ -17,11 +19,16 @@ from .. import commands as command_types
 from ..commands import Command, CompositeCommand
 from ..document import DocumentSession
 from ..model.project import Project
-from .catalogue import COMMANDS, NOT_OFFERED, VIRTUAL, Spec, type_text
+from .catalogue import COMMANDS, NOT_OFFERED, VIRTUAL, Spec, argument_conflict, type_text
 
 _MAX_JOBS = 20
 _KEPT_SOLUTIONS = 5
+_FINAL = ("completed", "partial", "cancelled", "failed")
+#: The host refuses a reply above 60000 bytes, and an edit cannot be read again.
+_REPLY_BYTES = 40_000
 _STORES = {"vertex": "vertices", "edge": "edges", "face": "faces"}
+_VALUE_UNITS = {"modal": "Hz", "buckling": "load factor", "nonlinear_static": "load factor"}
+_ROTATIONS = ("rx", "ry", "rz")
 _REFUSALS = (ValueError, LookupError, ArithmeticError, PermissionError, NotImplementedError)
 
 
@@ -104,7 +111,7 @@ for _kind, _store in _STORES.items():
 
 
 def _follow(value: Any, results: Mapping[str, Any], path: str) -> Any:
-    """Replace ``$name`` and ``$name.0`` by the result of an earlier command."""
+    """Replace ``$name``, ``$name.0`` and ``$name.id`` by the result of an earlier command."""
 
     if isinstance(value, str) and value.startswith("$"):
         name, *steps = value[1:].split(".")
@@ -112,9 +119,12 @@ def _follow(value: Any, results: Mapping[str, Any], path: str) -> Any:
             raise _bad(path, f"{value!r} does not name an earlier command of this call")
         made = results[name]
         for step in steps:
-            if not isinstance(made, list) or not step.isdigit() or int(step) >= len(made):
-                raise _bad(path, f"{value!r}: {name!r} returned {made!r}")
-            made = made[int(step)]
+            if isinstance(made, dict) and step in made:
+                made = made[step]
+            elif isinstance(made, list) and step.isdigit() and int(step) < len(made):
+                made = made[int(step)]
+            else:
+                raise _bad(path, f"{value!r}: no {step!r} in {str(made)[:300]}")
         return made
     if isinstance(value, list):
         flat: list[Any] = []
@@ -236,21 +246,55 @@ def _plain(value: Any, returns: str) -> Any:
     return made or None
 
 
-class _Batch(CompositeCommand):
-    """Commands made one by one, so that a later one can use an earlier result."""
+def _packed(project: Project) -> bytes:
+    from ..io.project_file import project_to_dict
 
-    def __init__(self, entries: Sequence[tuple[str, Callable[[], list[Command]], Callable[[list[Any]], None]]], label: str) -> None:
+    return zlib.compress(json.dumps(project_to_dict(project), allow_nan=False).encode("utf-8"), 1)
+
+
+def _restore(project: Project, packed: bytes) -> None:
+    """Put a saved state into the same project object, as a refused transaction does."""
+
+    from ..io.project_file import project_from_dict
+
+    restored = project_from_dict(json.loads(zlib.decompress(packed)))
+    # What belongs to the file and its mesh numbers is not part of an edit.
+    kept = {key: value for key, value in vars(project).items() if key in ("mesh_numbering", "_mesh_file_base", "_wave_source_recovery_error")}
+    vars(project).clear()
+    vars(project).update({**vars(restored), **kept})
+
+
+class _Batch(CompositeCommand):
+    """Commands made one by one, so that a later one can use an earlier result.
+
+    Undo and redo put back the whole saved project.  The commands' own undo can
+    leave load cases, regions or members behind that they made on first use,
+    and fails on loads once a refused batch has rebuilt the project.
+    """
+
+    def __init__(self, entries: Sequence[tuple[str, Callable[[Project], list[Command]], Callable[[list[Any]], None]]], label: str) -> None:
         super().__init__((), label=label)
         self._entries = tuple(entries)
+        self._before = self._after = b""
+
+    def undo(self, project: Project) -> None:
+        after = _packed(project)
+        _restore(project, self._before)
+        self._after = after
+
+    def redo(self, project: Project) -> list[Any]:
+        _restore(project, self._after)
+        return []
 
     def do(self, project: Project) -> list[Any]:
+        self._before = _packed(project)
         self.commands, self._completed = (), 0
         results: list[Any] = []
         try:
             for path, build, publish in self._entries:
                 made: list[Any] = []
                 try:
-                    for command in build():
+                    for command in build(project):
                         self.commands += (command,)
                         made.append(command.do(project))
                         self._completed += 1
@@ -266,6 +310,8 @@ class _Batch(CompositeCommand):
                 command.undo(project)
             self._completed = 0
             raise
+        # Undo does not need them, and they hold copies of the geometry.
+        self.commands, self._completed, self._entries = (), 0, ()
         return results
 
 
@@ -279,6 +325,49 @@ def _ranges(ids: Iterable[int]) -> str:
         else:
             made.append([item, item])
     return ",".join(str(low) if low == high else f"{low}-{high}" for low, high in made)
+
+
+def _size(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+
+def _cut(text: str, length: int = 2000) -> str:
+    return text if len(text) <= length else f"{text[:length]}... ({len(text) - length} more characters)"
+
+
+def _short(value: Any) -> Any:
+    """One command result in about 1000 bytes: ends of a list, starts of texts."""
+
+    if _size(value) <= 1000:
+        return value
+    if isinstance(value, dict):
+        return {key: _cut(item, 80) if isinstance(item, str) else _short(item) for key, item in value.items()}
+    if isinstance(value, list):
+        ends = [item if _size(item) <= 60 else _cut(str(item), 60) for item in (*value[:3], *value[-3:])]
+        return {"total": len(value), "first": ends[:3], "last": ends[3:]}
+    return _cut(str(value), 200)
+
+
+def _bounded_results(results: list[Any]) -> dict[str, Any]:
+    """All results, or the first and last of them when there are too many bytes."""
+
+    if _size(results) <= _REPLY_BYTES:
+        return {"results": results}
+    short = [_short(item) for item in results]
+    if _size(short) <= _REPLY_BYTES:
+        return {"results": short, "results_note": "Long results are shortened"}
+    budget = _REPLY_BYTES // 2
+    first: list[Any] = []
+    last: list[Any] = []
+    for front, back in zip(short, reversed(short)):
+        budget -= max(_size(front), _size(back)) + 2
+        if budget < 0:
+            break
+        first.append(front)
+        last.insert(0, back)
+    count = len(first)
+    return {"results": first, "results_last": last, "results_total": len(results),
+            "results_note": f"All commands were done. Results {count} to {len(results) - count - 1} are left out; use list_records and list_entities"}
 
 
 def _floats(values: Iterable[Any]) -> list[float]:
@@ -320,13 +409,18 @@ def _fields(value: Any, *names: str) -> dict[str, Any]:
 class _Job:
     id: str
     kind: str
-    model_hash: str
+    fingerprint: str
     settings: dict[str, Any]
     started: float = field(default_factory=time.monotonic)
     status: str = "running"
     message: str = ""
     seconds: float | None = None
     outcome: Any = None
+    mesh_hash: str = ""
+    #: Size and quality of a mesh, kept when the mesh itself is released.
+    facts: dict[str, Any] = field(default_factory=dict)
+    #: How far a nonlinear solve that stopped early came.
+    reached: float | None = None
 
 
 class FemSession:
@@ -337,13 +431,16 @@ class FemSession:
         self._executor = executor
         self._meshing: Any = None
         self._solving: Any = None
+        self._opened = 0
         self._install(Project(name="model"))
 
     def _install(self, project: Project, path: Path | None = None) -> None:
         self._stop()
         self.document = DocumentSession(project, path=path)
+        self._opened += 1
         self._jobs: dict[str, _Job] = {}
         self._mesh: _Job | None = None
+        self._unloaded = ("", "")
 
     def _stop(self) -> None:
         for manager in (self._meshing, self._solving):
@@ -371,7 +468,12 @@ class FemSession:
         return {store: len(getattr(self.project.geometry, store)) for store in _STORES.values()}
 
     def _state(self) -> dict[str, Any]:
-        return {"revision": self.document.revision.sequence, "unsaved_changes": self._unsaved()}
+        return {"revision": self._revision(), "unsaved_changes": self._unsaved()}
+
+    def _revision(self) -> str:
+        """Differs between the projects of a session; each restarts its own sequence."""
+
+        return f"{self._opened}:{self.document.revision.sequence}"
 
     def _unsaved(self) -> bool:
         return self.document.revision.document_hash != self.document.saved_document_hash
@@ -383,7 +485,15 @@ class FemSession:
             bounds = _floats(geometry.bounds())
             made["bounds_m"] = {"min": bounds[:3], "max": bounds[3:]}
         for name in ("materials", "plate_sections", "beam_sections", "load_cases", "combinations"):
-            made[name] = list(islice(getattr(project, name), 50))
+            names, room = [], 5000
+            for item in islice(getattr(project, name), 50):
+                room -= _size(item) + 1
+                if room < 0:
+                    break
+                names.append(item)
+            made[name] = names
+            if len(names) < len(getattr(project, name)):
+                made[f"{name}_total"] = len(getattr(project, name))
         made |= {"supports": len(project.supports), "plates_without_section": len(set(geometry.faces) - set(project.face_sections)),
                  "element_order": project.element_order, "read_only": project.read_only_reason, "mesh": self._mesh_state(),
                  "jobs": [self._job_state(job, short=True) for job in self._jobs.values()]}
@@ -403,8 +513,34 @@ class FemSession:
         from ..io import load_project
 
         source = self._read(path)
+        self._check_companions(source)
         self._install(load_project(source), source)
         return self._do_summary()
+
+    def _check_companions(self, project_file: Path, *, writing: bool = False) -> None:
+        """Apply the folder limits to the files ANYfem uses beside a project file."""
+
+        from ..io.artifacts import ArtifactStore
+
+        def journal(path: Path) -> Path:
+            return ArtifactStore(path).root / "mesh-numbering.json"
+
+        checks: list[tuple[Path, Callable[[str], Any]]] = [(journal(project_file), self._read)]
+        if writing:
+            checks += [(project_file.with_name(project_file.name + end), lambda path: self._write(path, True)) for end in (".lock", ".bak")]
+            origin = getattr(self.project, "_mesh_file_base", None)
+            if origin is not None:
+                checks.append((journal(origin[0]), self._read))
+        else:
+            checks.append((project_file.with_name("prepared-source.npz"), self._read))
+        for companion, resolve in checks:
+            try:
+                resolve(str(companion))
+            except Exception as error:
+                code = getattr(error, "code", None)
+                if isinstance(error, FileNotFoundError) or code == "NOT_FOUND":
+                    continue
+                raise FemRefusal(code if isinstance(code, str) else "BAD_PATH", f"{companion.name}, which belongs to the project: {error}") from error
 
     def _do_save_project(self, path: str, overwrite: bool = False) -> dict[str, Any]:
         from ..io import save_project
@@ -413,6 +549,7 @@ class FemSession:
         if not path.lower().endswith(".anyfem"):
             raise FemRefusal("BAD_PATH", "the file name must end in .anyfem")
         destination = self._write(path, overwrite)
+        self._check_companions(destination, writing=True)
         lock = ProjectLock(destination)
         if not lock.acquire().acquired:
             raise FemRefusal("LOCKED", "the project file is open in ANYfem or has a leftover lock; save under another name")
@@ -452,9 +589,12 @@ class FemSession:
             raise FemRefusal("BAD_ARGUMENTS", f"{path} {name}: " + "; ".join(
                 text for text in (unknown and f"unknown {unknown}", missing and f"missing {missing}") if text), path=path,
                 arguments=describe_command(name))
+        problem = argument_conflict(name, given)
+        if problem:
+            raise _bad(path, f"{name}: {problem}")
         label = f"{path} {name}"
 
-        def build() -> list[Command]:
+        def build(project: Project) -> list[Command]:
             values, several = {}, None
             for key, value in given.items():
                 _optional, kind, _text = known[key]
@@ -468,6 +608,10 @@ class FemSession:
                     values[key] = str(self._read(_string(value, where)))
                 else:
                     values[key] = _CONVERT[kind](value, where)
+                if key in ("case", "template"):
+                    case = project.load_cases.get(values[key])
+                    if case is not None and case.parent is not None:
+                        raise _bad(where, f"{case.name!r} is a derived step of the load series {case.parent!r}; use {case.parent!r}, which holds the loads")
             make = _constructor(name)
             if several is None:
                 return [make(**values)]
@@ -484,10 +628,10 @@ class FemSession:
 
         return label, build, publish
 
-    def _do_run_commands(self, commands: Sequence[Mapping[str, Any]], dry_run: bool = False, expected_revision: int | None = None) -> dict[str, Any]:
+    def _do_run_commands(self, commands: Sequence[Mapping[str, Any]], dry_run: bool = False, expected_revision: str | None = None) -> dict[str, Any]:
         document = self.document
-        if expected_revision is not None and expected_revision != document.revision.sequence:
-            raise FemRefusal("STALE_REVISION", f"the model is at revision {document.revision.sequence}", revision=document.revision.sequence)
+        if expected_revision is not None and expected_revision != self._revision():
+            raise FemRefusal("STALE_REVISION", f"the model is at revision {self._revision()}", revision=self._revision())
         names = [raw["name"] for raw in commands if "name" in raw]
         if len(names) != len(set(names)):
             raise FemRefusal("BAD_ARGUMENTS", "two commands have the same name")
@@ -503,9 +647,9 @@ class FemSession:
             document = DocumentSession(document.snapshot().thaw())
         before = {store: set(getattr(document.project.geometry, store)) for store in _STORES.values()}
         document.execute(_Batch(entries, f"{len(commands)} commands" if len(commands) > 1 else commands[0]["command"]))
-        made: dict[str, Any] = {"results": output}
+        made: dict[str, Any] = _bounded_results(output)
         for text, difference in (("created", lambda old, new: new - old), ("removed", lambda old, new: old - new)):
-            changes = {store: _ranges(ids) for store, old in before.items() if (ids := difference(old, set(getattr(document.project.geometry, store))))}
+            changes = {store: _cut(_ranges(ids)) for store, old in before.items() if (ids := difference(old, set(getattr(document.project.geometry, store))))}
             if changes:
                 made[text] = changes
         return {**made, "dry_run": True} if dry_run else {**made, **self._state()}
@@ -583,7 +727,7 @@ class FemSession:
             "combinations": (project.combinations.values, lambda item: _fields(item, "name", "factors")),
             "coordinate_systems": (project.coordinate_systems.values, lambda item: _fields(item, "id", "name", "kind", "origin", "axis", "reference")),
             "refinements": (lambda: project.refinements, lambda item: _fields(item, "name", "size", "radius", "ref", "center", "growth")),
-            "features": (lambda: project.geometry.features.values() if hasattr(project.geometry.features, "values") else tuple(project.geometry.features),
+            "features": (lambda: project.geometry.features.records,
                          lambda item: _fields(item, "feature_id", "kind", "name", "parameters", "suppressed", "state")),
             "groups": (project.geometry.groups.items, lambda item: {"name": item[0], **_grouped(item[1])}),
             "assignments": (lambda: [("plates", *item) for item in _by_section(project.face_sections)] +
@@ -600,10 +744,31 @@ class FemSession:
         from ..model.project import ProjectError
 
         try:
+            self._check_load_sources()
             self.project.validate(**self._requirements(analysis))
-        except ProjectError as error:
-            return {"complete": False, "problems": str(error)}
+        except (ProjectError, FemRefusal) as error:
+            return {"complete": False, "problems": _cut(str(error), 10_000)}
         return {"complete": True, "mesh": self._mesh_state(), "note": "The solve does further checks on the meshed model"}
+
+    def _check_load_sources(self) -> None:
+        """Refuse loads that would run code or read files outside the folders."""
+
+        code, tables = [], {}
+        for case in self.project.load_cases.values():
+            for load in case.wet_pressures:
+                if load.code is not None:
+                    code.append(f"{load.name!r} in case {case.name!r}")
+                if load.table is not None:
+                    tables.setdefault(load.table.path, f"{load.name!r} in case {case.name!r}")
+        if code:
+            raise FemRefusal("PYTHON_PRESSURE_CODE", "the project has pressure loads defined by Python code, which is never run here, approved or not: "
+                             + _cut(", ".join(code)) + ". Solve it in ANYfem, or replace them by an equation or a table", loads=len(code))
+        for table, load in tables.items():
+            try:
+                self._read(str(Path(table).expanduser().absolute()))
+            except Exception as error:
+                found = getattr(error, "code", None)
+                raise FemRefusal(found if isinstance(found, str) else "BAD_PATH", f"pressure table {table} of load {load}: {error}") from error
 
     # -- jobs -----------------------------------------------------------
     def _poll(self) -> None:
@@ -612,26 +777,32 @@ class FemSession:
                 self._event(event, event.payload)
         if self._solving is not None:
             for event in self._solving.poll():
-                if event.kind == "completed":
-                    self._event(event, self._solving.result(event.job_id))
-                else:
-                    self._event(event, None)
+                self._event(event, self._solving.result(event.job_id) if event.kind in ("completed", "partial") else None)
+                if event.kind in _FINAL:
+                    # The manager would keep the result, snapshot and mesh for ever.
+                    self._solving.discard(event.job_id)
 
     def _event(self, event: Any, outcome: Any) -> None:
         job = self._jobs.get(event.job_id)
         if job is None:
             return
         job.message = str(event.message)[:2000]
-        if event.kind in ("completed", "cancelled", "failed"):
-            job.status, job.seconds = event.kind, time.monotonic() - job.started
-            if event.kind == "completed":
-                job.outcome = outcome
-                if job.kind == "mesh":
-                    self._mesh = job
-                else:
-                    solved = [item for item in self._jobs.values() if item.kind == "solve" and item.outcome is not None]
-                    for old in solved[:-_KEPT_SOLUTIONS]:
-                        old.outcome = None
+        if event.kind not in _FINAL:
+            return
+        job.status, job.seconds, job.outcome = event.kind, time.monotonic() - job.started, outcome if event.kind in ("completed", "partial") else None
+        if job.outcome is None:
+            return
+        if job.kind == "mesh":
+            job.facts, job.mesh_hash = self._mesh_facts(outcome), outcome.mesh_hash
+            if self._mesh is not None:
+                self._mesh.outcome = None
+            self._mesh = job
+            return
+        if event.kind == "partial":
+            job.reached = float(outcome.load_factor) if hasattr(outcome, "load_factor") else None
+        solved = [item for item in self._jobs.values() if item.kind == "solve" and item.outcome is not None]
+        for old in solved[:-_KEPT_SOLUTIONS]:
+            old.outcome = None
 
     def _start(self, job: _Job, submit: Callable[[], Any]) -> None:
         self._jobs[job.id] = job
@@ -656,8 +827,23 @@ class FemSession:
         if running is not None:
             raise FemRefusal("BUSY", f"{running.kind} job {running.id} is running; wait for it or cancel it", job_id=running.id)
 
+    def _mesh_fingerprint(self) -> str:
+        """The whole saved project without load cases and combinations, which the mesher does not read."""
+
+        from ..document import _document_payload, canonical_hash
+        from ..io.project_file import project_to_dict
+
+        revision = self.document.revision
+        if self._unloaded[0] != revision.id:
+            document = _document_payload(project_to_dict(self.project))
+            self._unloaded = (revision.id, canonical_hash({key: item for key, item in document.items() if key not in ("load_cases", "combinations")}))
+        return self._unloaded[1]
+
     def _is_current(self, job: _Job) -> bool:
-        return job.model_hash == self.document.revision.model_hash
+        if job.kind == "mesh":
+            return job.fingerprint == self._mesh_fingerprint()
+        # Any change of the saved project counts, and so does a new mesh.
+        return job.fingerprint == self.document.revision.document_hash and self._mesh is not None and job.mesh_hash == self._mesh.mesh_hash
 
     def _job_state(self, job: _Job, short: bool = False) -> dict[str, Any]:
         made: dict[str, Any] = {"job_id": job.id, "kind": job.kind, "status": job.status, "seconds": round(job.seconds if job.seconds is not None else time.monotonic() - job.started, 2)}
@@ -670,11 +856,17 @@ class FemSession:
         made["settings"] = job.settings
         if job.status != "completed":
             made["message"] = job.message
-        elif job.kind == "mesh":
-            made["mesh"] = self._mesh_facts(job)
+        if job.status == "partial":
+            made |= self._partial(job)
+        if job.facts:
+            made["mesh"] = job.facts
         elif job.outcome is not None:
             made["next"] = "result_summary"
         return made
+
+    @staticmethod
+    def _partial(job: _Job) -> dict[str, Any]:
+        return {"reached_load_factor": job.reached, "note": "The solve stopped before the final load. Results are those of the last converged step"}
 
     def _job(self, job_id: str | None) -> _Job:
         if job_id is None:
@@ -695,15 +887,16 @@ class FemSession:
         return {"cancel_accepted": accepted, **self._wait(job, 5 if accepted else 0)}
 
     @staticmethod
-    def _mesh_facts(job: _Job) -> dict[str, Any]:
-        mesh = job.outcome.mesh
+    def _mesh_facts(outcome: Any) -> dict[str, Any]:
+        mesh = outcome.mesh
         made = {"nodes": int(mesh.num_nodes), "elements": int(mesh.num_elements), "quads": len(mesh.quads), "triangles": len(mesh.tris),
                 "beams": len(mesh.beams), "order": mesh.order}
-        quality = {key: _simple(value) for key, value in dict(job.outcome.quality).items() if isinstance(value, (bool, int, float, str, np.number))}
+        quality = {f"{key}_deg" if key.endswith("angle") else key: _simple(value) for key, value in dict(outcome.quality).items()
+                   if isinstance(value, (bool, int, float, str, np.number))}
         return {**made, "quality": quality} if quality else made
 
     def _mesh_state(self) -> dict[str, Any] | None:
-        return None if self._mesh is None else {"job_id": self._mesh.id, "current": self._is_current(self._mesh), **self._mesh_facts(self._mesh)}
+        return None if self._mesh is None else {"job_id": self._mesh.id, "current": self._is_current(self._mesh), **self._mesh.facts}
 
     def _do_mesh(self, target_size: float, strategy: str | None = None, wait_s: float = 10) -> dict[str, Any]:
         from ..application.workflow import WorkbenchWorkflow
@@ -716,13 +909,10 @@ class FemSession:
             target_size, element_order=self.project.element_order, overrides=self.project.seeding_overrides,
             strategy=WorkbenchWorkflow._project_mesh_strategy(self.project, strategy),
             structure_preference=WorkbenchWorkflow._project_structure_preference(self.project, None))
-        if self.project.target_size != settings.target_size:
-            with self.document.transaction("mesh size"):
-                self.project.target_size = settings.target_size
         if self._meshing is None:
             self._meshing = MeshTaskManager(executor=self._executor)
         snapshot = self.document.snapshot()
-        job = _Job(str(uuid4()), "mesh", snapshot.revision.model_hash,
+        job = _Job(str(uuid4()), "mesh", self._mesh_fingerprint(),
                    {"target_size_m": settings.target_size, "strategy": settings.strategy, "element_order": settings.element_order})
         self._start(job, lambda: self._meshing.submit(job.id, snapshot, settings))
         return self._wait(job, wait_s)
@@ -739,8 +929,7 @@ class FemSession:
         self._busy()
         if self._mesh is None or not self._is_current(self._mesh):
             raise FemRefusal("NO_CURRENT_MESH", "the model has no mesh, or changed after meshing; run mesh first")
-        if project.untrusted_code():
-            raise FemRefusal("UNTRUSTED_CODE", "the project contains Python pressure code that the user has not approved; the user must do that in ANYfem")
+        self._check_load_sources()
         given = {"num_modes": num_modes, "num_steps": num_steps, "max_load_factor": max_load_factor, "inertia_relief": inertia_relief}
         wanted = {"linear_static": (), "modal": ("num_modes",), "buckling": ("num_modes",), "nonlinear_static": ("num_steps", "max_load_factor")}[analysis]
         optional = ("inertia_relief",) if analysis == "linear_static" else ()
@@ -770,7 +959,7 @@ class FemSession:
         record = self._solving.submit(
             definition, self.document.snapshot(), _execute_analysis_job, mesh_hash=mesh.mesh_hash,
             kwargs={"solver_function": ANALYSES[title], "analysis_name": title, "options": {**options, "mesh": clone_mesh_for_job(mesh.mesh)}})
-        job = _Job(record.id, "solve", self.document.revision.model_hash, {"analysis": analysis, **options, "mesh_job_id": self._mesh.id})
+        job = _Job(record.id, "solve", self.document.revision.document_hash, {"analysis": analysis, **options, "mesh_job_id": self._mesh.id}, mesh_hash=mesh.mesh_hash)
         self._start(job, lambda: None)
         return self._wait(job, wait_s)
 
@@ -784,7 +973,7 @@ class FemSession:
         job = self._job(job_id)
         if job.kind != "solve" or job.outcome is None:
             raise FemRefusal("NO_RESULT", f"job {job_id} has no result: {job.kind} {job.status}" + (
-                f"; only the last {_KEPT_SOLUTIONS} are kept" if job.kind == "solve" and job.status == "completed" else ""))
+                f"; only the last {_KEPT_SOLUTIONS} are kept" if job.kind == "solve" and job.status in ("completed", "partial") else ""))
         return job
 
     def _shape(self, job: _Job, index: int) -> Any:
@@ -800,8 +989,12 @@ class FemSession:
         made: dict[str, Any] = {"job_id": job.id, "analysis": job.settings["analysis"], "current": self._is_current(job)}
         if job.settings["analysis"] in ("modal", "buckling"):
             made["note"] = "Mode shapes have arbitrary scale; displacements and stresses are relative only"
+        if job.status == "partial":
+            made |= {"partial": True, **self._partial(job)}
         if shape is not None:
-            made["shape"] = {"label": str(shape.label), "value": float(shape.value)}
+            made["shape"] = {"label": str(shape.label)}
+            if unit := _VALUE_UNITS.get(job.settings["analysis"]):
+                made["shape"] |= {"value": float(shape.value), "unit": unit}
         return made
 
     @staticmethod
@@ -814,11 +1007,8 @@ class FemSession:
         job = self._solution(job_id)
         solution, made = job.outcome, self._heading(job)
         made["settings"] = job.settings
-        if job.settings["analysis"] == "modal":
-            made["value_unit"] = "Hz"
-        elif job.settings["analysis"] == "buckling":
-            made["value_unit"] = "load factor"
         if isinstance(solution, MultiShapeSolution):
+            made["value_unit"] = _VALUE_UNITS.get(job.settings["analysis"], "")
             made["shapes"] = _page(list(enumerate(zip(solution.labels, solution.values))), limit, offset,
                                    lambda item: {"shape": item[0], "label": str(item[1][0]), "value": float(item[1][1])})
             return made
@@ -853,7 +1043,7 @@ class FemSession:
                 wanted.update(members)
             values = {key: value for key, value in values.items() if key in wanted}
         finite = {key: float(value) for key, value in values.items() if np.isfinite(value)}
-        made = {**self._heading(job, view), "field": field, "unit": found.unit, "values": len(finite)}
+        made = {**self._heading(job, view), "field": field, "unit": "rad" if field in _ROTATIONS else found.unit, "values": len(finite)}
         if not on_nodes:
             made |= {"reduction": reduction, "elements_without_value": len(found.missing)}
         if len(finite) != len(values):
@@ -886,7 +1076,7 @@ class FemSession:
                 raise FemRefusal("NO_VALUES", f"refs[{index}]: {text} has no nodes in the solved mesh")
             found = probe(view, ref, reduction="max_abs")
             items.append({"ref": text, "displacement": found.displacement, "stress": found.stresses})
-        units = {"displacement": "m, rad", "stress": field_unit("von_mises")}
+        units = {"displacement": "m; rx, ry and rz in rad", "stress": field_unit("von_mises")}
         return {**self._heading(job, view), "units": units, "items": items,
                 "meaning": "Point: displacement of its node, and the stress of largest size in the elements around it. "
                            "Line or plate: for each component, the value of largest size anywhere on it"}
