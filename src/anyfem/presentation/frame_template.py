@@ -63,11 +63,12 @@ def _section_corners(section):
     return prepared.corners
 
 
-def capture(project, scene, layout, reference, base):
+def capture(project, scene, layout, reference, base, *, sections):
     """Describe ``scene`` for reuse; ``None`` when a part is not understood.
 
     ``base`` counts the faces, lines and points drawn from the result itself; whatever
-    follows them is an overlay that does not depend on the frame.
+    follows them is an overlay that does not depend on the frame. ``sections`` says whether
+    beam sections are drawn: a beam too short to have one now may have one in another frame.
     """
     mesh = scene.result_mesh
     face_count, line_count, moving_points = base
@@ -94,7 +95,7 @@ def capture(project, scene, layout, reference, base):
         shells.append((index, len(patch.polygons), widths.pop() if len(widths) == 1 else tuple(map(len, patch.polygons))))
         corners.extend(patch.polygon_node_ids)
         index += 1
-    beam_nodes, sections, grouped = [], [], {}
+    beam_nodes, grouped = [], {}
     line_index = 0
     for edge_id, element_ids in sorted(mesh.elements_of_edge.items()):
         frame = None
@@ -125,6 +126,8 @@ def capture(project, scene, layout, reference, base):
                 group = grouped.setdefault(shape.tobytes(), (shape, [], [], []))
                 group[1].append(frame); group[2].append(line_index); group[3].append(index)
                 index += 1
+            elif sections and edge_id in project.edge_sections:
+                return None
             line_index += 1
     if index != face_count or line_index != line_count:
         return None
@@ -260,18 +263,21 @@ def redraw(template, field, positions, *, metadata, colouring):
 class FrameScene:
     """The prepared scene of one displayed result, captured when first moved."""
 
-    def __init__(self, key, view, project, scene, base):
+    def __init__(self, key, view, project, scene, base, *, sections):
         self.key, self.view = key, view
-        self._source = (project, scene, scene._retained_frame_layout, base)
+        # Its values are published, and charged, by the viewport alone.
+        kept = scene.copy()
+        kept.result_field = None
+        self._source = (project, kept, scene._retained_frame_layout, base, sections)
         self._template = None
 
     def move(self, dataset, field_key, mesh, *, frame, component, scale, limits, colormap, display_units):
         field, descriptor = scenes.read_persisted_display_field(dataset, field_key, frame=frame, component=component)
         if self._source is not None:
-            project, scene, layout, base = self._source
+            project, scene, layout, base, sections = self._source
             self._source = None
             reference = scenes.persisted_reference_positions(dataset, mesh, sorted(mesh.nodes))
-            self._template = capture(project, scene, layout, reference, base)
+            self._template = capture(project, scene, layout, reference, base, sections=sections)
         template = self._template
         if template is None or template.scene.result_mesh is not mesh:
             return None

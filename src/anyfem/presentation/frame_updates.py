@@ -68,6 +68,11 @@ def _members(view,scene):
     return [(key[0],members) for key,members in groups.items()]
 
 
+def _structure(batches):
+    """The batches without one frame's values, which the viewport owns and charges."""
+    return [(replace(mesh,element_scalars=None,node_scalars=None),options) for mesh,options in batches]
+
+
 def prepare_frame(view,scene,previous=None):
     if scene.result_field is None or scene.result_mesh is None:return None
     groups,remaining,schema=_collect(view,scene)
@@ -76,7 +81,7 @@ def prepare_frame(view,scene,previous=None):
         if prepared is None:return None
         # Later frames recognise this layout by comparing ``schema``; the key
         # only has to differ from that of every other layout.
-        layout=FrameLayout(schema,os.urandom(32),prepared[1],prepared[3],scene.result_mesh,prepared[4] if len(prepared)>4 else None,
+        layout=FrameLayout(schema,os.urandom(32),_structure(prepared[1]),prepared[3],scene.result_mesh,prepared[4] if len(prepared)>4 else None,
                            _members(view,scene),prepared[2])
     else:
         batches=[];edges=[];edge_index=0
@@ -92,7 +97,7 @@ def prepare_frame(view,scene,previous=None):
         digest=hashlib.sha256(previous.topology)
         for mesh,options in batches:_digest_value(digest,mesh.positions)
         prepared=(digest.digest(),batches,remaining,edges,previous.node_maps)
-        layout=FrameLayout(schema,previous.topology,batches,edges,scene.result_mesh,previous.node_maps,_members(view,scene),remaining)
+        layout=FrameLayout(schema,previous.topology,_structure(batches),edges,scene.result_mesh,previous.node_maps,_members(view,scene),remaining)
     scene._prepared_result_batches=prepared
     scene._retained_topology_key=layout.topology
     scene._retained_frame_layout=layout

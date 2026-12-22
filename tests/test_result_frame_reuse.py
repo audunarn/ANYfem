@@ -78,3 +78,20 @@ def test_source_ownership_styles_topology_and_overlay_changes_refuse_reuse():
 def test_custom_preparation_methods_stay_on_conservative_path():
     view,mesh=setup();view._face_style=lambda value:('',1.,False)
     assert snapshot(view) is None
+
+
+def test_refused_coordinates_leave_the_earlier_frame_complete():
+    import pytest
+    view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first)
+    handles=(*view._retained_result[1],*view._retained_styles[3]);assert len(handles)>1
+    shown=[handle.mesh for handle in handles]
+    second=scene(mesh,.25,7);prepare_frame(snapshot(view),second,first._retained_frame_layout)
+    accept=MeshHandle.update_positions
+    def update(handle,positions):
+        if handle is handles[-1]:raise ValueError('outside the coordinate range')
+        accept(handle,positions)
+    with patch.object(MeshHandle,'update_positions',update),pytest.raises(ValueError,match='coordinate range'):view.show(second)
+    for handle,old in zip(handles,shown):
+        np.testing.assert_array_equal(handle.mesh.positions,old.positions)
+        np.testing.assert_array_equal(handle.mesh.element_scalars,old.element_scalars)
+    assert view._scene is first

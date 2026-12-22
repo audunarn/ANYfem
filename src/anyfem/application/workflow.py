@@ -2293,7 +2293,8 @@ class WorkbenchWorkflow:
                 if frame_key is not None and getattr(scene,'_retained_frame_layout',None) is not None:
                     from ..presentation.frame_template import FrameScene
                     scene._persisted_frame_scene=FrameScene(frame_key,(preparation_view.visualization,
-                        preparation_view._commercial_selection),self.project,scene,drawn)
+                        preparation_view._commercial_selection),self.project,scene,drawn,
+                        sections=options["show_beam_sections"])
             return scene
         def apply(scene):
             panel = self.panels["Results"]
@@ -2525,7 +2526,7 @@ class WorkbenchWorkflow:
         self._result_revision = getattr(self, "_result_revision", 0) + 1
         if source:
             self._result_source_epoch=getattr(self,'_result_source_epoch',0)+1
-            self._persisted_frame_layout=self._persisted_frame_scene=None
+            self._persisted_frame_layout=self._persisted_frame_scene=self._live_frame_layout=None
         loader=getattr(self,"_result_loader",None)
         if loader is not None:
             loader.invalidate(source=source,reads=reads)

@@ -362,11 +362,14 @@ def scalar_values(field, source_mesh, ids):
     return np.asarray(rows,dtype=np.float32)
 
 
-def prepare_warm_field(field, scene, retained, *, limits=None, display_units='SI (m / Pa)', colormap=None, working_bytes=128*1024*1024, include_scalars=True):
+def prepare_warm_field(field, scene, retained, *, limits=None, display_units='SI (m / Pa)', colormap=None, working_bytes=128*1024*1024, include_scalars=True, colouring=None):
     """Worker-side scalar conversion and software fallback colours."""
     import sys
     from anypostfe.errors import WorkingSetError
-    from ..ui.scene import result_display_metadata, _ramp_color, COLOR_BEAM
+    from ..ui.scene import display_scaling, result_display_metadata, _ramp_color, COLOR_BEAM
+    # Colour in display units, with the arithmetic of a complete drawing.
+    factor,shade_low,shade_high=colouring or display_scaling(field,limits,display_units)
+    field._display_colouring=(factor,shade_low,shade_high)
     count=sum(len(patch.polygons) for patch in scene.faces)+len(scene.lines)
     # Scalar outputs, temporary mean rows and retained colour strings/lists.
     estimate=count*128+sum(len(ids)*32 for ids in retained[2])+16384
@@ -393,10 +396,10 @@ def prepare_warm_field(field, scene, retained, *, limits=None, display_units='SI
             and (per_element or gpu_connectivity is not None) and _has_native_mesh(scene.result_mesh)
             and _native_estimate(scene,retained,field)<=working_bytes):
         range_,palette,legend=result_display_metadata(field,limits=limits,display_units=display_units,colormap=colormap)
-        if type(range_[0]) is float and type(range_[1]) is float and all(map(math.isfinite,range_)):
+        if type(range_[0]) is float and type(range_[1]) is float and all(map(math.isfinite,(*range_,factor,shade_low,shade_high))):
             segments=_decoded_ramp(palette)
     native=None if segments is None else _prepare_native(
-        field,scene,retained,*range_,segments,gpu_connectivity,include_scalars)
+        field,scene,retained,shade_low,shade_high,segments,gpu_connectivity,include_scalars,factor)
     if native is not None:
         _publish_buffers(field,retained,*native,include_scalars)
         return
@@ -422,7 +425,7 @@ def prepare_warm_field(field, scene, retained, *, limits=None, display_units='SI
     else:
         scalars=tuple(np.asarray([element_mean(eid,retained[3],gpu_means,gpu_connectivity) for eid in ids],dtype=np.float32) for ids in retained[2])
     range_,palette,legend=result_display_metadata(field,limits=limits,display_units=display_units,colormap=colormap)
-    low,high=range_
+    low,high=shade_low,shade_high
     decoded=None
     if color_workspace and type(low) is float and type(high) is float:
         decoded=_decoded_ramp(palette)
@@ -435,7 +438,7 @@ def prepare_warm_field(field, scene, retained, *, limits=None, display_units='SI
         # Keep software colours at full precision, independently of the float32
         # GPU scalars. None preserves each primitive's distinct missing colour.
         if np.isfinite(value):
-            position=(float(value)-low)/(high-low)
+            position=(float(value)*factor-low)/(high-low)
             cached=(_decoded_color(position,decoded) if decoded is not None and math.isfinite(position)
                     else _ramp_color(position,palette))
         else:cached=None
@@ -481,11 +484,12 @@ def _publish_buffers(field,retained,scalars,colors,include_scalars):
 
 def refresh_scene_colors(scene):
     """Give a scene that kept an earlier contour's colours those of its field."""
-    if not scene.__dict__.pop('_colors_outdated',False):return
+    colouring=scene.__dict__.pop('_colors_outdated',None)
+    if colouring is None:return
     limits=scene.result_scalar_range
     field=replace(scene.result_field)
     prepare_warm_field(field,scene,(b'',(),(),scene.result_mesh,()),limits=limits,
-                       display_units=None,colormap=scene.result_colormap,include_scalars=False,
+                       display_units=None,colormap=scene.result_colormap,include_scalars=False,colouring=colouring,
                        working_bytes=2**40)
     faces,lines=field._display_buffers[2]
     for index,colors in faces:scene.faces[index]=replace(scene.faces[index],colors=colors)

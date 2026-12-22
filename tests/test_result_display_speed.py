@@ -95,7 +95,7 @@ def first_and_mover(stored, key, component, *, sections=True, overlay=None, **op
         return scene, count
 
     scene, count = canonical(0)
-    frame = FrameScene("key", (camera.visualization, True), stored.project, scene, count)
+    frame = FrameScene("key", (camera.visualization, True), stored.project, scene, count, sections=sections)
 
     def move(at, key=key, component=component, **changed):
         chosen = dict(limits=None, colormap=None, display_units=SI, scale=1.)
@@ -156,7 +156,7 @@ def test_a_scene_the_template_cannot_prove_is_left_to_the_rebuild(stored):
     layout, positions = base._retained_frame_layout, scenes.persisted_reference_positions(
         stored.dataset, stored.mesh, sorted(stored.mesh.nodes))
     capture = lambda scene=base, layout=layout, count=count: frame_template.capture(
-        stored.project, scene, layout, positions, count)
+        stored.project, scene, layout, positions, count, sections=True)
     assert capture() is not None
     assert capture(count=(count[0], count[1], 1)) is None                    # points that move
     assert capture(count=(count[0] - 1, count[1], 0)) is None                # a face too few
@@ -165,6 +165,70 @@ def test_a_scene_the_template_cannot_prove_is_left_to_the_rebuild(stored):
     shifted = replace(layout, batches=[(replace(batch, positions=batch.positions + 1.), options), *layout.batches[1:]])
     assert capture(layout=shifted) is None                                   # vertices not where they were drawn
     assert capture(layout=replace(layout, members=None)) is None
+
+
+def test_beams_without_their_sections_are_not_used_as_template(stored, monkeypatch):
+    # As for beams of no length in the first frame: they may open in the next.
+    with monkeypatch.context() as patch:
+        patch.setattr(scenes, "_add_beam_section_patch", lambda *a, **k: False)
+        canonical, move = first_and_mover(stored, "stress_von_mises", None, scale=50.)
+    assert move(1) is None
+    assert len(canonical(1)[0].faces) > 1
+
+
+def test_a_layout_kept_for_later_frames_holds_no_values(stored):
+    scene = scenes.build_persisted_result_scene(stored.project, stored.mesh, stored.dataset, "stress_von_mises", frame=0)
+    camera = view()
+    for previous in (None, 1):
+        prepare_frame(camera, scene, previous and scene._retained_frame_layout)
+        assert all(m.element_scalars is None and m.node_scalars is None for m, _ in scene._retained_frame_layout.batches)
+        assert any(m.element_scalars is not None for m, _ in scene._prepared_result_batches[1])
+
+
+def test_component_switch_in_engineering_units_has_the_colours_of_a_full_drawing(stored):
+    from anyfem.presentation.retained_results import prepare_warm_field
+    from anyfem.ui.result_display import ENGINEERING_DISPLAY
+    for limits in (None, (-.013, .027)):
+        full = scenes.build_persisted_result_scene(stored.project, stored.mesh, stored.dataset, "stress_von_mises",
+                                                   frame=0, display_units=ENGINEERING_DISPLAY, limits=limits)
+        prepare_frame(view(), full, None)
+        field, _ = scenes.read_persisted_display_field(stored.dataset, "stress_von_mises", frame=0)
+        prepared = full._prepared_result_batches
+        retained = (prepared[0], [], tuple(m.element_ids for m, _ in prepared[1]), stored.mesh, (None,) * len(prepared[1]))
+        for cap in (128 * 1024 * 1024, 300_000):  # array route, then element by element
+            prepare_warm_field(field, full, retained, limits=limits, display_units=ENGINEERING_DISPLAY, working_bytes=cap)
+            faces, lines = field._display_buffers[2]
+            assert [list(colors) for _, colors in faces] == [list(p.colors) for p in full.faces]
+            assert [c for _, c in lines] == [full.lines[i].color for i, _ in lines]
+
+
+def test_replaced_samples_are_not_answered_from_an_earlier_reader(stored):
+    from anyfem.post.access import LiveResultAccess
+    first, second = stored.solution.shapes[:2]
+    live = LiveResultAccess()
+    eid, record = next(iter(first._stress.element_stresses.items()))
+    kept = record["von_mises"]
+    try:
+        before = live.field(first, "von_mises").element_values[eid]
+        live.field(second, "von_mises")
+        record["von_mises"] = np.array(kept) * 3.
+        assert live.field(first, "von_mises").element_values[eid] == pytest.approx(3. * before)
+    finally:
+        record["von_mises"] = kept
+        live.close()
+
+
+def test_a_renamed_entry_is_a_changed_recovery():
+    from anyfem.post.access import LiveResultAccess
+    live, shape = LiveResultAccess(), object()
+    values = np.arange(3.)
+    recovery = SimpleNamespace(element_stresses={1: {"axial": values, "flag": False}})
+    known = live._unchanged_recovery(shape, recovery)
+    assert live._unchanged_recovery(shape, recovery) is known
+    del recovery.element_stresses[1]["flag"]
+    recovery.element_stresses[1]["physical_stress_available"] = False
+    assert live._unchanged_recovery(shape, recovery) is not known
+    live.close()
 
 
 def test_component_read_does_not_copy_the_metadata(stored, monkeypatch):

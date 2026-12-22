@@ -313,8 +313,10 @@ def _recovery_contents(recovered):
     if type(records) is not dict or attributes is None:return None
     rows=list(records.values())
     if set(map(type,rows))-{dict}:return None
-    # Every retained array by identity: a replaced sample is a changed recovery.
-    return [*rows,*chain.from_iterable(map(dict.values,rows)),*attributes.values()],(len(attributes),*map(len,rows))
+    # Every key and retained array by identity: a renamed component or a
+    # replaced sample is a changed recovery.
+    return ([*records,*rows,*chain.from_iterable(rows),*chain.from_iterable(map(dict.values,rows)),
+             *attributes,*attributes.values()],(len(attributes),*map(len,rows)))
 
 
 class LiveResultAccess:
@@ -339,6 +341,7 @@ class LiveResultAccess:
         self._publication_lock=RLock()
         self._recovery_resident = {}
         self._recovery_facts = {}
+        self._used_recovery = None
 
     def _unchanged_recovery(self, shape, recovered):
         """The per-recovery record while the same element records are held.
@@ -360,7 +363,7 @@ class LiveResultAccess:
     def _qualified_stress(self, shape, recovered):
         from types import SimpleNamespace
         from .solver_data import resolve_solution_quantity
-        known=self._unchanged_recovery(shape,recovered)
+        known=self._used_recovery=self._unchanged_recovery(shape,recovered)
         if known is not None and "descriptor" in known:return SimpleNamespace(descriptor=known["descriptor"])
         resolved=resolve_solution_quantity(shape,"stress",recovered=recovered)
         if known is not None:known["descriptor"]=resolved.descriptor
@@ -397,8 +400,14 @@ class LiveResultAccess:
         if reduction not in {"mean","min","max","max_abs"}:raise ValueError(f"unknown reduction: {reduction}")
         key = (id(shape), name)
         item = self._readers.pop(key, None)
+        if item is not None and item[1].source_recovery is not None and getattr(shape,"_stress",None) is not None:
+            # The access outlives a change of case, so a recovery whose records
+            # were replaced meanwhile must not answer with the earlier samples.
+            if self._unchanged_recovery(shape,shape._stress) is not item[1].source_recovery:
+                item[2].close();item=None
         if item is None:
             previous_recovery=getattr(shape,"_stress",None)
+            self._used_recovery=None
             try:
                 provider = ShapeProvider(shape, name, working_bytes=self.working_bytes,cancel_event=cancel_event,
                                          qualify=self._qualified_stress)
@@ -410,6 +419,7 @@ class LiveResultAccess:
                     self._recovery_resident[id(shape)]=(shape,current_recovery,retained_recovery_bytes(shape),True)
                     self._release_recovery(id(shape))
                 raise
+            provider.source_recovery,self._used_recovery=self._used_recovery,None
             provider.case_metadata=source_case_metadata(shape,self.analysis_status)
             provider.source_status=provider.case_metadata["status"]
             current_recovery=getattr(shape,"_stress",None)

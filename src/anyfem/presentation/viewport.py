@@ -128,6 +128,20 @@ def line_colour_snapper(styles, maximum: int = MAX_LINE_STYLE_GROUPS):
     return lambda colour: _snap_hex_colour(colour, step)
 
 
+def _move_together(moves):
+    """Give all batches of one frame their coordinates, or leave all as they were."""
+    done=[]
+    try:
+        for handle,positions in moves:
+            before=handle.mesh.positions
+            if np.array_equal(before,positions):continue
+            handle.update_positions(positions);done.append((handle,before))
+    except Exception as error:
+        for handle,before in reversed(done):handle.update_positions(before)
+        error._frame_unmoved=True
+        raise
+
+
 class SceneViewport:
     """Scene translation and interaction shared by toolkit viewport adapters."""
 
@@ -305,6 +319,7 @@ class SceneViewport:
         """
 
         self._cancel_interaction_restore()
+        displayed = getattr(self, "_scene", None)
         self._scene = scene
         self._grouped_face_hits = {}
         self._grouped_face_hover_keys = {}
@@ -317,7 +332,12 @@ class SceneViewport:
             self._grouped_face_hover_keys.update((ref,key) for ref in group)
         self._interaction_scene = interaction_scene
         self._interaction_scene_active = False
-        self._render_scene(scene, reset_view=reset_view)
+        try:
+            self._render_scene(scene, reset_view=reset_view)
+        except Exception as error:
+            # A refused frame moved nothing: the earlier one is still shown.
+            if getattr(error, "_frame_unmoved", False):self._scene = displayed
+            raise
 
 
     def _render_scene(self, scene: Scene, *, reset_view: bool = False) -> None:
@@ -354,17 +374,17 @@ class SceneViewport:
                 and (previous[0] == retained[0] or same_topology)
                 and len(previous[1]) == len(retained[1])
                 and SceneViewport._retained_result_is_current(self, previous)):
+            styles=getattr(self,"_retained_styles",None)
+            if styles is not None and styles[0] is not previous:styles=None
+            if same_topology:
+                moved=[(handle,mesh.positions) for handle,(mesh,options) in zip(previous[1],retained[1])]
+                if styles is not None:moved.extend((handle,mesh.positions) for handle,mesh in zip(styles[3],retained[3]))
+                _move_together(moved)
             for handle, (mesh, options) in zip(previous[1], retained[1]):
-                if same_topology and not np.array_equal(handle.mesh.positions,mesh.positions):
-                    handle.update_positions(mesh.positions)
                 handle.update_scalar_fields(element_scalars=mesh.element_scalars,node_scalars=mesh.node_scalars)
                 handle.update_appearance(scalar_range=scene.result_scalar_range, colormap=scene.result_colormap)
             current=(retained[0],previous[1],previous[2],scene.result_mesh,retained[4] if len(retained)>4 else (None,)*len(previous[1]))
-            styles=getattr(self,"_retained_styles",None)
-            if styles is not None and styles[0] is previous:
-                if same_topology:
-                    for handle,mesh in zip(styles[3],retained[3]):
-                        if not np.array_equal(handle.mesh.positions,mesh.positions):handle.update_positions(mesh.positions)
+            if styles is not None:
                 self._retained_styles=(current,*styles[1:])
             opacity=getattr(self,"_retained_opacity",None)
             if opacity is not None and opacity[0] is previous:self._retained_opacity=(current,*opacity[1:])
@@ -477,7 +497,7 @@ class SceneViewport:
             complete=complete.copy()
             complete.result_field=field;complete.result_scalar_range=scalar_range
             complete.result_colormap=colormap;complete.legend=legend
-            complete._colors_outdated=True
+            complete._colors_outdated=field._display_colouring
             self._visibility_scene=complete
         from .retained_results import discard_prepared_field
         discard_prepared_field(field)
