@@ -7,6 +7,7 @@ observed afresh on the next query rather than retaining stale engine cache data.
 from __future__ import annotations
 from itertools import chain
 import operator
+import sys
 import numpy as np
 from contextvars import ContextVar
 from contextlib import contextmanager
@@ -369,10 +370,27 @@ class LiveResultAccess:
         if known is not None:known["descriptor"]=resolved.descriptor
         return resolved
 
+    def _retire_changed_recovery(self, shape):
+        """Drop every reader of samples that ``shape`` no longer holds.
+
+        The access outlives a change of case, so a recovery that was cleared or
+        given other records meanwhile must neither answer with the earlier
+        samples nor keep them alive outside the cache budget. Samples are not
+        edited in place; a new recovery holds new arrays.
+        """
+        held=[key for key,(owner,provider,_) in self._readers.items()
+              if owner is shape and provider.source_recovery is not None]
+        if not held:return
+        current=self._unchanged_recovery(shape,getattr(shape,"_stress",None))
+        if current is None:self._recovery_facts.pop(id(shape),None)
+        for key in held:
+            if self._readers[key][1].source_recovery is not current:self._readers.pop(key)[2].close()
+
     def _recovery_bytes(self, shape):
         known=self._unchanged_recovery(shape,getattr(shape,"_stress",None))
         if known is None:return retained_recovery_bytes(shape)
-        if "bytes" not in known:known["bytes"]=retained_recovery_bytes(shape)
+        if "bytes" not in known:
+            known["bytes"]=retained_recovery_bytes(shape)+sys.getsizeof(known["records"])+sys.getsizeof(known["sizes"])
         return known["bytes"]
 
     def field(self, shape, name, *, reduction="mean", cancel_event=None):
@@ -399,12 +417,8 @@ class LiveResultAccess:
             raise RuntimeError("result access is closed")
         if reduction not in {"mean","min","max","max_abs"}:raise ValueError(f"unknown reduction: {reduction}")
         key = (id(shape), name)
+        self._retire_changed_recovery(shape)
         item = self._readers.pop(key, None)
-        if item is not None and item[1].source_recovery is not None and getattr(shape,"_stress",None) is not None:
-            # The access outlives a change of case, so a recovery whose records
-            # were replaced meanwhile must not answer with the earlier samples.
-            if self._unchanged_recovery(shape,shape._stress) is not item[1].source_recovery:
-                item[2].close();item=None
         if item is None:
             previous_recovery=getattr(shape,"_stress",None)
             self._used_recovery=None

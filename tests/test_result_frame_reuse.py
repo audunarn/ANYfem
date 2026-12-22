@@ -3,6 +3,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 import numpy as np
+import pytest
 from any3dview.retained import MeshHandle
 from any3dview.selection import PickOwner,PickBinding
 from anyfem.post.fields import Field
@@ -80,16 +81,17 @@ def test_custom_preparation_methods_stay_on_conservative_path():
     assert snapshot(view) is None
 
 
-def test_refused_coordinates_leave_the_earlier_frame_complete():
-    import pytest
+@pytest.mark.parametrize('when',['before','after'])
+def test_refused_coordinates_leave_the_earlier_frame_complete(when):
     view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first)
     handles=(*view._retained_result[1],*view._retained_styles[3]);assert len(handles)>1
     shown=[handle.mesh for handle in handles]
     second=scene(mesh,.25,7);prepare_frame(snapshot(view),second,first._retained_frame_layout)
     accept=MeshHandle.update_positions
     def update(handle,positions):
+        if when=='after':accept(handle,positions)
         if handle is handles[-1]:raise ValueError('outside the coordinate range')
-        accept(handle,positions)
+        if when=='before':accept(handle,positions)
     with patch.object(MeshHandle,'update_positions',update),pytest.raises(ValueError,match='coordinate range'):view.show(second)
     for handle,old in zip(handles,shown):
         np.testing.assert_array_equal(handle.mesh.positions,old.positions)

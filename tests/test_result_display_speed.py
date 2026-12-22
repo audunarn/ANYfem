@@ -218,6 +218,26 @@ def test_replaced_samples_are_not_answered_from_an_earlier_reader(stored):
         live.close()
 
 
+def test_changed_recovery_retires_all_its_readers(stored):
+    from anyfem.post.access import LiveResultAccess
+    shape = stored.solution.shapes[2]
+    recovery, live = shape._stress, LiveResultAccess()
+    try:
+        for name in ("von_mises", "membrane_xx", "uz"):
+            live.field(shape, name)
+        eid, record = next(iter(recovery.element_stresses.items()))
+        changed = {**recovery.element_stresses, eid: dict(record)}
+        shape._stress = SimpleNamespace(**{**vars(recovery), "element_stresses": changed})
+        live.field(shape, "von_mises")
+        assert sorted(name for _, name in live._readers) == ["uz", "von_mises"]
+        shape._stress = None  # cleared by its owner: recovered anew, not answered from the old one
+        live.field(shape, "membrane_xx")
+        assert shape._stress is not None and sorted(name for _, name in live._readers) == ["membrane_xx", "uz"]
+    finally:
+        live.close()
+        shape._stress = recovery
+
+
 def test_a_renamed_entry_is_a_changed_recovery():
     from anyfem.post.access import LiveResultAccess
     live, shape = LiveResultAccess(), object()

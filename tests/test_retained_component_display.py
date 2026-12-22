@@ -147,3 +147,25 @@ def test_notes_of_other_results_do_not_visit_the_model():
     app.project.presentation = {"annotations": [dict(field="other", unit="Pa", component="c", pins=[1]),
                                                 dict(field="s", unit="Pa", component="c", pins=[1], hidden=True)]}
     owner.update_annotations(panel)
+
+
+def test_qt_visibility_does_not_keep_a_refused_frame(monkeypatch):
+    pytest.importorskip("PySide6")
+    from anyfem.presentation.visibility import SelectionVisibility
+    from anyfem.ui.qt.viewport import QtViewport
+    mesh = model()
+    earlier, refused = object(), drawing(mesh, fields(mesh)[0])
+
+    def show(self, visible, **options):
+        error = ValueError("coordinates")
+        error._frame_unmoved = True
+        raise error
+
+    monkeypatch.setattr(SceneViewport, "show", show)
+    instance = QtViewport.__new__(QtViewport)
+    instance.__dict__.update(_window=SimpleNamespace(project=SimpleNamespace(document_id="d"), mesh=None, active_job_id=None),
+                             _visibility_mesh=None, _visibility_job=None, _visibility_scene=earlier,
+                             _visibility_interaction_scene=earlier, visibility=SelectionVisibility())
+    with pytest.raises(ValueError):
+        QtViewport.show(instance, refused)
+    assert instance._visibility_scene is earlier and instance._visibility_interaction_scene is earlier

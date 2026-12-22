@@ -128,6 +128,9 @@ def line_colour_snapper(styles, maximum: int = MAX_LINE_STYLE_GROUPS):
     return lambda colour: _snap_hex_colour(colour, step)
 
 
+_DISPLAYED_STATE = ("_scene", "_interaction_scene", "_interaction_scene_active", "_grouped_face_hits", "_grouped_face_hover_keys")
+
+
 def _move_together(moves):
     """Give all batches of one frame their coordinates, or leave all as they were."""
     done=[]
@@ -135,9 +138,13 @@ def _move_together(moves):
         for handle,positions in moves:
             before=handle.mesh.positions
             if np.array_equal(before,positions):continue
-            handle.update_positions(positions);done.append((handle,before))
+            done.append((handle,before));handle.update_positions(positions)
     except Exception as error:
-        for handle,before in reversed(done):handle.update_positions(before)
+        for handle,before in reversed(done):
+            if handle.mesh.positions is before:continue
+            # A refusing redraw reports again after taking the coordinates back.
+            try:handle.update_positions(before)
+            except Exception:pass
         error._frame_unmoved=True
         raise
 
@@ -319,7 +326,7 @@ class SceneViewport:
         """
 
         self._cancel_interaction_restore()
-        displayed = getattr(self, "_scene", None)
+        displayed = {name: self.__dict__[name] for name in _DISPLAYED_STATE if name in self.__dict__}
         self._scene = scene
         self._grouped_face_hits = {}
         self._grouped_face_hover_keys = {}
@@ -336,7 +343,7 @@ class SceneViewport:
             self._render_scene(scene, reset_view=reset_view)
         except Exception as error:
             # A refused frame moved nothing: the earlier one is still shown.
-            if getattr(error, "_frame_unmoved", False):self._scene = displayed
+            if getattr(error, "_frame_unmoved", False):self.__dict__.update(displayed)
             raise
 
 
@@ -467,7 +474,10 @@ class SceneViewport:
         from dataclasses import replace
         if not valid:
             from .retained_results import prepare_warm_field
-            prepare_warm_field(field,self._scene,retained,colormap=colormap,limits=scalar_range)
+            # Another request's batches: keep the colouring of this one's units.
+            colouring=getattr(field,"_display_colouring",None)
+            if colouring is not None and (colouring[1]/colouring[0],colouring[2]/colouring[0])!=tuple(scalar_range):colouring=None
+            prepare_warm_field(field,self._scene,retained,colormap=colormap,limits=scalar_range,colouring=colouring)
             prepared=field._display_buffers
         scene=self._scene.copy()
         scene.result_field=field;scene.result_scalar_range=scalar_range;scene.result_colormap=colormap;scene.legend=legend

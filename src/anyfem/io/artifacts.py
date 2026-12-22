@@ -552,7 +552,7 @@ class ResultField:
 
     def read_component(self, component, frame=0):
         reader=self.dataset.result_reader()
-        descriptor=next(d for d in self.dataset.transport_descriptors(self.key) if d["component"]==component)
+        descriptor=next(d for d in self.dataset._transport_descriptors(self.key) if d["component"]==component)
         cases=descriptor.get("case_ids",tuple(c["case_id"] for c in reader.cases()))
         index=0 if frame is None else int(frame)
         if index<0 or index>=len(cases):raise IndexError("quantity-local frame is unavailable")
@@ -579,7 +579,7 @@ class ResultField:
             matches=[i for i,current in enumerate(frames) if current==value]
             if len(matches)!=1:raise UnavailableFieldError(f"{self.key}: no quantity row at root frame {index}")
             return matches[0]
-        transport=self.dataset.transport_descriptors(self.key)[0]
+        transport=self.dataset._transport_descriptors(self.key)[0]
         if len(self.shape)==1 and tuple(transport["component_shape"])==self.shape:
             if len(root)>1:raise UnavailableFieldError(f"{self.key}: source frame association is undeclared")
             return None
@@ -590,7 +590,7 @@ class ResultField:
     def read(self, frame: int | slice | None = None) -> np.ndarray:
         from ..post.access import read_sidecar_field
         return read_sidecar_field(self.dataset.path, self.key, self.shape, frame, reader=self.dataset.result_reader(),
-                                  descriptors=self.dataset.transport_descriptors(self.key))
+                                  descriptors=self.dataset._transport_descriptors(self.key))
 
 
 
@@ -647,7 +647,7 @@ class LazyResultDataset:
                           frames=reader.frames(),tables=reader.table_keys())
         return self
 
-    def transport_descriptors(self,key):
+    def _transport_descriptors(self,key):
         """Per-component storage records of one field, for reading only.
 
         The reader hands out deep copies, and stress provenance grows with

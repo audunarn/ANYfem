@@ -284,6 +284,7 @@ class QtViewport(SceneViewport):
         # Visibility and style can redraw a previous contour while a new job
         # is loading. Only a newly published result owns a new document/job ID.
         new_result = scene is not self._visibility_scene and scene is not getattr(self, "_scene", None)
+        displayed = self._visibility_scene, self._visibility_interaction_scene
         self._visibility_scene = scene
         self._visibility_interaction_scene = interaction_scene
         visible = self.visibility.filter_scene(scene)
@@ -296,8 +297,14 @@ class QtViewport(SceneViewport):
             # frame is uploaded as a new model instead of moving its vertices.
             if '_retained_topology_key' in scene.__dict__:
                 visible._retained_topology_key = scene._retained_topology_key
-        super().show(visible, interaction_scene=self.visibility.filter_scene(interaction_scene),
-                     reset_view=reset_view)
+        try:
+            super().show(visible, interaction_scene=self.visibility.filter_scene(interaction_scene),
+                         reset_view=reset_view)
+        except Exception as error:
+            # Show and Hide must not publish a frame that was refused.
+            if getattr(error, "_frame_unmoved", False):
+                self._visibility_scene, self._visibility_interaction_scene = displayed
+            raise
         if scene.result_mesh is None:
             self.displayed_result_identity = None
         elif new_result:
