@@ -494,6 +494,9 @@ class SceneViewport:
         # Colours changed, never the drawn primitives or their owners.
         if '_element_index' in self._scene.__dict__:scene._element_index=self._scene._element_index
         self._scene=scene
+        # The sampled drawing for camera gestures has the previous contour.
+        self._interaction_scene=None
+        if hasattr(self,'_visibility_interaction_scene'):self._visibility_interaction_scene=None
         from .retained_results import snapshot_appearance_field
         scene._appearance_field=snapshot_appearance_field(field)
         complete=getattr(self, '_visibility_scene', None)

@@ -395,7 +395,11 @@ class LiveResultAccess:
 
     def field(self, shape, name, *, reduction="mean", cancel_event=None):
         with self._cache_operation(cancel_event=cancel_event):
-            return self._field(shape,name,reduction=reduction,cancel_event=cancel_event)
+            try:return self._field(shape,name,reduction=reduction,cancel_event=cancel_event)
+            finally:
+                # Facts hold the recovery's arrays: keep them only while it is charged.
+                self._used_recovery=None
+                for shape_id in self._recovery_facts.keys()-self._recovery_resident.keys():del self._recovery_facts[shape_id]
 
     @contextmanager
     def _cache_operation(self,*,wait=True,cancel_event=None):

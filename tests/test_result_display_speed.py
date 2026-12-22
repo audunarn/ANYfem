@@ -238,6 +238,20 @@ def test_changed_recovery_retires_all_its_readers(stored):
         shape._stress = recovery
 
 
+def test_a_refused_query_keeps_no_recovery(stored):
+    from anypostfe.errors import WorkingSetError
+    from anyfem.post.access import LiveResultAccess
+    live = LiveResultAccess(working_bytes=2000)
+    try:
+        for shape in stored.solution.shapes:
+            with pytest.raises(WorkingSetError):
+                live.field(shape, "von_mises")
+            assert not live._recovery_facts and live._used_recovery is None
+            assert shape._stress is not None
+    finally:
+        live.close()
+
+
 def test_a_renamed_entry_is_a_changed_recovery():
     from anyfem.post.access import LiveResultAccess
     live, shape = LiveResultAccess(), object()

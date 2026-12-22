@@ -96,11 +96,13 @@ def test_shown_again_after_a_switch_draws_the_current_component():
         def __init__(self):
             self._scene, self._visibility_scene = visible, complete
             self._retained_result = (b"g", (), (), mesh, ())
+            self._interaction_scene = self._visibility_interaction_scene = object()  # sampled from the first contour
             self.canvas = self._retained_result_canvas = SimpleNamespace(redraw=lambda: None)
 
     view = View()
     prepare_warm_field(second, visible, view._retained_result, limits=(-2., 3.), colormap=PALETTES[0])
     assert view.update_result_field(second, scalar_range=(-2., 3.), colormap=PALETTES[0], legend={"title": "t"})
+    assert view._interaction_scene is None and view._visibility_interaction_scene is None
     shown = view._visibility_scene
     assert shown.result_field.name == "t"
     from anyfem.presentation.retained_results import refresh_scene_colors
