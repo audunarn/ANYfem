@@ -176,6 +176,20 @@ def test_beams_without_their_sections_are_not_used_as_template(stored, monkeypat
     assert len(canonical(1)[0].faces) > 1
 
 
+def test_the_frame_template_releases_the_first_coordinates(stored):
+    _canonical, move = first_and_mover(stored, "stress_von_mises", None, scale=50.)
+    moved = move(1)
+    template = move.__closure__[[c.cell_contents.__class__ for c in move.__closure__].index(FrameScene)].cell_contents._template
+    owned = {id(p.base): p.base.nbytes for patch in template.scene.faces for p in patch.polygons}
+    owned.update((id(line.points.base), line.points.base.nbytes) for line in template.scene.lines)
+    assert sum(owned.values()) <= 24 * 8
+    assert template.layout.batches is None and template.layout.edges is None
+    # What the canonical route may move next is the displayed frame.
+    batches = moved._prepared_result_batches[1]
+    for (kept, _), (drawn, _) in zip(moved._retained_frame_layout.batches, batches):
+        assert np.shares_memory(kept.positions, drawn.positions) and kept.element_scalars is None
+
+
 def test_a_layout_kept_for_later_frames_holds_no_values(stored):
     scene = scenes.build_persisted_result_scene(stored.project, stored.mesh, stored.dataset, "stress_von_mises", frame=0)
     camera = view()

@@ -2301,6 +2301,8 @@ class WorkbenchWorkflow:
                         preparation_view._commercial_selection),self.project,scene,drawn,
                         sections=options["show_beam_sections"])
             return scene
+        selection_of=getattr(panel,"_display_selection",None)
+        requested_selection=selection_of() if callable(selection_of) else None
         def apply(scene):
             panel = self.panels["Results"]
             access=getattr(self,"_live_result_access",None)
@@ -2336,6 +2338,11 @@ class WorkbenchWorkflow:
                     return
                 self._persisted_geometry_key=None
                 if access is not None:access.discard_publication()
+                if callable(selection_of) and selection_of()!=requested_selection:
+                    # Another result was chosen meanwhile: draw that one.
+                    if on_cancel is not None:on_cancel()
+                    panel.show_results()
+                    return _DRAWN_LATER
                 self.show_persisted_result(field_key,frame=frame,component=component,scale=scale,limits=limits,on_ready=on_ready,on_cancel=on_cancel)
                 return _DRAWN_LATER
             result_mesh=scene.result_mesh

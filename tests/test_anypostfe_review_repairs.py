@@ -216,7 +216,7 @@ def test_persisted_overlay_change_rebuilds_and_warm_legend_keeps_component(tmp_p
     assert len(calls)==2 and calls[-1]['show_nodes']
     dataset.close()
 
-@pytest.mark.parametrize('refusal',['worker','update','reserve'])
+@pytest.mark.parametrize('refusal',['worker','update','reserve','newer selection'])
 def test_persisted_switch_too_large_for_the_drawn_batches_is_drawn_anew(tmp_path,monkeypatch,refusal):
     import anyfem.application.workflow as workflow
     from anyfem.application.workflow import WorkbenchWorkflow
@@ -267,7 +267,7 @@ def test_persisted_switch_too_large_for_the_drawn_batches_is_drawn_anew(tmp_path
                 return value
             return load(marked,publish,**kwargs)
         app._request_result=mark
-    elif refusal=='update':app.viewport.update_result_field=refuse
+    elif refusal in ('update','newer selection'):app.viewport.update_result_field=refuse
     else:
         reserve=access.reserve_publication;refusals=[]
         def once(*args,**kwargs):
@@ -275,6 +275,15 @@ def test_persisted_switch_too_large_for_the_drawn_batches_is_drawn_anew(tmp_path
             return reserve(*args,**kwargs)
         access.reserve_publication=once
     switched=len(legends)
+    if refusal=='newer selection':
+        chosen=['yy'];newer=[]
+        panel._display_selection=lambda:chosen[0]
+        panel.show_results=lambda:newer.append(chosen[0])
+        def late(*args,**kwargs):chosen[0]='zz';refuse()
+        app.viewport.update_result_field=late
+        app.show_persisted_result('stress',frame=1,component='xx',scale=0)
+        assert newer==['zz'] and len(calls)==1 and outcomes[-1] is workflow._DRAWN_LATER
+        dataset.close();return
     app.show_persisted_result('stress',frame=1,component='xx',scale=0)
     assert len(calls)==2 and len(shown)==2 and len(legends)==switched
     # The redraw finishes inside the refused switch, which records nothing.

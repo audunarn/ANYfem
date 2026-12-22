@@ -6,13 +6,13 @@ prepared, so the first complete scene is the template of the later ones.
 Anything this module does not recognise returns ``None`` and is rebuilt by the
 canonical route in :mod:`anyfem.ui.scene`.
 """
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from itertools import chain
 import hashlib
 import numpy as np
 
 from ..ui import scene as scenes
-from .frame_updates import FrameLayout
+from .frame_updates import FrameLayout, _structure
 from .retained_results import (_decoded_ramp, _digest_value, _has_native_mesh, _native_connectivity,
                                _prepare_native, _scene_elements, _NO_ELEMENT, scalar_values)
 
@@ -28,6 +28,8 @@ class FrameTemplate:
     sections: list                 # (corners, reference z, beam indices, face indices)
     lines: int
     batch_rows: list               # vertex rows of every retained batch
+    batches: list = None           # (mesh type, its arrays but coordinates and values, options)
+    edges: list = None             # (mesh type, its arrays but coordinates)
 
 
 def _unit(vectors):
@@ -142,7 +144,36 @@ def capture(project, scene, layout, reference, base, *, sections):
     kept.result_field = None
     kept._element_index = scene._element_index
     template = FrameTemplate(kept, layout, reference, shells, shell_rows, beam_rows, sections, line_count, [])
-    return template if _locate_batches(template, face_ids, line_ids) else None
+    if not _locate_batches(template, face_ids, line_ids):
+        return None
+    _drop_coordinates(template, face_count)
+    return template
+
+
+def _structure_of(mesh):
+    return type(mesh), {item.name: getattr(mesh, item.name) for item in fields(mesh)
+                        if item.name not in ("positions", "element_scalars", "node_scalars")}
+
+
+def _drop_coordinates(template, face_count):
+    """Release the first frame: every frame computes its own coordinates."""
+    scene, layout, blanks = template.scene, template.layout, {}
+
+    def blank(points):
+        size = len(points)
+        if size not in blanks:
+            blanks[size] = np.broadcast_to(np.zeros(3), (size, 3))
+        return blanks[size]
+
+    for index in range(face_count):
+        patch = scene.faces[index]
+        scene.faces[index] = replace(patch, polygons=list(map(blank, patch.polygons)))
+    for index in range(template.lines):
+        line = scene.lines[index]
+        scene.lines[index] = replace(line, points=blank(line.points))
+    template.batches = [(*_structure_of(mesh), options) for mesh, options in layout.batches]
+    template.edges = [_structure_of(mesh) for mesh in layout.edges]
+    template.layout = replace(layout, batches=None, edges=None)
 
 
 def _primitives(template, positions):
@@ -205,7 +236,7 @@ def redraw(template, field, positions, *, metadata, colouring):
     connectivity = _native_connectivity(mesh)
     if segments is None or connectivity is None or not np.isfinite((*range_, *colouring)).all():
         return None
-    retained = (None, None, tuple(batch.element_ids for batch, _ in layout.batches), mesh)
+    retained = (None, None, tuple(arrays["element_ids"] for _kind, arrays, _options in template.batches), mesh)
     colours = _prepare_native(field, old, retained, low, high, segments, connectivity, False, factor)
     primitives = _primitives(template, positions)
     if colours is None or primitives is None:
@@ -237,17 +268,18 @@ def redraw(template, field, positions, *, metadata, colouring):
     # Owner records are shared with the template, so its element index holds.
     scene._element_index = old._element_index
     batches, edges, edge_index = [], [], 0
-    for batch_index, ((prior, options), rows) in enumerate(zip(layout.batches, template.batch_rows)):
+    for batch_index, ((kind, arrays, options), rows) in enumerate(zip(template.batches, template.batch_rows)):
         points = vertices[rows]
         node_ids = None if layout.node_maps is None else layout.node_maps[batch_index]
         by_node = not field.per_element and node_ids is not None
-        batches.append((replace(
-            prior, positions=points,
-            element_scalars=None if by_node else scalar_values(field, mesh, prior.element_ids),
+        batches.append((kind(
+            **arrays, positions=points,
+            element_scalars=None if by_node else scalar_values(field, mesh, arrays["element_ids"]),
             node_scalars=np.asarray([field.node_values.get(node, np.nan) for node in node_ids], dtype=np.float32) if by_node else None),
             dict(options, scalar_range=range_, colormap=palette)))
         if layout.members[batch_index][0] == 'face':
-            edges.append(replace(layout.edges[edge_index], positions=points)); edge_index += 1
+            edge_kind, edge_arrays = template.edges[edge_index]
+            edges.append(edge_kind(**edge_arrays, positions=points)); edge_index += 1
     digest = hashlib.sha256(layout.topology)
     for batch, _options in batches:
         _digest_value(digest, batch.positions)
@@ -256,7 +288,8 @@ def redraw(template, field, positions, *, metadata, colouring):
     remaining.result_colormap, remaining.result_scalar_range = palette, range_
     scene._prepared_result_batches = (digest.digest(), batches, remaining, edges, layout.node_maps)
     scene._retained_topology_key = layout.topology
-    scene._retained_frame_layout = layout
+    # A layout for the canonical route holds the coordinates now displayed.
+    scene._retained_frame_layout = replace(layout, batches=_structure(batches), edges=edges)
     return scene
 
 
