@@ -2326,9 +2326,9 @@ class WorkbenchWorkflow:
             if warm:
                 from ..ui.scene import persisted_display_metadata
                 field,descriptor=scene
-                range_,palette,legend=persisted_display_metadata(field,descriptor,component,limits=limits,display_units=options["display_units"],colormap=options["colormap"])
                 accepted=False
                 if not refused:
+                    range_,palette,legend=persisted_display_metadata(field,descriptor,component,limits=limits,display_units=options["display_units"],colormap=options["colormap"])
                     # Too large to prepare for the drawn batches: draw anew.
                     try:accepted=self.viewport.update_result_field(field,scalar_range=range_,colormap=palette,legend=legend)
                     except WorkingSetError:pass

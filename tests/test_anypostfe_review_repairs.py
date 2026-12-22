@@ -291,6 +291,10 @@ def test_persisted_switch_too_large_for_the_drawn_batches_is_drawn_anew(tmp_path
                                   on_cancel=lambda:finished.append('cancelled'))
         assert queued==[True] and selections==[None,('yy',)] and finished==['ready'] and len(calls)==2
         dataset.close();return
+    if refusal in ('worker','reserve'):
+        # Refused before publication: the values are not read for a legend.
+        from anyfem.ui import scene as scenes
+        monkeypatch.setattr(scenes,'persisted_display_metadata',lambda *args,**kwargs:pytest.fail('legend of a refused field'))
     app.show_persisted_result('stress',frame=1,component='xx',scale=0)
     assert len(calls)==2 and len(shown)==2 and len(legends)==switched
     # The redraw finishes inside the refused switch, which records nothing.
