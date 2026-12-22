@@ -167,6 +167,9 @@ def _double_samples(field):
 def _element_values(field, connectivity, ids):
     """Full-precision display value per element ID; NaN where unavailable.
 
+    Infinite where the mean of finite samples overflowed, whatever came of it:
+    such a field is left to the per-element route and its error settings.
+
     Same reductions as the per-element route: numpy means over each complete
     finite nodal set, computed in blocks of equal connectivity width.
     """
@@ -188,7 +191,9 @@ def _element_values(field, connectivity, ids):
         nodes=chain.from_iterable(rows[i] for i in members.tolist())
         samples=np.fromiter(map(get,nodes,repeat(np.nan)),dtype=np.float64,count=width*len(members)).reshape(-1,width)
         complete=np.isfinite(samples).all(axis=1)
-        values[members[complete]]=np.mean(samples[complete],axis=1)
+        means=np.mean(samples[complete],axis=1)
+        means[~np.isfinite(means)]=np.inf
+        values[members[complete]]=means
     return values
 
 

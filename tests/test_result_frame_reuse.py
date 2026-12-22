@@ -338,7 +338,11 @@ def test_a_redraw_of_the_same_geometry_accepts_what_a_new_drawing_accepts(before
 
 def test_a_redraw_that_fails_midway_leaves_no_mixed_contour():
     view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first);handles=list(view._retained_result[1])
+    calls=[];clear,redraw=view.canvas.clear,view.canvas.redraw
+    view.canvas.clear=lambda **options:(calls.append('clear'),clear(**options))
+    view.canvas.redraw=lambda:(calls.append('redraw'),redraw())
     second=scene(mesh,value=9);prepare_frame(snapshot(view),second)
     with patch.object(MeshHandle,'update_appearance',side_effect=RuntimeError('lost')),pytest.raises(RuntimeError,match='lost'):view.show(second)
     assert view._retained_result is None and all(handle.removed for handle in handles)
+    assert calls==['clear','redraw']  # or the host keeps showing the last picture
     view.show(second);assert view._retained_result[1][0].mesh.element_scalars.tolist()==[9.]

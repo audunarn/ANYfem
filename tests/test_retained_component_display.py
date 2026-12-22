@@ -343,3 +343,25 @@ def test_a_tiny_value_is_coloured_whatever_numpy_reports(name):
     with np.errstate(all="raise"):
         colours = results.element_display_colors(field, mesh, palette, 0., 1., 1.)
     assert colours == {1: _ramp_color(1e-310, palette), 2: _ramp_color(1., palette)}
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_an_overflowing_mean_is_not_taken_for_a_missing_value(strict):
+    from anyfem.presentation import retained_results as results
+    from anyfem.ui.scene import RESULT_COLORMAPS
+    mesh = Mesh()
+    mesh.nodes.update({node: (float(node), 0., 0.) for node in range(1, 9)})
+    mesh.quads[1] = tuple(range(1, 9))
+    values = [1., 2., 3., 4., 1e308, 1e308, -1e308, -1e308]
+    field = Field("n", "Pa", node_values=dict(enumerate(values, 1)))
+    palette = RESULT_COLORMAPS["Cool-warm"]
+    with np.errstate(over="raise" if strict else "ignore", invalid="raise" if strict else "ignore"):
+        assert results.element_display_colors(field, mesh, palette, 0., 10., 1.) is None
+        if strict:
+            with pytest.raises(FloatingPointError):
+                np.mean(values)
+    # Finite samples with a finite mean and a missing sample are as before.
+    field = Field("n", "Pa", node_values=dict(enumerate([1.] * 8, 1)))
+    assert results.element_display_colors(field, mesh, palette, 0., 10., 1.) == {1: _ramp_color(.1, palette)}
+    field = Field("n", "Pa", node_values=dict(enumerate([1.] * 7, 1)))
+    assert results.element_display_colors(field, mesh, palette, 0., 10., 1.) == {}

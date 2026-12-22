@@ -536,6 +536,7 @@ class SceneViewport:
         self._retained_styles = self._retained_opacity = self._retained_scene = None
         self.canvas.clear(keep_canvas=True)
         self._clear_hover_state()
+        self.canvas.redraw()  # a host may keep the last picture until then
 
     def _cancel_interaction_restore(self) -> None:
         handle = self._interaction_restore_after_id
