@@ -289,12 +289,11 @@ class QtViewport(SceneViewport):
         # Scene.copy deliberately drops transient preparation. Only an exact,
         # unfiltered copy can consume the producer's already prepared batches.
         prepared = scene.__dict__.pop('_prepared_result_batches', None)
+        hidden, remaining = scene.__dict__.pop('_prepared_visible_batches', (None, None))
+        if remaining is not None and hidden == self.visibility.hidden:
+            visible._prepared_result_batches = remaining
         if not self.visibility.hidden and prepared is not None:
             visible._prepared_result_batches = prepared
-            # The batches' topology identity travels with them: without it every
-            # frame is uploaded as a new model instead of moving its vertices.
-            if '_retained_topology_key' in scene.__dict__ and self._canvas_content() is not None:
-                visible._retained_topology_key = scene._retained_topology_key
         try:
             super().show(visible, interaction_scene=self.visibility.filter_scene(interaction_scene),
                          reset_view=reset_view)

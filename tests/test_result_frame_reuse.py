@@ -190,16 +190,6 @@ def test_large_arrays_are_identified_without_a_copy():
     finally:tracemalloc.stop()
 
 
-def test_hover_is_cleared_when_the_drawing_moves_and_kept_when_it_does_not():
-    view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first)
-    view._clear_hover_state=lambda:SceneViewport._clear_hover_state(view)
-    left=[];view._on_hover=left.append;view._hovered=view._hover_key='element:1'
-    same=scene(mesh,0,5);prepare_frame(snapshot(view),same,first._retained_frame_layout);view.show(same)
-    assert view._hovered=='element:1' and not left
-    moved=scene(mesh,.25,7);prepare_frame(snapshot(view),moved,first._retained_frame_layout);view.show(moved)
-    assert view._hovered is None and left==[None]
-
-
 @pytest.mark.parametrize('cap',['colours of the new frame','too small','settings changed','shown again','software'])
 def test_a_prepared_live_frame_is_charged_for_its_own_colours(cap):
     from anyfem.application.workflow import WorkbenchWorkflow
@@ -284,23 +274,6 @@ def test_a_component_that_cannot_be_taken_back_is_replaced_by_the_earlier_contou
     assert [handle.mesh.element_scalars.tolist() for handle in view._retained_result[1]]==[[2.],[3.]]
 
 
-def test_moving_the_drawing_also_resets_the_hover_of_the_viewer():
-    view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first)
-    calls=[];canvas=view.canvas;canvas.preselected_key='element:1'
-    canvas.set_preselection=lambda key:calls.append(('preselection',key))
-    canvas.set_hover_callback=lambda callback:calls.append(('hover',callback))
-    canvas.update_selection_config=lambda **changes:calls.append(('clicks',tuple(changes)))
-    moved=scene(mesh,.25,7);prepare_frame(snapshot(view),moved,first._retained_frame_layout);view.show(moved)
-    assert calls==[('preselection',None),('hover',None),('clicks',())]
-
-
-def test_the_viewer_reports_the_same_owner_again_after_the_reset():
-    from any3dview.retained_viewer import RetainedViewer
-    viewer=object.__new__(RetainedViewer)
-    viewer._hover_key='element:1';viewer.set_hover_callback(None)
-    assert viewer._hover_key is None
-
-
 def test_a_line_without_a_segment_is_prepared():
     view,mesh=setup();drawn=scene(mesh);drawn.lines=[Polyline(MeshEntityRef('element',2),np.zeros((1,3)))]
     batches=prepare(view,drawn)[1]
@@ -320,23 +293,24 @@ def test_annotations_are_drawn_again_when_the_canvas_was_cleared():
     assert view._scene is first and view._drawing_count>count
 
 
-@pytest.mark.parametrize('what',['marker','gesture','nothing'])
-def test_only_a_quiet_view_is_moved_in_any_frontend(what):
-    view,mesh=setup();canvas=view.canvas;canvas._entries={};canvas._world_text=[];canvas._selection_press=None
-    add=canvas.add_mesh_arrays;clear=canvas.clear
-    def added(mesh_,**options):
-        handle=add(mesh_,**options);canvas._entries[len(canvas._entries)]=handle;return handle
-    def cleared(**options):
-        canvas._entries.clear();canvas._world_text.clear();canvas._selection_press=None;clear(**options)
-    canvas.add_mesh_arrays=added;canvas.clear=cleared
-    layout=None;frames=[]
-    for z in (0.,1.,1.,2.):
-        frame=scene(mesh,z);prepare_frame(snapshot(view),frame,layout);layout=frame._retained_frame_layout
-        view.show(frame);frames.append(tuple(view._retained_result[1]))
-        if len(frames)==2:
-            # The next frame has the same coordinates and does not clear the canvas.
-            if what=='marker':canvas._world_text.append({'at':1.})
-            elif what=='gesture':canvas._selection_press=(12,34)
-    assert frames[0]==frames[1]==frames[2]
-    assert (frames[3]==frames[2])==(what=='nothing')
-    assert not canvas._world_text and canvas._selection_press is None
+@pytest.mark.parametrize('step',['frame','component'])
+def test_a_drawing_that_cannot_be_restored_is_not_switched(step):
+    view,mesh=setup();first=scene(mesh);view.show(first)
+    add=view.canvas.add_mesh_arrays;uploads=[]
+    def limited(mesh_,**options):
+        # The model is accepted, its edges are not: also not when put back.
+        uploads.append(mesh_)
+        if len(uploads)%2==0:raise ValueError('edges refused')
+        return add(mesh_,**options)
+    view.canvas.add_mesh_arrays=limited
+    other=Field('sy','Pa',element_values={1:7.});options=dict(scalar_range=(0.,10.),colormap=first.result_colormap,legend=None)
+    if step=='frame':
+        with pytest.raises(ValueError,match='edges'):view.show(scene(mesh,1.))
+        assert len(uploads)==4
+    else:
+        def refuse(handle,**values):raise ValueError('refused')
+        with patch.object(MeshHandle,'update_scalar_fields',refuse),patch('anyfem.presentation.viewport._shows',lambda *state:False):
+            assert view.update_result_field(other,**options) is False
+        assert len(uploads)==2
+    assert view._retained_result is None
+    assert view.update_result_field(other,**options) is False

@@ -266,6 +266,21 @@ def _prepare_native(field, scene, retained, low, high, segments, connectivity, i
     return scalars,(faces,lines)
 
 
+def drawn_scalar_bytes(viewport, scene, batches):
+    """Scalars the viewport is about to upload for ``scene``.
+
+    While entities are hidden it draws the remaining ones, whose batches can
+    hold more than those of the complete scene. They are prepared here, once,
+    and handed over with the scene.
+    """
+    visibility=getattr(viewport,'visibility',None);hidden=getattr(visibility,'hidden',())
+    if hidden:
+        remaining=prepare(viewport,visibility.filter_scene(scene))
+        if remaining is not None:
+            scene._prepared_visible_batches=(set(hidden),remaining);batches=remaining
+    return sum(scalar_buffer_bytes(mesh) for mesh,options in batches[1])
+
+
 def prepare(viewport, scene):
     from any3dview import MeshArrays, PackedOwnerTable
     field, source_mesh = scene.result_field, scene.result_mesh
@@ -495,7 +510,8 @@ def _has_native_mesh(mesh):
 def _native_estimate(scene,retained,field):
     """Workspace of the array route: ID/value/colour arrays, rows and strings."""
     primitives=sum(len(patch.polygons) for patch in scene.faces)+len(scene.lines)+sum(map(len,retained[2]))
-    return primitives*320+(0 if field.per_element else primitives*96)+65536
+    # Every patch has its own arrays, colour list and record of its owners.
+    return primitives*320+len(scene.faces)*1024+(0 if field.per_element else primitives*96)+65536
 
 
 def _publish_buffers(field,retained,scalars,colors,include_scalars):

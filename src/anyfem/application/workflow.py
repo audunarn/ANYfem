@@ -2373,12 +2373,12 @@ class WorkbenchWorkflow:
             )
             if self._view_mode != "results":self._view_mode = "results"
             if access is not None and getattr(self.viewport,"active_backend",None)=="gpu":
-                from ..presentation.retained_results import prepare
+                from ..presentation.retained_results import prepare,drawn_scalar_bytes
                 prepared=getattr(scene,'_prepared_result_batches',None)
                 if prepared is None:prepared=prepare(self.viewport,scene)
                 if prepared is not None:
                     access.discard_publication()
-                    reservation=access.reserve_publication(field,prepared_publication_bytes(field,scene,sum(scalar_buffer_bytes(mesh) for mesh,options in prepared[1])))
+                    reservation=access.reserve_publication(field,prepared_publication_bytes(field,scene,drawn_scalar_bytes(self.viewport,scene,prepared)))
                     scene._prepared_result_batches=prepared
             self.viewport.show(scene)
             from ..presentation.retained_results import discard_prepared_field
@@ -2912,6 +2912,8 @@ class WorkbenchWorkflow:
             if getattr(solution,"sphere_positions",None) is not None:
                 scene.merge(build_collision_overlay(solution,shape_index))
             prepare_frame(view,scene,layout)
+            # Drawn anew each time: the drawn model is never moved.
+            scene.__dict__.pop('_retained_topology_key',None)
             return (key,appearance),scene
         return build
 
@@ -3043,10 +3045,10 @@ class WorkbenchWorkflow:
         if not drawn and getattr(self.solution, "sphere_positions", None) is not None:
             scene.merge(build_collision_overlay(self.solution, self.shape_index))
         if access is not None and getattr(self.viewport,"active_backend",None)=="gpu":
-            from ..presentation.retained_results import prepare
+            from ..presentation.retained_results import prepare,drawn_scalar_bytes
             prepared=getattr(scene,'_prepared_result_batches',None) or prepare(self.viewport,scene)
             if prepared is not None:
-                scalar_bytes=sum(scalar_buffer_bytes(mesh) for mesh,options in prepared[1])
+                scalar_bytes=drawn_scalar_bytes(self.viewport,scene,prepared)
                 access.discard_publication()
                 reservation=access.reserve_publication(result_field,scalar_bytes+getattr(result_field,"_display_buffer_bytes",0))
                 scene._prepared_result_batches=prepared

@@ -1,4 +1,4 @@
-"""Hidden entities, notes and moving frames keep the displayed contour."""
+"""Hidden entities, notes and later frames keep the displayed contour."""
 from types import SimpleNamespace
 
 import numpy as np
@@ -118,28 +118,87 @@ def test_a_component_is_drawn_anew_while_entities_are_hidden():
     assert view._scene is visible and view._visibility_scene is complete
 
 
-def test_qt_view_passes_the_topology_identity_so_frames_move_buffers(monkeypatch):
+def qt_view(**state):
     pytest.importorskip("PySide6")
     from anyfem.presentation.visibility import SelectionVisibility
     from anyfem.ui.qt.viewport import QtViewport
+    instance = QtViewport.__new__(QtViewport)
+    instance.__dict__.update(_window=SimpleNamespace(project=SimpleNamespace(document_id="d"), mesh=None, active_job_id=None),
+                             _visibility_mesh=None, _visibility_job=None, _visibility_scene=None,
+                             _visibility_interaction_scene=None, visibility=SelectionVisibility(), **state)
+    return instance
+
+
+def test_qt_draws_every_frame_as_a_new_model(monkeypatch):
     mesh = model()
     scene = drawing(mesh, fields(mesh)[0])
-    scene._prepared_result_batches, scene._retained_topology_key = object(), b"topology"
+    prepared = scene._prepared_result_batches = object()
+    scene._retained_topology_key = b"topology"
     seen = []
     monkeypatch.setattr(SceneViewport, "show", lambda self, visible, **options: seen.append(visible))
-    instance = QtViewport.__new__(QtViewport)
-    instance.__dict__.update(_window=SimpleNamespace(project=SimpleNamespace(document_id="d"), mesh=None, active_job_id=None), _visibility_mesh=None,
-                             _visibility_job=None, _visibility_scene=None, _visibility_interaction_scene=None,
-                             visibility=SelectionVisibility())
-    instance.canvas = SimpleNamespace(_entries={}, _world_text=[], _selection_press=None, highlighted_tags=())
-    instance._drawn_content = instance._canvas_content()
-    QtViewport.show(instance, scene)
-    assert seen[0]._retained_topology_key == b"topology"
-    # A viewer whose content cannot be told is drawn anew, as it always was.
-    instance.canvas = SimpleNamespace(highlighted_tags=())
-    scene._prepared_result_batches = object()
-    QtViewport.show(instance, scene)
-    assert seen[1]._prepared_result_batches is not None and "_retained_topology_key" not in seen[1].__dict__
+    instance = qt_view()
+    type(instance).show(instance, scene)
+    assert seen[0]._prepared_result_batches is prepared
+    assert "_retained_topology_key" not in seen[0].__dict__
+
+
+def test_the_batches_left_after_hiding_are_charged_and_drawn(monkeypatch):
+    from any3dview.selection import PickBinding, PickOwner
+    from anyfem.presentation.retained_results import drawn_scalar_bytes, prepare, scalar_buffer_bytes
+    from anyfem.presentation.visualization import VisualizationStyle
+    mesh = Mesh()
+    mesh.nodes.update({1: (0., 0., 0.), 2: (1., 0., 0.), 3: (1., 1., 0.), 4: (0., 1., 0.)})
+    mesh.quads.update({eid: (1, 2, 3, 4) for eid in range(1, 51)})
+    mesh.beams[51] = (1, 2)
+    square = np.array([[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]])
+    owner = lambda eid: MeshEntityRef("element", eid)
+    scene = Scene(faces=[FacePatch(None, [square.copy() for _ in mesh.quads], ["#123456"] * 50,
+                                   polygon_owners=[(owner(eid),) for eid in mesh.quads],
+                                   polygon_node_ids=[mesh.quads[eid] for eid in mesh.quads]),
+                         FacePatch(owner(51), [square + 1.], ["#234567"])],
+                  result_field=Field("u", "m", node_values=dict.fromkeys(mesh.nodes, 1.)), result_mesh=mesh,
+                  result_scalar_range=(0., 2.), result_colormap=PALETTES[0])
+    view = qt_view(_visualization=VisualizationStyle(), _commercial_selection=True,
+                   _selection_api={"PickOwner": PickOwner, "PickBinding": PickBinding})
+    complete = prepare(view, scene)
+    size = lambda batches: sum(scalar_buffer_bytes(batch) for batch, _options in batches[1])
+    assert drawn_scalar_bytes(view, scene, complete) == size(complete)
+    view.visibility.hidden = {("element", 51)}
+    charged = drawn_scalar_bytes(view, scene, complete)
+    seen = []
+    monkeypatch.setattr(SceneViewport, "show", lambda self, visible, **options: seen.append(visible))
+    type(view).show(view, scene)
+    assert charged == size(seen[0]._prepared_result_batches) > size(complete)
+    # Shown again before it is drawn: those batches are of another view.
+    drawn_scalar_bytes(view, scene, complete)
+    view.visibility.hidden = set()
+    type(view).show(view, scene)
+    assert "_prepared_result_batches" not in seen[1].__dict__
+
+
+@pytest.mark.parametrize("nodal", [True, False])
+def test_conversion_of_many_small_patches_stays_within_its_estimate(nodal, monkeypatch):
+    import tracemalloc
+    from anyfem.presentation import retained_results as results
+    count, mesh = 6000, Mesh()
+    mesh.nodes.update({node: (0., 0., 0.) for node in range(1, count + 3)})
+    mesh.tris.update({eid: (eid, eid + 1, eid + 2) for eid in range(1, count + 1)})
+    field = (Field("u", "m", node_values={node: float(node) for node in mesh.nodes}) if nodal
+             else Field("e", "Pa", element_values={eid: float(eid) for eid in mesh.tris}))
+    triangle = np.zeros((3, 3))
+    scene = Scene(faces=[FacePatch(MeshEntityRef("element", eid), [triangle], ["#123456"]) for eid in mesh.tris],
+                  result_field=field, result_mesh=mesh)
+    retained = (b"g", [None], (np.arange(1, count + 1),), mesh, (None,))
+    used, native = [], results._prepare_native
+    monkeypatch.setattr(results, "_prepare_native", lambda *a, **k: used.append(1) or native(*a, **k))
+    tracemalloc.start()
+    try:
+        results.prepare_warm_field(field, scene, retained, limits=(0., float(count)), colormap=PALETTES[0])
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert used
+    assert peak <= results._native_estimate(scene, retained, field)
 
 
 def test_qt_visibility_does_not_keep_a_refused_frame(monkeypatch):
@@ -271,21 +330,6 @@ def test_an_underflow_is_no_refusal_and_limits_keep_their_precision():
     segments, connectivity = results._decoded_ramp(PALETTES[0]), results._native_connectivity(mesh)
     assert results._prepare_native(field, scene, retained, float(low), 2e8, segments, connectivity, False) is not None
     assert results._prepare_native(field, scene, retained, low, low + span, segments, connectivity, False) is None
-
-
-@pytest.mark.parametrize("state", ["quiet", "annotated", "selected", "pressed"])
-def test_a_viewport_moves_a_frame_only_in_a_quiet_view(state):
-    instance = SceneViewport.__new__(SceneViewport)
-    canvas = SimpleNamespace(_entries={1: None}, _world_text=[], _selection_press=None, highlighted_tags=lambda: ())
-    instance.canvas = canvas
-    instance._drawn_content = instance._canvas_content()
-    if state == "annotated":
-        canvas._world_text.append({})
-    elif state == "selected":
-        canvas.highlighted_tags = lambda: ("ent_face1",)
-    elif state == "pressed":
-        canvas._selection_press = (1, 1)
-    assert instance._only_shows_the_result() is (state == "quiet")
 
 
 @pytest.mark.parametrize("nodal", [True, False])

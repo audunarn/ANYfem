@@ -343,13 +343,18 @@ class SceneViewport:
         refused = {name: self.__dict__[name] for name in displayed}
         self.__dict__.update(displayed)
         # Whatever part of the refused model was uploaded is not reused.
-        self._retained_result = self._retained_result_topology = None
-        self._retained_styles = self._retained_opacity = None
+        self._forget_drawn_result()
         try:
             self._render_scene(earlier)
             error._frame_unmoved = True
         except Exception:
             self.__dict__.update(refused)
+            self._forget_drawn_result()
+
+    def _forget_drawn_result(self) -> None:
+        """Nothing on the canvas is complete enough to be recoloured or moved."""
+        self._retained_result = self._retained_result_topology = None
+        self._retained_styles = self._retained_opacity = None
 
 
     def _render_scene(self, scene: Scene, *, reset_view: bool = False) -> None:
@@ -381,8 +386,7 @@ class SceneViewport:
         scene.__dict__.pop("_prepared_result_batches",None)
         previous = getattr(self, "_retained_result", None)
         topology=getattr(scene,"_retained_topology_key",None)
-        same_topology=(topology is not None and topology==getattr(self,"_retained_result_topology",None)
-                       and self._only_shows_the_result())
+        same_topology=(topology is not None and topology==getattr(self,"_retained_result_topology",None))
         if (retained is not None and previous is not None
                 and (previous[0] == retained[0] or same_topology)
                 and len(previous[1]) == len(retained[1])
@@ -395,8 +399,6 @@ class SceneViewport:
                     if styles is not None:moves.extend((handle,mesh.positions) for handle,mesh in zip(styles[3],retained[3]))
                     moves=[(handle,positions) for handle,positions in moves if not np.array_equal(handle.mesh.positions,positions)]
                     for handle,positions in moves:handle.update_positions(positions)
-                    # The pointer may no longer be over what it was over.
-                    if moves:self._forget_hover()
                 for handle, (mesh, options) in zip(previous[1], retained[1]):
                     handle.update_scalar_fields(element_scalars=mesh.element_scalars,node_scalars=mesh.node_scalars)
                     handle.update_appearance(scalar_range=scene.result_scalar_range, colormap=scene.result_colormap)
@@ -468,8 +470,6 @@ class SceneViewport:
             guard = lifetime_guard(self.canvas)
             if guard is not None:
                 self._retained_scene = (self.canvas, key, guard)
-        # What a complete drawing put there; anything later belongs to others.
-        self._drawn_content = self._canvas_content()
         if reset_view:
             self.canvas.fit_to_scene()
         self._apply_highlight()
@@ -527,10 +527,9 @@ class SceneViewport:
                     except Exception:pass
             if not all(_shows(*state) for state in changed):
                 # Part of two contours is shown: upload the earlier one anew.
-                self._retained_result=self._retained_result_topology=None
-                self._retained_styles=self._retained_opacity=None
+                self._forget_drawn_result()
                 try:self._render_scene(self._scene)
-                except Exception:pass
+                except Exception:self._forget_drawn_result()
             return False
         # Colours changed, never the drawn primitives or their owners.
         if '_element_index' in self._scene.__dict__:scene._element_index=self._scene._element_index
@@ -1761,36 +1760,6 @@ class SceneViewport:
             self.canvas.set_preselection(self._hover_key)
         if self._on_hover is not None:
             self._on_hover(ref)
-
-
-    def _canvas_content(self):
-        """Number of models and texts on the canvas; ``None`` where unknown."""
-        entries = getattr(self.canvas, "_entries", None)
-        texts = getattr(self.canvas, "_world_text", None)
-        return None if entries is None or texts is None else (len(entries), len(texts))
-
-
-    def _only_shows_the_result(self):
-        """Whether a frame may move the model instead of drawing it anew.
-
-        Drawing anew also ends a selection gesture, outlines the selection again
-        and drops what others added at the earlier coordinates: annotations,
-        previews and linked markers.
-        """
-        return (self._canvas_content() == getattr(self, "_drawn_content", None)
-                and not self.highlighted_tags() and getattr(self.canvas, "_selection_press", None) is None)
-
-
-    def _forget_hover(self) -> None:
-        """As clearing the canvas does, for a drawing that moves in place."""
-        self._clear_hover_state()
-        if getattr(self.canvas,"preselected_key",None) is not None:self.canvas.set_preselection(None)
-        # The viewer reports a hover once per key; unused here, this resets it.
-        reset=getattr(self.canvas,"set_hover_callback",None)
-        if callable(reset):reset(None)
-        # Repeated clicks cycle through what was under one point; start again.
-        config=getattr(self.canvas,"update_selection_config",None)
-        if callable(config):config()
 
 
     def _clear_hover_state(self) -> None:
