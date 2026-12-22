@@ -237,7 +237,7 @@ def test_returning_to_a_case_does_not_recover_it_again(cases, monkeypatch):
     two.keep_recoveries_of(one)
     one.close()
     # As after closing: a saved solution must not depend on what was viewed.
-    assert first._stress is None and not two._readers and not two._recovery_facts
+    assert first._stress is None and not two._readers
     two.field(second, "von_mises")
     two.field(first, "uz")
     assert first._stress is None
@@ -273,7 +273,7 @@ def test_kept_recoveries_are_charged_and_given_up_first(cases, monkeypatch):
     three.close()
 
 
-def test_a_cancelled_return_leaves_the_recovery_where_eviction_finds_it(cases):
+def test_a_cancelled_return_leaves_the_recovery_where_eviction_finds_it(cases, monkeypatch):
     import threading
     from anypostfe.errors import RequestCancelled
     from anyfem.post.access import LiveResultAccess, ShapeProvider
@@ -284,13 +284,15 @@ def test_a_cancelled_return_leaves_the_recovery_where_eviction_finds_it(cases):
     two.field(cases[0], "uz")
     entry = two._recovery_resident[id(cases[0])]
     token = threading.Event()
-    qualify = two._qualified_stress
-    two._qualified_stress = lambda *args: (token.set(), qualify(*args))[1]
+    from anyfem.post import solver_data
+    resolve = solver_data.resolve_solution_quantity
+    monkeypatch.setattr(solver_data, "resolve_solution_quantity",
+                        lambda *args, **options: (token.set(), resolve(*args, **options))[1])
     with pytest.raises(RequestCancelled):
         two.field(cases[0], "von_mises", cancel_event=token)
     assert cases[0]._stress is None and list(two._kept_recoveries) == [id(cases[0])]
-    assert two._recovery_resident[id(cases[0])] is entry and not two._recovery_facts
-    two._qualified_stress = qualify
+    assert two._recovery_resident[id(cases[0])] is entry
+    monkeypatch.setattr(solver_data, "resolve_solution_quantity", resolve)
     assert two.field(cases[0], "von_mises").element_values
     two.close()
 
@@ -312,67 +314,27 @@ def test_a_late_refusal_leaves_a_returned_recovery_parked(cases, monkeypatch, re
     with pytest.raises(RuntimeError, match="refused"):
         two.field(cases[0], "von_mises")
     assert cases[0]._stress is None and list(two._kept_recoveries) == [id(cases[0])]
-    assert not two._readers and not two._recovery_resident and not two._recovery_facts
+    assert not two._readers and not two._recovery_resident
     monkeypatch.setattr(access, name, original)
     assert two.field(cases[0], "von_mises").element_values
     two.close()
 
 
-def test_samples_edited_in_place_are_checked_again(cases):
-    from anyfem.post.access import LiveResultAccess
-    live = LiveResultAccess()
-    live.field(cases[0], "von_mises")
-    known = live._recovery_facts[id(cases[0])]
-    assert live._unchanged_recovery(cases[0], cases[0]._stress) is known
-    record = next(iter(cases[0]._stress.element_stresses.values()))
-    array = next(v for v in record.values() if isinstance(v, np.ndarray) and v.flags.writeable)
-    saved = array.flat[0]
-    array.flat[0] = np.nan
-    try:
-        assert "descriptor" not in live._unchanged_recovery(cases[0], cases[0]._stress)
-    finally:
-        array.flat[0] = saved
-    live.close()
-
-
-def test_only_a_qualification_of_the_recovery_itself_is_reused(cases, monkeypatch):
+def test_samples_edited_in_place_are_refused(cases):
     from anyfesolver import QuantityUnavailableError
-    from anyfem.post import solver_data
     from anyfem.post.access import LiveResultAccess
     live = LiveResultAccess()
     live.field(cases[0], "von_mises")
-    recovery, original, asked = cases[0]._stress, solver_data.resolve_solution_quantity, []
-
-    def elsewhere(solution, key, **options):
-        asked.append(solution)
-        if solution is None:
-            raise QuantityUnavailableError("the recovery has no eligible stress")
-        return original(solution, key, **options)
-
-    monkeypatch.setattr(solver_data, "resolve_solution_quantity", elsewhere)
-    live._recovery_facts.clear()
-    live._qualified_stress(cases[0], recovery)
-    live._qualified_stress(cases[0], recovery)
-    assert asked == [None, cases[0], None, cases[0]]
-    live.close()
-
-
-def test_retained_fingerprint_is_small_and_needs_plain_names(cases):
-    from anyfem.post.access import LiveResultAccess, _recovery_contents
-    live = LiveResultAccess()
-    live.field(cases[0], "von_mises")
-    recovery = cases[0]._stress
-    assert type(_recovery_contents(recovery)[1]) is bytes and len(_recovery_contents(recovery)[1]) == 32
-
-    class Name(str):
-        pass
-
-    record = next(iter(recovery.element_stresses.values()))
-    record[Name("extra")] = 1.
+    saved = [(v, v.copy()) for v in next(iter(cases[0]._stress.element_stresses.values())).values()
+             if isinstance(v, np.ndarray) and v.flags.writeable]
+    for array, _ in saved:
+        array[...] = np.nan
     try:
-        assert _recovery_contents(recovery) is None
+        with pytest.raises((QuantityUnavailableError, ValueError)):
+            live.field(cases[0], "membrane_xx")
     finally:
-        del record["extra"]
+        for array, values in saved:
+            array[...] = values
     live.close()
 
 
@@ -397,32 +359,6 @@ def test_a_recovery_supplied_by_the_caller_is_left_alone(stored):
     two.close()
 
 
-def test_a_refused_query_keeps_no_recovery_facts(stored):
-    from anypostfe.errors import WorkingSetError
-    from anyfem.post.access import LiveResultAccess
-    live = LiveResultAccess(working_bytes=2000)
-    for shape in stored.solution.shapes:
-        with pytest.raises(WorkingSetError):
-            live.field(shape, "von_mises")
-        assert not live._recovery_facts and shape._stress is not None
-    live.close()
-
-
-def test_a_renamed_entry_is_a_changed_recovery():
-    from anyfem.post.access import LiveResultAccess
-    live, shape = LiveResultAccess(), object()
-    values = np.arange(3.)
-    from anyfesolver.recovery import StressRecoveryResult
-    recovery = StressRecoveryResult({1: {"axial": values, "flag": False}}, provenance=None)
-    known = live._unchanged_recovery(shape, recovery)
-    assert known is not None
-    assert live._unchanged_recovery(shape, recovery) is known
-    del recovery.element_stresses[1]["flag"]
-    recovery.element_stresses[1]["physical_stress_available"] = False
-    assert live._unchanged_recovery(shape, recovery) is not known
-    live.close()
-
-
 def test_component_read_does_not_copy_the_metadata(stored, monkeypatch):
     field = stored.dataset.field("stress_von_mises")
     component = field.descriptor.components[0]
@@ -432,47 +368,6 @@ def test_component_read_does_not_copy_the_metadata(stored, monkeypatch):
                         lambda *a, **k: pytest.fail("provenance copied for one component"))
     for frame in (0, 1, 2):
         assert len(field.read_component(component, frame))
-
-
-def test_live_component_switch_checks_one_recovery_once(stored, monkeypatch):
-    import anyfem.post.access as access
-    import anyfem.post.solver_data as solver_data
-    shape = stored.solution.shapes[0]
-    calls = {"resolve": 0, "bytes": 0}
-
-    def counted(name, original):
-        def call(*args, **options):
-            calls[name] += 1
-            return original(*args, **options)
-        return call
-
-    monkeypatch.setattr(solver_data, "resolve_solution_quantity", counted("resolve", solver_data.resolve_solution_quantity))
-    monkeypatch.setattr(access, "retained_recovery_bytes", counted("bytes", access.retained_recovery_bytes))
-    live, fresh = access.LiveResultAccess(), []
-    try:
-        names = ("von_mises", "membrane_xx", "membrane_yy", "membrane_xy")
-        values = [dict(live.field(shape, name).element_values) for name in names]
-        assert calls == {"resolve": 1, "bytes": 1}
-        for name, expected in zip(names, values):
-            other = access.LiveResultAccess()
-            fresh.append(other)
-            again = dict(other.field(shape, name).element_values)
-            assert list(again) == list(expected)
-            assert np.array(list(again.values())).tobytes() == np.array(list(expected.values())).tobytes()
-        # A replaced record or a grown recovery is checked and charged again.
-        before = dict(calls)
-        record = next(iter(shape._stress.element_stresses.values()))
-        name = next(iter(record))
-        kept = record[name]
-        record[name] = np.array(kept)
-        try:
-            live.field(shape, "bending_xx")
-            assert calls == {name: count + 1 for name, count in before.items()}
-        finally:
-            record[name] = kept
-    finally:
-        for one in (live, *fresh):
-            one.close()
 
 
 def test_sheet_groups_join_adjacent_coplanar_faces_only():

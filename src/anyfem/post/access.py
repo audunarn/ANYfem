@@ -5,11 +5,6 @@ A reader belongs to one query snapshot, so mutable legacy ShapeView objects are
 observed afresh on the next query rather than retaining stale engine cache data.
 """
 from __future__ import annotations
-from itertools import chain
-import operator
-import hashlib
-import marshal
-import sys
 import numpy as np
 from contextvars import ContextVar
 from contextlib import contextmanager
@@ -41,7 +36,7 @@ def source_case_metadata(shape,analysis_status=None):
 class ShapeProvider:
     provider_work_bytes = 0
 
-    def __init__(self, shape, name, *, stresses=None, working_bytes=WORKING_BYTES, cancel_event=None, qualify=None):
+    def __init__(self, shape, name, *, stresses=None, working_bytes=WORKING_BYTES, cancel_event=None):
         from .fields import DISPLACEMENT_FIELDS, PLASTICITY_FIELDS, _SURFACE_COMPONENTS, field_unit, recover
         from .results import ImportedSolution
         from .solver_data import resolve_solution_quantity
@@ -116,8 +111,7 @@ class ShapeProvider:
             # not represented as an ANYpostFE query-workspace guarantee.
             recovered = recover(shape) if stresses is None else stresses
             check()
-            resolved = (resolve_solution_quantity(shape, "stress", recovered=recovered) if qualify is None
-                        else qualify(shape, recovered))
+            resolved = resolve_solution_quantity(shape, "stress", recovered=recovered)
             self.unit = str(resolved.descriptor.unit or self.unit)
             self.basis = str(getattr(resolved.descriptor,"basis","source"))
             from .fields import STRESS_FIELDS, reported_fields
@@ -309,44 +303,6 @@ def retained_recovery_bytes(shape):
     return size(root)
 
 
-def _plain_bytes(values):
-    """Contents of plain data and of frozen records of it; ``ValueError`` for others."""
-    parts=[]
-    for value in values:
-        parameters=getattr(type(value),"__dataclass_params__",None)
-        parts.append(value if parameters is None or not parameters.frozen else
-                     (type(value).__qualname__,*(getattr(value,name) for name in value.__dataclass_fields__)))
-    # Version 2 has no references: equal contents give equal bytes.
-    return marshal.dumps(parts,2)
-
-
-def _recovery_contents(recovered):
-    """Identities and sample digest of a plain native recovery, else ``None``."""
-    records=getattr(recovered,"element_stresses",None)
-    attributes=getattr(recovered,"__dict__",None)
-    from anyfesolver.recovery import StressRecoveryResult
-    if type(recovered) is not StressRecoveryResult or type(records) is not dict or attributes is None:return None
-    rows=list(records.values())
-    # Keys of other types could change without their identity changing.
-    if (set(map(type,rows))-{dict} or set(map(type,records))-{int} or set(map(type,attributes))-{str}
-            or set(map(type,chain.from_iterable(rows)))-{str}):return None
-    values=list(chain.from_iterable(map(dict.values,rows)))
-    arrays=[value for value in values if type(value) is np.ndarray]
-    others={id(value):value for value in values if type(value) is not np.ndarray}
-    others.update((id(value),value) for name,value in attributes.items() if name!="element_stresses")
-    try:digest=hashlib.sha256(_plain_bytes(others.values()))
-    except ValueError:return None
-    if any(dtype.hasobject or dtype.names is not None for dtype in {value.dtype for value in arrays}):return None
-    digest.update(marshal.dumps([(value.dtype.str,value.shape) for value in arrays],2))
-    digest.update(marshal.dumps(list(map(len,rows)),2))
-    # Every key and retained array by identity, and every sample by content: a
-    # renamed component, a replaced and an edited array are changed recoveries.
-    for start in range(0,len(arrays),4096):
-        digest.update(b"".join([value.tobytes() for value in arrays[start:start+4096]]))
-    return ([*records,*rows,*chain.from_iterable(rows),*values,*attributes,*attributes.values()],
-            digest.digest())
-
-
 class LiveResultAccess:
     """Bounded per-revision native snapshots and retained ANYpostFE field cache.
 
@@ -368,41 +324,7 @@ class LiveResultAccess:
         self._cache_lock=RLock()
         self._publication_lock=RLock()
         self._recovery_resident = {}
-        self._recovery_facts = {}
         self._kept_recoveries = {}
-
-    def _unchanged_recovery(self, shape, recovered):
-        """The per-recovery record while the same element records are held.
-
-        Checking the recovery's stress frames and measuring its memory visit
-        every retained array. Neither depends on the component asked for, so
-        one shape does both once, until its recovery holds other records.
-        """
-        contents=_recovery_contents(recovered)
-        if contents is None:return None
-        known=self._recovery_facts.get(id(shape))
-        if (known is None or known["shape"] is not shape or known["recovery"] is not recovered
-                or known["sizes"]!=contents[1] or len(known["records"])!=len(contents[0])
-                or not all(map(operator.is_,known["records"],contents[0]))):
-            known=dict(shape=shape,recovery=recovered,records=contents[0],sizes=contents[1])
-            self._recovery_facts[id(shape)]=known
-        return known
-
-    def _qualified_stress(self, shape, recovered):
-        from types import SimpleNamespace
-        from .solver_data import resolve_solution_quantity
-        known=self._unchanged_recovery(shape,recovered)
-        if known is not None and "descriptor" in known:return known["descriptor"]
-        if known is None:return resolve_solution_quantity(shape,"stress",recovered=recovered)
-        from anyfesolver import QuantityUnavailableError
-        # Reuse only what the recovery alone answers: another carrier of the
-        # solution can change without the recovery changing.
-        try:resolved=resolve_solution_quantity(None,"stress",recovered=recovered)
-        except QuantityUnavailableError:return resolve_solution_quantity(shape,"stress",recovered=recovered)
-        # Extraction needs these two; the rest of the description is large.
-        known["descriptor"]=SimpleNamespace(descriptor=SimpleNamespace(
-            unit=resolved.descriptor.unit,basis=resolved.descriptor.basis))
-        return resolved
 
     def _charged(self):
         """Bytes of recovered stresses: those in use and those kept for a return."""
@@ -446,18 +368,10 @@ class LiveResultAccess:
             candidate=self._readers.pop((id(shape),name),None)
             if candidate is not None:candidate[2].close()
             shape._stress=None
-            self._recovery_facts.pop(id(shape),None)
             if before is not None and any(key[0]==id(shape) for key in self._readers):self._recovery_resident[id(shape)]=before
             else:self._recovery_resident.pop(id(shape),None)
             self._kept_recoveries[id(shape)]=kept
         return undo
-
-    def _recovery_bytes(self, shape):
-        known=self._unchanged_recovery(shape,getattr(shape,"_stress",None))
-        if known is None:return retained_recovery_bytes(shape)
-        if "bytes" not in known:
-            known["bytes"]=retained_recovery_bytes(shape)+sys.getsizeof(known["records"])+sys.getsizeof(known["sizes"])
-        return known["bytes"]
 
     def field(self, shape, name, *, reduction="mean", cancel_event=None):
         with self._cache_operation(cancel_event=cancel_event):
@@ -466,12 +380,6 @@ class LiveResultAccess:
             except BaseException:
                 if undo_return is not None:undo_return()
                 raise
-            finally:
-                # Facts hold the recovery's arrays: keep them only as charged.
-                for shape_id,known in tuple(self._recovery_facts.items()):
-                    entry=self._recovery_resident.get(shape_id)
-                    if entry is None or entry[1] is not known["recovery"] or entry[2]!=known.get("bytes"):
-                        del self._recovery_facts[shape_id]
 
     @contextmanager
     def _cache_operation(self,*,wait=True,cancel_event=None):
@@ -497,8 +405,7 @@ class LiveResultAccess:
         if item is None:
             previous_recovery=getattr(shape,"_stress",None)
             try:
-                provider = ShapeProvider(shape, name, working_bytes=self.working_bytes,cancel_event=cancel_event,
-                                         qualify=self._qualified_stress)
+                provider = ShapeProvider(shape, name, working_bytes=self.working_bytes,cancel_event=cancel_event)
             except BaseException:
                 current_recovery=getattr(shape,"_stress",None)
                 if previous_recovery is None and current_recovery is not None:
@@ -512,7 +419,7 @@ class LiveResultAccess:
             current_recovery=getattr(shape,"_stress",None)
             old=self._recovery_resident.get(id(shape))
             owned=(old is not None and old[3] and old[1] is current_recovery) or (previous_recovery is None and current_recovery is not None)
-            self._recovery_resident[id(shape)]=(shape,current_recovery,self._recovery_bytes(shape),owned)
+            self._recovery_resident[id(shape)]=(shape,current_recovery,retained_recovery_bytes(shape),owned)
             required = provider.values.nbytes + provider.ids.nbytes + getattr(provider, "counts", np.empty(0)).nbytes
             while (self.cache_bytes - self._publication_bytes - self._pending_publication_bytes - self._charged()
                    - sum(v[2].diagnostics["cache_resident_bytes"] for v in self._readers.values()) < required * 2 + 16384
@@ -621,7 +528,6 @@ class LiveResultAccess:
         self._pending_publication_bytes=0
 
     def _release_recovery(self, shape_id):
-        self._recovery_facts.pop(shape_id,None)
         entry=self._recovery_resident.pop(shape_id,None)
         if entry is not None:
             shape,recovery,bytes_,owned=entry
@@ -654,7 +560,7 @@ class LiveResultAccess:
             reader.close()
         self._readers.clear()
         for shape_id in tuple(self._recovery_resident):self._release_recovery(shape_id)
-        self._recovery_facts.clear();self._kept_recoveries.clear()
+        self._kept_recoveries.clear()
 
 
 class EnvelopeProvider:
