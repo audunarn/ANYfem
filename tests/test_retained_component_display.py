@@ -238,3 +238,36 @@ def scenes_of_beam(mesh, field):
     shape = SimpleNamespace(built=SimpleNamespace(mesh=mesh, project=None), deformed_positions=lambda _scale=1.: np.array([mesh.nodes[n] for n in sorted(mesh.nodes)]))
     return scenes.build_result_scene(shape, field="n", values=field, limits=(0., 1.), colormap=PALETTES[0],
                                      show_beam_sections=False)
+
+
+def test_owners_edited_in_place_are_read_again():
+    from anyfem.presentation import retained_results as results
+    mesh = model()
+    scene = drawing(mesh, Field("e", "Pa", element_values={}))
+    before = results._scene_elements(scene)[0][0].tolist()
+    assert results._scene_elements(scene)[0][0].tolist() == before
+    scene.faces[0].polygon_owners.reverse()
+    assert results._scene_elements(scene)[0][0].tolist() == before[::-1]
+
+
+def test_single_precision_samples_keep_their_own_mean():
+    from anyfem.presentation import retained_results as results
+    mesh = Mesh()
+    mesh.nodes.update({n: (0., 0., 0.) for n in range(1, 5)})
+    mesh.quads[1] = (1, 2, 3, 4)
+    field = Field("n", "m", node_values=dict(zip(range(1, 5), np.array([1e8, 1., -1e8, 0.], dtype=np.float32))))
+    assert results.element_display_colors(field, mesh, PALETTES[0], 0., 1., 1.) is None
+    shown = {}
+    for cap in (128 * 1024 * 1024, 17000):
+        prepare_warm_field(field, drawing(mesh, field), (None, (None,), (np.array([1]),), mesh), limits=(0., 1.),
+                           colormap=PALETTES[0], working_bytes=cap)
+        shown[cap] = field._display_buffers[1][0].tolist(), field._display_buffers[2][0][0][1]
+    assert len({str(value) for value in shown.values()}) == 1 and shown[17000][0] == [0.]
+
+
+def test_an_overflow_in_display_units_is_left_to_the_per_element_route():
+    from anyfem.presentation import retained_results as results
+    mesh = model()
+    field = Field("e", "m", element_values={eid: 1e308 for eid in mesh.shells})
+    with np.errstate(all="raise"):
+        assert results.element_display_colors(field, mesh, PALETTES[0], 0., 1., 1000.) is None

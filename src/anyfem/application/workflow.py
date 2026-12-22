@@ -2238,7 +2238,8 @@ class WorkbenchWorkflow:
         # Keep the source revision/attributes gates, but do not key identical
         # reference geometry by an unrelated scalar-frame number.
         deforming=bool(scale and "displacement" in dataset.field_keys and "displacement_node_ids" in dataset.table_keys)
-        own_geometry=persisted_geometry_source(dataset,field_key,frame)
+        try:own_geometry=persisted_geometry_source(dataset,field_key,frame)
+        except Exception:own_geometry=(field_key,component,frame)  # the request itself reports it
         drawn_frame=frame if deforming else None
         geometry_of=lambda drawn:(getattr(self,"_result_source_epoch",0),getattr(getattr(self,"session",None),"revision",None),
                       id(dataset),self.active_job_id,own_geometry,self.active_case() if self._show_attributes.get() else None,
@@ -2260,6 +2261,7 @@ class WorkbenchWorkflow:
         frame_key=None if own_geometry is not None or drawn_frame is None else geometry_of('any frame')
         if (preparation_view is None or prior_frame is None or prior_frame.key!=frame_key
                 or prior_frame.view!=(preparation_view.visualization,preparation_view._commercial_selection)):prior_frame=None
+        mesh_verified=getattr(self,'_persisted_component',None)==(field_key,component)
         attribute_project=self.project
         attribute_enabled=bool(self._show_attributes.get() and not stale)
         attribute_case=self.active_case() if attribute_enabled else None
@@ -2268,6 +2270,8 @@ class WorkbenchWorkflow:
         def load(cancel):
             if warm:
                 from ..ui.scene import read_persisted_display_field
+                # The drawn mesh is reused only while the submitted one is available.
+                if not mesh_verified:self.retained_result_mesh(job_id)
                 field,descriptor=read_persisted_display_field(dataset,field_key,frame=frame,component=component)
                 return field,descriptor
             result_mesh=self.retained_result_mesh(job_id);loaded={}
@@ -2340,6 +2344,7 @@ class WorkbenchWorkflow:
                 if accepted:
                     if reservation is not None:access.commit_publication(reservation)
                     self._result_geometry_key=None
+                    self._persisted_component=(field_key,component)
                     self._warn_persisted_status(dataset,stale)
                     self._update_view_label()
                     if on_ready is not None:on_ready()
@@ -2372,6 +2377,7 @@ class WorkbenchWorkflow:
             if reservation is not None:access.commit_publication(reservation)
             self._result_geometry_key=None
             self._persisted_geometry_key=geometry_key
+            self._persisted_component=(field_key,component)
             self._persisted_frame_layout=getattr(scene,'_retained_frame_layout',None)
             self._persisted_frame_scene=scene.__dict__.pop('_persisted_frame_scene',None)
             if on_ready is not None:on_ready()
@@ -2973,21 +2979,24 @@ class WorkbenchWorkflow:
         ready=result_field.__dict__.pop("_live_scene",None) if hasattr(result_field,"__dict__") else None
         scene = ready[1] if ready is not None and ready[0]==(geometry_key,appearance) else None
         drawn = scene is not None
+        # Settings changed since the worker drew: nothing is prepared to switch to
+        # or to charge, so the new scene is drawn, and admitted, here.
+        outdated = ready is not None and not drawn
         access=getattr(self,"_live_result_access",None)
         reservation=None
-        if access is not None:
+        from ..presentation.retained_results import scalar_buffer_bytes
+        scalar_bytes=0
+        if access is not None and not outdated:
             retained=getattr(self.viewport,"_retained_result",None)
-            scalar_bytes=0
-            from ..presentation.retained_results import scalar_buffer_bytes
             if drawn:scalar_bytes=sum(scalar_buffer_bytes(mesh) for mesh,options in (getattr(scene,'_prepared_result_batches',None) or (None,()))[1])
             elif retained and geometry_key == getattr(self,"_result_geometry_key",None):
                 from ..presentation.retained_results import switched_scalar_bytes
                 scalar_bytes=switched_scalar_bytes(result_field,retained)
-            from ..presentation.retained_results import prepared_publication_bytes,scalar_buffer_bytes
+            from ..presentation.retained_results import prepared_publication_bytes
             # A scene prepared for this field has its own colours to charge.
             candidate_scene=scene if drawn else getattr(self.viewport,"_scene",None)
             reservation=access.reserve_publication(result_field,scalar_bytes if candidate_scene is None else prepared_publication_bytes(result_field,candidate_scene,scalar_bytes))
-        if geometry_key == getattr(self,"_result_geometry_key",None):
+        if geometry_key == getattr(self,"_result_geometry_key",None) and not outdated:
             from ..ui.scene import result_display_metadata
             range_,palette,legend=result_display_metadata(result_field,limits=panel.colour_limits(),
                                                           display_units=panel.display_units(),colormap=panel.colormap())

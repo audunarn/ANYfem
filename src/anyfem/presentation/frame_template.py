@@ -322,7 +322,7 @@ class FrameScene:
             self._template = capture(project, scene, layout, reference, base, sections=sections)
         template = self._template
         if template is None or template.scene.result_mesh is not mesh:
-            self.loaded = field, descriptor
+            self.loaded = field, descriptor, None
             return None
         positions = scenes.persisted_display_positions(dataset, mesh, field_key, descriptor, frame=frame,
                                                        scale=scale, reference=template.reference)
@@ -331,5 +331,5 @@ class FrameScene:
         scene = redraw(template, field, positions, metadata=metadata,
                        colouring=scenes.display_scaling(field, limits, display_units))
         if scene is None:
-            self.loaded = field, descriptor
+            self.loaded = field, descriptor, positions
         return scene

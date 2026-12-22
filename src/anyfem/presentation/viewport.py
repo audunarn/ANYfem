@@ -154,6 +154,15 @@ def _move_together(moves):
     return bool(done)
 
 
+def _shows(handle, mesh, appearance):
+    """Whether a batch has the values and colouring it had."""
+    def same(a,b):return a is b or a is not None and b is not None and np.array_equal(a,b,equal_nan=True)
+    now=getattr(handle,'mesh',None);look=getattr(handle,'appearance',None)
+    return now is mesh and look is appearance or (
+        same(now.element_scalars,mesh.element_scalars) and same(now.node_scalars,mesh.node_scalars)
+        and look==appearance)
+
+
 class SceneViewport:
     """Scene translation and interaction shared by toolkit viewport adapters."""
 
@@ -408,7 +417,7 @@ class SceneViewport:
                 moved=[(handle,mesh.positions) for handle,(mesh,options) in zip(previous[1],retained[1])]
                 if styles is not None:moved.extend((handle,mesh.positions) for handle,mesh in zip(styles[3],retained[3]))
                 # The pointer may no longer be over what it was over.
-                if _move_together(moved):self._clear_hover_state()
+                if _move_together(moved):self._forget_hover()
             try:
                 for handle, (mesh, options) in zip(previous[1], retained[1]):
                     handle.update_scalar_fields(element_scalars=mesh.element_scalars,node_scalars=mesh.node_scalars)
@@ -530,9 +539,15 @@ class SceneViewport:
             # The backend may still accept these values as a new model. Until
             # the caller has drawn it the earlier contour stays complete.
             for handle,mesh,appearance in reversed(changed):
-                try:
-                    handle.update_appearance(scalar_range=appearance.scalar_range,colormap=appearance.colormap)
-                    handle.update_scalar_fields(element_scalars=mesh.element_scalars,node_scalars=mesh.node_scalars)
+                for restore in (lambda:handle.update_appearance(scalar_range=appearance.scalar_range,colormap=appearance.colormap),
+                                lambda:handle.update_scalar_fields(element_scalars=mesh.element_scalars,node_scalars=mesh.node_scalars)):
+                    try:restore()
+                    except Exception:pass
+            if not all(_shows(*state) for state in changed):
+                # Part of two contours is shown: upload the earlier one anew.
+                self._retained_result=self._retained_result_topology=None
+                self._retained_styles=self._retained_opacity=None
+                try:self._render_scene(self._scene)
                 except Exception:pass
             return False
         # Colours changed, never the drawn primitives or their owners.
@@ -1764,6 +1779,15 @@ class SceneViewport:
             self.canvas.set_preselection(self._hover_key)
         if self._on_hover is not None:
             self._on_hover(ref)
+
+
+    def _forget_hover(self) -> None:
+        """As clearing the canvas does, for a drawing that moves in place."""
+        self._clear_hover_state()
+        if getattr(self.canvas,"preselected_key",None) is not None:self.canvas.set_preselection(None)
+        # The viewer reports a hover once per key; unused here, this resets it.
+        reset=getattr(self.canvas,"set_hover_callback",None)
+        if callable(reset):reset(None)
 
 
     def _clear_hover_state(self) -> None:

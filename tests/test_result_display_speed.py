@@ -342,3 +342,15 @@ def test_every_frame_is_read_once(stored, monkeypatch, nodes):
         app.show_persisted_result("stress_von_mises", frame=frame, scale=50.)
     assert len(shown) == 3 and reads == [0, 1, 2]
     assert len(captures) == (0 if nodes else 1)
+
+
+def test_a_frame_refused_after_its_positions_were_read_uses_them(stored, monkeypatch):
+    canonical, move = first_and_mover(stored, "stress_von_mises", None, scale=50.)
+    move(1)
+    frame = move.__closure__[[c.cell_contents.__class__ for c in move.__closure__].index(FrameScene)].cell_contents
+    monkeypatch.setattr(frame_template, "redraw", lambda *a, **k: None)
+    assert move(2) is None
+    loaded, expected = frame.loaded, drawn(canonical(2)[0])
+    monkeypatch.setattr(scenes, "persisted_display_positions", lambda *a, **k: pytest.fail("displacement read again"))
+    monkeypatch.setattr(scenes, "read_persisted_display_field", lambda *a, **k: pytest.fail("field read again"))
+    assert drawn(canonical(2, loaded=loaded)[0]) == expected

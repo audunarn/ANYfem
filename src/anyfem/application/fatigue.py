@@ -188,7 +188,7 @@ def _receiving_sheet_groups(mesh, geometry, thicknesses):
             # recovered any stresses. Physical directors are checked by the
             # plate stress source when preparing the assessment.
             rings = [mesh.corners_of(eid) for eid in elements]
-            first, second, third = (np.array([mesh.nodes[ring[i]] for ring in rings]) for i in range(3))
+            first, second, third = (np.array([mesh.nodes[ring[i]] for ring in rings], dtype=float) for i in range(3))
             normals = np.cross(second - first, third - first)
             lengths = np.linalg.norm(normals, axis=1)
             if np.any(lengths == 0):

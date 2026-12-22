@@ -123,15 +123,13 @@ def _scene_elements(scene):
     """Element IDs of every coloured primitive, kept with the scene.
 
     Resolving owners visits each polygon. The arrays are reused only while the
-    very same owner records and primitive counts are drawn.
+    very same owners and primitive counts are drawn; owner lists may be edited.
     """
-    key=[(patch.polygon_owners,patch.owners,patch.ref,len(patch.polygons)) for patch in scene.faces]
-    lines=[(line.owners,line.ref) for line in scene.lines]
+    key=[(None if patch.polygon_owners is None else tuple(map(tuple,patch.polygon_owners)),tuple(patch.owners),patch.ref,len(patch.polygons))
+         for patch in scene.faces]
+    lines=[(tuple(line.owners),line.ref) for line in scene.lines]
     cached=scene.__dict__.get('_element_index')
-    if (cached is not None and len(cached[0])==len(key) and len(cached[1])==len(lines)
-            and all(a is b for old,new in zip(cached[0],key) for a,b in zip(old[:3],new))
-            and all(old[3]==new[3] for old,new in zip(cached[0],key))
-            and all(a is b for old,new in zip(cached[1],lines) for a,b in zip(old,new))):
+    if cached is not None and cached[0]==key and cached[1]==lines:
         return cached[2],cached[3]
     faces=[]
     for patch in scene.faces:
@@ -153,6 +151,12 @@ def _missing_color(mesh, eid):
 
 
 _VALUE_BLOCK=65536
+_SPECULATIVE=dict(over='ignore',invalid='ignore')  # the result is checked
+
+
+def _double_samples(field):
+    """Whether every nodal mean is a float64 mean, whatever is averaged with it."""
+    return field.per_element or set(map(type,field.node_values.values()))<={float,np.float64}
 
 
 def _element_values(field, connectivity, ids):
@@ -205,7 +209,7 @@ def element_display_colors(field, mesh, palette, low, span, factor):
     connectivity=_native_connectivity(mesh)
     if (connectivity is None or type(field.element_values) not in (dict,MappingProxyType)
             or type(field.node_values) not in (dict,MappingProxyType)
-            or not all(math.isfinite(x) for x in (low,span,factor))):return None
+            or not all(math.isfinite(x) for x in (low,span,factor)) or not _double_samples(field)):return None
     segments=_decoded_ramp(palette)
     if segments is None:return None
     colors={};elements=chain(*connectivity)
@@ -213,11 +217,11 @@ def element_display_colors(field, mesh, palette, low, span, factor):
         try:ids=np.fromiter(islice(elements,_VALUE_BLOCK),dtype=np.int64)
         except OverflowError:return None  # IDs beyond 64 bits: element by element
         if not len(ids):return colors
-        values=_element_values(field,connectivity,ids)
+        with np.errstate(**_SPECULATIVE):values=_element_values(field,connectivity,ids)
         # An overflowing mean saturates or is left out, by kind of element.
         if np.isinf(values).any():return None
         finite=np.isfinite(values)
-        positions=(values[finite]*factor-low)/span
+        with np.errstate(**_SPECULATIVE):positions=(values[finite]*factor-low)/span
         if not np.isfinite(positions).all():return None
         colors.update(zip(ids[finite].tolist(),_ramp_strings(positions,segments)))
 
@@ -228,18 +232,19 @@ def _prepare_native(field, scene, retained, low, high, segments, connectivity, i
     ``low``/``high`` are in units ``factor`` times those of the field.
     """
     from ..ui.scene import COLOR_BEAM
+    if not _double_samples(field):return None
     try:face_ids,line_ids=_scene_elements(scene)
     except OverflowError:return None  # IDs beyond 64 bits: element by element
     batches=[np.asarray(ids,dtype=np.int64) for ids in retained[2]] if include_scalars else []
     parts=[*batches,*face_ids,line_ids]
     unique,inverse=np.unique(np.concatenate(parts),return_inverse=True)
-    values=_element_values(field,connectivity,unique)
+    with np.errstate(**_SPECULATIVE):values=_element_values(field,connectivity,unique)
     if np.isinf(values).any():return None
     offsets=np.cumsum([0,*map(len,parts)])
     rows=[inverse[a:b] for a,b in zip(offsets,offsets[1:])]
     scalars=tuple(values[row].astype(np.float32) for row in rows[:len(batches)])
     finite=np.isfinite(values)&(unique!=_NO_ELEMENT)
-    positions=(values[finite]*factor-low)/(high-low)
+    with np.errstate(**_SPECULATIVE):positions=(values[finite]*factor-low)/(high-low)
     if not np.isfinite(positions).all():return None
     strings=[None]*len(unique)
     for index,text in zip(np.flatnonzero(finite).tolist(),_ramp_strings(positions,segments)):
@@ -311,7 +316,8 @@ def prepare(viewport, scene):
         rows = np.asarray([dense[eid] for points,eid,binding,nodes in primitives],dtype=np.uint32)
         bindings = [binding for points,eid,binding,nodes in primitives]
         lengths = np.fromiter((len(points) for points,eid,binding,nodes in primitives),dtype=np.int64,count=len(primitives))
-        positions = np.concatenate([points.reshape(-1,3) for points,eid,binding,nodes in primitives]).astype(np.float64)
+        # A line of one point has an owner and a style, but no segment.
+        positions = np.concatenate([np.empty((0,3)),*(points.reshape(-1,3) for points,eid,binding,nodes in primitives)]).astype(np.float64)
         first = np.cumsum(lengths)-lengths
         edges = []
         if key[0]=="face":

@@ -1921,13 +1921,15 @@ def build_persisted_result_scene(
 ) -> Scene:
     """Render one lazily-read artifact field without inventing quantities.
 
-    ``loaded`` is the ``(field, descriptor)`` already read for this frame.
+    ``loaded`` is the ``(field, descriptor, positions)`` already read for this
+    frame; its positions may be ``None``.
     """
 
     from ..post.fields import Field
 
-    field,descriptor = loaded or read_persisted_display_field(dataset,field_key,frame=frame,component=component)
-    positions = persisted_display_positions(dataset, mesh, field_key, descriptor, frame=frame, scale=scale)
+    field,descriptor,positions = loaded or (*read_persisted_display_field(dataset,field_key,frame=frame,component=component),None)
+    if positions is None:
+        positions = persisted_display_positions(dataset, mesh, field_key, descriptor, frame=frame, scale=scale)
 
     shape = SimpleNamespace(
         built=SimpleNamespace(mesh=mesh, project=project),

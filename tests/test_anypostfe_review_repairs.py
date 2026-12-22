@@ -300,3 +300,57 @@ def test_persisted_switch_too_large_for_the_drawn_batches_is_drawn_anew(tmp_path
     # The redraw finishes inside the refused switch, which records nothing.
     assert outcomes==[None,None,None,workflow._DRAWN_LATER]
     dataset.close()
+
+
+def test_storage_records_belong_to_the_open_reader(tmp_path):
+    import h5py
+    dataset=sidecar(tmp_path);dataset.prepare_metadata();path=dataset.path
+    class Reader:
+        def __init__(self,reader,order):self.reader=reader;self.order=order;self.asked=0
+        def __getattr__(self,name):return getattr(self.reader,name)
+        def components(self,*key):
+            self.asked+=1
+            return tuple({**record,'case_ids':tuple(self.order(record.get('case_ids',tuple(c['case_id'] for c in self.reader.cases()))))}
+                         for record in self.reader.components(*key))
+    field=dataset.field('displacement');first=field.read_component('ux',0)
+    dataset.release_reader()
+    # The file behind the path has its rows in another order when it is reopened.
+    reader=dataset._post_reader=Reader(dataset.result_reader(),lambda cases:cases[::-1])
+    assert field.read_component('ux',0)[0]!=first[0]
+    np.testing.assert_array_equal(field.read(0)[0,0],field.read_component('ux',0)[0])
+    field.read_component('uy',1);assert reader.asked==1  # once per reader
+    dataset.close();assert dataset._transport is None
+
+
+@pytest.mark.parametrize('case',['mesh gone','unreadable stage'])
+def test_a_component_switch_checks_its_source_inside_the_request(tmp_path,monkeypatch,case):
+    import anyfem.application.workflow as workflow
+    from anyfem.application.workflow import WorkbenchWorkflow
+    dataset=sidecar(tmp_path);dataset.prepare_metadata();requests=[]
+    class App(WorkbenchWorkflow):
+        solution=None;project=SimpleNamespace(jobs={});mesh=None;result_datasets={'job':dataset};active_job_id='job';_view_mode='results'
+        def _request_result(self,load,publish,**kwargs):requests.append((load,kwargs))
+        def retained_result_mesh(self,job):raise ValueError('the submitted mesh is unavailable')
+        def _job_is_stale(self,job):return False
+        def active_case(self):return None
+    app=App();app._show_attributes=SimpleNamespace(get=lambda:False)
+    app.viewport=SimpleNamespace(visualization=VisualizationStyle(show_beam_sections=False),active_backend='gpu',_retained_result=object())
+    app.panels={'Results':SimpleNamespace(colormap=lambda:None,display_units=lambda:'SI (m / Pa)',
+        show_result_nodes=lambda:False,show_result_supports=lambda:False,show_result_loads=lambda:False,
+        show_result_masses=lambda:False,show_imperfect_reference=lambda:False)}
+    cancelled=lambda:None
+    if case=='unreadable stage':
+        def broken(*args):raise TypeError("unhashable type: 'list'")
+        monkeypatch.setattr(workflow,'persisted_geometry_source',broken)
+        app.show_persisted_result('displacement',component='ux',scale=0.,on_cancel=cancelled)
+        assert len(requests)==1 and requests[0][1]['on_cancel'] is cancelled
+        dataset.close();return
+    class Same:
+        def __eq__(self,other):return True
+        __hash__=None
+    app._persisted_geometry_key=Same();app._persisted_component=('displacement','ux')
+    app.show_persisted_result('displacement',component='ux',scale=0.)
+    assert requests[-1][0](threading.Event())[0].node_values
+    app.show_persisted_result('displacement',component='uy',scale=0.)
+    with pytest.raises(ValueError,match='submitted mesh is unavailable'):requests[-1][0](threading.Event())
+    dataset.close()
