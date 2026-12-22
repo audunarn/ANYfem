@@ -412,8 +412,10 @@ def test_a_renamed_entry_is_a_changed_recovery():
     from anyfem.post.access import LiveResultAccess
     live, shape = LiveResultAccess(), object()
     values = np.arange(3.)
-    recovery = SimpleNamespace(element_stresses={1: {"axial": values, "flag": False}})
+    from anyfesolver.recovery import StressRecoveryResult
+    recovery = StressRecoveryResult({1: {"axial": values, "flag": False}}, provenance=None)
     known = live._unchanged_recovery(shape, recovery)
+    assert known is not None
     assert live._unchanged_recovery(shape, recovery) is known
     del recovery.element_stresses[1]["flag"]
     recovery.element_stresses[1]["physical_stress_available"] = False
