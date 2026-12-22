@@ -167,3 +167,16 @@ def test_earlier_contour_is_restored_with_its_edges():
     assert view._scene is first
     assert len([h for h in view.canvas.handles if not h.removed])==drawn
     np.testing.assert_array_equal(view._retained_result[1][0].mesh.element_scalars,[2])
+
+
+def test_large_arrays_are_identified_without_a_copy():
+    import hashlib,tracemalloc
+    from anyfem.presentation.retained_results import _digest_value
+    for array in (np.arange(900_000.).reshape(-1,3),np.empty((0,3)),np.arange(12.).reshape(3,4).T,np.array(2.)):
+        whole=hashlib.sha256(b'array'+array.dtype.str.encode()+str(array.shape).encode()+np.ascontiguousarray(array).tobytes())
+        digest=hashlib.sha256();_digest_value(digest,array)
+        assert digest.digest()==whole.digest()
+    large=np.zeros((1_000_000,3))
+    tracemalloc.start()
+    try:_digest_value(hashlib.sha256(),large);assert tracemalloc.get_traced_memory()[1]<4_000_000
+    finally:tracemalloc.stop()

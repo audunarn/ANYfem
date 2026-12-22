@@ -22,7 +22,9 @@ def _digest_value(digest, value):
     """Exact scene geometry/style bytes; never NumPy's abbreviated repr."""
     if isinstance(value, np.ndarray):
         digest.update(b'array'+value.dtype.str.encode()+str(value.shape).encode())
-        digest.update(np.ascontiguousarray(value).tobytes())
+        flat=np.ascontiguousarray(value).reshape(-1)
+        # In slices: a copy of a large vertex buffer is not needed.
+        for start in range(0,len(flat),131072):digest.update(flat[start:start+131072].tobytes())
     elif isinstance(value, UUID):digest.update(b'uuid:'+value.bytes)
     elif is_dataclass(value):
         digest.update(type(value).__qualname__.encode())
@@ -285,7 +287,8 @@ def prepare(viewport, scene):
         # Preserve original geometry dtype/shape/bytes before mesh conversion.
         signatures = [(points.dtype.str, points.shape) for points, eid, binding, nodes in primitives]
         digest.update(repr((len(signatures), signatures if len(set(signatures)) > 1 else signatures[:1])).encode())
-        digest.update(b''.join([points.tobytes() for points, eid, binding, nodes in primitives]))
+        for start in range(0,len(primitives),8192):
+            digest.update(b''.join([item[0].tobytes() for item in primitives[start:start+8192]]))
         complete_nodes=all(nodes is not None and len(nodes)==len(points) for points,eid,binding,nodes in primitives)
         vertex_nodes=[node for points,eid,binding,nodes in primitives for node in nodes] if complete_nodes else []
         ids = tuple(dict.fromkeys(eid for points,eid,binding,nodes in primitives))
