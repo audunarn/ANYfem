@@ -473,3 +473,11 @@ def test_a_step_or_switch_is_charged_no_more_than_a_complete_drawing(stored, sec
     results.prepare_warm_field(field, complete, retained, display_units=units)
     colours = field._display_buffers[2]
     assert all(sys.getsizeof(made) <= sys.getsizeof(list(patch.colors)) for (_, made), patch in zip(colours[0], complete.faces))
+
+
+def test_strict_numpy_settings_leave_a_step_to_the_complete_drawing(stored):
+    canonical, move = first_and_mover(stored, "stress_von_mises", None, scale=50.)
+    with np.errstate(under="raise"):
+        assert move(1) is None
+    assert frame_scene(move).loaded[2] is None
+    assert drawn(move(2)) == drawn(canonical(2)[0])

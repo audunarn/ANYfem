@@ -16,7 +16,8 @@ from anypostfe.errors import RequestCancelled
 
 from ..ui import scene as scenes
 from .frame_updates import FrameLayout, _structure
-from .retained_results import (_decoded_ramp, _digest_value, _has_native_mesh, _native_connectivity,
+from .retained_results import (
+    plain_arithmetic,_decoded_ramp, _digest_value, _has_native_mesh, _native_connectivity,
                                _prepare_native, _scene_elements, _NO_ELEMENT, scalar_values)
 
 
@@ -363,6 +364,9 @@ class FrameScene:
 
         field, descriptor = scenes.read_persisted_display_field(dataset, field_key, frame=frame, component=component)
         proceed()  # a newer request waits for this worker
+        if not plain_arithmetic():
+            self.loaded = field, descriptor, None
+            return None
         if self._source is not None:
             project, scene, layout, base, sections = self._source
             self._source = None

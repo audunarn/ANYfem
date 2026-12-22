@@ -309,8 +309,12 @@ def test_an_underflow_is_no_refusal_and_limits_keep_their_precision():
     from anyfem.presentation import retained_results as results
     mesh = model()
     field = Field("e", "Pa", element_values={eid: 1e-305 for eid in mesh.shells})
+    assert results.element_display_colors(field, mesh, PALETTES[0], 0., 1., 1e-6)
+    prepare_warm_field(field, drawing(mesh, field), (None, (), (), mesh), limits=(0., 1.), colormap=PALETTES[0])
+    expected = field._display_buffers[2]
     with np.errstate(all="raise"):
-        assert results.element_display_colors(field, mesh, PALETTES[0], 0., 1., 1e-6)
+        prepare_warm_field(field, drawing(mesh, field), (None, (), (), mesh), limits=(0., 1.), colormap=PALETTES[0])
+    assert field._display_buffers[2] == expected
     low, span = np.float32(1e8), np.float32(8.)
     assert results.element_display_colors(field, mesh, PALETTES[0], low, span, 1.) is None
     scene, retained = drawing(mesh, field), (None, (), (), mesh)
@@ -340,9 +344,12 @@ def test_a_tiny_value_is_coloured_whatever_numpy_reports(name):
     mesh.nodes.update({1: (0., 0., 0.), 2: (1., 0., 0.), 3: (0., 1., 0.)})
     mesh.tris.update({1: (1, 2, 3), 2: (1, 2, 3)})
     field = Field("e", "Pa", element_values={1: 1e-310, 2: 1.})
+    expected = {1: _ramp_color(1e-310, palette), 2: _ramp_color(1., palette)}
+    assert results.element_display_colors(field, mesh, palette, 0., 1., 1.) == expected
     with np.errstate(all="raise"):
-        colours = results.element_display_colors(field, mesh, palette, 0., 1., 1.)
-    assert colours == {1: _ramp_color(1e-310, palette), 2: _ramp_color(1., palette)}
+        assert results.element_display_colors(field, mesh, palette, 0., 1., 1.) is None  # element by element instead
+        prepare_warm_field(field, drawing(mesh, field), (None, (), (), mesh), limits=(0., 1.), colormap=palette)
+    assert field._display_buffers[2][0][0][1] == list(expected.values())
 
 
 @pytest.mark.parametrize("strict", [False, True])
@@ -378,3 +385,24 @@ def test_an_underflowing_mean_is_judged_by_the_caller():
     assert set(colours()) == {1}
     with np.errstate(under="raise"):
         assert colours() is None  # left to the element route, which reports it
+
+
+@pytest.mark.parametrize("nodal", [True, False])
+def test_strict_numpy_settings_judge_the_arithmetic_of_each_element(nodal):
+    """What numpy is asked to report depends on the types, which arrays do not keep."""
+    from anyfem.presentation import retained_results as results
+    mesh = model()
+    keys = mesh.nodes if nodal else [*mesh.shells, *mesh.beams]
+    make = lambda value: Field("f", "m", **{"node_values" if nodal else "element_values": dict.fromkeys(keys, value)})
+    retained = (None, (None,), (np.array(sorted(mesh.shells)),), mesh, (tuple(mesh.nodes),))
+    def switch(value, limits=(0., 1.)):
+        field = make(value)
+        prepare_warm_field(field, drawing(mesh, field), retained, limits=limits, colormap=PALETTES[0])
+        return field._display_buffers, field._display_node_buffers
+    assert switch(np.float64(1e-50))  # numpy as it is by default
+    for settings in (dict(under="raise"), dict(all="raise")):
+        with np.errstate(**settings):
+            switch(1e-50)
+            with pytest.raises(FloatingPointError):
+                switch(np.float64(1e-50))
+            assert results.element_display_colors(make(1e-310), mesh, PALETTES[0], np.float64(0.), np.float64(3.), 1.) is None

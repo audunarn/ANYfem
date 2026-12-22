@@ -152,12 +152,17 @@ def _missing_color(mesh, eid):
 
 _VALUE_BLOCK=65536
 _SPECULATIVE=dict(all='ignore')  # the result is checked
-_AVERAGING=dict(over='ignore',invalid='ignore',divide='ignore')  # checked too; an underflow is the caller's to judge
 
 
-def _single(values):
-    """Values as drawn; one too small for single precision is no error."""
-    with np.errstate(under='ignore'):return values.astype(np.float32)
+def plain_arithmetic():
+    """Whether the array routes may stand for the arithmetic of each element.
+
+    They give the same values, but Python and numpy scalars, casts and arrays
+    differ in which rounding they report. Where the caller asked numpy to do
+    more than warn, or to report an underflow, the element routes are used.
+    """
+    settings=np.geterr()
+    return settings['under']=='ignore' and set(settings.values())<={'ignore','warn'}
 
 
 def _double_samples(field):
@@ -198,7 +203,6 @@ def _element_values(field, connectivity, ids):
     return values
 
 
-@np.errstate(under='ignore')  # as the scalar arithmetic it stands for
 def _ramp_strings(positions, segments):
     """Vector form of _decoded_color: identical float64 operations and order."""
     value=np.minimum(np.maximum(positions,0.),1.)
@@ -219,7 +223,7 @@ def element_display_colors(field, mesh, palette, low, span, factor):
     ``None`` when the mesh, field or palette is not the plain native form.
     """
     connectivity=_native_connectivity(mesh)
-    if (connectivity is None or type(field.element_values) not in (dict,MappingProxyType)
+    if (not plain_arithmetic() or connectivity is None or type(field.element_values) not in (dict,MappingProxyType)
             or type(field.node_values) not in (dict,MappingProxyType)
             or not all(type(x) in (float,np.float64) and math.isfinite(x) for x in (low,span,factor)) or not _double_samples(field)):return None
     segments=_decoded_ramp(palette)
@@ -229,9 +233,7 @@ def element_display_colors(field, mesh, palette, low, span, factor):
         try:ids=np.fromiter(islice(elements,_VALUE_BLOCK),dtype=np.int64)
         except OverflowError:return None  # IDs beyond 64 bits: element by element
         if not len(ids):return colors
-        try:
-            with np.errstate(**_AVERAGING):values=_element_values(field,connectivity,ids)
-        except FloatingPointError:return None
+        with np.errstate(**_SPECULATIVE):values=_element_values(field,connectivity,ids)
         # An overflowing mean saturates or is left out, by kind of element.
         if np.isinf(values).any():return None
         finite=np.isfinite(values)
@@ -246,19 +248,17 @@ def _prepare_native(field, scene, retained, low, high, segments, connectivity, i
     ``low``/``high`` are in units ``factor`` times those of the field.
     """
     from ..ui.scene import COLOR_BEAM
-    if not _double_samples(field) or not all(type(x) in (float,np.float64) for x in (low,high,factor)):return None
+    if not plain_arithmetic() or not _double_samples(field) or not all(type(x) in (float,np.float64) for x in (low,high,factor)):return None
     try:face_ids,line_ids=_scene_elements(scene)
     except OverflowError:return None  # IDs beyond 64 bits: element by element
     batches=[np.asarray(ids,dtype=np.int64) for ids in retained[2]] if include_scalars else []
     parts=[*batches,*face_ids,line_ids]
     unique,inverse=np.unique(np.concatenate(parts),return_inverse=True)
-    try:
-        with np.errstate(**_AVERAGING):values=_element_values(field,connectivity,unique)
-    except FloatingPointError:return None
+    with np.errstate(**_SPECULATIVE):values=_element_values(field,connectivity,unique)
     if np.isinf(values).any():return None
     offsets=np.cumsum([0,*map(len,parts)])
     rows=[inverse[a:b] for a,b in zip(offsets,offsets[1:])]
-    scalars=tuple(_single(values[row]) for row in rows[:len(batches)])
+    scalars=tuple(values[row].astype(np.float32) for row in rows[:len(batches)])
     finite=np.isfinite(values)&(unique!=_NO_ELEMENT)
     with np.errstate(**_SPECULATIVE):positions=(values[finite]*factor-low)/(high-low)
     if not np.isfinite(positions).all():return None
@@ -537,7 +537,10 @@ def _publish_buffers(field,retained,scalars,colors,include_scalars):
     faces,lines=colors
     resident=sum(a.nbytes for a in scalars)+sum(sys.getsizeof(c)+sum(map(sys.getsizeof,c)) for p,c in faces)+sum(sys.getsizeof(c) for p,c in lines)
     node_maps=retained[4] if len(retained)>4 else (None,)*len(retained[1])
-    nodes=tuple(None if not include_scalars or field.per_element or ids is None else _single(np.fromiter(map(field.node_values.get,map(int,ids),repeat(np.nan)),dtype=np.float64,count=len(ids))) for ids in node_maps)
+    if plain_arithmetic():
+        single=lambda ids:np.fromiter(map(field.node_values.get,map(int,ids),repeat(np.nan)),dtype=np.float64,count=len(ids)).astype(np.float32)
+    else:single=lambda ids:np.asarray([field.node_values.get(int(node),np.nan) for node in ids],dtype=np.float32)
+    nodes=tuple(None if not include_scalars or field.per_element or ids is None else single(ids) for ids in node_maps)
     field._display_node_buffers=nodes
     resident+=sum(value.nbytes for value in nodes if value is not None)
     gpu_elements=tuple(None if nodes[index] is not None else values for index,values in enumerate(scalars))
