@@ -560,6 +560,13 @@ python -m anymcp serve --root C:/path/to/work --allow-write
   `$name.id` for a field of a record. Undo puts back the whole saved project.
   A list that would leave a record naming something that is gone, such as a combination
   of a deleted load case, is refused.
+- Known limit: analyses and output requests saved in ANYfem's window cannot be edited
+  here. The common edits that would break one are refused, but not all: extending a load
+  series renames its steps, a series can replace a load case of the same name, the last
+  load case can be deleted, and so can the feature an output request refers to. Solving
+  such an analysis then gives an error. The window's own commands have the same limit.
+  If an opened project already has a broken reference, mend all of that record at once.
+  After a refused edit, a punched hole may be shown as `frozen`; its geometry is unchanged.
 - `check_model`, `mesh` and `solve` run ANYfem's own checks, mesher and analyses. Long work
   runs in a worker process and is followed with `job` and stopped with `cancel_job`. A
   nonlinear solve that stops before the final load is reported as `partial`, with the load
