@@ -79,7 +79,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: audunarn/ANYpostFE
-          ref: 1a557db1eb66fe73aa4c073511b79ca607a896d1
+          ref: 23000b30a00083db4f6c6834db2e0f7b1ef7db75
           path: .ecosystem/ANYpostFE
       - uses: actions/checkout@v4
         with:
@@ -135,7 +135,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: audunarn/ANYfatigue
-          ref: cbe4bb5702710e46dcfb46aeea857e3f2719c15c
+          ref: b14ea166a726a6bcc448bf86d5896ca243e7c2d9
           path: .ecosystem/ANYfatigue
       - uses: actions/setup-python@v5
         with:

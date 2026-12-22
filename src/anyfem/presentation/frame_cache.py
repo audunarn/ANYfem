@@ -2,7 +2,7 @@
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace,MethodType
-import gzip,json,pickle,shutil,sys,tempfile,threading,traceback
+import gzip,hashlib,json,pickle,shutil,sys,tempfile,threading,traceback
 
 
 def new_directory():
@@ -65,7 +65,8 @@ def prepare(request_path):
             _selection_api={'PickOwner':PickOwner,'PickBinding':PickBinding})
         view._face_style=MethodType(SceneViewport._face_style,view)
         view._pick_binding=MethodType(SceneViewport._pick_binding,view)
-        layout=None;written=set();total=len(data['frames']);access=LiveResultAccess()
+        from .retained_results import _digest_value
+        layout=None;written=set();names={};total=len(data['frames']);access=LiveResultAccess()
         # the static wet faces' trimmed outlines are tessellated once for every frame (Codex N5 r1 M4)
         # (the overlay's own resolved wet faces and one ownership snapshot; the overlay decides routing itself)
         trimmed={}
@@ -87,7 +88,11 @@ def prepare(request_path):
                     scene.merge(build_attribute_overlay(project,case_name=options['case'],mesh=mesh,**trimmed,**options['attribute_options']))
                 prepared=prepare_frame(view,scene,layout)
                 if prepared is None:raise ValueError('this result does not provide retained GPU geometry')
-                layout=scene._retained_frame_layout;key=layout.topology.hex()
+                layout=scene._retained_frame_layout
+                if layout.topology not in names:
+                    # A schema that returns is stored once, whatever came between.
+                    digest=hashlib.sha256();_digest_value(digest,layout.schema);names[layout.topology]=digest.hexdigest()
+                key=names[layout.topology]
                 if key not in written:
                     _dump(directory/f'layout-{key}.pkl.gz',(prepared[1],prepared[3],prepared[4]))
                     written.add(key)

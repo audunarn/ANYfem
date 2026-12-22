@@ -137,12 +137,13 @@ def require_regional_parent(project, record):
         raise ValueError(BEAM_OFFSETS_REFUSAL)
 
 
-def verify_published_content(record, mesh):
+def verify_published_content(record, mesh, *, from_json=False):
     if record is None or "mesh_sources" not in record.summary:
         return
     from ..mesh_jobs import matches_mesh_hash
     if not matches_mesh_hash(mesh, record.mesh_hash, model_hash=record.source_model_hash,
-                             mesh_input_hash=record.mesh_input_hash, structural_preparation=record.structural_preparation):
+                             mesh_input_hash=record.mesh_input_hash, structural_preparation=record.structural_preparation,
+                             from_json=from_json):
         raise ValueError(f"mesh content differs from publication {record.id}")
 
 
@@ -163,7 +164,7 @@ def retained_mesh(workflow, mesh_id):
             mesh = ArtifactStore(workflow.path).read_mesh(
                 artifact, mesh_id=record.id, document_id=workflow.project.document_id,
                 mesh_hash=record.mesh_hash or None, legacy_document="mesh_sources" not in record.summary)
-            verify_published_content(record, mesh)
+            verify_published_content(record, mesh, from_json=True)
             workflow._meshes[mesh_id] = mesh
             return mesh
     raise ValueError(f"restore the retained mesh artifact for {mesh_id} before remeshing")

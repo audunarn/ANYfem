@@ -128,6 +128,30 @@ def line_colour_snapper(styles, maximum: int = MAX_LINE_STYLE_GROUPS):
     return lambda colour: _snap_hex_colour(colour, step)
 
 
+def _recolour(handle, elements, nodes, scalar_range, colormap):
+    """Give a drawn batch other values and their range.
+
+    A backend validates values with the range that the batch still has, and may
+    refuse those far outside it. Without values any range is valid, so what can
+    be drawn with its own range is accepted that way. Any other failure is one.
+    """
+    try:handle.update_scalar_fields(element_scalars=elements,node_scalars=nodes)
+    except (ValueError,FloatingPointError):
+        handle.update_scalar_fields(element_scalars=None,node_scalars=None)
+        handle.update_appearance(scalar_range=scalar_range,colormap=colormap)
+        handle.update_scalar_fields(element_scalars=elements,node_scalars=nodes)
+    else:handle.update_appearance(scalar_range=scalar_range,colormap=colormap)
+
+
+def _shows(handle, mesh, appearance):
+    """Whether a batch has the values and colouring it had."""
+    def same(a,b):return a is b or a is not None and b is not None and np.array_equal(a,b,equal_nan=True)
+    now=getattr(handle,'mesh',None);look=getattr(handle,'appearance',None)
+    return now is mesh and look is appearance or (
+        same(now.element_scalars,mesh.element_scalars) and same(now.node_scalars,mesh.node_scalars)
+        and look==appearance)
+
+
 class SceneViewport:
     """Scene translation and interaction shared by toolkit viewport adapters."""
 
@@ -350,15 +374,26 @@ class SceneViewport:
         previous = getattr(self, "_retained_result", None)
         topology=getattr(scene,"_retained_topology_key",None)
         same_topology=(topology is not None and topology==getattr(self,"_retained_result_topology",None))
-        if (retained is not None and previous is not None
+        reusable = (retained is not None and previous is not None
                 and (previous[0] == retained[0] or same_topology)
                 and len(previous[1]) == len(retained[1])
-                and SceneViewport._retained_result_is_current(self, previous)):
-            for handle, (mesh, options) in zip(previous[1], retained[1]):
-                if same_topology and not np.array_equal(handle.mesh.positions,mesh.positions):
-                    handle.update_positions(mesh.positions)
-                handle.update_scalar_fields(element_scalars=mesh.element_scalars,node_scalars=mesh.node_scalars)
-                handle.update_appearance(scalar_range=scene.result_scalar_range, colormap=scene.result_colormap)
+                and SceneViewport._retained_result_is_current(self, previous))
+        if reusable:
+            try:
+                for handle, (mesh, options) in zip(previous[1], retained[1]):
+                    if same_topology and not np.array_equal(handle.mesh.positions,mesh.positions):
+                        handle.update_positions(mesh.positions)
+                    handle.update_scalar_fields(element_scalars=mesh.element_scalars,node_scalars=mesh.node_scalars)
+                    handle.update_appearance(scalar_range=scene.result_scalar_range, colormap=scene.result_colormap)
+            except (ValueError,FloatingPointError):
+                # Validated with what the earlier drawing still had, such as its
+                # range. The complete drawing below is validated on its own.
+                reusable = False
+            except Exception:
+                # Some batches have the new contour and others the earlier one.
+                SceneViewport._drop_retained_result(self)
+                raise
+        if reusable:
             current=(retained[0],previous[1],previous[2],scene.result_mesh,retained[4] if len(retained)>4 else (None,)*len(previous[1]))
             styles=getattr(self,"_retained_styles",None)
             if styles is not None and styles[0] is previous:
@@ -442,12 +477,18 @@ class SceneViewport:
         if (retained is None or self.active_backend != "gpu"
                 or not SceneViewport._retained_result_is_current(self, retained)):
             return False
+        # Show all restores the complete scene, so that must be drawn, and
+        # admitted, with this contour: only a new drawing does both.
+        if getattr(getattr(self,'visibility',None),'hidden',()):return False
         prepared=getattr(field,"_display_buffers",None)
         valid=prepared is not None and prepared[0]==retained[0]
         from dataclasses import replace
         if not valid:
             from .retained_results import prepare_warm_field
-            prepare_warm_field(field,self._scene,retained,colormap=colormap,limits=scalar_range)
+            # Another request's batches: keep the colouring of this one's units.
+            colouring=getattr(field,"_display_colouring",None)
+            if colouring is not None and (colouring[1]/colouring[0],colouring[2]/colouring[0])!=tuple(scalar_range):colouring=None
+            prepare_warm_field(field,self._scene,retained,colormap=colormap,limits=scalar_range,colouring=colouring)
             prepared=field._display_buffers
         scene=self._scene.copy()
         scene.result_field=field;scene.result_scalar_range=scalar_range;scene.result_colormap=colormap;scene.legend=legend
@@ -458,10 +499,26 @@ class SceneViewport:
         for index,colors in faces:scene.faces[index]=replace(scene.faces[index],colors=colors)
         for index,color in lines:scene.lines[index]=replace(scene.lines[index],color=color)
         node_buffers=getattr(field,'_display_node_buffers',(None,)*len(retained[1]))
-        for handle, values,nodes in zip(retained[1],prepared[1],node_buffers):
-            handle.update_scalar_fields(element_scalars=values if nodes is None else None,node_scalars=nodes)
-            handle.update_appearance(scalar_range=scalar_range,colormap=colormap)
+        changed=[]
+        try:
+            for handle, values,nodes in zip(retained[1],prepared[1],node_buffers):
+                changed.append((handle,getattr(handle,'mesh',None),getattr(handle,'appearance',None)))
+                _recolour(handle,values if nodes is None else None,nodes,scalar_range,colormap)
+        except Exception:
+            for handle,mesh,appearance in reversed(changed):
+                try:_recolour(handle,mesh.element_scalars,mesh.node_scalars,appearance.scalar_range,appearance.colormap)
+                except Exception:pass
+            # Part of two contours is not left on the canvas.
+            if not all(_shows(*state) for state in changed):self._drop_retained_result()
+            raise
+        # Colours changed, never the drawn primitives or their owners.
+        if '_element_index' in self._scene.__dict__:scene._element_index=self._scene._element_index
         self._scene=scene
+        # The sampled drawing for camera gestures shows this contour too.
+        if getattr(self,'_interaction_scene',None) is not None:
+            from .interaction_scene import camera_scene
+            self._interaction_scene=camera_scene(scene)
+            if hasattr(self,'_visibility_interaction_scene'):self._visibility_interaction_scene=self._interaction_scene
         from .retained_results import snapshot_appearance_field
         scene._appearance_field=snapshot_appearance_field(field)
         if (hasattr(self, '_visibility_scene')
@@ -472,6 +529,14 @@ class SceneViewport:
         self._draw_legend(self._scene)
         self.canvas.redraw()
         return True
+
+    def _drop_retained_result(self) -> None:
+        """Clear a drawing that is not complete, so that nothing is shown on it."""
+        self._retained_result = self._retained_result_topology = None
+        self._retained_styles = self._retained_opacity = self._retained_scene = None
+        self.canvas.clear(keep_canvas=True)
+        self._clear_hover_state()
+        self.canvas.redraw()  # a host may keep the last picture until then
 
     def _cancel_interaction_restore(self) -> None:
         handle = self._interaction_restore_after_id

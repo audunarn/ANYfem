@@ -1594,6 +1594,11 @@ def build_result_scene(
     def colour(value: float) -> str:
         return _ramp_color((value * value_scale - low) / span, colormap)
 
+    from ..presentation.retained_results import element_display_colors
+
+    prepared_colours = element_display_colors(
+        resolved, mesh, tuple(colormap or _DEFAULT_RAMP), low, span, value_scale)
+
     def nodal_average(node_ids: Sequence[int]) -> Optional[float]:
         """Average only a complete finite nodal value set.
 
@@ -1627,6 +1632,9 @@ def build_result_scene(
                 )
             )
             rendered_ids.append(int(element_id))
+            if prepared_colours is not None:
+                colors.append(prepared_colours.get(element_id, COLOR_MESH_FILL))
+                continue
             if resolved.per_element:
                 value = resolved.element_values.get(element_id)
             else:
@@ -1665,7 +1673,9 @@ def build_result_scene(
             if element_id not in mesh.beams:
                 continue
             beam_nodes = mesh.beams[element_id]
-            if resolved.per_element:
+            if prepared_colours is not None:
+                line_colour = prepared_colours.get(element_id, COLOR_BEAM)
+            elif resolved.per_element:
                 value = resolved.element_values.get(element_id)
                 line_colour = (
                     COLOR_BEAM
@@ -1772,11 +1782,8 @@ def read_persisted_display_field(dataset,field_key,*,frame=0,component=None):
         raise ValueError(
             f"{descriptor.label} has {len(scalar)} values for {len(identifiers)} IDs"
         )
-    mapping = {
-        int(identifier): float(value)
-        for identifier, value in zip(identifiers, scalar)
-        if np.isfinite(value)
-    }
+    present = np.isfinite(scalar)
+    mapping = dict(zip(identifiers[present].tolist(), scalar[present].tolist()))
     field = Field(
         name=field_key,
         unit=descriptor.unit,
@@ -1789,6 +1796,17 @@ def read_persisted_display_field(dataset,field_key,*,frame=0,component=None):
 
 
 _PERFECT_STAGES = frozenset({"reference_static", "elastic_buckling"})
+
+
+def persisted_geometry_source(dataset,field_key,frame):
+    """What a stored field itself contributes to the drawn geometry.
+
+    Ordinary fields only colour the common deformed mesh. A capacity stage
+    solved on the unmoved model can be drawn from, and deformed by, its own
+    vector, so its geometry belongs to that field and frame.
+    """
+    stage=dataset.field(field_key).descriptor.provenance.get("capacity_stage")
+    return (field_key,frame) if stage in _PERFECT_STAGES else None
 
 
 def _reference_record(dataset):
@@ -1807,6 +1825,11 @@ def _reference_record(dataset):
     if kind not in ("mesh_record", "solved_imperfect", "unbound_imperfect"):
         raise ValueError(f"unrecognised saved reference geometry {record!r}")
     return kind, record
+
+
+def persisted_reference_key(dataset):
+    """Identity of the reference geometry a drawing of this result is based on."""
+    return repr(_reference_record(dataset))
 
 
 def persisted_reference_positions(dataset, mesh, ordered_nodes, *, perfect_stage=False) -> np.ndarray:
@@ -1845,6 +1868,42 @@ def persisted_reference_positions(dataset, mesh, ordered_nodes, *, perfect_stage
     return np.asarray([mesh.nodes[node] for node in ordered_nodes], dtype=float)
 
 
+def persisted_display_positions(dataset, mesh, field_key, descriptor, *, frame=0, scale=1.0):
+    """Drawn coordinates in sorted node order: saved reference plus scaled displacement."""
+
+    ordered_nodes = sorted(mesh.nodes)
+    perfect_stage = descriptor.provenance.get("capacity_stage") in _PERFECT_STAGES
+    positions = persisted_reference_positions(
+        dataset, mesh, ordered_nodes, perfect_stage=perfect_stage
+    )
+    # A stage solved on the unmoved model is deformed by its own vector, not by
+    # the collapse displacement of a result whose later stages ran on moved
+    # geometry.  Everything else keeps the "displacement" field as before.
+    own_stage = perfect_stage and _reference_record(dataset)[0] == "solved_imperfect"
+    stage_key = field_key if own_stage else "displacement"
+    if stage_key not in dataset.field_keys or scale == 0.0:
+        return positions
+    displacement = dataset.field(stage_key)
+    displacement_key = f"{stage_key}_node_ids"
+    if displacement_key not in dataset.table_keys:
+        return positions
+    values = np.asarray(displacement.read(_persisted_frame(displacement, frame)), dtype=float)
+    ids = np.asarray(dataset.table(displacement_key), dtype=int).reshape(-1)
+    labels = tuple(displacement.descriptor.components)
+    if values.ndim < 2 or not {"ux", "uy", "uz"} <= set(labels):
+        return positions
+    count = min(len(ids), len(values))
+    translations = np.take(values[:count], [labels.index(label) for label in ("ux", "uy", "uz")], axis=-1)
+    moved = np.zeros((len(ordered_nodes), 3))
+    if count:
+        translations = translations.reshape(count, -1, 3)[:, 0]
+        # The last row of a repeated node wins; unlisted nodes do not move.
+        row_of = dict(zip(ids[:count].tolist(), range(count)))
+        rows = np.fromiter((row_of.get(int(node), -1) for node in ordered_nodes), dtype=np.intp, count=len(ordered_nodes))
+        moved[rows >= 0] = translations[rows[rows >= 0]]
+    return positions + scale * moved
+
+
 def build_persisted_result_scene(
     project: Project,
     mesh: Mesh,
@@ -1859,44 +1918,19 @@ def build_persisted_result_scene(
     display_units: str = "SI (m / Pa)",
     show_nodes: bool = False,
     show_beam_sections: bool = True,
+    loaded=None,
 ) -> Scene:
-    """Render one lazily-read artifact field without inventing quantities."""
+    """Render one lazily-read artifact field without inventing quantities.
+
+    ``loaded`` is the ``(field, descriptor, positions)`` already read for this
+    frame; its positions may be ``None``.
+    """
 
     from ..post.fields import Field
 
-    field,descriptor = read_persisted_display_field(dataset,field_key,frame=frame,component=component)
-    ordered_nodes = sorted(mesh.nodes)
-    perfect_stage = descriptor.provenance.get("capacity_stage") in _PERFECT_STAGES
-    positions = persisted_reference_positions(
-        dataset, mesh, ordered_nodes, perfect_stage=perfect_stage
-    )
-    # A stage solved on the unmoved model is deformed by its own vector, not by
-    # the collapse displacement of a result whose later stages ran on moved
-    # geometry.  Everything else keeps the "displacement" field as before.
-    own_stage = perfect_stage and _reference_record(dataset)[0] == "solved_imperfect"
-    stage_key = field_key if own_stage else "displacement"
-    if stage_key in dataset.field_keys and scale != 0.0:
-        displacement = dataset.field(stage_key)
-        displacement_key = f"{stage_key}_node_ids"
-        if displacement_key in dataset.table_keys:
-            displacement_values = np.asarray(
-                displacement.read(_persisted_frame(displacement,frame)),
-                dtype=float,
-            )
-            displacement_ids = np.asarray(
-                dataset.table(displacement_key), dtype=int
-            ).reshape(-1)
-            labels=tuple(displacement.descriptor.components)
-            if displacement_values.ndim >= 2 and {"ux","uy","uz"}<=set(labels):
-                translation_indices=[labels.index(label) for label in ("ux","uy","uz")]
-                by_node = {
-                    int(node): np.take(row,translation_indices,axis=-1).reshape(-1, 3)[0]
-                    for node, row in zip(displacement_ids, displacement_values)
-                }
-                positions = positions + scale * np.asarray(
-                    [by_node.get(int(node), np.zeros(3)) for node in ordered_nodes],
-                    dtype=float,
-                ).reshape(-1, 3)
+    field,descriptor,positions = loaded or (*read_persisted_display_field(dataset,field_key,frame=frame,component=component),None)
+    if positions is None:
+        positions = persisted_display_positions(dataset, mesh, field_key, descriptor, frame=frame, scale=scale)
 
     shape = SimpleNamespace(
         built=SimpleNamespace(mesh=mesh, project=project),
@@ -1939,6 +1973,22 @@ def _artifact_scalar_rows(values, components, component, sample_axes=None):
         indices=[components.index(label) for label in labels]
         array = vector_magnitude(np.take(array,indices,axis=-1), components=labels)
     return absolute_sample_max(array,nan_policy="omit") if array.ndim > 1 else array
+
+
+def display_scaling(field, limits, display_units):
+    """``(factor, low, high)`` in display units, as a first drawing colours."""
+    from .result_display import unit_transform
+    factor, _unit = unit_transform(field.unit, display_units)
+    if limits is None:
+        values = np.asarray(list(field.values.values()), dtype=float)
+        finite = values[np.isfinite(values)]
+        low, high = (float(finite.min()), float(finite.max())) if len(finite) else (0.0, 1.0)
+        if high <= low:
+            high = low + 1.0
+        low, high = low * factor, high * factor
+    else:
+        low, high = limits
+    return factor, low, low + 1.0 if high <= low else high
 
 
 def result_display_metadata(field, *, limits=None, display_units="SI (m / Pa)", colormap=None):

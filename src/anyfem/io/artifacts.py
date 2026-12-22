@@ -552,7 +552,7 @@ class ResultField:
 
     def read_component(self, component, frame=0):
         reader=self.dataset.result_reader()
-        descriptor=next(d for d in reader.components(self.key) if d["component"]==component)
+        descriptor=next(d for d in self.dataset._transport_descriptors(self.key,reader) if d["component"]==component)
         cases=descriptor.get("case_ids",tuple(c["case_id"] for c in reader.cases()))
         index=0 if frame is None else int(frame)
         if index<0 or index>=len(cases):raise IndexError("quantity-local frame is unavailable")
@@ -579,7 +579,7 @@ class ResultField:
             matches=[i for i,current in enumerate(frames) if current==value]
             if len(matches)!=1:raise UnavailableFieldError(f"{self.key}: no quantity row at root frame {index}")
             return matches[0]
-        transport=self.dataset.result_reader().components(self.key)[0]
+        transport=self.dataset._transport_descriptors(self.key,self.dataset.result_reader())[0]
         if len(self.shape)==1 and tuple(transport["component_shape"])==self.shape:
             if len(root)>1:raise UnavailableFieldError(f"{self.key}: source frame association is undeclared")
             return None
@@ -589,8 +589,15 @@ class ResultField:
 
     def read(self, frame: int | slice | None = None) -> np.ndarray:
         from ..post.access import read_sidecar_field
-        return read_sidecar_field(self.dataset.path, self.key, self.shape, frame, reader=self.dataset.result_reader())
+        reader = self.dataset.result_reader()
+        return read_sidecar_field(self.dataset.path, self.key, self.shape, frame, reader=reader,
+                                  descriptors=self.dataset._transport_descriptors(self.key, reader))
 
+
+
+def _storage_records(records):
+    """What reading rows needs; the provenance of a field can be large."""
+    return tuple({name:record[name] for name in ("component","component_shape","case_ids") if name in record} for record in records)
 
 
 class LazyResultDataset:
@@ -601,6 +608,8 @@ class LazyResultDataset:
         from threading import RLock
         self._reader_lock = RLock()
         self._post_reader = None
+        self._transport = None  # (reader, storage records per field)
+        self._generation = 0  # readers opened so far
         self._closed = False
 
     @property
@@ -624,7 +633,14 @@ class LazyResultDataset:
                 # One active desktop reader leaves room for old/new published
                 # Field/scalar buffers, each admitted by the query-work cap.
                 self._post_reader = open_results(self.path,cache_bytes=CACHE_BYTES-WORKING_BYTES,working_bytes=WORKING_BYTES)
+                self._generation += 1
             return self._post_reader
+
+    def open_generation(self):
+        """Number of the open reader; what an earlier one read may have changed."""
+        with self._reader_lock:
+            self.result_reader()
+            return self._generation
 
     @property
     def metadata_ready(self):return self._header is not None
@@ -638,11 +654,26 @@ class LazyResultDataset:
         if components is None:
             components = reader.components()
         descriptors = {d["quantity_id"]: d for d in components}
+        transport = {}
+        for d in components:transport.setdefault(d["quantity_id"],[]).append(d)
         self._header=dict(identity=identity,metadata=metadata,fields=tuple(sorted(descriptors)),
                           descriptors=descriptors,
                           originals={d["source_key"]:d for d in metadata.get("original_descriptors",())},
                           frames=reader.frames(),tables=reader.table_keys())
+        self._transport=(reader,{key:_storage_records(records) for key,records in transport.items()})
         return self
+
+    def _transport_descriptors(self,key,reader):
+        """Per-component storage records of one field, for reading only.
+
+        The reader hands out deep copies, and stress provenance grows with
+        elements x cases. One copy is kept per open reader: another reader may
+        have another file, with its own rows, behind the same path.
+        """
+        kept=self._transport
+        if kept is None or kept[0] is not reader:kept=self._transport=(reader,{})
+        if key not in kept[1]:kept[1][key]=_storage_records(reader.components(key))
+        return kept[1][key]
 
     def close(self):
         with self._reader_lock:
@@ -654,7 +685,7 @@ class LazyResultDataset:
         with self._reader_lock:
             if self._post_reader is not None:
                 self._post_reader.close()
-                self._post_reader=None
+                self._post_reader=self._transport=None
 
     def validate(self) -> None:
         h5py = _h5py()

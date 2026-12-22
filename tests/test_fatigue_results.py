@@ -377,3 +377,29 @@ def test_shells_without_a_director_are_refused_not_guessed(policy, tmp_path):
     assert not any(str(eid) in directors for eid in static.built.mesh.tris)
     with pytest.raises(Exception, match="directors are incomplete"):
         _saved_input(p, static, batch, tmp_path)
+
+
+@pytest.mark.parametrize("corner", [int, np.float32])
+def test_receiving_sheet_does_not_depend_on_the_coordinate_type(corner):
+    third = 1 / 3
+    nodes = {1: (0, 0, 0), 2: (1, 0, 0), 3: (1, 1, 1), 4: (0., 1., 1.), 5: (2, 0, 0), 6: (2, 1, 1)}
+    if corner is np.float32:
+        nodes = {n: tuple(np.float32(v * third) for v in p) for n, p in nodes.items()}
+        nodes[4] = (0., float(np.float32(third)), float(np.float32(third)))
+    rings = {1: (1, 2, 3, 4), 2: (2, 5, 6, 3)}
+    mesh = SimpleNamespace(nodes=nodes, elements_of_face={1: [1], 2: [2]}, corners_of=rings.__getitem__)
+    geometry = SimpleNamespace(sheets={1: SimpleNamespace(id=1, face_use_ids=(1, 2))},
+                               face_uses={fid: SimpleNamespace(face_id=fid) for fid in (1, 2)})
+    assert _receiving_sheet_groups(mesh, geometry, {1: .01, 2: .01}) == {1: (1, 2), 2: (1, 2)}
+
+
+def test_receiving_sheet_plane_test_is_in_double_precision():
+    e = 2. ** -23
+    xyz = {1: (-.25 + e, -.75, -1 + e), 2: (-.25, -.25, -.5), 3: (-1, -.25, -1.25), 4: (.5, 1.5, 2)}
+    nodes = {n: tuple(np.float32(v) for v in p) for n, p in xyz.items()}
+    assert all(z == x + y for x, y, z in (map(float, p) for p in nodes.values()))
+    rings = {1: (1, 2, 3), 2: (2, 1, 4)}
+    mesh = SimpleNamespace(nodes=nodes, elements_of_face={1: [1], 2: [2]}, corners_of=rings.__getitem__)
+    geometry = SimpleNamespace(sheets={1: SimpleNamespace(id=1, face_use_ids=(1, 2))},
+                               face_uses={fid: SimpleNamespace(face_id=fid) for fid in (1, 2)})
+    assert _receiving_sheet_groups(mesh, geometry, {1: .01, 2: .01}) == {1: (1, 2), 2: (1, 2)}

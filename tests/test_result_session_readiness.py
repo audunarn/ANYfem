@@ -559,3 +559,39 @@ def test_deferred_ordered_source_epoch_survives_repeated_waits_and_display_chang
         assert loads==[True] and cleanup==[] and published==[path] and path.read_text()=='actual'
         assert 'Export completed from stored source:' in logs[-1]
         app.close_result_access();app._result_retirement.result(timeout=2);app._retired_result_loader.shutdown()
+
+@pytest.mark.parametrize('persisted',[True,False])
+def test_worker_refusal_of_the_quick_switch_reaches_publication_for_saved_results(monkeypatch,persisted):
+    from anyfem.post.fields import Field
+    from anyfem.presentation import retained_results
+    from anyfem.ui.scene import Scene
+    from anypostfe.errors import WorkingSetError
+    def refuse(*args,**kwargs):raise WorkingSetError('cap')
+    monkeypatch.setattr(retained_results,'prepare_warm_field',refuse)
+    app=host();out=[];app.viewport=SimpleNamespace(_scene=Scene(),_retained_result=(b'g',[],(),None,()))
+    dataset=SimpleNamespace(close=lambda:None,release_reader=lambda:None) if persisted else None
+    if persisted:app.result_datasets={'a':dataset}
+    field=Field('ux','m',node_values={1:1.})
+    app._request_result(lambda cancel:field,out.append,dataset=dataset,display_options={})
+    pump(app,lambda:bool(out) or 'cap' in app._status.get())
+    # A live result has no complete drawing to fall back to here, as before.
+    assert (out==[field] and field._warm_refused) if persisted else (not out)
+    app.close_result_access();app._result_retirement.result(timeout=2)
+
+@pytest.mark.parametrize('later',[False,True])
+def test_only_the_drawing_that_is_shown_records_its_selection(later):
+    from anyfem.application import workflow
+    app=host();done=[]
+    panel=SimpleNamespace(_display_selection=lambda:'yy',_displayed_selection='xx');app.panels={'Results':panel}
+    app._request_result(lambda cancel:1,lambda value:(done.append(value),workflow._DRAWN_LATER if later else None)[1])
+    pump(app,lambda:bool(done))
+    assert panel._displayed_selection==('xx' if later else 'yy')
+    app.close_result_access();app._result_retirement.result(timeout=2)
+
+def test_a_retried_drawing_records_the_selection_it_was_requested_for():
+    app=host();done=[]
+    panel=SimpleNamespace(_display_selection=lambda:'zz',_displayed_selection='xx');app.panels={'Results':panel}
+    app._request_result(lambda cancel:1,done.append,selection=('yy',))
+    pump(app,lambda:bool(done))
+    assert panel._displayed_selection=='yy'
+    app.close_result_access();app._result_retirement.result(timeout=2)

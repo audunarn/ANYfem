@@ -11,7 +11,7 @@ returns to a safe point.
 from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from dataclasses import replace
@@ -469,6 +469,9 @@ def mesh_semantic_hash(
                 hybrid_diagnostics.pop("parallel", None)
 
         def without_runtime_timings(value: Any) -> Any:
+            # Plain JSON scalars first: a hybrid report holds many thousands.
+            if type(value) in (str, int, float, bool, type(None)):
+                return value
             if isinstance(value, Mapping):
                 return {
                     key: without_runtime_timings(item)
@@ -542,9 +545,14 @@ def _seam_policy_key(project) -> dict:
     return {} if seam_policy is None else {"seam_policy": seam_policy}
 
 
-def matches_mesh_hash(mesh, expected, *, model_hash, mesh_input_hash, structural_preparation):
+def matches_mesh_hash(mesh, expected, *, model_hash, mesh_input_hash, structural_preparation, from_json=False):
     inputs = dict(model_hash=model_hash, mesh_input_hash=mesh_input_hash,
                   structural_preparation=structural_preparation)
+    if from_json:
+        # The mesh's own preparation block is not part of the hash. When it was
+        # just read from JSON, checking that it is JSON-safe proves nothing.
+        mesh = copy(mesh)
+        mesh.structural_preparation = {}
     if mesh_semantic_hash(mesh, **inputs) == expected:
         return True
     # An older save could first hash the neutral (text-keyed) transport.

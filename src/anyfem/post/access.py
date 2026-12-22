@@ -214,12 +214,12 @@ def evaluate_shape_field(shape, name="magnitude", *, reduction="mean", stresses=
                  missing=provider.missing, reduction=provider.reduction_label or reduction)
 
 
-def read_sidecar_field(path, key, shape, frame=None, *, reader=None):
+def read_sidecar_field(path, key, shape, frame=None, *, reader=None, descriptors=None):
     """Retain the historical frame/component array contract through ANYpostFE."""
     from anypostfe import open_results
     from contextlib import nullcontext
     with (open_results(path, cache_bytes=CACHE_BYTES, working_bytes=WORKING_BYTES) if reader is None else nullcontext(reader)) as reader:
-        descriptors = reader.components(key)
+        if descriptors is None:descriptors = reader.components(key)
         cases = reader.cases()
         component_shape=tuple(descriptors[0]["component_shape"])
         unframed_vector=len(shape)==1 and component_shape==tuple(shape)

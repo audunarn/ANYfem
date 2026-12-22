@@ -3,6 +3,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 import numpy as np
+import pytest
 from any3dview.retained import MeshHandle
 from any3dview.selection import PickOwner,PickBinding
 from anyfem.post.fields import Field
@@ -78,3 +79,270 @@ def test_source_ownership_styles_topology_and_overlay_changes_refuse_reuse():
 def test_custom_preparation_methods_stay_on_conservative_path():
     view,mesh=setup();view._face_style=lambda value:('',1.,False)
     assert snapshot(view) is None
+
+
+@pytest.mark.parametrize('times',[1,9])
+def test_component_refused_in_place_restores_the_contour_and_reports_it(times):
+    view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first)
+    handles=tuple(view._retained_result[1]);before=[(h.mesh.element_scalars.copy(),h.appearance) for h in handles]
+    accept=MeshHandle.update_appearance;refusals=[]
+    def refuse(handle,**values):
+        accept(handle,**values)
+        if handle is handles[-1] and values['scalar_range']==(1.,9.) and len(refusals)<times:
+            refusals.append(1);raise ValueError('refused')
+    field=Field('sy','Pa',element_values={1:5.})
+    with patch.object(MeshHandle,'update_appearance',refuse),pytest.raises(ValueError,match='refused'):
+        view.update_result_field(field,scalar_range=(1.,9.),colormap=((0.,'#000000'),(1.,'#ffffff')),legend={})
+    for handle,(values,appearance) in zip(handles,before):
+        np.testing.assert_array_equal(handle.mesh.element_scalars,values);assert handle.appearance==appearance
+    assert view._scene is first
+
+
+def test_large_arrays_are_identified_without_a_copy():
+    import hashlib,tracemalloc
+    from anyfem.presentation.retained_results import _digest_value
+    for array in (np.arange(900_000.).reshape(-1,3),np.empty((0,3)),np.arange(12.).reshape(3,4).T,np.array(2.)):
+        whole=hashlib.sha256(b'array'+array.dtype.str.encode()+str(array.shape).encode()+np.ascontiguousarray(array).tobytes())
+        digest=hashlib.sha256();_digest_value(digest,array)
+        assert digest.digest()==whole.digest()
+    large=np.zeros((1_000_000,3))
+    tracemalloc.start()
+    try:_digest_value(hashlib.sha256(),large);assert tracemalloc.get_traced_memory()[1]<4_000_000
+    finally:tracemalloc.stop()
+
+
+@pytest.mark.parametrize('cap',['colours of the new frame','too small','settings changed','shown again','software'])
+def test_a_prepared_live_frame_is_charged_for_its_own_colours(cap):
+    from anyfem.application.workflow import WorkbenchWorkflow
+    from anypostfe.errors import WorkingSetError
+    from anyfem.presentation.retained_results import prepared_publication_bytes
+    view,mesh=setup()
+    dense=scene(mesh);dense.faces=[replace(dense.faces[0],polygons=dense.faces[0].polygons*500,
+        colors=['#%06x'%i for i in range(500)])]
+    sparse=scene(mesh,.25,7);prepare_frame(snapshot(view),sparse)
+    field=sparse.result_field;sparse.result_field=None
+    class App(WorkbenchWorkflow):
+        solution=project=None;_view_mode='results'
+        def current_shape(self):return shape
+        def _result_case_name(self,shape):return 'case'
+        def _update_view_label(self):pass
+        def set_status(self,*args,**kwargs):pass
+    shape=SimpleNamespace(status='ok',built=SimpleNamespace(mesh=mesh))
+    app=App();app.solution=shape;app._show_attributes=SimpleNamespace(get=lambda:False);shown=[];charged=[]
+    app.viewport=SimpleNamespace(visualization=view._visualization,_commercial_selection=True,active_backend='gpu',
+        _scene=dense,_retained_result=None,show=shown.append)
+    app.panels={'Results':SimpleNamespace(ensure_compatible_field=lambda:None,field_name=lambda:'sx',scale_value=lambda shape:0,
+        colour_limits=lambda:None,colormap=lambda:None,display_units=lambda:'SI (m / Pa)',
+        show_result_nodes=lambda:False,show_result_supports=lambda:False,show_result_loads=lambda:False,
+        show_result_masses=lambda:False,show_imperfect_reference=lambda:False)}
+    limit=prepared_publication_bytes(field,sparse,0)+1000 if cap!='too small' else 1
+    assert limit<prepared_publication_bytes(field,dense,0)
+    def reserve(field_,size):
+        charged.append(size)
+        if size>limit:raise WorkingSetError('cap')
+        return size
+    app._live_result_access=SimpleNamespace(reserve_publication=reserve,commit_publication=lambda size:None,discard_publication=lambda:None)
+    geometry_of,appearance=app._live_scene_keys(app.panels['Results'],shape,'sx')
+    field._live_scene=((geometry_of(0),appearance),sparse)
+    if cap=='software':
+        import anyfem.application.workflow as workflow
+        app.viewport.active_backend='software';built=scene(mesh,.25,7);limit=10**9
+        app.project=None;app._with_attributes=lambda scene_,**kwargs:scene_
+        with patch.object(workflow,'build_result_scene',lambda *args,**kwargs:built):
+            assert app._publish_results_field(field) is True
+        assert shown==[built] and set(charged)=={prepared_publication_bytes(field,built,0)}
+        return
+    if cap=='shown again':
+        # Something was hidden when the worker drew, and is no longer.
+        app._result_geometry_key=geometry_of(0);switched=[]
+        app.viewport.update_result_field=lambda *args,**kwargs:switched.append(1) or True
+        assert app._publish_results_field(field) is True and shown==[sparse] and not switched
+        return
+    if cap=='settings changed':
+        # Neither switched in place nor charged for the colours of another contour.
+        import anyfem.application.workflow as workflow
+        app._result_geometry_key=geometry_of(0);limit=10**9;built=scene(mesh,.25,7)
+        app.project=None;app._with_attributes=lambda scene_,**kwargs:scene_
+        app.viewport._face_style=view._face_style;app.viewport._pick_binding=view._pick_binding
+        app.viewport.visualization=app.viewport._visualization=replace(view._visualization,element_opacity=.5) if hasattr(
+            view._visualization,'element_opacity') else replace(view._visualization,background='black')
+        app.viewport.update_result_field=lambda *args,**kwargs:pytest.fail('switched without prepared values')
+        with patch.object(workflow,'build_result_scene',lambda *args,**kwargs:built):
+            assert app._publish_results_field(field) is True
+        assert shown==[built] and max(charged)<prepared_publication_bytes(field,dense,0)
+        return
+    if cap=='too small':
+        with pytest.raises(WorkingSetError):app._publish_results_field(field)
+        assert not shown
+    else:assert app._publish_results_field(field) is True and shown==[sparse] and sparse.result_field is field
+
+
+def test_a_component_that_cannot_be_taken_back_leaves_nothing_to_switch():
+    view,mesh=setup();mesh.beams={2:(1,2)};first=scene(mesh)
+    first.lines=[Polyline(MeshEntityRef('element',2),np.array([[0.,0.,0.],[1.,0.,0.]]))]
+    first.result_field=Field('sx','Pa',element_values={1:2.,2:3.})
+    prepare_frame(snapshot(view),first);view.show(first)
+    handles=tuple(view._retained_result[1]);assert len(handles)==2
+    accept=MeshHandle.update_appearance;calls=[]
+    def refuse(handle,**values):
+        calls.append(handle)
+        if len(calls)>1:raise ValueError('refused')
+        accept(handle,**values)
+    field=Field('sy','Pa',element_values={1:8.,2:9.})
+    with patch.object(MeshHandle,'update_appearance',refuse),pytest.raises(ValueError,match='refused'):
+        view.update_result_field(field,scalar_range=(1.,9.),colormap=((0.,'#000000'),(1.,'#ffffff')),legend={})
+    # Not part of two contours: nothing, until something is drawn anew.
+    assert view._scene is first and all(handle.removed for handle in view.canvas.handles)
+    assert view.update_result_field(field,scalar_range=(1.,9.),colormap=((0.,'#000000'),(1.,'#ffffff')),legend={}) is False
+    view._render_scene(first)
+    assert [handle.mesh.element_scalars.tolist() for handle in view._retained_result[1]]==[[2.],[3.]]
+
+
+def test_a_line_without_a_segment_is_prepared():
+    view,mesh=setup();drawn=scene(mesh);drawn.lines=[Polyline(MeshEntityRef('element',2),np.zeros((1,3)))]
+    batches=prepare(view,drawn)[1]
+    assert [len(batch.positions) for batch,_ in batches]==[4,0]
+
+
+def test_a_refused_frame_is_never_drawn_or_switched_later():
+    view,mesh=setup();add_=view.canvas.add_mesh_arrays;view.show(scene(mesh));refusing=[]
+    def limited(mesh_,**options):
+        if refusing:refusing.pop();raise ValueError('refused')
+        return add_(mesh_,**options)
+    view.canvas.add_mesh_arrays=limited
+    options=dict(scalar_range=(0.,10.),colormap=((0.,'#000000'),(1.,'#ffffff')),legend=None)
+    for z in (1.,2.):
+        # One upload is refused, the next would be accepted: nothing is drawn with it.
+        refusing.append(1)
+        with pytest.raises(ValueError,match='refused'):view.show(scene(mesh,z))
+        assert all(handle.removed for handle in view.canvas.handles) and view._retained_result is None
+        assert view.update_result_field(Field('sy','Pa',element_values={1:7.}),**options) is False
+
+
+def test_an_unchanged_live_drawing_prepared_by_the_worker_stays():
+    import anyfem.application.workflow as workflow
+    from anyfem.application.workflow import WorkbenchWorkflow
+    view,mesh=setup();view.show(scene(mesh))
+    class App(WorkbenchWorkflow):
+        solution=project=None;shape_index=0
+        def _result_case_name(self,shape):return 'case'
+    app=App();app.viewport=view;app.solution=SimpleNamespace();app._show_attributes=SimpleNamespace(get=lambda:False)
+    panel=SimpleNamespace(colour_limits=lambda:None,colormap=lambda:None,display_units=lambda:'SI (m / Pa)',
+        show_result_nodes=lambda:False,show_result_supports=lambda:False,show_result_loads=lambda:False,
+        show_result_masses=lambda:False,show_imperfect_reference=lambda:False)
+    shape=SimpleNamespace(built=SimpleNamespace(mesh=mesh));handles=tuple(view._retained_result[1])
+    for value in (3.,4.,5.):
+        built=scene(mesh,0,value)
+        with patch.object(workflow,'build_result_scene',lambda *args,**kwargs:built):
+            build=app._live_drawing_policy(panel,shape,'sx');_key,ready=build(built.result_field,0.)
+            assert build(built.result_field,0.,lambda:True) is None
+        assert '_retained_topology_key' not in ready.__dict__
+        view.show(ready);app._live_frame_layout=ready.__dict__.get('_retained_frame_layout')
+        assert tuple(view._retained_result[1])==handles and not any(handle.removed for handle in handles)
+        np.testing.assert_array_equal(handles[0].mesh.element_scalars,[value])
+
+
+def test_a_refused_live_drawing_is_not_switched_in_place():
+    import anyfem.application.workflow as workflow
+    from anyfem.application.workflow import WorkbenchWorkflow
+    view,mesh=setup();built=scene(mesh,1.,7);scales=[0.];switched=[]
+    class App(WorkbenchWorkflow):
+        solution=project=None;_view_mode='results'
+        def current_shape(self):return shape
+        def _result_case_name(self,shape):return 'case'
+        def _update_view_label(self):pass
+        def set_status(self,*args,**kwargs):pass
+        def _with_attributes(self,scene,**kwargs):return scene
+    shape=SimpleNamespace(status='ok',built=SimpleNamespace(mesh=mesh))
+    app=App();app.solution=shape;app._show_attributes=SimpleNamespace(get=lambda:False)
+    def refuse(scene):raise ValueError('refused')
+    app.viewport=SimpleNamespace(visualization=view._visualization,_commercial_selection=True,active_backend='software',
+        _scene=None,_retained_result=None,show=lambda scene:None,update_result_field=lambda *a,**k:switched.append(1) or True)
+    app.panels={'Results':SimpleNamespace(ensure_compatible_field=lambda:None,field_name=lambda:'sx',scale_value=lambda shape:scales[0],
+        colour_limits=lambda:None,colormap=lambda:None,display_units=lambda:'SI (m / Pa)',
+        show_result_nodes=lambda:False,show_result_supports=lambda:False,show_result_loads=lambda:False,
+        show_result_masses=lambda:False,show_imperfect_reference=lambda:False)}
+    with patch.object(workflow,'build_result_scene',lambda *args,**kwargs:built):
+        app._persisted_drawing=app._persisted_frame_scene=app._persisted_frame_layout=object()
+        app._publish_results_field(built.result_field)
+        # Nothing of the saved result shown before is kept with its mesh.
+        assert app._persisted_drawing is app._persisted_frame_scene is app._persisted_frame_layout is None
+        scales[0]=1.;accept,app.viewport.show=app.viewport.show,refuse
+        with pytest.raises(ValueError,match='refused'):app._publish_results_field(built.result_field)
+        scales[0]=0.;app.viewport.show=accept
+        assert app._publish_results_field(built.result_field) is True and not switched
+        assert app._publish_results_field(built.result_field) is True and switched
+
+
+def test_values_refused_with_the_earlier_range_are_accepted_with_their_own():
+    from any3dview.webgpu.renderer import scalar_payload
+    view,mesh=setup();first=scene(mesh,0,1e-21);first.result_scalar_range=(0.,1e-21);view.show(first)
+    handle=view._retained_result[1][0]
+    handle.update_appearance(scalar_range=(0.,1e-21),colormap=first.result_colormap)  # as the viewer adds it
+    handle._validate_mesh=lambda candidate:scalar_payload(candidate,handle.appearance)
+    switch=lambda name,value,high:view.update_result_field(Field(name,'Pa',element_values={1:value}),
+        scalar_range=(0.,high),colormap=first.result_colormap,legend=None)
+    # Inadmissible with its own range too: the contour that was drawn is kept.
+    with pytest.raises(ValueError,match='scalar domain'):switch('sy',2e19,2e-21)
+    assert handle.mesh.element_scalars.tolist()==[np.float32(1e-21)] and handle.appearance.scalar_range==(0.,1e-21)
+    assert view._scene is first
+    assert switch('sz',2e19,2e19) is True and view._scene.result_field.name=='sz'
+    assert handle.mesh.element_scalars.tolist()==[np.float32(2e19)] and handle.appearance.scalar_range==(0.,2e19)
+    with np.errstate(under='raise'):assert switch('sx',1e-30,1e-30) is True
+    assert handle.mesh.element_scalars.tolist()==[np.float32(1e-30)] and handle.appearance.scalar_range==(0.,1e-30)
+
+
+def test_the_camera_sample_follows_a_quick_switch():
+    from anyfem.presentation.interaction_scene import camera_scene
+    view,mesh=setup();first=scene(mesh);view.show(first,interaction_scene=camera_scene(first))
+    options=dict(scalar_range=(0.,10.),colormap=((0.,'#000000'),(1.,'#ffffff')),legend=None)
+    assert view.update_result_field(Field('sy','Pa',element_values={1:10.}),**options) is True
+    assert view._interaction_scene.faces[0].colors==view._scene.faces[0].colors==['#ffffff']
+    # A view that is drawn without one gets none.
+    view.show(scene(mesh))
+    assert view.update_result_field(Field('sy','Pa',element_values={1:10.}),**options) is True
+    assert view._interaction_scene is None
+
+
+def validating(view):
+    """The value checks of the WebGPU backend, on upload and on every change."""
+    from any3dview.webgpu.renderer import scalar_payload
+    upload=view.canvas.add_mesh_arrays
+    def add_mesh_arrays(mesh,**options):
+        handle=upload(mesh,**options)
+        handle.update_appearance(scalar_range=options.get('scalar_range'),colormap=options.get('colormap'))
+        scalar_payload(mesh,handle.appearance)
+        handle._validate_mesh=lambda candidate:scalar_payload(candidate,handle.appearance)
+        return handle
+    view.canvas.add_mesh_arrays=add_mesh_arrays
+
+
+@pytest.mark.parametrize('before,after',[((1e-21,0.),(0.,2e19)),((2e19,0.),(0.,1e-30))])
+def test_a_redraw_of_the_same_geometry_accepts_what_a_new_drawing_accepts(before,after):
+    # As after another request reopened the saved result: no layout is passed on.
+    view,mesh=setup();validating(view);mesh.beams={2:(1,2)}
+    def drawing(values):
+        made=scene(mesh);points=made.faces[0].polygons[0]
+        made.lines.append(Polyline(MeshEntityRef('element',2),points[:2]+(0.,0.,1.),color='red'))
+        made.result_field=Field('sx','Pa',element_values=dict(enumerate(values,1)));made.result_scalar_range=(0.,max(values))
+        prepare_frame(snapshot(view),made);return made
+    first,second=drawing(before),drawing(after)
+    assert first._prepared_result_batches[0]==second._prepared_result_batches[0]
+    assert len(first._prepared_result_batches[1])==2
+    with np.errstate(under='raise'):view.show(first);view.show(second)
+    handles=view._retained_result[1]
+    assert {handle.appearance.scalar_range for handle in handles}=={(0.,max(after))}
+    assert sorted(value for handle in handles for value in handle.mesh.element_scalars.tolist())==sorted(float(np.float32(value)) for value in after)
+    assert view._scene is second and not any(handle.removed for handle in handles)
+
+
+def test_a_redraw_that_fails_midway_leaves_no_mixed_contour():
+    view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first);handles=list(view._retained_result[1])
+    calls=[];clear,redraw=view.canvas.clear,view.canvas.redraw
+    view.canvas.clear=lambda **options:(calls.append('clear'),clear(**options))
+    view.canvas.redraw=lambda:(calls.append('redraw'),redraw())
+    second=scene(mesh,value=9);prepare_frame(snapshot(view),second)
+    with patch.object(MeshHandle,'update_appearance',side_effect=RuntimeError('lost')),pytest.raises(RuntimeError,match='lost'):view.show(second)
+    assert view._retained_result is None and all(handle.removed for handle in handles)
+    assert calls==['clear','redraw']  # or the host keeps showing the last picture
+    view.show(second);assert view._retained_result[1][0].mesh.element_scalars.tolist()==[9.]

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Faster result display. Barge example, median of 3 interleaved runs before and after: first contour 1177 -> 504 ms, component
+  switch 476-726 -> 40-46 ms (longest GUI stall 123-202 -> 10-31 ms), frame step 572-640 -> 158-177 ms once stepping (first step
+  369 ms), loading stresses for fatigue 672 -> 591 ms and shell stresses of all elements 1402 -> 136 ms. Opening a project,
+  opening the fatigue window and the fatigue calculation itself take as long as before. Complete drawings are unchanged.
+  Changed on a component switch: software colours in engineering units and the colour of elements without a value are now those of
+  a complete drawing (values differ by at most one shade); Show all after a switch shows the current component, not the previous
+  one; a saved result too large for the quick switch is drawn anew instead of refused. A redraw that fails midway clears the view
+  instead of leaving two contours. Pin ANYpostFE 23000b3 (ANYpostFE #3) and ANYfatigue b14ea16 (ANYfatigue #7); both also
+  include their new MCP provider.
 - Pin ANYmesher 793e946 (ANYmesher #48) for faster mesh quality checks, mapped connectivity and local repair.
 - Pin ANYgeometry b3c6b17 for planar spline boundaries and the sector60 support and seam proofs from ANYgeometry #84. Sampling angular pipe intersections very close to a fold endpoint remains unreliable.
 - The solve build creates all shells in one batch with `anyfesolver.create_shell_elements` (ANYfeSolver#110, its stated guard limits apply); pin ANYfeSolver bbd9e1f. A solver without the function builds them one at a time, as before. The model is unchanged: on the floating tripod (63,309 Q4 and 972 S3) the shell build took 3.42 s instead of 6.57 s (median of 7, unprofiled), with the same element digest. A refused build reports the same error and leaves the same shells as before.
