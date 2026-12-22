@@ -542,6 +542,32 @@ stack.redo()          # and comes back with the same IDs
 Undo restores IDs exactly, which is what keeps loads and sections pointing at
 the things the user attached them to.
 
+## Use from an LLM (MCP)
+
+ANYfem registers the domain `fem` for the `anymcp` host, an MCP server that any MCP
+client can start. ANYfem itself gets no MCP or LLM dependency: the operations are plain
+data in `anyfem.automation`, and the host finds them through the entry point group
+`anymcp.providers`. The other ANY* packages register their own domains, so one server
+offers them all.
+
+```
+python -m anymcp serve --root C:/path/to/work --allow-write
+```
+
+- `describe_commands` and `run_commands` use the same undoable commands as the GUI and a
+  script. A list of commands is one step: if one is refused, the model is unchanged. A
+  command can name what it creates, and later commands in the list use `$name`.
+- `check_model`, `mesh` and `solve` run ANYfem's own checks, mesher and analyses. Long work
+  runs in a worker process and is followed with `job` and stopped with `cancel_job`.
+- `result_summary`, `result_extremes` and `result_at` return numbers with units, never whole
+  fields.
+- Files are read only under `--root`, and written only with `--allow-write`. Python pressure
+  code cannot be added or run this way.
+- The server has its own open project. It does not connect to a running ANYfem window; use
+  a saved project to move between them.
+
+Client configuration is described in the `anymcp` README.
+
 ## Loads
 
 Loads attach to geometry and live in named cases, which combine with factors:

@@ -101,6 +101,10 @@ Issues = "https://github.com/audunarn/ANYfem/issues"
 [tool.setuptools]
 package-dir = { "" = "src" }
 
+# Read by an MCP host (anymcp); ANYfem itself needs neither it nor an LLM package.
+[project.entry-points."anymcp.providers"]
+fem = "anyfem.automation.provider:provider"
+
 [tool.setuptools.package-data]
 anyfem = ["example_data/*.anyfem", "example_data/*.zip"]
 
