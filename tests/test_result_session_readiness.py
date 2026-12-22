@@ -559,3 +559,21 @@ def test_deferred_ordered_source_epoch_survives_repeated_waits_and_display_chang
         assert loads==[True] and cleanup==[] and published==[path] and path.read_text()=='actual'
         assert 'Export completed from stored source:' in logs[-1]
         app.close_result_access();app._result_retirement.result(timeout=2);app._retired_result_loader.shutdown()
+
+@pytest.mark.parametrize('persisted',[True,False])
+def test_worker_refusal_of_the_quick_switch_reaches_publication_for_saved_results(monkeypatch,persisted):
+    from anyfem.post.fields import Field
+    from anyfem.presentation import retained_results
+    from anyfem.ui.scene import Scene
+    from anypostfe.errors import WorkingSetError
+    def refuse(*args,**kwargs):raise WorkingSetError('cap')
+    monkeypatch.setattr(retained_results,'prepare_warm_field',refuse)
+    app=host();out=[];app.viewport=SimpleNamespace(_scene=Scene(),_retained_result=(b'g',[],(),None,()))
+    dataset=SimpleNamespace(close=lambda:None,release_reader=lambda:None) if persisted else None
+    if persisted:app.result_datasets={'a':dataset}
+    field=Field('ux','m',node_values={1:1.})
+    app._request_result(lambda cancel:field,out.append,dataset=dataset,display_options={})
+    pump(app,lambda:bool(out) or 'cap' in app._status.get())
+    # A live result has no complete drawing to fall back to here, as before.
+    assert (out==[field] and field._warm_refused) if persisted else (not out)
+    app.close_result_access();app._result_retirement.result(timeout=2)

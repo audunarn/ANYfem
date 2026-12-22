@@ -215,3 +215,66 @@ def test_persisted_overlay_change_rebuilds_and_warm_legend_keeps_component(tmp_p
     app.show_persisted_result('stress',frame=1,component='xx',scale=0)
     assert len(calls)==2 and calls[-1]['show_nodes']
     dataset.close()
+
+@pytest.mark.parametrize('refusal',['worker','update','reserve'])
+def test_persisted_switch_too_large_for_the_drawn_batches_is_drawn_anew(tmp_path,monkeypatch,refusal):
+    import anyfem.application.workflow as workflow
+    from anyfem.application.workflow import WorkbenchWorkflow
+    from anyfem.ui.scene import Scene,Polyline,MeshEntityRef
+    dataset=sidecar(tmp_path);dataset.prepare_metadata();calls=[];legends=[];shown=[]
+    mesh=SimpleNamespace(nodes={17:(0.,0.,0.),91:(1.,0.,0.)},beams={1:(17,91)},shells={})
+    def build(*args,**kwargs):
+        calls.append(kwargs)
+        return Scene(lines=[Polyline(MeshEntityRef('element',1),np.array([[0.,0.,0.],[1.,0.,0.]]))],
+            result_field=Field('stress','m',node_values={17:10.}),result_mesh=mesh)
+    monkeypatch.setattr(workflow,'build_persisted_result_scene',build)
+    class App(WorkbenchWorkflow):
+        solution=None;project=None;mesh=None;result_datasets={};active_job_id=None;_view_mode=None
+        def _request_result(self,load,publish,**kwargs):publish(load(threading.Event()))
+        def retained_result_mesh(self,job):return mesh
+        def _with_attributes(self,scene,**kwargs):return scene
+        def _update_view_label(self):pass
+        def set_status(self,*args,**kwargs):pass
+    app=App();app.project=SimpleNamespace(jobs={});app.mesh=mesh;app.active_job_id='job';app.result_datasets={'job':dataset}
+    from anyfem.presentation import retained_results
+    monkeypatch.setattr(retained_results,'prepare',lambda viewport,scene:None)
+    from anyfem.post.access import LiveResultAccess
+    access=app._live_result_access=LiveResultAccess()
+    app._show_attributes=SimpleNamespace(get=lambda:False)
+    def show(scene):
+        shown.append(scene);app.viewport._scene=scene
+        handle=SimpleNamespace(mesh=SimpleNamespace(element_scalars=np.zeros(1,dtype=np.float32)))
+        app.viewport._retained_result=(b'geometry',[handle],(np.array([1]),),mesh,(None,))
+    app.viewport=SimpleNamespace(visualization=VisualizationStyle(show_beam_sections=False),show=show,
+        active_backend='gpu',_retained_result=None,_scene=None,
+        update_result_field=lambda field,**kwargs:legends.append(kwargs['legend']) or True)
+    flag=[False]
+    panel=SimpleNamespace(colormap=lambda:((0.,'#000000'),(1.,'#ffffff')),display_units=lambda:'SI (m / Pa)',
+        show_result_nodes=lambda:flag[0],show_result_supports=lambda:False,show_result_loads=lambda:False,
+        show_result_masses=lambda:False,show_imperfect_reference=lambda:False)
+    app.panels={'Results':panel}
+    app.show_persisted_result('stress',frame=1,component='xx',scale=0)
+    app.show_persisted_result('stress',frame=1,component='xx',scale=0)
+    assert len(calls)==1 and 'stress · xx' in legends[-1]['title']
+    from anypostfe.errors import WorkingSetError
+    def refuse(*args,**kwargs):raise WorkingSetError('cap')
+    if refusal=='worker':
+        load=app._request_result
+        def mark(load_,publish,**kwargs):
+            def marked(cancel):
+                value=load_(cancel)
+                if isinstance(value,tuple):value[0]._warm_refused=True
+                return value
+            return load(marked,publish,**kwargs)
+        app._request_result=mark
+    elif refusal=='update':app.viewport.update_result_field=refuse
+    else:
+        reserve=access.reserve_publication;refusals=[]
+        def once(*args,**kwargs):
+            if not refusals:refusals.append(1);refuse()
+            return reserve(*args,**kwargs)
+        access.reserve_publication=once
+    switched=len(legends)
+    app.show_persisted_result('stress',frame=1,component='xx',scale=0)
+    assert len(calls)==2 and len(shown)==2 and len(legends)==switched
+    dataset.close()

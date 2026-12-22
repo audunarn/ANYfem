@@ -2306,12 +2306,24 @@ class WorkbenchWorkflow:
             from ..presentation.retained_results import switched_scalar_bytes
             if warm and retained:scalar_bytes=switched_scalar_bytes(field,retained)
             from ..presentation.retained_results import prepared_publication_bytes,scalar_buffer_bytes
-            reservation=access.reserve_publication(field,prepared_publication_bytes(field,getattr(self.viewport,"_scene",None) if warm else scene,scalar_bytes)) if access is not None else None
+            from anypostfe.errors import WorkingSetError
+            refused=warm and getattr(field,"_warm_refused",False)
+            reservation=None
+            if access is not None and not refused:
+                try:reservation=access.reserve_publication(field,prepared_publication_bytes(field,getattr(self.viewport,"_scene",None) if warm else scene,scalar_bytes))
+                except WorkingSetError:
+                    if not warm:raise
+                    refused=True
             if warm:
                 from ..ui.scene import persisted_display_metadata
                 field,descriptor=scene
                 range_,palette,legend=persisted_display_metadata(field,descriptor,component,limits=limits,display_units=options["display_units"],colormap=options["colormap"])
-                if self.viewport.update_result_field(field,scalar_range=range_,colormap=palette,legend=legend):
+                accepted=False
+                if not refused:
+                    # Too large to prepare for the drawn batches: draw anew.
+                    try:accepted=self.viewport.update_result_field(field,scalar_range=range_,colormap=palette,legend=legend)
+                    except WorkingSetError:pass
+                if accepted:
                     if reservation is not None:access.commit_publication(reservation)
                     self._result_geometry_key=None
                     self._warn_persisted_status(dataset,stale)
@@ -2760,7 +2772,12 @@ class WorkbenchWorkflow:
                 field=getattr(value,"field",value[0] if isinstance(value,tuple) and value else value)
                 if display_options is not None and retained is not None and display_scene is not None and hasattr(field,"node_values") and not cancel.is_set() and getattr(field,"_live_scene",None) is None:
                     from ..presentation.retained_results import prepare_warm_field
-                    prepare_warm_field(field,display_scene,retained,working_bytes=access.working_bytes,**display_options)
+                    from anypostfe.errors import WorkingSetError
+                    try:prepare_warm_field(field,display_scene,retained,working_bytes=access.working_bytes,**display_options)
+                    except WorkingSetError:
+                        if dataset is None:raise
+                        # A complete drawing has its own admission checks.
+                        field._warm_refused=True
                 return value
         return self._result_loader.request(run, completed,channel=channel,ordered=ordered,independent=source_owned)
 

@@ -353,6 +353,9 @@ class SceneViewport:
         if self.active_backend != "gpu" or getattr(earlier, "result_field", None) is None:return
         refused = {name: self.__dict__[name] for name in displayed}
         self.__dict__.update(displayed)
+        # Whatever part of the refused model was uploaded is not reused.
+        self._retained_result = self._retained_result_topology = None
+        self._retained_styles = self._retained_opacity = None
         try:
             self._render_scene(earlier)
             error._frame_unmoved = True
@@ -514,7 +517,7 @@ class SceneViewport:
         changed=[]
         try:
             for handle, values,nodes in zip(retained[1],prepared[1],node_buffers):
-                changed.append((handle,handle.mesh,getattr(handle,'appearance',None)))
+                changed.append((handle,getattr(handle,'mesh',None),getattr(handle,'appearance',None)))
                 handle.update_scalar_fields(element_scalars=values if nodes is None else None,node_scalars=nodes)
                 handle.update_appearance(scalar_range=scalar_range,colormap=colormap)
         except Exception:

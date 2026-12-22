@@ -147,3 +147,23 @@ def test_a_contour_refused_twice_leaves_the_earlier_one_drawn():
     for handle in shown:
         np.testing.assert_array_equal(handle.mesh.positions[:,2],0.)
         np.testing.assert_array_equal(handle.mesh.element_scalars,[2])
+
+
+def test_earlier_contour_is_restored_with_its_edges():
+    view,mesh=setup();first=scene(mesh);view.show(first)
+    drawn=len([h for h in view.canvas.handles if not h.removed]);assert drawn>1
+    add=view.canvas.add_mesh_arrays;uploads=[]
+    def limited(mesh_,**options):
+        uploads.append(mesh_)
+        if len(uploads)==2:raise ValueError('edges refused')
+        return add(mesh_,**options)
+    view.canvas.add_mesh_arrays=limited
+    accept=MeshHandle.update_scalar_fields;refusals=[]
+    def refuse(handle,**values):
+        if not refusals:refusals.append(1);raise ValueError('refused')
+        accept(handle,**values)
+    second=scene(mesh,0,3)
+    with patch.object(MeshHandle,'update_scalar_fields',refuse),pytest.raises(ValueError,match='edges'):view.show(second)
+    assert view._scene is first
+    assert len([h for h in view.canvas.handles if not h.removed])==drawn
+    np.testing.assert_array_equal(view._retained_result[1][0].mesh.element_scalars,[2])
