@@ -324,23 +324,27 @@ def _recovery_contents(recovered):
     """Identities and sample digest of a plain native recovery, else ``None``."""
     records=getattr(recovered,"element_stresses",None)
     attributes=getattr(recovered,"__dict__",None)
-    if type(records) is not dict or attributes is None:return None
+    from anyfesolver.recovery import StressRecoveryResult
+    if type(recovered) is not StressRecoveryResult or type(records) is not dict or attributes is None:return None
     rows=list(records.values())
-    if set(map(type,rows))-{dict}:return None
+    # Keys of other types could change without their identity changing.
+    if (set(map(type,rows))-{dict} or set(map(type,records))-{int} or set(map(type,attributes))-{str}
+            or set(map(type,chain.from_iterable(rows)))-{str}):return None
     values=list(chain.from_iterable(map(dict.values,rows)))
     arrays=[value for value in values if type(value) is np.ndarray]
     others={id(value):value for value in values if type(value) is not np.ndarray}
     others.update((id(value),value) for name,value in attributes.items() if name!="element_stresses")
     try:digest=hashlib.sha256(_plain_bytes(others.values()))
     except ValueError:return None
-    layouts=[(value.dtype,value.shape) for value in arrays]
-    if any(dtype.hasobject for dtype in {dtype for dtype,_ in layouts}):return None
+    if any(dtype.hasobject or dtype.names is not None for dtype in {value.dtype for value in arrays}):return None
+    digest.update(marshal.dumps([(value.dtype.str,value.shape) for value in arrays],2))
+    digest.update(marshal.dumps(list(map(len,rows)),2))
     # Every key and retained array by identity, and every sample by content: a
     # renamed component, a replaced and an edited array are changed recoveries.
     for start in range(0,len(arrays),4096):
         digest.update(b"".join([value.tobytes() for value in arrays[start:start+4096]]))
     return ([*records,*rows,*chain.from_iterable(rows),*values,*attributes,*attributes.values()],
-            (len(attributes),tuple(map(len,rows)),layouts,digest.digest()))
+            digest.digest())
 
 
 class LiveResultAccess:
@@ -389,9 +393,14 @@ class LiveResultAccess:
         from .solver_data import resolve_solution_quantity
         known=self._unchanged_recovery(shape,recovered)
         if known is not None and "descriptor" in known:return known["descriptor"]
-        resolved=resolve_solution_quantity(shape,"stress",recovered=recovered)
+        if known is None:return resolve_solution_quantity(shape,"stress",recovered=recovered)
+        from anyfesolver import QuantityUnavailableError
+        # Reuse only what the recovery alone answers: another carrier of the
+        # solution can change without the recovery changing.
+        try:resolved=resolve_solution_quantity(None,"stress",recovered=recovered)
+        except QuantityUnavailableError:return resolve_solution_quantity(shape,"stress",recovered=recovered)
         # Extraction needs these two; the rest of the description is large.
-        if known is not None:known["descriptor"]=SimpleNamespace(descriptor=SimpleNamespace(
+        known["descriptor"]=SimpleNamespace(descriptor=SimpleNamespace(
             unit=resolved.descriptor.unit,basis=resolved.descriptor.basis))
         return resolved
 

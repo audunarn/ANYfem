@@ -335,6 +335,47 @@ def test_samples_edited_in_place_are_checked_again(cases):
     live.close()
 
 
+def test_only_a_qualification_of_the_recovery_itself_is_reused(cases, monkeypatch):
+    from anyfesolver import QuantityUnavailableError
+    from anyfem.post import solver_data
+    from anyfem.post.access import LiveResultAccess
+    live = LiveResultAccess()
+    live.field(cases[0], "von_mises")
+    recovery, original, asked = cases[0]._stress, solver_data.resolve_solution_quantity, []
+
+    def elsewhere(solution, key, **options):
+        asked.append(solution)
+        if solution is None:
+            raise QuantityUnavailableError("the recovery has no eligible stress")
+        return original(solution, key, **options)
+
+    monkeypatch.setattr(solver_data, "resolve_solution_quantity", elsewhere)
+    live._recovery_facts.clear()
+    live._qualified_stress(cases[0], recovery)
+    live._qualified_stress(cases[0], recovery)
+    assert asked == [None, cases[0], None, cases[0]]
+    live.close()
+
+
+def test_retained_fingerprint_is_small_and_needs_plain_names(cases):
+    from anyfem.post.access import LiveResultAccess, _recovery_contents
+    live = LiveResultAccess()
+    live.field(cases[0], "von_mises")
+    recovery = cases[0]._stress
+    assert type(_recovery_contents(recovery)[1]) is bytes and len(_recovery_contents(recovery)[1]) == 32
+
+    class Name(str):
+        pass
+
+    record = next(iter(recovery.element_stresses.values()))
+    record[Name("extra")] = 1.
+    try:
+        assert _recovery_contents(recovery) is None
+    finally:
+        del record["extra"]
+    live.close()
+
+
 def test_the_frame_template_keeps_no_contour(stored):
     _canonical, move = first_and_mover(stored, "stress_von_mises", None, scale=50.)
     move(1)

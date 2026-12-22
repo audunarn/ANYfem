@@ -518,5 +518,11 @@ def discard_prepared_field(field):
     field.__dict__.pop('_display_buffers',None);field.__dict__.pop('_display_node_buffers',None);field.__dict__.pop('_display_buffer_bytes',None)
 
 
+def switched_scalar_bytes(field,retained):
+    """Scalar buffers of the drawn batches once they show ``field``."""
+    maps=retained[4] if len(retained)>4 else (None,)*len(retained[2])
+    return sum(4*len(ids if field.per_element or nodes is None else nodes) for ids,nodes in zip(retained[2],maps))
+
+
 def scalar_buffer_bytes(mesh):
     return sum(array.nbytes for array in (getattr(mesh,'element_scalars',None),getattr(mesh,'node_scalars',None)) if array is not None)

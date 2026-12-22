@@ -2303,8 +2303,8 @@ class WorkbenchWorkflow:
             field=scene[0] if warm else scene.result_field
             scalar_bytes=0
             retained=getattr(self.viewport,"_retained_result",None)
-            from ..presentation.retained_results import scalar_buffer_bytes
-            if warm and retained:scalar_bytes=sum(scalar_buffer_bytes(handle.mesh) for handle in retained[1])
+            from ..presentation.retained_results import switched_scalar_bytes
+            if warm and retained:scalar_bytes=switched_scalar_bytes(field,retained)
             from ..presentation.retained_results import prepared_publication_bytes,scalar_buffer_bytes
             reservation=access.reserve_publication(field,prepared_publication_bytes(field,getattr(self.viewport,"_scene",None) if warm else scene,scalar_bytes)) if access is not None else None
             if warm:
@@ -2946,9 +2946,8 @@ class WorkbenchWorkflow:
             scalar_bytes=0
             from ..presentation.retained_results import scalar_buffer_bytes
             if retained and geometry_key == getattr(self,"_result_geometry_key",None):
-                for handle in retained[1]:
-                    mesh=handle.mesh
-                    scalar_bytes += scalar_buffer_bytes(mesh)
+                from ..presentation.retained_results import switched_scalar_bytes
+                scalar_bytes=switched_scalar_bytes(result_field,retained)
             from ..presentation.retained_results import prepared_publication_bytes,scalar_buffer_bytes
             candidate_scene=getattr(self.viewport,"_scene",None)
             reservation=access.reserve_publication(result_field,scalar_bytes if candidate_scene is None else prepared_publication_bytes(result_field,candidate_scene,scalar_bytes))

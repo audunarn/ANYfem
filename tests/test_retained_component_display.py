@@ -81,6 +81,22 @@ def test_array_colours_equal_the_colour_of_each_element(which, palette):
     assert {e: c for e, (_i, c) in zip(beams, lines) if e in expected} == {e: expected[e] for e in beams if e in expected}
 
 
+def test_switch_reserves_the_buffers_of_the_new_field():
+    from anyfem.presentation.retained_results import _publish_buffers, scalar_values, switched_scalar_bytes
+    mesh = model()
+    ids = np.array(sorted(mesh.shells), dtype=np.int64)
+    corners = tuple(node for eid in ids for node in mesh.shells[int(eid)])
+    retained = (b"g", [], (ids, ids), mesh, (corners, None))
+    nodal = Field("ux", "m", node_values={node: 1. for node in mesh.nodes})
+    element = Field("s", "Pa", element_values={int(eid): 1. for eid in ids})
+    for field in (nodal, element):
+        _publish_buffers(field, retained, tuple(scalar_values(field, mesh, ids) for _ in range(2)), ([], []), True)
+        published = [values if nodes is None else nodes for values, nodes in
+                     zip(field._display_buffers[1], field._display_node_buffers)]
+        assert switched_scalar_bytes(field, retained) == sum(np.asarray(v, np.float32).nbytes for v in published)
+    assert switched_scalar_bytes(nodal, retained) > switched_scalar_bytes(element, retained)
+
+
 def test_a_component_is_drawn_anew_while_entities_are_hidden():
     mesh = model()
     first, second = fields(mesh)[0], Field("t", "Pa", element_values={eid: 1. for eid in [*mesh.shells, *mesh.beams]})
