@@ -335,7 +335,7 @@ def test_a_component_switch_checks_its_source_inside_the_request(tmp_path,monkey
         def _job_is_stale(self,job):return False
         def active_case(self):return None
     app=App();app._show_attributes=SimpleNamespace(get=lambda:False)
-    app.viewport=SimpleNamespace(visualization=VisualizationStyle(show_beam_sections=False),active_backend='gpu',_retained_result=object())
+    app.viewport=SimpleNamespace(visualization=VisualizationStyle(show_beam_sections=False),active_backend='gpu',_retained_result=(b'drawn',[],()))
     app.panels={'Results':SimpleNamespace(colormap=lambda:None,display_units=lambda:'SI (m / Pa)',
         show_result_nodes=lambda:False,show_result_supports=lambda:False,show_result_loads=lambda:False,
         show_result_masses=lambda:False,show_imperfect_reference=lambda:False)}
@@ -349,7 +349,7 @@ def test_a_component_switch_checks_its_source_inside_the_request(tmp_path,monkey
     class Same:
         def __eq__(self,other):return True
         __hash__=None
-    app._persisted_geometry_key=Same();app._persisted_component=('displacement','ux')
+    app._persisted_geometry_key=Same();app._persisted_component=('displacement','ux');app._persisted_drawing=b'drawn'
     app._persisted_generation=dataset.open_generation()
     app.show_persisted_result('displacement',component='ux',scale=0.)
     assert requests[-1][0](threading.Event())[0].node_values
@@ -405,6 +405,18 @@ def test_a_reopened_result_is_not_drawn_on_the_earlier_geometry(tmp_path,monkeyp
     show('uz');assert built==['ux','uz'] and len(switched)==1
     assert [previous for previous,_made in layouts]==[None,None]
     show('ux');assert built==['ux','uz'] and switched[-1].node_values[17]==100.
+    # Something else, such as playback or a dialog, drew on the canvas: before
+    # the request, and while it was being read.
+    count=len(switched);app.viewport._retained_result=(b'other',[],());show('ux')
+    assert built==['ux','uz','ux'] and len(switched)==count
+    def interrupted(load,publish,**kwargs):
+        value=load(threading.Event())
+        if isinstance(value,tuple):app.viewport._retained_result=(b'later',[],())
+        publish(value)
+    app._request_result=interrupted;show('uy');del app._request_result
+    assert built==['ux','uz','ux','uy'] and len(switched)==count
+    show('ux');assert len(built)==4 and len(switched)==count+1
+    del built[2:]
     # Another reference geometry in the record: the drawing is not of that.
     record['reference_geometry']={'kind':'unbound_imperfect'}
     show('uy');assert built==['ux','uz','uy'] and layouts[-1][0] is layouts[-2][1]

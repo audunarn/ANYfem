@@ -1,4 +1,5 @@
 """Fast result display draws exactly what the complete rebuild draws."""
+import threading
 from dataclasses import replace
 from types import MethodType, SimpleNamespace
 
@@ -97,10 +98,11 @@ def first_and_mover(stored, key, component, *, sections=True, overlay=None, **op
     scene, count = canonical(0)
     frame = FrameScene("key", (camera.visualization, True), stored.project, scene, count, sections=sections)
 
-    def move(at, key=key, component=component, **changed):
+    def move(at, key=key, component=component, cancel=None, **changed):
         chosen = dict(limits=None, colormap=None, display_units=SI, scale=1.)
         chosen.update({k: v for k, v in {**options, **changed}.items() if k in chosen})
-        return frame.move(stored.dataset, key, stored.mesh, frame=at, component=component, **chosen)
+        return frame.move(stored.dataset, key, stored.mesh, frame=at, component=component, **chosen,
+                          **({} if cancel is None else {"cancel": cancel}))
 
     return canonical, move
 
@@ -432,3 +434,20 @@ def test_playback_stores_a_recurring_schema_once(stored, tmp_path, monkeypatch):
     assert frame_cache.prepare(request) == 0
     assert sum(name.startswith("layout-") for name in dumped) == 2
     assert sum(name.startswith("frame-") for name in dumped) == 6
+
+
+@pytest.mark.parametrize("when", ["read", "positions"])
+def test_a_cancelled_frame_is_not_prepared(stored, monkeypatch, when):
+    from anypostfe.errors import RequestCancelled
+    canonical, move = first_and_mover(stored, "stress_von_mises", None, scale=50.)
+    cancel, redrawn = threading.Event(), []
+    name = "read_persisted_display_field" if when == "read" else "persisted_display_positions"
+    original, redraw = getattr(scenes, name), frame_template.redraw
+    with monkeypatch.context() as patch:
+        patch.setattr(scenes, name, lambda *a, **k: (original(*a, **k), cancel.set())[0])
+        patch.setattr(frame_template, "redraw", lambda *a, **k: redrawn.append(1))
+        with pytest.raises(RequestCancelled):
+            move(1, cancel=cancel)
+    assert not redrawn
+    # The next request steps as if nothing had been asked.
+    assert drawn(move(2)) == drawn(canonical(2)[0])

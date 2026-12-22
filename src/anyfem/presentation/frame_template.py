@@ -12,6 +12,8 @@ from itertools import chain
 import hashlib
 import numpy as np
 
+from anypostfe.errors import RequestCancelled
+
 from ..ui import scene as scenes
 from .frame_updates import FrameLayout, _structure
 from .retained_results import (_decoded_ramp, _digest_value, _has_native_mesh, _native_connectivity,
@@ -354,8 +356,13 @@ class FrameScene:
         self._connectivity = _connectivity(scene.result_mesh)
         self._template = None
 
-    def move(self, dataset, field_key, mesh, *, frame, component, scale, limits, colormap, display_units):
+    def move(self, dataset, field_key, mesh, *, frame, component, scale, limits, colormap, display_units, cancel=None):
+        def proceed():
+            if cancel is not None and cancel.is_set():
+                raise RequestCancelled("frame preparation cancelled")
+
         field, descriptor = scenes.read_persisted_display_field(dataset, field_key, frame=frame, component=component)
+        proceed()  # a newer request waits for this worker
         if self._source is not None:
             project, scene, layout, base, sections = self._source
             self._source = None
@@ -365,6 +372,7 @@ class FrameScene:
             self.loaded = field, descriptor, None
             return None
         positions = scenes.persisted_display_positions(dataset, mesh, field_key, descriptor, frame=frame, scale=scale)
+        proceed()
         metadata = scenes.persisted_display_metadata(
             field, descriptor, component, limits=limits, display_units=display_units, colormap=colormap)
         scene = redraw(template, field, positions, metadata=metadata,

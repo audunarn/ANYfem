@@ -84,11 +84,10 @@ def test_custom_preparation_methods_stay_on_conservative_path():
 def test_component_refused_in_place_restores_the_contour_and_reports_it():
     view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first)
     handles=tuple(view._retained_result[1]);before=[(h.mesh.element_scalars.copy(),h.appearance) for h in handles]
-    accept=MeshHandle.update_appearance;calls=[]
+    accept=MeshHandle.update_appearance
     def refuse(handle,**values):
-        calls.append(handle)
-        if len(calls)==len(handles):accept(handle,**values);raise ValueError('refused')
         accept(handle,**values)
+        if handle is handles[-1] and values['scalar_range']==(1.,9.):raise ValueError('refused')
     field=Field('sy','Pa',element_values={1:5.})
     with patch.object(MeshHandle,'update_appearance',refuse),pytest.raises(ValueError,match='refused'):
         view.update_result_field(field,scalar_range=(1.,9.),colormap=((0.,'#000000'),(1.,'#ffffff')),legend={})
@@ -188,9 +187,9 @@ def test_a_component_that_cannot_be_taken_back_leaves_nothing_to_switch():
         if len(calls)>1:raise ValueError('refused')
         accept(handle,**values)
     field=Field('sy','Pa',element_values={1:8.,2:9.})
-    with patch.object(MeshHandle,'update_appearance',refuse):
-        assert view.update_result_field(field,scalar_range=(1.,9.),colormap=((0.,'#000000'),(1.,'#ffffff')),legend={}) is False
-    # Not part of two contours: nothing, until the caller has drawn it anew.
+    with patch.object(MeshHandle,'update_appearance',refuse),pytest.raises(ValueError,match='refused'):
+        view.update_result_field(field,scalar_range=(1.,9.),colormap=((0.,'#000000'),(1.,'#ffffff')),legend={})
+    # Not part of two contours: nothing, until something is drawn anew.
     assert view._scene is first and all(handle.removed for handle in view.canvas.handles)
     assert view.update_result_field(field,scalar_range=(1.,9.),colormap=((0.,'#000000'),(1.,'#ffffff')),legend={}) is False
     view._render_scene(first)
@@ -233,7 +232,8 @@ def test_an_unchanged_live_drawing_prepared_by_the_worker_stays():
     for value in (3.,4.,5.):
         built=scene(mesh,0,value)
         with patch.object(workflow,'build_result_scene',lambda *args,**kwargs:built):
-            _key,ready=app._live_drawing_policy(panel,shape,'sx')(built.result_field,0.)
+            build=app._live_drawing_policy(panel,shape,'sx');_key,ready=build(built.result_field,0.)
+            assert build(built.result_field,0.,lambda:True) is None
         assert '_retained_topology_key' not in ready.__dict__
         view.show(ready);app._live_frame_layout=ready.__dict__.get('_retained_frame_layout')
         assert tuple(view._retained_result[1])==handles and not any(handle.removed for handle in handles)
@@ -267,3 +267,19 @@ def test_a_refused_live_drawing_is_not_switched_in_place():
         scales[0]=0.;app.viewport.show=accept
         assert app._publish_results_field(built.result_field) is True and not switched
         assert app._publish_results_field(built.result_field) is True and switched
+
+
+def test_values_refused_with_the_earlier_range_are_accepted_with_their_own():
+    from any3dview.webgpu.renderer import scalar_payload
+    view,mesh=setup();first=scene(mesh,0,1e-21);first.result_scalar_range=(0.,1e-21);view.show(first)
+    handle=view._retained_result[1][0]
+    handle.update_appearance(scalar_range=(0.,1e-21),colormap=first.result_colormap)  # as the viewer adds it
+    handle._validate_mesh=lambda candidate:scalar_payload(candidate,handle.appearance)
+    switch=lambda name,value,high:view.update_result_field(Field(name,'Pa',element_values={1:value}),
+        scalar_range=(0.,high),colormap=first.result_colormap,legend=None)
+    # Inadmissible with its own range too: the contour that was drawn is kept.
+    with pytest.raises(ValueError,match='scalar domain'):switch('sy',2e19,2e-21)
+    assert handle.mesh.element_scalars.tolist()==[np.float32(1e-21)] and handle.appearance.scalar_range==(0.,1e-21)
+    assert view._scene is first
+    assert switch('sz',2e19,2e19) is True and view._scene.result_field.name=='sz'
+    assert handle.mesh.element_scalars.tolist()==[np.float32(2e19)] and handle.appearance.scalar_range==(0.,2e19)

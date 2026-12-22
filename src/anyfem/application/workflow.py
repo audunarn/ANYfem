@@ -2249,7 +2249,12 @@ class WorkbenchWorkflow:
                       options["show_nodes"],panel.show_result_supports(),panel.show_result_loads(),
                       panel.show_result_masses(),panel.show_imperfect_reference())
         geometry_key=geometry_of(drawn_frame)
+        # Playback, dialogs and refused uploads draw without this method: the
+        # drawing is only recoloured while it is the one this key belongs to.
+        drawing_of=lambda:(getattr(self.viewport,'_retained_result',None) or (None,))[0]
+        drawn_identity=getattr(self,'_persisted_drawing',None)
         warm=(geometry_key==getattr(self,"_persisted_geometry_key",None) and
+              drawn_identity is not None and drawing_of()==drawn_identity and
               getattr(self.viewport,'active_backend',None)=='gpu' and
               getattr(self.viewport,'_retained_result',None) is not None and
               not getattr(getattr(self.viewport,'visibility',None),'hidden',()))
@@ -2283,7 +2288,7 @@ class WorkbenchWorkflow:
             prior_frame=displayed_frame if current else None
             if prior_frame is not None and frame_key is not None:
                 scene=prior_frame.move(dataset,field_key,result_mesh,frame=frame,component=component,scale=scale,limits=limits,
-                    colormap=options["colormap"],display_units=options["display_units"])
+                    colormap=options["colormap"],display_units=options["display_units"],cancel=cancel)
                 if scene is not None:
                     scene._persisted_frame_scene=prior_frame
                     scene._result_attributes_prepared=True
@@ -2334,7 +2339,7 @@ class WorkbenchWorkflow:
             if warm and retained:scalar_bytes=switched_scalar_bytes(field,retained)
             from ..presentation.retained_results import prepared_publication_bytes,scalar_buffer_bytes
             from anypostfe.errors import WorkingSetError
-            refused=warm and getattr(field,"_warm_refused",False)
+            refused=warm and (getattr(field,"_warm_refused",False) or drawing_of()!=drawn_identity)
             reservation=None
             if access is not None and not refused:
                 try:reservation=access.reserve_publication(field,prepared_publication_bytes(field,getattr(self.viewport,"_scene",None) if warm else scene,scalar_bytes))
@@ -2390,6 +2395,7 @@ class WorkbenchWorkflow:
             if reservation is not None:access.commit_publication(reservation)
             self._result_geometry_key=None
             self._persisted_geometry_key=geometry_key
+            self._persisted_drawing=drawing_of()
             self._persisted_generation=scene.__dict__.pop('_reader_generation',None)
             self._persisted_component=(field_key,component)
             self._persisted_frame_layout=getattr(scene,'_retained_frame_layout',None)
@@ -2856,7 +2862,7 @@ class WorkbenchWorkflow:
                 field=getattr(value,"field",value)
                 # A refusal here is met again, and reported, by publication.
                 try:
-                    ready=drawing(field,prepared_scale[1])
+                    ready=drawing(field,prepared_scale[1],cancel.is_set)
                     # No cycle: a request dropped here frees its scene at once.
                     if ready is not None:ready[1].result_field=None
                     field._live_scene=ready
@@ -2883,8 +2889,8 @@ class WorkbenchWorkflow:
     def _live_drawing_policy(self, panel, shape, name):
         """Capture the controls so that a worker can build the next live scene.
 
-        Returns ``build(field, scale)`` giving ``(key, scene)``, or ``None``
-        where publication must build the scene itself. Publication compares the
+        Returns ``build(field, scale, cancelled)`` giving ``(key, scene)``, or
+        ``None`` where publication must build the scene itself. Publication compares the
         key with its own controls, so a scene of other settings is never shown.
         """
         viewport=getattr(self,"viewport",None)
@@ -2907,7 +2913,7 @@ class WorkbenchWorkflow:
                 **self._cached_trim_display(project)))
         hidden=bool(getattr(getattr(viewport,"visibility",None),"hidden",()))
         solution,shape_index=self.solution,self.shape_index
-        def build(field,scale):
+        def build(field,scale,cancelled=lambda:False):
             key=geometry_of(scale)
             if key==shown and not hidden:return None
             scene=build_result_scene(shape,field=name,scale=scale,limits=limits,values=field,colormap=colormap,
@@ -2915,6 +2921,7 @@ class WorkbenchWorkflow:
             if overlay is not None:scene.merge(build_attribute_overlay(overlay[0],**overlay[1]))
             if getattr(solution,"sphere_positions",None) is not None:
                 scene.merge(build_collision_overlay(solution,shape_index))
+            if cancelled():return None  # a newer request waits for this worker
             # Identified as when drawn directly: an unchanged drawing stays.
             prepared=prepare(view,scene)
             if prepared is not None:scene._prepared_result_batches=prepared

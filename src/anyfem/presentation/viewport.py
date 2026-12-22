@@ -128,6 +128,22 @@ def line_colour_snapper(styles, maximum: int = MAX_LINE_STYLE_GROUPS):
     return lambda colour: _snap_hex_colour(colour, step)
 
 
+def _recolour(handle, elements, nodes, scalar_range, colormap):
+    """Give a drawn batch other values and their range.
+
+    A backend validates each step against what the batch still has, and may
+    refuse values far outside the earlier range. Without values any range is
+    valid, so a contour that can be drawn at all is accepted that way.
+    """
+    try:
+        handle.update_scalar_fields(element_scalars=elements,node_scalars=nodes)
+        handle.update_appearance(scalar_range=scalar_range,colormap=colormap)
+    except Exception:
+        handle.update_scalar_fields(element_scalars=None,node_scalars=None)
+        handle.update_appearance(scalar_range=scalar_range,colormap=colormap)
+        handle.update_scalar_fields(element_scalars=elements,node_scalars=nodes)
+
+
 def _shows(handle, mesh, appearance):
     """Whether a batch has the values and colouring it had."""
     def same(a,b):return a is b or a is not None and b is not None and np.array_equal(a,b,equal_nan=True)
@@ -477,22 +493,14 @@ class SceneViewport:
         try:
             for handle, values,nodes in zip(retained[1],prepared[1],node_buffers):
                 changed.append((handle,getattr(handle,'mesh',None),getattr(handle,'appearance',None)))
-                handle.update_scalar_fields(element_scalars=values if nodes is None else None,node_scalars=nodes)
-                handle.update_appearance(scalar_range=scalar_range,colormap=colormap)
+                _recolour(handle,values if nodes is None else None,nodes,scalar_range,colormap)
         except Exception:
-            # The earlier contour stays, and the caller reports the refusal.
             for handle,mesh,appearance in reversed(changed):
-                for restore in (lambda:handle.update_appearance(scalar_range=appearance.scalar_range,colormap=appearance.colormap),
-                                lambda:handle.update_scalar_fields(element_scalars=mesh.element_scalars,node_scalars=mesh.node_scalars)):
-                    try:restore()
-                    except Exception:pass
-            if all(_shows(*state) for state in changed):raise
-            # Part of two contours is shown: show nothing until the redraw.
-            self._retained_result=self._retained_result_topology=None
-            self._retained_styles=self._retained_opacity=self._retained_scene=None
-            self.canvas.clear(keep_canvas=True)
-            self._clear_hover_state()
-            return False
+                try:_recolour(handle,mesh.element_scalars,mesh.node_scalars,appearance.scalar_range,appearance.colormap)
+                except Exception:pass
+            # Part of two contours is not left on the canvas.
+            if not all(_shows(*state) for state in changed):self._drop_retained_result()
+            raise
         # Colours changed, never the drawn primitives or their owners.
         if '_element_index' in self._scene.__dict__:scene._element_index=self._scene._element_index
         self._scene=scene
@@ -509,6 +517,13 @@ class SceneViewport:
         self._draw_legend(self._scene)
         self.canvas.redraw()
         return True
+
+    def _drop_retained_result(self) -> None:
+        """Clear a drawing that is not complete, so that nothing is shown on it."""
+        self._retained_result = self._retained_result_topology = None
+        self._retained_styles = self._retained_opacity = self._retained_scene = None
+        self.canvas.clear(keep_canvas=True)
+        self._clear_hover_state()
 
     def _cancel_interaction_restore(self) -> None:
         handle = self._interaction_restore_after_id
