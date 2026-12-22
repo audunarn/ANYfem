@@ -266,6 +266,15 @@ class QtViewport(SceneViewport):
         if references != self._collection_refs:
             self.set_tree_highlight(self._feature_ids, references)
 
+    def effective_hidden(self):
+        """What stays hidden in the mesh and result now active.
+
+        Node/element IDs belong to one mesh/result realization.
+        """
+        if self._window.mesh is self._visibility_mesh and self._window.active_job_id == self._visibility_job:
+            return self.visibility.hidden
+        return {key for key in self.visibility.hidden if key[0] in {"vertex","edge","face","plane"}}
+
     def show(self, scene, *, interaction_scene=None, reset_view=False):
         from ...presentation.interaction_scene import camera_scene
         systems=getattr(getattr(self._window,"project",None),"coordinate_systems",{})
@@ -276,8 +285,7 @@ class QtViewport(SceneViewport):
             interaction_scene = camera_scene(scene if interaction_scene is None else interaction_scene)
         mesh=self._window.mesh;job=self._window.active_job_id
         if mesh is not self._visibility_mesh or job != self._visibility_job:
-            # Node/element IDs belong to one mesh/result realization.
-            self.visibility.hidden={key for key in self.visibility.hidden if key[0] in {"vertex","edge","face","plane"}}
+            self.visibility.hidden=self.effective_hidden()
             self._visibility_mesh=mesh;self._visibility_job=job
         # Visibility and style can redraw a previous contour while a new job
         # is loading. Only a newly published result owns a new document/job ID.

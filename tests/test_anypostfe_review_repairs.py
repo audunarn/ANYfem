@@ -393,6 +393,13 @@ def test_a_reopened_result_is_not_drawn_on_the_earlier_geometry(tmp_path,monkeyp
     monkeypatch.setattr(frame_template,'FrameScene',lambda *args,**kwargs:SimpleNamespace(key=None))
     show=lambda component:app.show_persisted_result('displacement',component=component,scale=1.)
     show('ux');show('uy');assert built==['ux'] and len(switched)==1
+    # A frame refused while it was uploaded may have left its geometry behind.
+    def refuse(scene):raise ValueError('refused')
+    accept,app.viewport.show=app.viewport.show,refuse
+    with pytest.raises(ValueError,match='refused'):app.show_persisted_result('displacement',component='ux',scale=2.)
+    app.viewport.show=accept;show('uz');assert built==['ux','ux','uz'] and len(switched)==1
+    built.clear();layouts.clear();switched.clear();show('uy');assert not built and len(switched)==1
+    built.append('ux');layouts.append((None,None))
     dataset.release_reader()
     with h5py.File(dataset.path,'r+') as handle:handle['fields/displacement/values'][...]+=100.
     show('uz');assert built==['ux','uz'] and len(switched)==1

@@ -81,7 +81,7 @@ def test_custom_preparation_methods_stay_on_conservative_path():
     assert snapshot(view) is None
 
 
-def test_component_refused_in_place_restores_the_contour_and_asks_for_a_drawing():
+def test_component_refused_in_place_restores_the_contour_and_reports_it():
     view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first)
     handles=tuple(view._retained_result[1]);before=[(h.mesh.element_scalars.copy(),h.appearance) for h in handles]
     accept=MeshHandle.update_appearance;calls=[]
@@ -90,8 +90,8 @@ def test_component_refused_in_place_restores_the_contour_and_asks_for_a_drawing(
         if len(calls)==len(handles):accept(handle,**values);raise ValueError('refused')
         accept(handle,**values)
     field=Field('sy','Pa',element_values={1:5.})
-    with patch.object(MeshHandle,'update_appearance',refuse):
-        assert view.update_result_field(field,scalar_range=(1.,9.),colormap=((0.,'#000000'),(1.,'#ffffff')),legend={}) is False
+    with patch.object(MeshHandle,'update_appearance',refuse),pytest.raises(ValueError,match='refused'):
+        view.update_result_field(field,scalar_range=(1.,9.),colormap=((0.,'#000000'),(1.,'#ffffff')),legend={})
     for handle,(values,appearance) in zip(handles,before):
         np.testing.assert_array_equal(handle.mesh.element_scalars,values);assert handle.appearance==appearance
     assert view._scene is first
@@ -238,3 +238,32 @@ def test_an_unchanged_live_drawing_prepared_by_the_worker_stays():
         view.show(ready);app._live_frame_layout=ready.__dict__.get('_retained_frame_layout')
         assert tuple(view._retained_result[1])==handles and not any(handle.removed for handle in handles)
         np.testing.assert_array_equal(handles[0].mesh.element_scalars,[value])
+
+
+def test_a_refused_live_drawing_is_not_switched_in_place():
+    import anyfem.application.workflow as workflow
+    from anyfem.application.workflow import WorkbenchWorkflow
+    view,mesh=setup();built=scene(mesh,1.,7);scales=[0.];switched=[]
+    class App(WorkbenchWorkflow):
+        solution=project=None;_view_mode='results'
+        def current_shape(self):return shape
+        def _result_case_name(self,shape):return 'case'
+        def _update_view_label(self):pass
+        def set_status(self,*args,**kwargs):pass
+        def _with_attributes(self,scene,**kwargs):return scene
+    shape=SimpleNamespace(status='ok',built=SimpleNamespace(mesh=mesh))
+    app=App();app.solution=shape;app._show_attributes=SimpleNamespace(get=lambda:False)
+    def refuse(scene):raise ValueError('refused')
+    app.viewport=SimpleNamespace(visualization=view._visualization,_commercial_selection=True,active_backend='software',
+        _scene=None,_retained_result=None,show=lambda scene:None,update_result_field=lambda *a,**k:switched.append(1) or True)
+    app.panels={'Results':SimpleNamespace(ensure_compatible_field=lambda:None,field_name=lambda:'sx',scale_value=lambda shape:scales[0],
+        colour_limits=lambda:None,colormap=lambda:None,display_units=lambda:'SI (m / Pa)',
+        show_result_nodes=lambda:False,show_result_supports=lambda:False,show_result_loads=lambda:False,
+        show_result_masses=lambda:False,show_imperfect_reference=lambda:False)}
+    with patch.object(workflow,'build_result_scene',lambda *args,**kwargs:built):
+        app._publish_results_field(built.result_field)
+        scales[0]=1.;accept,app.viewport.show=app.viewport.show,refuse
+        with pytest.raises(ValueError,match='refused'):app._publish_results_field(built.result_field)
+        scales[0]=0.;app.viewport.show=accept
+        assert app._publish_results_field(built.result_field) is True and not switched
+        assert app._publish_results_field(built.result_field) is True and switched

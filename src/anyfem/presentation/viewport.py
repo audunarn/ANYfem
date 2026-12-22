@@ -480,19 +480,18 @@ class SceneViewport:
                 handle.update_scalar_fields(element_scalars=values if nodes is None else None,node_scalars=nodes)
                 handle.update_appearance(scalar_range=scalar_range,colormap=colormap)
         except Exception:
-            # The backend may still accept these values as a new model. Until
-            # the caller has drawn it the earlier contour stays complete.
+            # The earlier contour stays, and the caller reports the refusal.
             for handle,mesh,appearance in reversed(changed):
                 for restore in (lambda:handle.update_appearance(scalar_range=appearance.scalar_range,colormap=appearance.colormap),
                                 lambda:handle.update_scalar_fields(element_scalars=mesh.element_scalars,node_scalars=mesh.node_scalars)):
                     try:restore()
                     except Exception:pass
-            if not all(_shows(*state) for state in changed):
-                # Part of two contours is shown: show nothing until the redraw.
-                self._retained_result=self._retained_result_topology=None
-                self._retained_styles=self._retained_opacity=self._retained_scene=None
-                self.canvas.clear(keep_canvas=True)
-                self._clear_hover_state()
+            if all(_shows(*state) for state in changed):raise
+            # Part of two contours is shown: show nothing until the redraw.
+            self._retained_result=self._retained_result_topology=None
+            self._retained_styles=self._retained_opacity=self._retained_scene=None
+            self.canvas.clear(keep_canvas=True)
+            self._clear_hover_state()
             return False
         # Colours changed, never the drawn primitives or their owners.
         if '_element_index' in self._scene.__dict__:scene._element_index=self._scene._element_index

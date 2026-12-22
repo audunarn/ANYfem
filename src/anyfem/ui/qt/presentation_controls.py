@@ -901,10 +901,7 @@ class PresentationControls(QWidget):
             self.pause_glyphs();return
         context=self._glyph_context()
         published=getattr(self,'_glyph_published_context',None);pending=getattr(self,'_glyph_pending_context',None)
-        group=getattr(self,'_glyph_group',None)
-        # Drawing the result anew also removed its glyphs, whatever the context.
-        cleared=group is not None and any(getattr(handle,'removed',False) for handle in getattr(group,'handles',()))
-        if (published==context and not cleared) or pending==context and published is None:return
+        if published==context or pending==context:return
         if published is not None or pending is not None:self.clear_glyphs(disable=False,explicit=False)
         stable=getattr(self,'_glyph_stable',None)
         if stable is None or stable[0]!=context:self._glyph_stable=(context,time.monotonic());return

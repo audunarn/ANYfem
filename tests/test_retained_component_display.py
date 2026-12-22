@@ -172,6 +172,13 @@ def test_the_batches_left_after_hiding_are_charged_and_drawn(monkeypatch):
     # Show all draws the complete scene without another reservation.
     view.visibility.hidden = {("element", eid) for eid in range(2, 52)}
     assert drawn_scalar_bytes(view, scene, complete) == size(complete)
+    # Element IDs hidden in another result do not concern this one.
+    view._window.active_job_id = "next"
+    assert drawn_scalar_bytes(view, scene, complete) == size(complete) and len(view.visibility.hidden) == 50
+    view.visibility.hidden = {("element", 51)}
+    assert drawn_scalar_bytes(view, scene, complete) == size(complete) < charged
+    view._window.active_job_id = None
+    drawn_scalar_bytes(view, scene, complete)
     # Shown again before it is drawn: those batches are of another view.
     view.visibility.hidden = set()
     type(view).show(view, scene)

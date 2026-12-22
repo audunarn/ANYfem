@@ -275,8 +275,11 @@ def drawn_scalar_bytes(viewport, scene, batches):
     asking again, so the larger of the two is charged.
     """
     size=lambda drawn:sum(scalar_buffer_bytes(mesh) for mesh,options in drawn[1])
-    visibility=getattr(viewport,'visibility',None);hidden=getattr(visibility,'hidden',())
+    effective=getattr(viewport,'effective_hidden',None)
+    hidden=effective() if callable(effective) else ()
     if hidden:
+        from .visibility import SelectionVisibility
+        visibility=SelectionVisibility();visibility.hidden=set(hidden)
         remaining=prepare(viewport,visibility.filter_scene(scene))
         if remaining is not None:
             scene._prepared_visible_batches=(set(hidden),remaining)
