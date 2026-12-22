@@ -330,3 +330,16 @@ def test_values_below_single_precision_are_no_error(nodal):
         prepare_warm_field(field, drawing(mesh, field), retained, limits=(0., 1.), colormap=PALETTES[0])
     shown = field._display_node_buffers[0] if nodal else field._display_buffers[1][0]
     assert shown.dtype == np.float32 and (shown == np.float32(1e-40)).all()
+
+
+@pytest.mark.parametrize("name", ["Turbo", "HSV", "Cool-warm"])
+def test_a_tiny_value_is_coloured_whatever_numpy_reports(name):
+    from anyfem.presentation import retained_results as results
+    from anyfem.ui.scene import RESULT_COLORMAPS
+    mesh, palette = Mesh(), next(value for key, value in RESULT_COLORMAPS.items() if key.lower().startswith(name[:3].lower()))
+    mesh.nodes.update({1: (0., 0., 0.), 2: (1., 0., 0.), 3: (0., 1., 0.)})
+    mesh.tris.update({1: (1, 2, 3), 2: (1, 2, 3)})
+    field = Field("e", "Pa", element_values={1: 1e-310, 2: 1.})
+    with np.errstate(all="raise"):
+        colours = results.element_display_colors(field, mesh, palette, 0., 1., 1.)
+    assert colours == {1: _ramp_color(1e-310, palette), 2: _ramp_color(1., palette)}

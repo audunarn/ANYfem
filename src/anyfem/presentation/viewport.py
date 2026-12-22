@@ -136,7 +136,7 @@ def _recolour(handle, elements, nodes, scalar_range, colormap):
     be drawn with its own range is accepted that way. Any other failure is one.
     """
     try:handle.update_scalar_fields(element_scalars=elements,node_scalars=nodes)
-    except ValueError:
+    except (ValueError,FloatingPointError):
         handle.update_scalar_fields(element_scalars=None,node_scalars=None)
         handle.update_appearance(scalar_range=scalar_range,colormap=colormap)
         handle.update_scalar_fields(element_scalars=elements,node_scalars=nodes)

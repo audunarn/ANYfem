@@ -2394,7 +2394,7 @@ class WorkbenchWorkflow:
             # A refused upload may leave part of this drawing: nothing is known
             # to be displayed, for another component to be shown on, until it is.
             self._persisted_geometry_key=self._persisted_component=self._result_geometry_key=None
-            self._persisted_frame_layout=self._persisted_frame_scene=None
+            self._persisted_frame_layout=self._persisted_frame_scene=self._persisted_drawing=None
             self.viewport.show(scene)
             from ..presentation.retained_results import discard_prepared_field
             discard_prepared_field(field)
@@ -2586,7 +2586,7 @@ class WorkbenchWorkflow:
         self._result_revision = getattr(self, "_result_revision", 0) + 1
         if source:
             self._result_source_epoch=getattr(self,'_result_source_epoch',0)+1
-            self._persisted_frame_layout=self._persisted_frame_scene=None
+            self._persisted_frame_layout=self._persisted_frame_scene=self._persisted_drawing=None
         loader=getattr(self,"_result_loader",None)
         if loader is not None:
             loader.invalidate(source=source,reads=reads)
@@ -3075,6 +3075,7 @@ class WorkbenchWorkflow:
             access.discard_publication()
             reservation=access.reserve_publication(result_field,prepared_publication_bytes(result_field,scene,scalar_bytes))
         self._persisted_geometry_key=self._result_geometry_key=None  # as above, should this be refused
+        self._persisted_frame_layout=self._persisted_frame_scene=self._persisted_drawing=None
         self.viewport.show(scene)
         discard_prepared_field(result_field)
         self._persisted_geometry_key=None

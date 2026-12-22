@@ -263,7 +263,10 @@ def test_a_refused_live_drawing_is_not_switched_in_place():
         show_result_nodes=lambda:False,show_result_supports=lambda:False,show_result_loads=lambda:False,
         show_result_masses=lambda:False,show_imperfect_reference=lambda:False)}
     with patch.object(workflow,'build_result_scene',lambda *args,**kwargs:built):
+        app._persisted_drawing=app._persisted_frame_scene=app._persisted_frame_layout=object()
         app._publish_results_field(built.result_field)
+        # Nothing of the saved result shown before is kept with its mesh.
+        assert app._persisted_drawing is app._persisted_frame_scene is app._persisted_frame_layout is None
         scales[0]=1.;accept,app.viewport.show=app.viewport.show,refuse
         with pytest.raises(ValueError,match='refused'):app._publish_results_field(built.result_field)
         scales[0]=0.;app.viewport.show=accept
@@ -285,6 +288,8 @@ def test_values_refused_with_the_earlier_range_are_accepted_with_their_own():
     assert view._scene is first
     assert switch('sz',2e19,2e19) is True and view._scene.result_field.name=='sz'
     assert handle.mesh.element_scalars.tolist()==[np.float32(2e19)] and handle.appearance.scalar_range==(0.,2e19)
+    with np.errstate(under='raise'):assert switch('sx',1e-30,1e-30) is True
+    assert handle.mesh.element_scalars.tolist()==[np.float32(1e-30)] and handle.appearance.scalar_range==(0.,1e-30)
 
 
 def test_the_camera_sample_follows_a_quick_switch():

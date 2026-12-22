@@ -421,4 +421,11 @@ def test_a_reopened_result_is_not_drawn_on_the_earlier_geometry(tmp_path,monkeyp
     # Another reference geometry in the record: the drawing is not of that.
     record['reference_geometry']={'kind':'unbound_imperfect'}
     show('uy');assert built==['ux','uz','uy'] and layouts[-1][0] is layouts[-2][1]
+    # A closed project does not keep the mesh that was drawn last.
+    import weakref
+    from anymesher.mesh import Mesh
+    app.viewport._retained_result=(b'last',[],(),Mesh());drawn=weakref.ref(app.viewport._retained_result[3])
+    show('uz');assert app._persisted_drawing[1] is drawn()
+    app.invalidate_result_requests(source=True);app.viewport._retained_result=None
+    import gc;gc.collect();assert drawn() is None
     dataset.close()

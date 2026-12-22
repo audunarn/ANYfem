@@ -192,6 +192,7 @@ def _element_values(field, connectivity, ids):
     return values
 
 
+@np.errstate(under='ignore')  # as the scalar arithmetic it stands for
 def _ramp_strings(positions, segments):
     """Vector form of _decoded_color: identical float64 operations and order."""
     value=np.minimum(np.maximum(positions,0.),1.)
