@@ -320,6 +320,55 @@ def test_a_late_refusal_leaves_a_returned_recovery_parked(cases, monkeypatch, re
     two.close()
 
 
+def test_edited_displacements_are_recovered_again(cases, monkeypatch):
+    from anyfem.post.access import LiveResultAccess
+    recovered = count_recoveries(monkeypatch)
+    one, two = LiveResultAccess(), LiveResultAccess()
+    before = one.field(cases[0], "von_mises").extreme()
+    two.keep_recoveries_of(one)
+    one.close()
+    saved = cases[0].displacements.copy()
+    cases[0].displacements[...] *= 2.
+    try:
+        after = two.field(cases[0], "von_mises").extreme()
+    finally:
+        cases[0].displacements[...] = saved
+    assert recovered == [cases[0], cases[0]] and not two._kept_recoveries
+    assert after[1] == pytest.approx(2. * before[1])
+    two.close()
+
+
+def test_a_nonlinear_recovery_is_not_kept(cases, monkeypatch):
+    from anyfem.post import access
+    monkeypatch.setattr(access, "_linear_recovery_inputs", lambda shape, check=access._linear_recovery_inputs: check(
+        SimpleNamespace(displacements=shape.displacements, raw_result=object())))
+    one, two = access.LiveResultAccess(), access.LiveResultAccess()
+    one.field(cases[0], "von_mises")
+    two.keep_recoveries_of(one)
+    assert not two._kept_recoveries and cases[0]._stress is None
+    one.close()
+    two.close()
+
+
+def test_a_recovery_that_grew_is_not_parked_again(cases, monkeypatch):
+    from anyfem.post import access
+    one, two = access.LiveResultAccess(), access.LiveResultAccess()
+    one.field(cases[0], "von_mises")
+    recovery = cases[0]._stress
+    two.keep_recoveries_of(one)
+    one.close()
+    recovery.element_stresses["more"] = np.zeros(100_000)
+
+    def refuse(*args, **options):
+        raise RuntimeError("refused")
+
+    monkeypatch.setattr(access, "ShapeProvider", refuse)
+    with pytest.raises(RuntimeError, match="refused"):
+        two.field(cases[0], "von_mises")
+    assert not two._kept_recoveries and not two._recovery_resident and cases[0]._stress is None
+    two.close()
+
+
 def test_samples_edited_in_place_are_refused(cases):
     from anyfesolver import QuantityUnavailableError
     from anyfem.post.access import LiveResultAccess

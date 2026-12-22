@@ -344,7 +344,20 @@ class SceneViewport:
         except Exception as error:
             # A refused frame moved nothing: the earlier one is still shown.
             if getattr(error, "_frame_unmoved", False):self.__dict__.update(displayed)
+            else:self._draw_earlier_result(displayed, error)
             raise
+
+    def _draw_earlier_result(self, displayed, error) -> None:
+        """Put back the contour that a refused upload removed from the canvas."""
+        earlier = displayed.get("_scene")
+        if self.active_backend != "gpu" or getattr(earlier, "result_field", None) is None:return
+        refused = {name: self.__dict__[name] for name in displayed}
+        self.__dict__.update(displayed)
+        try:
+            self._render_scene(earlier)
+            error._frame_unmoved = True
+        except Exception:
+            self.__dict__.update(refused)
 
 
     def _render_scene(self, scene: Scene, *, reset_view: bool = False) -> None:

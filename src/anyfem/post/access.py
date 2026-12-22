@@ -303,6 +303,17 @@ def retained_recovery_bytes(shape):
     return size(root)
 
 
+def _linear_recovery_inputs(shape):
+    """Digest of the displacements a linear recovery is computed from, else ``None``."""
+    values=getattr(shape,"displacements",None)
+    # A nonlinear recovery also reads solver state that is not followed here.
+    if getattr(shape,"raw_result",None) is not None or type(values) is not np.ndarray or values.dtype.hasobject:return None
+    import hashlib
+    digest=hashlib.sha256(repr((values.dtype.str,values.shape)).encode())
+    digest.update(memoryview(np.ascontiguousarray(values)).cast("B") if values.size else b"")
+    return digest.digest()
+
+
 class LiveResultAccess:
     """Bounded per-revision native snapshots and retained ANYpostFE field cache.
 
@@ -325,6 +336,7 @@ class LiveResultAccess:
         self._publication_lock=RLock()
         self._recovery_resident = {}
         self._kept_recoveries = {}
+        self._recovery_inputs = {}
 
     def _charged(self):
         """Bytes of recovered stresses: those in use and those kept for a return."""
@@ -346,6 +358,7 @@ class LiveResultAccess:
         Recovery costs seconds, so stepping back to a case must not repeat it.
         Only that is kept: it is taken off the shape, as closing the access
         would, and every reader and check is made anew when the case returns.
+        A case whose displacements have changed since is recovered again.
         """
         with previous._cache_operation():
             self._kept_recoveries.update(previous._kept_recoveries)
@@ -353,16 +366,19 @@ class LiveResultAccess:
             for shape_id,(shape,recovery,bytes_,owned) in tuple(previous._recovery_resident.items()):
                 if owned and recovery is not None and getattr(shape,"_stress",None) is recovery:
                     shape._stress=None
-                    self._kept_recoveries[shape_id]=(shape,recovery,bytes_)
+                    inputs=previous._recovery_inputs.get(shape_id)
+                    if inputs is not None:self._kept_recoveries[shape_id]=(shape,recovery,bytes_,inputs)
 
     def _return_recovery(self, shape, name):
         from .fields import DISPLACEMENT_FIELDS, PLASTICITY_FIELDS
         if name in DISPLACEMENT_FIELDS or name in PLASTICITY_FIELDS or (id(shape),name) in self._readers:return None
         kept=self._kept_recoveries.pop(id(shape),None)
         if kept is None or getattr(shape,"_stress",None) is not None:return None
+        if _linear_recovery_inputs(shape)!=kept[3]:return None
         before=self._recovery_resident.get(id(shape))
         shape._stress=kept[1]
-        self._recovery_resident[id(shape)]=(*kept,True)
+        self._recovery_resident[id(shape)]=(*kept[:3],True)
+        self._recovery_inputs[id(shape)]=kept[3]
         def undo():
             # A refused or cancelled query puts it back, where eviction finds it.
             candidate=self._readers.pop((id(shape),name),None)
@@ -370,7 +386,10 @@ class LiveResultAccess:
             shape._stress=None
             if before is not None and any(key[0]==id(shape) for key in self._readers):self._recovery_resident[id(shape)]=before
             else:self._recovery_resident.pop(id(shape),None)
-            self._kept_recoveries[id(shape)]=kept
+            shape._stress=kept[1]
+            try:unchanged=retained_recovery_bytes(shape)==kept[2]
+            finally:shape._stress=None
+            if unchanged:self._kept_recoveries[id(shape)]=kept
         return undo
 
     def field(self, shape, name, *, reduction="mean", cancel_event=None):
@@ -404,6 +423,7 @@ class LiveResultAccess:
         item = self._readers.pop(key, None)
         if item is None:
             previous_recovery=getattr(shape,"_stress",None)
+            if previous_recovery is None:self._recovery_inputs[id(shape)]=_linear_recovery_inputs(shape)
             try:
                 provider = ShapeProvider(shape, name, working_bytes=self.working_bytes,cancel_event=cancel_event)
             except BaseException:
@@ -560,7 +580,7 @@ class LiveResultAccess:
             reader.close()
         self._readers.clear()
         for shape_id in tuple(self._recovery_resident):self._release_recovery(shape_id)
-        self._kept_recoveries.clear()
+        self._kept_recoveries.clear();self._recovery_inputs.clear()
 
 
 class EnvelopeProvider:

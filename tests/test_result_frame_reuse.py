@@ -125,3 +125,25 @@ def test_component_refused_in_place_restores_the_contour_and_asks_for_a_drawing(
     for handle,(values,appearance) in zip(handles,before):
         np.testing.assert_array_equal(handle.mesh.element_scalars,values);assert handle.appearance==appearance
     assert view._scene is first
+
+
+def test_a_contour_refused_twice_leaves_the_earlier_one_drawn():
+    view,mesh=setup();first=scene(mesh);prepare_frame(snapshot(view),first);view.show(first)
+    add=view.canvas.add_mesh_arrays
+    def limited(mesh_,**options):
+        values=mesh_.element_scalars
+        if values is not None and np.nanmax(values)>100.:raise ValueError('outside the normalized domain')
+        return add(mesh_,**options)
+    view.canvas.add_mesh_arrays=limited
+    change=MeshHandle.update_scalar_fields
+    def refuse(handle,**values):
+        if values['element_scalars'] is not None and np.nanmax(values['element_scalars'])>100.:raise ValueError('refused')
+        change(handle,**values)
+    second=scene(mesh,.25,1e20);prepare_frame(snapshot(view),second,first._retained_frame_layout)
+    with patch.object(MeshHandle,'update_scalar_fields',refuse),pytest.raises(ValueError,match='normalized'):view.show(second)
+    assert view._scene is first
+    shown=view._retained_result[1]
+    assert shown and not any(handle.removed for handle in shown)
+    for handle in shown:
+        np.testing.assert_array_equal(handle.mesh.positions[:,2],0.)
+        np.testing.assert_array_equal(handle.mesh.element_scalars,[2])
