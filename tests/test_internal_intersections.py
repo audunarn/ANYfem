@@ -10,7 +10,7 @@ from anyfem.presentation.colour_modes import colour_scene
 from anyfem.presentation.intersections import (
     IntersectionSet, geometry_intersections, mesh_intersections, topology_intersections,
 )
-from anyfem.ui.scene import FacePatch, build_geometry_scene
+from anyfem.ui.scene import FacePatch, Scene, build_geometry_scene
 from anyfem.ui.visualization import VisualizationStyle
 from anymesher.mesh import Mesh
 
@@ -250,7 +250,9 @@ def test_mesh_plate_edges_are_outlines_corners_and_seams():
     assert spans(mesh_intersections(mesh), "plate_edges") == free | web
     flat = grid_mesh(with_bulkhead=False, with_beam=False, pillar=False)
     assert spans(mesh_intersections(flat), "plate_edges") == free
+    assert "seams in one plane" in mesh_intersections(flat).note        # no element says which plate it is
     flat.elements_of_face = {1: [1, 2, 3, 4], 2: [5, 6, 7, 8]}          # two plates in one plane
+    assert not mesh_intersections(flat).note
     assert spans(mesh_intersections(flat), "plate_edges") == free | {((2, 0, 0), (2, 1, 0)), ((2, 1, 0), (2, 2, 0))}
 
 
@@ -334,6 +336,8 @@ def test_model_without_plates_says_so():
     p = Project("frame"); beam(p, (0, 0, 0), (1, 0, 0))
     scene = colour_scene(build_geometry_scene(p, show_beam_sections=False), p, "intersections", intersections=topology_intersections(p))
     assert not scene.lines and "No plates" in scene.legend["note"]
+    bodies = Scene(faces=[FacePatch(EntityRef("edge", 1), [np.eye(3)], ["#c1663a"])])
+    assert "No plates" in colour_scene(bodies, p, "intersections", intersections=IntersectionSet()).legend["note"]
 
 
 def test_legend_never_presents_a_partial_result_as_complete():

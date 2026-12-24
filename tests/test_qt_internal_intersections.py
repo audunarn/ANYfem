@@ -77,7 +77,7 @@ def test_sliders_and_colours_change_only_their_own_line_type(window, qapp, held,
     row(window, "plate_intersection").colour.click()
     assert widths(window) == {style.plate_edge_color: 4, "#00aa55": 9}
     assert len(held) == 1                                              # restyling never recalculates
-    record = window.panels["Visualization"].presentation_controls.record()["appearance"]
+    record = window.project.presentation["workspace"]["appearance"]
     assert record["plate_intersection_color"] == "#00aa55" and record["plate_edge_width"] == 4
     window.panels["Visualization"].reset()
     assert widths(window) == {style.plate_edge_color: style.plate_edge_width,
@@ -95,6 +95,18 @@ def test_dragging_previews_and_only_the_release_saves(window, qapp, held, monkey
     assert not saved
     edges.slider.setSliderDown(False)
     assert saved == [1] and window.viewport.visualization.plate_edge_width == 7
+
+
+def test_restored_view_is_not_overwritten_by_the_old_slider_values(window, qapp, held):
+    crossing(window); window.set_model_colour_mode("intersections")
+    panel = window.panels["Visualization"]; controls = panel.presentation_controls
+    edges = row(window, "plate_edge")
+    edges.slider.setValue(8); panel._apply_lines(); saved = controls.record()
+    edges.slider.setValue(4); panel._apply_lines()
+    controls.restore_record(saved)
+    assert edges.slider.value() == 8 and edges.value.text() == "8 px"
+    panel.render.setCurrentText("Shaded")
+    assert window.viewport.visualization.plate_edge_width == 8
 
 
 def test_legend_shrinks_after_a_long_note(window, qapp, held):

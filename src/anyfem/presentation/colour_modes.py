@@ -82,7 +82,7 @@ def _intersection_scene(scene, found, style, parts):
             if len(points):
                 entries.append((label, look[name][0]))
         note = found.note or ('' if found.complete else 'Not complete')
-        if not scene.faces:
+        if not result.faces:
             note = 'No plates to show'
     result.legend = {'title': 'Internal intersections', 'entries': entries, 'note': note}
     return result

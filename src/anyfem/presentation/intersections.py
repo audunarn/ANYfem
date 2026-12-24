@@ -303,7 +303,10 @@ def mesh_intersections(mesh) -> IntersectionSet:
     points = [mesh.nodes[node] for node in sorted((ends & shell_nodes) - covered)]
     points += [tied_at[node] for node in sorted((ends & set(tied_at)) - covered)]
     tied = int(mesh.automatic_shell_connections)
-    note = f"{tied} tied plate joint(s) are not drawn" if tied else ""
+    notes = [f"{tied} tied plate joint(s) are not drawn"] if tied else []
+    if np.any(field_edge & (face[one] < 0) & (face[two] < 0)):
+        notes.append("Plate seams in one plane are unknown: the mesh does not name the plates")
+    note = ". ".join(notes)
     return IntersectionSet(plates, (*traces.values(), *tied_lines), np.array(points, dtype=float).reshape(-1, 3),
                            complete=not tied, note=note, plate_edges=plate_edges, edge_seams=seams)
 

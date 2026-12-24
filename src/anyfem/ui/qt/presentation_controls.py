@@ -246,6 +246,9 @@ class PresentationControls(QWidget):
             canvas=self.app.viewport.canvas
             apply_camera(canvas,record['camera'])
             self.app.viewport.set_visualization(VisualizationStyle(**record['appearance']))
+            # Otherwise the next edit in the panel would write its old values back.
+            panel=getattr(self.app,'panels',{}).get('Visualization')
+            if panel is not None:panel.sync_from_viewport()
             box=record.get('box')
             if box:
                 self.invoke(canvas,'set_section_box',box['center'],box['half_extents'],orientation=box['orientation'],enabled=box['enabled'])
