@@ -29,7 +29,7 @@ classifiers = [
 dependencies = [
   "numpy>=2.0",
   "scipy>=1.13",
-  "ANYfeSolver>=0.5.0,<0.6",
+  "ANYfeSolver>=0.5.1,<0.6",
     "ANYpostFE>=0.1.3,<0.2",
   "ANYfeSolver-results>=2.2.0,<3",
   "ANYmaterial>=0.2,<0.3",
@@ -101,8 +101,8 @@ Issues = "https://github.com/audunarn/ANYfem/issues"
 [tool.setuptools]
 package-dir = { "" = "src" }
 
-# Read by an MCP host (anymcp); ANYfem itself needs neither it nor an LLM package.
-[project.entry-points."anymcp.providers"]
+# Read by an MCP host (anyxmcp); ANYfem itself needs neither it nor an LLM package.
+[project.entry-points."anyxmcp.providers"]
 fem = "anyfem.automation.provider:provider"
 
 [tool.setuptools.package-data]

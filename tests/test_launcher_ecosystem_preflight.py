@@ -35,7 +35,7 @@ def _versions() -> dict[str, str]:
         "ANYpostFE": "0.1.3",
         "ANYfeSolver-results": "2.2.0",
         "ANYtk3D": "0.5.5",
-        "ANYfeSolver": "0.5.0",
+        "ANYfeSolver": "0.5.1",
         "ANYfem": "0.4.2",
     }
 
@@ -209,7 +209,7 @@ def test_stale_metadata_fails_with_one_dependency_order_repair_command():
         )
 
     message = str(raised.value)
-    assert "ANYfeSolver>=0.5.0,<0.6: installed metadata reports 0.2.9" in message
+    assert "ANYfeSolver>=0.5.1,<0.6: installed metadata reports 0.2.9" in message
     command = namespace["editable_repair_command"]()
     assert command in message
     mesh_project = str(namespace["_ANYMESHER_PROJECT"])

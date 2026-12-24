@@ -93,8 +93,8 @@ def test_every_operation_has_a_method():
 
 
 def test_provider_conforms_to_the_host_contract():
-    pytest.importorskip("anymcp")
-    from anymcp.check import check_target
+    pytest.importorskip("anyxmcp")
+    from anyxmcp.check import check_target
 
     assert check_target("fem", "anyfem.automation.provider:provider") == []
     assert provider().domain == "fem"

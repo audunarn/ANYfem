@@ -1,6 +1,6 @@
 """The ``fem`` domain for an MCP host: operations as plain data.
 
-The host reads :func:`provider` through the ``anymcp.providers`` entry point.
+The host reads :func:`provider` through the ``anyxmcp.providers`` entry point.
 Everything numerical is imported when a session opens.
 """
 

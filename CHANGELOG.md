@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Require ANYfeSolver 0.5.1 and pin fba5483. Its reaction recovery works for supports in a rotated coordinate system (solver commits between ANYfeSolver #114 and #118 raised an error there). The solver's constraint-force diagnostics give total support forces, including stiffener couplings that end on a support, for models without rotated supports and connections; for others they say that they are unavailable. The inertia-relief mechanism check confirms a pass with a second search, so a model with a hidden extra zero-stiffness mode is now refused. Large shell and beam-shell models solve faster.
 - Intersections view in Model and Mesh: a wireframe of plate edges, other plates inside a plate and beams inside a plate, each with its own thickness slider and colour under Visualization.
 - Faster result display. Barge example, median of 3 interleaved runs before and after: first contour 1177 -> 504 ms, component
   switch 476-726 -> 40-46 ms (longest GUI stall 123-202 -> 10-31 ms), frame step 572-640 -> 158-177 ms once stepping (first step
@@ -12,7 +13,7 @@
   one; a saved result too large for the quick switch is drawn anew instead of refused. A redraw that fails midway clears the view
   instead of leaving two contours. Pin ANYpostFE 23000b3 (ANYpostFE #3) and ANYfatigue b14ea16 (ANYfatigue #7); both also
   include their new MCP provider.
-- ANYfem can be used by any LLM through MCP: `anyfem.automation` registers the domain `fem` for the `anymcp` host (entry point group `anymcp.providers`; no new dependency). It covers projects, about 60 modelling commands, undo, checks, meshing, solving, results, saving and the report. Nothing changes for the GUI or for scripts.
+- ANYfem can be used by any LLM through MCP: `anyfem.automation` registers the domain `fem` for the `anyxmcp` host (entry point group `anyxmcp.providers`; no new dependency). It covers projects, about 60 modelling commands, undo, checks, meshing, solving, results, saving and the report. Nothing changes for the GUI or for scripts.
 - Pin ANYmesher 793e946 (ANYmesher #48) for faster mesh quality checks, mapped connectivity and local repair.
 - Pin ANYgeometry 8fcff98. The optional planning threads no longer fail now and then (4 of 105 starts with eight threads, now 0 of 140), and the tripod joint whose inclined tube comes first is meshed instead of refused. A member or edge that touches a plate, cylinder or cone within tolerance is found where it could be missed; see the ANYgeometry changelog. The example barge sections give identical geometry and meshes.
 - Pin ANYgeometry b3c6b17 for planar spline boundaries and the sector60 support and seam proofs from ANYgeometry #84. Sampling angular pipe intersections very close to a fold endpoint remains unreliable.
