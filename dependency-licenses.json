@@ -76,7 +76,7 @@
       "bundled": false,
       "license_expression": "MPL-2.0",
       "name": "ANYfeSolver",
-      "requirement": "ANYfeSolver>=0.5.0,<0.6",
+      "requirement": "ANYfeSolver>=0.5.1,<0.6",
       "scope": "runtime",
       "upstream": "https://github.com/audunarn/ANYfeSolver"
     },

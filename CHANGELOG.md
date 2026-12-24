@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Require ANYfeSolver 0.5.1 and pin fba5483. Its reaction recovery works for supports in a rotated coordinate system (solver commits between ANYfeSolver #114 and #118 raised an error there). The solver's constraint-force diagnostics give total support forces, including stiffener couplings that end on a support, for models without rotated supports and connections; for others they say that they are unavailable. The inertia-relief mechanism check confirms a pass with a second search, so a model with a hidden extra zero-stiffness mode is now refused. Large shell and beam-shell models solve faster.
 - Faster result display. Barge example, median of 3 interleaved runs before and after: first contour 1177 -> 504 ms, component
   switch 476-726 -> 40-46 ms (longest GUI stall 123-202 -> 10-31 ms), frame step 572-640 -> 158-177 ms once stepping (first step
   369 ms), loading stresses for fatigue 672 -> 591 ms and shell stresses of all elements 1402 -> 136 ms. Opening a project,
