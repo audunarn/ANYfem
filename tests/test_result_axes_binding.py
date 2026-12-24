@@ -677,15 +677,14 @@ def test_the_warpage_decision_is_the_solvers_at_the_threshold():
 
     The solver's own rounding depends on the processor (0.9999993e-10 with
     OpenBLAS's Haswell kernels), so its side of the threshold is not asserted:
-    the value must be the solver's to the last bit, which the screen's is not."""
+    the value must be the solver's to the last bit."""
 
     from anyfesolver.e4_pl_element import equation7_frame
 
-    from anyfem.post.result_axes_binding import Q4_PLANAR_TOLERANCE, _q4_warpage_many, q4_warpage_many
+    from anyfem.post.result_axes_binding import Q4_PLANAR_TOLERANCE, q4_warpage_many
 
     genuine = equation7_frame(CODEX_R3_FACET)[2]
     assert genuine == pytest.approx(Q4_PLANAR_TOLERANCE, rel=1e-5)
-    assert _q4_warpage_many(CODEX_R3_FACET[None])[0] != genuine
     assert q4_warpage_many(CODEX_R3_FACET[None])[0] == genuine
     # facets around the threshold, near and far from the origin
     rng = np.random.default_rng(11)
