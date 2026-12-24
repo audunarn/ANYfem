@@ -192,6 +192,8 @@ class FacePatch:
     outline_groups: Optional[List[object]] = None
     # Exact canonical connectivity in each display polygon vertex order.
     polygon_node_ids: Optional[List[tuple[int, ...]]] = None
+    # Draw nothing but keep the surface selectable, whatever the render mode.
+    wireframe: bool = False
 
     def __post_init__(self) -> None:
         if self.polygon_node_ids is not None and (len(self.polygon_node_ids)!=len(self.polygons) or any(len(ids)!=len(polygon) for ids,polygon in zip(self.polygon_node_ids,self.polygons))):

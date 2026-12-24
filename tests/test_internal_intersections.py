@@ -10,7 +10,8 @@ from anyfem.presentation.colour_modes import colour_scene
 from anyfem.presentation.intersections import (
     IntersectionSet, geometry_intersections, mesh_intersections, topology_intersections,
 )
-from anyfem.ui.scene import build_geometry_scene
+from anyfem.ui.scene import FacePatch, build_geometry_scene
+from anyfem.ui.visualization import VisualizationStyle
 from anymesher.mesh import Mesh
 
 DECK = [(0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0)]
@@ -133,7 +134,7 @@ def test_plate_corner_touching_a_plate_is_a_plate_point():
     result = geometry_intersections(p)
     assert not len(result.points) and np.allclose(result.plate_points, [(2, 2, 0)])
     scene = colour_scene(build_geometry_scene(p), p, "intersections", intersections=result)
-    assert scene.points[-1].color == dict(scene.legend["entries"])["Other plates (thick)"]
+    assert scene.points[-1].color == dict(scene.legend["entries"])["Other plates inside a plate"]
     assert not any("Beam ends" in text for text, _colour in scene.legend["entries"])
 
 
@@ -227,25 +228,112 @@ def test_quadratic_mesh_lines_follow_the_mid_side_nodes():
     assert [sorted(line.tolist()) for line in result.beam_lines] == [[[0, 2, 0], [1, 2, 1], [2, 2, 0]]] and not len(result.points)
 
 
-def test_scene_draws_plates_thick_beams_thin_and_keeps_the_cache():
-    p = Project("scene"); face = plate(p, DECK); plate(p, [(2, -1, -1), (2, 5, -1), (2, 5, 1), (2, -1, 1)])
+def test_plate_edges_are_every_plate_boundary_once_except_joints():
+    p = Project("edges"); g = p.geometry
+    a, b, c, d, e, f = (g.add_point(*q) for q in ((0, 0, 0), (2, 0, 0), (4, 0, 0), (4, 4, 0), (2, 4, 0), (0, 4, 0)))
+    g.add_plate([a, b, e, f]); g.add_plate([b, c, d, e])
+    beam(p, (0, 0, 3), (4, 0, 3))                                       # not on any plate
+    found = topology_intersections(p)
+    assert len(found.plate_edges) == len(found.edge_ids) == 7           # the seam once, the free beam never
+    g.add_plate([b, e, g.add_point(2, 4, 1), g.add_point(2, 0, 1)])     # now the seam is a joint
+    found = topology_intersections(p)
+    assert len(found.plate_edges) == 9 and spans(found, "plate_lines") == {((2, 0, 0), (2, 4, 0))}
+    assert not spans(found, "plate_edges") & spans(found, "plate_lines")
+    assert spans(geometry_intersections(p), "plate_edges") == spans(found, "plate_edges")
+
+
+def test_mesh_plate_edges_are_outlines_corners_and_seams():
+    mesh = grid_mesh(with_beam=False, pillar=False)
+    free = {((x, y, 0), (x+1, y, 0)) for x in range(4) for y in (0, 2)} | {
+        ((x, y, 0), (x, y+1, 0)) for x in (0, 4) for y in range(2)}
+    web = {((2, 0, 1), (2, 1, 1)), ((2, 1, 1), (2, 2, 1)), ((2, 0, 0), (2, 0, 1)), ((2, 2, 0), (2, 2, 1))}
+    assert spans(mesh_intersections(mesh), "plate_edges") == free | web
+    flat = grid_mesh(with_bulkhead=False, with_beam=False, pillar=False)
+    assert spans(mesh_intersections(flat), "plate_edges") == free
+    flat.elements_of_face = {1: [1, 2, 3, 4], 2: [5, 6, 7, 8]}          # two plates in one plane
+    assert spans(mesh_intersections(flat), "plate_edges") == free | {((2, 0, 0), (2, 1, 0)), ((2, 1, 0), (2, 2, 0))}
+
+
+def tube():
+    from anyfem.commands import AddFeature, CommandStack
+    p = Project("tube")
+    CommandStack(p).run(AddFeature(kind="generator.cylinder", parameters={
+        "radius": 1., "height": 2., "circumferential_segments": 12, "longitudinal_spacing": 1., "ring_spacing": 1.}))
+    return p
+
+
+def test_seams_of_a_generated_part_appear_only_when_it_is_exploded():
+    from anyfem.selection import collapsed_plate_groups
+    p = tube(); base = build_geometry_scene(p, show_beam_sections=False); found = topology_intersections(p)
+    def heights(parts):
+        scene = colour_scene(base, p, "intersections", intersections=found, parts=parts)
+        edges = [line.points for line in scene.lines if line.width == VisualizationStyle().plate_edge_width]
+        return {(round(float(e[0][2]), 6), round(float(e[-1][2]), 6)) for e in edges}, len(edges)
+    levels, count = heights(collapsed_plate_groups(p))
+    assert levels == {(0., 0.), (2., 2.)}                               # only the two open ends
+    feature = p.geometry.features.records[0].feature_id
+    assert collapsed_plate_groups(p, {feature}) == []
+    assert heights(())[1] == len(found.plate_edges) > count
+
+
+def test_corners_inside_a_generated_part_stay_visible():
+    found = IntersectionSet(plate_edges=(np.eye(3)[:2], np.eye(3)[1:]), edge_seams=((1, 2), None))
+    p = Project("corner"); plate(p, DECK); base = build_geometry_scene(p)
+    count = lambda parts: len(colour_scene(base, p, "intersections", intersections=found, parts=parts).lines)
+    assert count([{1, 2}]) == 1 and count([{1}, {2}]) == 2 and count(()) == 2
+
+
+FOUND = IntersectionSet(
+    plate_edges=(np.array([[0., 0, 0], [4, 0, 0]]), np.array([[4., 0, 0], [4, 4, 0]])), edge_ids=(1, 99),
+    plate_lines=(np.array([[2., 0, 0], [2, 4, 0]]),), beam_lines=(np.array([[1., 1, 0], [3, 1, 0]]),),
+    points=np.array([[1., 3, 0]]))
+
+
+def test_scene_is_a_wireframe_of_three_line_types_and_keeps_the_cache():
+    p = Project("scene"); face = plate(p, DECK); beam(p, (1, 1, 0), (3, 1, 0))
+    base = build_geometry_scene(p, show_beam_sections=False); lines = list(base.lines)
+    scene = colour_scene(base, p, "intersections", intersections=FOUND)
+    assert all(patch.wireframe for patch in scene.faces) and not any(patch.wireframe for patch in base.faces)
+    assert [patch.ref for patch in scene.faces] == [EntityRef("face", face)]        # still selectable
+    style = VisualizationStyle()
+    assert [(line.color, line.width) for line in scene.lines] == [
+        (style.plate_edge_color, style.plate_edge_width)] * 2 + [
+        (style.plate_intersection_color, style.plate_intersection_width),
+        (style.beam_intersection_color, style.beam_intersection_width)]
+    assert style.plate_intersection_width > style.beam_intersection_width > style.plate_edge_width
+    assert all(line.annotation and line.draw_overlay for line in scene.lines)
+    # A plate edge that the ordinary view lets you pick stays pickable; an edge it hides does not appear.
+    assert [line.ref for line in scene.lines] == [EntityRef("edge", 1), None, None, None]
+    assert [marker.color for marker in scene.points] == [style.beam_intersection_color]
+    assert base.lines == lines and scene.legend["title"] == "Internal intersections" and not scene.legend["note"]
+
+
+def test_each_line_type_follows_its_own_colour_and_thickness():
+    p = Project("style"); plate(p, DECK)
+    style = VisualizationStyle(plate_edge_color="#111111", plate_edge_width=3, plate_intersection_color="#222222",
+                               plate_intersection_width=2, beam_intersection_color="#333333", beam_intersection_width=9)
+    scene = colour_scene(build_geometry_scene(p), p, "intersections", intersections=FOUND, style=style)
+    # The thinner of the two intersection types is drawn last, so it stays visible on a shared line.
+    assert [(line.color, line.width) for line in scene.lines[1:]] == [("#111111", 3), ("#333333", 9), ("#222222", 2)]
+    assert [colour for _text, colour in scene.legend["entries"][:3]] == ["#111111", "#222222", "#333333"]
+    for name in ("plate_edge_width", "plate_intersection_width", "beam_intersection_width"):
+        for wrong in (0, 13):
+            with pytest.raises(ValueError):
+                VisualizationStyle(**{name: wrong})
+
+
+def test_beam_bodies_are_not_drawn_or_picked_in_the_wireframe():
+    p = Project("bodies"); plate(p, DECK)
     base = build_geometry_scene(p)
-    colours = [tuple(patch.colors) for patch in base.faces]
-    found = IntersectionSet(plate_lines=(np.array([[2., 0, 0], [2, 4, 0]]),),
-                            beam_lines=(np.array([[1., 1, 0], [3, 1, 0]]),), points=np.array([[1., 3, 0]]))
-    scene = colour_scene(base, p, "intersections", intersections=found)
-    added = scene.lines[len(base.lines):]
-    assert len(added) == 2 and added[0].width >= 2 * added[1].width
-    assert added[0].color != added[1].color
-    assert all(line.ref is None and line.annotation and line.draw_overlay for line in added)
-    assert all(line.width < added[1].width for line in scene.lines[:len(base.lines)])
-    assert len(scene.points) == len(base.points) + 1 and scene.points[-1].ref is None
-    assert scene.points[-1].color not in {marker.color for marker in scene.points[:-1]}
-    assert [marker.ref for marker in scene.points[:-1]] == [marker.ref for marker in base.points]
-    assert [tuple(patch.colors) for patch in base.faces] == colours
-    assert [patch.ref for patch in scene.faces] == [patch.ref for patch in base.faces]
-    assert EntityRef("face", face) in [patch.ref for patch in scene.faces]
-    assert scene.legend["title"] == "Internal intersections" and not scene.legend["note"]
+    base.faces.append(FacePatch(EntityRef("edge", 1), [np.eye(3)], ["#c1663a"]))
+    scene = colour_scene(base, p, "intersections", intersections=FOUND)
+    assert [patch.ref.kind for patch in scene.faces] == ["face"]
+
+
+def test_model_without_plates_says_so():
+    p = Project("frame"); beam(p, (0, 0, 0), (1, 0, 0))
+    scene = colour_scene(build_geometry_scene(p, show_beam_sections=False), p, "intersections", intersections=topology_intersections(p))
+    assert not scene.lines and "No plates" in scene.legend["note"]
 
 
 def test_legend_never_presents_a_partial_result_as_complete():

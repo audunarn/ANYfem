@@ -51,6 +51,70 @@ def test_button_shows_crossings_from_the_worker_and_default_restores(window, qap
     assert len(joints(window)) == 1 and window._intersection_view.worker is None      # kept, not repeated
 
 
+def row(window, name):
+    return window.panels["Visualization"].line_rows[name]
+
+
+def widths(window):
+    return {line.color: line.width for line in window.viewport._scene.lines}
+
+
+def test_sliders_and_colours_change_only_their_own_line_type(window, qapp, held, monkeypatch):
+    from PySide6.QtGui import QColor
+    from anyfem.ui.qt import tasks
+    from anyfem.presentation.intersections import geometry_intersections
+    crossing(window); deck = window.run(cmd.AddLine(*[window.run(cmd.AddPoint(*q)) for q in ((1, 1, 0), (1, 3, 0))]))
+    window._model_colour_actions["intersections"].trigger()
+    wait(qapp, lambda: held, 5)
+    window._intersection_view._received(held[0], geometry_intersections(window.project))
+    style = window.viewport.visualization
+    for name, value in (("plate_edge", 4), ("plate_intersection", 9)):
+        row(window, name).slider.setValue(value)
+        assert row(window, name).value.text() == f"{value} px"
+        wait(qapp, lambda: widths(window).get(getattr(style, name + "_color")) == value, 5)
+    assert row(window, "beam_intersection").slider.value() == style.beam_intersection_width
+    monkeypatch.setattr(tasks.QColorDialog, "getColor", lambda *args: QColor("#00aa55"))
+    row(window, "plate_intersection").colour.click()
+    assert widths(window) == {style.plate_edge_color: 4, "#00aa55": 9}
+    assert len(held) == 1                                              # restyling never recalculates
+    record = window.panels["Visualization"].presentation_controls.record()["appearance"]
+    assert record["plate_intersection_color"] == "#00aa55" and record["plate_edge_width"] == 4
+    window.panels["Visualization"].reset()
+    assert widths(window) == {style.plate_edge_color: style.plate_edge_width,
+                              style.plate_intersection_color: style.plate_intersection_width}
+    assert row(window, "plate_intersection").slider.value() == style.plate_intersection_width
+
+
+def test_dragging_previews_and_only_the_release_saves(window, qapp, held, monkeypatch):
+    crossing(window); window.set_model_colour_mode("intersections")
+    controls = window.panels["Visualization"].presentation_controls
+    saved = []; monkeypatch.setattr(controls, "save_workspace", lambda: saved.append(1))
+    edges = row(window, "plate_edge"); colour = window.viewport.visualization.plate_edge_color
+    edges.slider.setSliderDown(True); edges.slider.setValue(7)
+    wait(qapp, lambda: widths(window)[colour] == 7, 5)
+    assert not saved
+    edges.slider.setSliderDown(False)
+    assert saved == [1] and window.viewport.visualization.plate_edge_width == 7
+
+
+def test_legend_shrinks_after_a_long_note(window, qapp, held):
+    from dataclasses import replace
+    crossing(window); window.set_model_colour_mode("intersections")
+    label, scene = window.viewport._colour_legend, window.viewport._scene
+    window.viewport._draw_legend(replace(scene, legend={**scene.legend, "note": ""})); short = label.height()
+    window.viewport._draw_legend(replace(scene, legend={**scene.legend, "note": "long " * 60})); assert label.height() > short
+    window.viewport._draw_legend(replace(scene, legend={**scene.legend, "note": ""})); assert label.height() == short
+
+
+def test_view_is_a_wireframe_whatever_the_render_mode(window, qapp, held):
+    crossing(window)
+    patch = window.viewport._scene.faces[0]
+    assert window.viewport._face_style(patch)[1] == 1.
+    window.set_model_colour_mode("intersections")
+    patch = window.viewport._scene.faces[0]
+    assert patch.wireframe and window.viewport._face_style(patch) == ("", 0., False)
+
+
 def test_supports_and_loads_are_hidden_only_in_this_view(window, qapp, held):
     from anyfem.application import examples
     window._set_project(examples.floating_barge_section()); window.show_geometry()

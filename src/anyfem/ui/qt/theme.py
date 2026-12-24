@@ -142,8 +142,10 @@ def _dark_sheet(sheet):
 
 
 # 3D viewport defaults per theme and overlay colours (light, dark)
-VIEWPORT={"light":{"background":"#fbfbfd","edge_color":"#4a6572"},
-          "dark":{"background":"#161b23","edge_color":"#9db4c2"}}
+VIEWPORT={"light":{"background":"#fbfbfd","edge_color":"#4a6572","plate_edge_color":"#4a6572",
+                   "plate_intersection_color":"#c62828","beam_intersection_color":"#1565c0"},
+          "dark":{"background":"#161b23","edge_color":"#9db4c2","plate_edge_color":"#9db4c2",
+                  "plate_intersection_color":"#f2837a","beam_intersection_color":"#6aa9f5"}}
 OVERLAY={"grid":("#aac0d8","#3c4c60"),"grid_light":("#c8d7e6","#3c4c60"),"u":("#c0392b","#f2837a"),
          "v":("#23834a","#5fd08d"),"n":("#1565c0","#6aa9f5"),"label":("#0d47a1","#8ab8f2"),
          "mark":("#ff8f00","#ffb84d"),"error":("#b42318","#ff8a80"),"outcome":("#555555","#aab4c3"),
@@ -166,7 +168,7 @@ def sync_viewport(window,*,refresh=False):
     dark=_state["dark"]
     old_values={"background":{"white","#ffffff","#fbfbfd","#f0f3f8","#e9edf3"} if dark else {old["background"]},
                 "edge_color":{old["edge_color"],"#536477","#344559"} if dark else {old["edge_color"]}}
-    changes={key:new[key] for key in new if str(getattr(style,key)).lower() in old_values[key]}
+    changes={key:new[key] for key in new if str(getattr(style,key)).lower() in old_values.get(key,{old[key]})}
     try:
         from dataclasses import replace
         if changes:

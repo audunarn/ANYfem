@@ -535,6 +535,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         self._menus()
         self._default_workspace_state=self.saveState()
         self.worker=JobWorkerFacade(self.job_manager)
+        self.viewport.on_line_style_changed=self._line_style_changed
         self.commands.add_listener(self.refresh_all)
         self.session.add_listener(self._on_revision_changed)
         self.selection.add_listener(self._on_selection_changed)
@@ -907,7 +908,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
             ("thickness","Thickness","mode_model","Colour plates by actual thickness; grey means unassigned"),
             ("section","Section","sections","Colour structural members by beam section; grey means unassigned"),
             ("density","Density","mode_mesh","Model: requested target size sampled on geometry. Mesh: actual shell √area or beam length"),
-            ("intersections","Intersections","intersections","Show where other plates (thick) and beams (thin) meet the inside of each plate"),
+            ("intersections","Intersections","intersections","Wireframe of plate edges and where other plates and beams meet the inside of each plate. Line thickness and colours: Visualization > Intersections view"),
             ("default","Default","geometry","Restore default model and mesh colours")):
             action=QAction(navigation_icon(icon),label,self);action.setCheckable(True);action.setToolTip(tip)
             action.setProperty("colour_base_tip",tip)
@@ -915,6 +916,13 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
             button=toolbar.widgetForAction(action);button.setToolButtonStyle(Qt.ToolButtonIconOnly if key=="intersections" else Qt.ToolButtonTextBesideIcon);button.setAccessibleName({"thickness":"Plate thickness","section":"Beam section","density":"Mesh density","intersections":"Internal intersections","default":"Default"}[key]+" colours")
             action.triggered.connect(lambda checked=False,key=key:self.guarded(lambda:self.set_model_colour_mode(key))())
         self._model_colour_actions["default"].setChecked(True)
+
+    def set_model_colour_mode(self,mode):
+        super().set_model_colour_mode(mode)
+        if mode=="intersections":self.panels["Visualization"].line_section.set_expanded(True)
+
+    def _line_style_changed(self):
+        if self._model_colour_mode=="intersections":self.set_model_colour_mode("intersections")
 
     def _internal_intersections(self,mesh=None):
         if mesh is not None:return super()._internal_intersections(mesh)
