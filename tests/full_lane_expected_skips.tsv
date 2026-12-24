@@ -44,7 +44,7 @@ tests/test_macos_containment.py::test_startup_refusal_never_dispatches	native ma
 tests/test_macos_containment.py::test_unrelated_processes_are_never_signalled	native macOS containment scenarios
 tests/test_macos_containment.py::test_worker_crash_retires_the_pool_child	native macOS containment scenarios
 tests/test_macos_containment.py::test_worker_leads_its_group_and_guardian_acknowledged_before_go	native macOS containment scenarios
-tests/test_mcp_provider.py::test_provider_conforms_to_the_host_contract	could not import 'anymcp': No module named 'anymcp'
+tests/test_mcp_provider.py::test_provider_conforms_to_the_host_contract	could not import 'anyxmcp': No module named 'anyxmcp'
 tests/test_mesh_numbering_authority.py::test_parallel_join_full_publications_preserve_global_ids_and_worker_evidence	enable the real two-worker mesher explicitly
 tests/test_mesh_parallel_integration.py	Skipped: set ANYFEM_RUN_PARALLEL_MESH_TESTS=1 for real parallel meshing
 tests/test_mesh_publication_numbers.py::test_barge_quality_recovery_publishes_in_process[auto]	opt in to the full 15 m process-worker regression
