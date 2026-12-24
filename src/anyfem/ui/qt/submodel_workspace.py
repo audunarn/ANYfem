@@ -313,6 +313,7 @@ class BodyDiagram(QWidget):
 class SubmodelWorkspace(SubmodelHistoryMixin, QWidget):
     """Task panel for defining, previewing, creating, editing, running and inspecting submodels."""
     FILLS_HEIGHT = True
+    SCROLLS_ITSELF = True  # one scroll area per tab, see _page
 
     def __init__(self, app: Any) -> None:
         super().__init__()

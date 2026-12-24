@@ -8,7 +8,11 @@ import sys
 import textwrap
 import time
 
+import pytest
+
 from tools.meshability._proc import CaseProcess
+
+WINDOWS_ONLY = pytest.mark.skipif(os.name != "nt", reason="the meshability runner is Windows only")
 
 GRANDCHILD = textwrap.dedent("""
     import subprocess, sys, time
@@ -49,6 +53,7 @@ def _gone(pid, seconds=10):
     return not _alive(pid)
 
 
+@WINDOWS_ONLY
 def test_timeout_kills_the_whole_tree(tmp_path):
     proc, grandchild = _start(tmp_path, child_sleep=120)
     assert proc.wait(2.0) == "timeout"
@@ -56,6 +61,7 @@ def test_timeout_kills_the_whole_tree(tmp_path):
     assert _gone(grandchild)
 
 
+@WINDOWS_ONLY
 def test_orphaned_descendant_is_killed_after_a_normal_exit(tmp_path):
     proc, grandchild = _start(tmp_path, child_sleep=0)
     assert proc.wait(60) == "exited"
@@ -71,6 +77,7 @@ def test_a_failed_start_closes_its_job(tmp_path):
         CaseProcess([str(tmp_path / "no-such.exe")], stdout=log, env=dict(os.environ), cwd=str(tmp_path))
 
 
+@WINDOWS_ONLY
 def test_job_cleanup_runs_even_when_killing_the_child_fails(tmp_path, monkeypatch):
     """r3 P2: a secondary error while killing the suspended child still terminates and closes the job."""
     import pytest
@@ -95,6 +102,7 @@ def test_job_cleanup_runs_even_when_killing_the_child_fails(tmp_path, monkeypatc
     assert calls == ["terminate", "close"]
 
 
+@WINDOWS_ONLY
 def test_unconfirmed_child_exit_after_a_failed_start_is_reported(tmp_path, monkeypatch):
     """r4: when assignment and the child kill both fail, the caller learns the PID may still run."""
     import pytest
@@ -123,6 +131,7 @@ def test_unconfirmed_child_exit_after_a_failed_start_is_reported(tmp_path, monke
                 child.wait(timeout=30)
 
 
+@WINDOWS_ONLY
 def test_failed_start_terminates_the_job_before_any_wait(tmp_path, monkeypatch):
     """m0b: cleanup never waits (30 s) before the job is terminated."""
     import pytest
@@ -142,6 +151,7 @@ def test_failed_start_terminates_the_job_before_any_wait(tmp_path, monkeypatch):
     assert all(e[1] is not None and e[1] <= 5 for e in events if isinstance(e, tuple))
 
 
+@WINDOWS_ONLY
 def test_oserror_while_reaping_the_killed_child_carries_the_pid(tmp_path, monkeypatch):
     import pytest
 

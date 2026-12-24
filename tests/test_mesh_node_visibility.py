@@ -44,7 +44,7 @@ def test_qt_mesh_visibility_toggle_modes_reset_and_selection(tmp_path, monkeypat
         assert not toggle.isChecked() and not window.viewport._scene.points
         assert len(window.viewport._scene.faces)==1
         before=window.viewport.canvas.export_view_state().camera_position
-        revision=window.session.revision
+        model_hash=window.session.revision.model_hash
         window.selection.set_mode('node');window.selection.restore((MeshEntityRef('node',1),))
         toggle.setChecked(True);app.processEvents()
         assert window.viewport.visualization.show_mesh_nodes
@@ -54,7 +54,8 @@ def test_qt_mesh_visibility_toggle_modes_reset_and_selection(tmp_path, monkeypat
         hits=window.viewport.canvas.query_point(round(x), round(y))
         assert MeshEntityRef('node',1) in [owner_to_ref(hit.owner) for hit in hits]
         assert tuple(window.selection.ordered_items)==(MeshEntityRef('node',1),)
-        assert window.mesh is mesh and window.session.revision is revision
+        # the choice is saved with the project's presentation, but it is not a model change
+        assert window.mesh is mesh and window.session.revision.model_hash==model_hash
         after=window.viewport.canvas.export_view_state().camera_position
         assert (after.x,after.y,after.z)==pytest.approx((before.x,before.y,before.z))
         assert not window.viewport.visualization.show_result_nodes

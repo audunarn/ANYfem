@@ -344,3 +344,21 @@ def test_sections_omit_a_multi_cylinder_sheet_that_is_not_a_valid_strip(represen
                             representation=representation)
     assert not [q for q in view.paths if q.label == "Pl-curved"]
     assert any("omitted" in note and "not rectangular" in note for note in view.notes)
+
+
+@pytest.mark.parametrize("representation, half", [("solid", .005), ("midsurface_2d", 0.)])
+def test_sections_cut_a_closed_cylinder(representation, half):
+    """A closed ring only needs a seam to be laid flat; a section does not lay it flat."""
+    from anyfem import commands
+    from anyfem.application.controller import default_project
+    from anyfem.application.drawing_sections import build_plane_view
+    p = default_project()
+    commands.AddCylinder(1., 2., circumferential_segments=4, plate_section="plate").do(p)
+    assert p.plate_section_of(next(iter(p.geometry.faces))).thickness == .01
+    view = build_plane_view(p, (0, 0, .9), (0, 0, 1), (0, 1, 0), representation=representation)
+    assert not any("Face" in note for note in view.notes)
+    points = np.vstack([path.points for path in view.paths])
+    radius = np.linalg.norm(points - (points.min(axis=0) + points.max(axis=0)) / 2, axis=1)
+    assert set(np.round(radius, 4)) == {1. - half, 1. + half}
+    angles = np.sort(np.arctan2(*(points - (points.min(axis=0) + points.max(axis=0)) / 2).T))
+    assert np.diff(angles).max() < .1          # the whole way round, no quarter missing

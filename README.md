@@ -172,7 +172,7 @@ ANY3dView checkout at candidate commit
 Install this exact source candidate before the ANYfem GUI extra:
 
 ```bash
-python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@fba54834bc70a0a4a9819e066d16777b18fb6b5b" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@b3c6b17d794ca289d0d4f48831fce3f9b71380ac" "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@793e946df48efbc4804c6f97d2a419a6ee0401c1"
+python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@fba54834bc70a0a4a9819e066d16777b18fb6b5b" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@8fcff98c1d096d7d54e27f2372f6805a09a75c76" "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@793e946df48efbc4804c6f97d2a419a6ee0401c1"
 python -m pip install "ANY3dView[gpu,qt] @ git+https://github.com/audunarn/ANY3dView.git@9f88d1aff6ee26d100829c89b0a22104c3eebb5d"
 python -m pip install -e ".[gui]"
 ```

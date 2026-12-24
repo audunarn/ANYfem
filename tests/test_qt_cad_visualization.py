@@ -130,6 +130,7 @@ def test_live_appearance_refresh_preserves_retained_source_and_colormap(window,q
     window.save_project(path=str(path));window.flush_project_writes()
     window.session.mark_saved();window.new_project();window.open_project(str(path))
     results=window.panels["Results"];results.activate_job(job);results.show_results()
+    wait_until(qapp,lambda:window._view_mode=="results")       # a reopened job loads in the background
     assert results.use_retained() and window.solution is None
     field=results.field_name();frame=results.frame.value()
     visual=window.panels["Visualization"]

@@ -67,7 +67,8 @@ def saved_project(config,provenance=None):
 def test_checkbox_default_settings_note_and_new_record_reset(qapp):
     panel=panel_for(Project());dialog=WaveLoadDialog(panel);dialog.show();qapp.processEvents()
     box=dialog.hydrostatic
-    assert box.objectName()=='wave_include_hydrostatic' and box.text()=='Include hydrostatic pressure (mean water level)'
+    assert box.objectName()=='wave_include_hydrostatic' and box.text()=='Include hydrostatic pressure'
+    assert 'mean water level' in box.toolTip()
     assert not box.isChecked() and dialog.settings().include_hydrostatic is False
     for token in ('1.5 m','1025 kg/m3','9.81 m/s2'):assert token in dialog.hydrostatic_note.text()
     assert dialog.plot.composition_label=='dynamic incident + diffraction (dynamic-only)'
@@ -188,6 +189,13 @@ def test_controls_disabled_while_running_and_toggle_during_run_never_applies(qap
     while dialog.runner.isRunning() and time.monotonic()<deadline:qapp.processEvents();time.sleep(.01)
     qapp.processEvents()
     assert dialog.prepared is None and not commands and not p.load_cases and dialog.hydrostatic.isEnabled()
+    assert dialog.prepare_button.isEnabled() and 'cancelled' in dialog.status.text()
+    # a job stopped by the time limit gives the form back too, and keeps saying why
+    Calc.gate=threading.Event();dialog.start();dialog.timeout();deadline=time.monotonic()+10
+    while dialog.runner.isRunning() and time.monotonic()<deadline:qapp.processEvents();time.sleep(.01)
+    qapp.processEvents()
+    assert dialog.hydrostatic.isEnabled() and dialog.prepare_button.isEnabled() and 'time limit' in dialog.status.text()
+    assert dialog.prepared is None and not dialog.apply_button.isEnabled() and not commands and not p.load_cases
     dialog.close();panel.close()
 
 

@@ -104,6 +104,7 @@ def mitre_job(tripod, neighbour, request):
 
 
 @pytest.mark.parametrize("mitre_job", [
+    pytest.param((1, False), id="inclined-first"),
     pytest.param((1, True), id="inclined-last"),
     pytest.param((2, False), id="rotated120-inclined-first"),
     pytest.param((2, True), id="rotated120-inclined-last"),
@@ -137,17 +138,3 @@ def test_mitre_publication(mitre_job):
     print(len(chain), report["maximum_adjacent_element_growth"], app.status, flush=True)
     assert report["growth_limit"] == 1.5
     assert report["accepted"] and report["maximum_adjacent_element_growth"] <= 1.5
-
-
-# ANYgeometry #70 on b3c6b17. Move this parameter to the publication matrix
-# when the owner fixes the order-dependent double-fold certificate.
-@pytest.mark.parametrize("mitre_job", [(1, False)], ids=["inclined-first"], indirect=True)
-def test_mitre_refusal_leaves_no_active_mesh(mitre_job):
-    app, _, record, _, _, _ = mitre_job
-    assert record.status == "failed"
-    assert not record.mesh_hash and app.project.mesh_numbering.active_mesh_id is None
-    assert app.mesh_record_id is None and app.mesh is None
-    error, = record.diagnostics
-    assert error["type"] == "_StructuralMeshPreparationError"
-    assert error["details"]["element_generation_started"] is False
-    assert error["message"].endswith("nonparallel cylinder certificate refused: node_identity (legacy 0, exact 2)")

@@ -428,6 +428,8 @@ def test_install_wheel_accepts_bytes(tmp_path):
 
 def _junction(link, target):
     import subprocess
+    if os.name != "nt":
+        pytest.skip("directory junctions exist on Windows only")
     result = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, text=True)
     if result.returncode != 0:
         pytest.skip("cannot create a junction here: %s" % result.stdout)

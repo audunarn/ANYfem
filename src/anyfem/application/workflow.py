@@ -792,7 +792,7 @@ class WorkbenchWorkflow:
                     if resolved_strategy in _QUAD_PIPELINE_STRATEGIES else None
                 ),
                 "quad_t3_angle_rule": created_mesh.hybrid_diagnostics.get("t3_angle_rule"),
-                "mesh_quality_certifiable": created_mesh.hybrid_diagnostics.get("certifiable", True),
+                "mesh_quality_certifiable": _mesh_quality_certifiable(created_mesh.hybrid_diagnostics),
                 "automation_requested": (
                     None if automation is None else automation.to_dict()
                 ),
@@ -1288,7 +1288,7 @@ class WorkbenchWorkflow:
                                 "high_order_geometry", {}
                             ).get("status"),
                             "quad_t3_angle_rule": result.mesh.hybrid_diagnostics.get("t3_angle_rule"),
-                            "mesh_quality_certifiable": result.mesh.hybrid_diagnostics.get("certifiable", True),
+                            "mesh_quality_certifiable": _mesh_quality_certifiable(result.mesh.hybrid_diagnostics),
                             "strategy_by_face": self._meshing_strategy_summary(
                                 result.mesh
                             ),
@@ -4606,6 +4606,17 @@ def _solution_report(solution) -> str:
         lines.append(f"steps                {len(steps)}")
         lines.append(f"status               {solution.status}")
     return "\n".join(lines)
+
+
+def _mesh_quality_certifiable(diagnostics):
+    """Whether every element angle was accepted without a warning.
+
+    The mesher's own ``certifiable`` answers something else: a strict audit of the geometry.
+    """
+    angles = diagnostics.get("t3_angle_rule")
+    if angles is None:
+        return diagnostics.get("certifiable", True)
+    return isinstance(angles, Mapping) and angles.get("warning_count") == 0
 
 
 def _job_progress_text(message: str, payload: Any = None) -> str:

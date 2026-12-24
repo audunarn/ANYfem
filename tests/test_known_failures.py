@@ -50,7 +50,8 @@ def project(tmp_path, *options, **files):
         (tmp_path / f"{name}.py").write_text(text, encoding="utf-8")
     record = tmp_path / "record.json"
     environment = dict(os.environ, PYTHONPATH=str(ROOT / "tools"))
-    for name in ("PYTEST_ADDOPTS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD"):  # a portable CI worker sets both
+    # What the outer test runner sets for its own suite must not reach this small project.
+    for name in ("PYTEST_ADDOPTS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD", "PYTEST_PLUGINS"):
         environment.pop(name, None)
     subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "known_failures",
                     f"--known-failures-record={record}", f"--basetemp={tmp_path / 'bt'}", *options],

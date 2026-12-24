@@ -875,8 +875,10 @@ def test_drawing_barge_60m_deck_patches_are_found():
     # Measured 2026-11-18 after the round-4 changes: 402 of 4640 turned, none
     # reversed; 968 mixed on the three bulkheads and eight end-house walls
     # whose elements split almost evenly (no dominant direction); 0 unchecked.
+    # 952 mixed since ANYmesher 22837e8 (graded trims, 2026-12-16): the same eleven
+    # faces got a slightly different mesh; the 402 turned elements are unchanged.
     assert not report.reversed and not report.ambiguous and not report.inconsistent
-    assert len(report.turned) == 402 and len(report.mixed) == 968 and not report.unchecked
+    assert len(report.turned) == 402 and len(report.mixed) == 952 and not report.unchecked
     assert sum(1 for face in report.faces if face.mixed) == 11
     between = (centres[:, 0] > 5) & (centres[:, 0] < 55)
     assert int(between.sum()) == 144

@@ -158,7 +158,7 @@ def main(argv=None):
         ap.error("workers must be 1..16")
     problems = pin_problems(pins())  # the run's environment is part of its evidence: wrong pins never run
     if problems:
-        ap.error("environment pins do not match the study's (use C:\w\m0env): " + "; ".join(problems))
+        ap.error("environment pins do not match the study's (use C:\\w\\m0env): " + "; ".join(problems))
     specs = manifest.cases(args.profile)
     if args.only:
         specs = [s for s in specs if any(o in s["id"] for o in args.only)]

@@ -350,7 +350,11 @@ class WaveLoadDialog(QDialog):
         runner.completed.connect(completed)
         runner.failed.connect(lambda message:self.failure(message) if current() else None)
         runner.progress_changed.connect(lambda message:self.status.setText(message) if current() else None)
-        runner.finished.connect(lambda:self.finished_run(runner,generation) if current() else None)
+        def finished():
+            # The registered job gives the form back also after a cancel or time limit; a retired one never does.
+            if current() or runner.cancelled and self.runner is runner and self._token is generation:
+                self.finished_run(runner,generation)
+        runner.finished.connect(finished)
         QApplication.instance().aboutToQuit.connect(runner.shutdown)
 
     def invalidate_preview(self,key=None):
@@ -668,12 +672,13 @@ class WaveLoadDialog(QDialog):
         for edit in (*self.inputs.values(),self.wave_type,self.convert,self.hydrostatic,self.follow,self.body_mode,
                 *self._floating_widgets):edit.setEnabled(True)
         self.update_mode()
-        if self.runner.cancelled:self.status.setText('Calculation cancelled; project unchanged')
+        if self.runner.cancelled and not getattr(self.runner,'timed_out',False):
+            self.status.setText('Calculation cancelled; project unchanged')
         if self._active_stage=='preview' and self.prepared is not None and not self.runner.cancelled:self._enable_window(True)
         self._active_stage=None
         self.prepare_button.setEnabled(self._settings_problem is None);self.repair_button.setEnabled(self._settings_problem is None)
     def timeout(self):
-        if self.runner:self.runner.cancel()
+        if self.runner:self.runner.timed_out=True;self.runner.cancel()
         self.status.setText('Calculation exceeded its time limit ('+('60 min' if self.floating_selected() else '180 s')+') and was cancelled; project unchanged')
     def reject(self):
         self._retire_native()

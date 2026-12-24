@@ -319,7 +319,7 @@ def requested_quality_mesh():
     project.add_beam_section(BeamSection(name="diagonal", profile="Flatbar", material="S355",
                                         flange_width=.05, flange_thickness=.02))
     project.assign_beam(diagonal, "diagonal")
-    return project.generate_mesh(.25)
+    return project.geometry, project.generate_mesh(.25)
 
 
 @pytest.mark.parametrize("transport", ["quality_options", "structured_options"])
@@ -329,12 +329,13 @@ def requested_quality_mesh():
 def test_owner_requested_quality_preserves_every_field_and_growth(requested_quality_mesh, transport, field, value):
     # The producer is already fixed in this component test; the actual owner
     # checker judges real shell coordinates, including a controlled warped copy.
-    from anymesher.hybrid import _admit_requested_quality
+    from anymesher.hybrid import CertificationMode, _admit_requested_quality
     from anymesher.structured import StructuredMeshingOptions
     from anymesher.serialize import mesh_to_dict, mesh_from_dict
     from anymesher.errors import MeshError
     from types import SimpleNamespace
-    mesh = mesh_from_dict(mesh_to_dict(requested_quality_mesh))
+    geometry, produced = requested_quality_mesh
+    mesh = mesh_from_dict(mesh_to_dict(produced))
     policy = dict(minimum_scaled_jacobian=.01, maximum_aspect_ratio=100., minimum_angle=1.,
                   maximum_angle=179., maximum_warpage=1.)
     if field == "maximum_warpage":
@@ -345,28 +346,31 @@ def test_owner_requested_quality_preserves_every_field_and_growth(requested_qual
     if field == "max_element_growth": values[field] = value
     else: policy[field] = value
     options = StructuredMeshingOptions(**values)
-    result = SimpleNamespace(mesh=mesh)
-    producer = _admit_requested_quality(lambda **kwargs: result)
+    result = SimpleNamespace(mesh=mesh, certification_mode=CertificationMode.NONE)
+    producer = _admit_requested_quality(lambda source, **kwargs: result)
     request = {transport: options}
     if transport == "structured_options": request["quad_options"] = object()
     with pytest.raises(MeshError, match="quality"):
-        producer(**request)
+        producer(geometry, **request)
 
 
-def test_owner_default_none_quality_preserves_result_identity_and_public_signature(monkeypatch):
+def test_owner_default_none_quality_preserves_result_identity_and_public_signature(plate_project, monkeypatch):
     import inspect
     import anymesher.hybrid as owner
+    geometry = plate_project[0].geometry
     marker = object(); calls = []
-    def producer(**kwargs): calls.append(kwargs); return marker
+    def producer(source, **kwargs):
+        assert source is geometry
+        calls.append(kwargs); return marker
     def forbidden(*args, **kwargs): pytest.fail("default None introduced a quality gate")
     monkeypatch.setattr(owner, "_structured_quality_report", forbidden)
     monkeypatch.setattr(owner, "_check_cancellation", forbidden)
     monkeypatch.setattr(owner, "GeometryMeshingView", forbidden)
     guarded = owner._admit_requested_quality(producer)
-    assert guarded(target_size=.25) is marker
-    assert guarded(target_size=.25, quality_options=None) is marker
+    assert guarded(geometry, target_size=.25) is marker
+    assert guarded(geometry, target_size=.25, quality_options=None) is marker
     assert calls == [{"target_size":.25}, {"target_size":.25}]
-    assert guarded(target_size=.25, cancellation_check=forbidden) is marker
+    assert guarded(geometry, target_size=.25, cancellation_check=forbidden) is marker
     assert calls[-1]["cancellation_check"] is forbidden
     assert inspect.signature(owner.generate_hybrid_mesh_result).parameters["quality_options"].default is None
 

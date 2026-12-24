@@ -38,6 +38,14 @@ def test_every_operation_rebuilt_fields_and_nested_records_apply_once(window):
         for index in range(editor.choice.count()):
             editor.choice.setCurrentIndex(index)
             fields = editor.scroll.widget().findChildren(QLineEdit)
+            if not editor.apply.isEnabled():
+                # A load or support without a selected target: Enter must not apply it.
+                assert editor is window.panels['Loads & BC'], editor.choice.currentText()
+                before = len(clicks)
+                for field in fields:
+                    QTest.keyClick(field, Qt.Key_Return)
+                assert len(clicks) == before
+                editor.apply.setEnabled(True)       # as it is once a target is selected
             for field in fields:
                 before = len(clicks)
                 QTest.keyClick(field, Qt.Key_Return)
