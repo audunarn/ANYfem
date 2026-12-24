@@ -544,14 +544,14 @@ the things the user attached them to.
 
 ## Use from an LLM (MCP)
 
-ANYfem registers the domain `fem` for the `anymcp` host, an MCP server that any MCP
+ANYfem registers the domain `fem` for the `anyxmcp` host, an MCP server that any MCP
 client can start. ANYfem itself gets no MCP or LLM dependency: the operations are plain
 data in `anyfem.automation`, and the host finds them through the entry point group
-`anymcp.providers`. The other ANY* packages register their own domains, so one server
+`anyxmcp.providers`. The other ANY* packages register their own domains, so one server
 offers them all.
 
 ```
-python -m anymcp serve --root C:/path/to/work --allow-write
+python -m anyxmcp serve --root C:/path/to/work --allow-write
 ```
 
 - `describe_commands` and `run_commands` use the same undoable commands as the GUI and a
@@ -582,7 +582,7 @@ python -m anymcp serve --root C:/path/to/work --allow-write
 - The server has its own open project. It does not connect to a running ANYfem window; use
   a saved project to move between them.
 
-Client configuration is described in the `anymcp` README.
+Client configuration is described in the `anyxmcp` README.
 
 ## Loads
 

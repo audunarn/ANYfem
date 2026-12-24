@@ -13,7 +13,7 @@
   one; a saved result too large for the quick switch is drawn anew instead of refused. A redraw that fails midway clears the view
   instead of leaving two contours. Pin ANYpostFE 23000b3 (ANYpostFE #3) and ANYfatigue b14ea16 (ANYfatigue #7); both also
   include their new MCP provider.
-- ANYfem can be used by any LLM through MCP: `anyfem.automation` registers the domain `fem` for the `anymcp` host (entry point group `anymcp.providers`; no new dependency). It covers projects, about 60 modelling commands, undo, checks, meshing, solving, results, saving and the report. Nothing changes for the GUI or for scripts.
+- ANYfem can be used by any LLM through MCP: `anyfem.automation` registers the domain `fem` for the `anyxmcp` host (entry point group `anyxmcp.providers`; no new dependency). It covers projects, about 60 modelling commands, undo, checks, meshing, solving, results, saving and the report. Nothing changes for the GUI or for scripts.
 - Pin ANYmesher 793e946 (ANYmesher #48) for faster mesh quality checks, mapped connectivity and local repair.
 - Pin ANYgeometry 8fcff98. The optional planning threads no longer fail now and then (4 of 105 starts with eight threads, now 0 of 140), and the tripod joint whose inclined tube comes first is meshed instead of refused. A member or edge that touches a plate, cylinder or cone within tolerance is found where it could be missed; see the ANYgeometry changelog. The example barge sections give identical geometry and meshes.
 - Pin ANYgeometry b3c6b17 for planar spline boundaries and the sector60 support and seam proofs from ANYgeometry #84. Sampling angular pipe intersections very close to a fold endpoint remains unreliable.
