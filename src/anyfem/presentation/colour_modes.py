@@ -65,7 +65,7 @@ def _intersection_scene(scene, found, style, parts):
             for index, points in enumerate(lines):
                 ref = EntityRef('edge', refs[index]) if refs else None
                 result.lines.append(Polyline(ref if ref in shown else None, points, color=colour, width=width,
-                                             draw_overlay=True, annotation=True))
+                                             draw_overlay=True, annotation=True, role=name))
 
         part = {face: index for index, faces in enumerate(parts) for face in faces}
         kept = [index for index in range(len(found.plate_edges))

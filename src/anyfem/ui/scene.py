@@ -236,6 +236,8 @@ class Polyline:
     draw_overlay: bool = False
     # Display annotations can share geometric owners without being model axes.
     annotation: bool = False
+    # Line type of the Intersections view; its thickness can change without a redraw.
+    role: str = ""
     point_node_ids: Optional[tuple[int, ...]] = None
 
     @property

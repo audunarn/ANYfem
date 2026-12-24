@@ -1804,12 +1804,13 @@ class VisualizationTask(QWidget):
         self.app.guarded(self.apply)()
 
     def _preview_lines(self):
+        self.app.viewport.preview_line_widths({name:row.values()[1] for name,row in self.line_rows.items()})
+
+    def _apply_lines(self):
+        self._preview_lines()       # also when the slider is back where it started and nothing is redrawn
         values={}
         for name,row in self.line_rows.items():values[name+"_color"],values[name+"_width"]=row.values()
         self.app.viewport.set_visualization(replace(self.app.viewport.visualization,**values))
-
-    def _apply_lines(self):
-        self._preview_lines()
         controls=getattr(self,'presentation_controls',None)
         if controls is not None and hasattr(getattr(self.app,'session',None),'transaction'):controls.save_workspace()
 

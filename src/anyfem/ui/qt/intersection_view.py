@@ -3,10 +3,15 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, Qt, QTimer
+from PySide6.QtGui import QGuiApplication
 
 from ...presentation.intersections import IntersectionSet, topology_intersections
 from .geometry_cleaner import DiagnosisWorker, _retain_worker, connect_worker_shutdown
+
+
+def _mouse_buttons():
+    return QGuiApplication.mouseButtons()
 
 
 class IntersectionWorker(DiagnosisWorker):
@@ -27,6 +32,7 @@ class InternalIntersections(QObject):
     A newer model cancels the running calculation; leaving the view does not.
     """
 
+    RETRY_MS = 100          # copying the model or redrawing must not interrupt a rotation or a slider
     DELAY_MS = 300          # a burst of edits starts one calculation, not one per edit
 
     def __init__(self, app):
@@ -38,7 +44,6 @@ class InternalIntersections(QObject):
         self._done = False
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
-        self._timer.setInterval(self.DELAY_MS)
         self._timer.timeout.connect(self._start)
 
     def _model_key(self):
@@ -57,7 +62,7 @@ class InternalIntersections(QObject):
             self._current = replace(topology_intersections(self.app.project),
                                     note="Calculating the other crossings; only shared edges are shown")
         if not self._done and self.worker is None and not self._timer.isActive():
-            self._timer.start()
+            self._timer.start(self.DELAY_MS)
         return self._current
 
     def cancel(self):
@@ -72,6 +77,9 @@ class InternalIntersections(QObject):
         if self.worker is not None or self._done or not self._is_current():
             return
         if getattr(self.app, "_model_colour_mode", None) != "intersections":
+            return
+        if _mouse_buttons() != Qt.NoButton:
+            self._timer.start(self.RETRY_MS)
             return
         try:
             from ...geometry_diagnosis_worker import snapshot_project_for_diagnosis
@@ -103,6 +111,12 @@ class InternalIntersections(QObject):
 
     def _finish(self, result):
         self._current, self._done = result, True
+        self._show()
+
+    def _show(self):
         app = self.app
-        if app._model_colour_mode == "intersections" and app._view_mode == "geometry":
+        if _mouse_buttons() != Qt.NoButton:
+            QTimer.singleShot(self.RETRY_MS, self, self._show)
+            return
+        if app._model_colour_mode == "intersections" and app._view_mode == "geometry" and not app._closing:
             app.guarded(lambda: app.show_geometry())()

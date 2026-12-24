@@ -90,9 +90,16 @@ def test_dragging_previews_and_only_the_release_saves(window, qapp, held, monkey
     controls = window.panels["Visualization"].presentation_controls
     saved = []; monkeypatch.setattr(controls, "save_workspace", lambda: saved.append(1))
     edges = row(window, "plate_edge"); colour = window.viewport.visualization.plate_edge_color
+    drawn = lambda: {entry["appearance"]["line_width"] for entry in window.viewport.canvas._entries.values()
+                     if entry["appearance"].get("line_color") == colour}
+    redrawn = []; show = window.viewport.show
+    monkeypatch.setattr(window.viewport, "show", lambda *args, **kw: (redrawn.append(1), show(*args, **kw)))
     edges.slider.setSliderDown(True); edges.slider.setValue(7)
-    wait(qapp, lambda: widths(window)[colour] == 7, 5)
-    assert not saved
+    wait(qapp, lambda: drawn() == {7}, 5)
+    assert not saved and not redrawn                                   # only the width of the drawn lines changed
+    edges.slider.setValue(1); edges.slider.setSliderDown(False)
+    assert drawn() == {1} and window.viewport.visualization.plate_edge_width == 1
+    saved.clear(); edges.slider.setSliderDown(True); edges.slider.setValue(7)
     edges.slider.setSliderDown(False)
     assert saved == [1] and window.viewport.visualization.plate_edge_width == 7
 
@@ -178,6 +185,27 @@ def test_edit_cancels_and_a_stale_result_is_never_drawn(window, qapp, held):
     wait(qapp, lambda: len(held) == 2, 5)
     window._intersection_view._received(held[1], geometry_intersections(window.project))
     assert len(joints(window)) == 1
+
+
+def test_nothing_heavy_starts_or_lands_while_a_mouse_button_is_held(window, qapp, monkeypatch):
+    from PySide6.QtCore import Qt
+    from anyfem.presentation.intersections import geometry_intersections
+    from anyfem.ui.qt import intersection_view as module
+    started = []; buttons = [Qt.LeftButton]
+    monkeypatch.setattr(module, "_mouse_buttons", lambda: buttons[0])
+    monkeypatch.setattr(InternalIntersections, "DELAY_MS", 0)
+    monkeypatch.setattr(InternalIntersections, "RETRY_MS", 5)
+    monkeypatch.setattr(module, "IntersectionWorker", lambda snapshot: started.append(1) or 1 / 0)
+    crossing(window); window.set_model_colour_mode("intersections")
+    def pause():
+        end = time.monotonic() + .1
+        while time.monotonic() < end: qapp.processEvents()
+    pause(); assert not started
+    buttons[0] = Qt.NoButton; wait(qapp, lambda: started, 5)
+    view = window._intersection_view; found = geometry_intersections(window.project)
+    buttons[0] = Qt.LeftButton; view._finish(found); pause()
+    assert not joints(window)
+    buttons[0] = Qt.NoButton; wait(qapp, lambda: len(joints(window)) == 1, 5)
 
 
 def test_failure_is_stated_and_not_retried_for_the_same_model(window, qapp, held):

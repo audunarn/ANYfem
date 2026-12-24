@@ -1508,19 +1508,17 @@ class SceneViewport:
             (str(line.color), int(line.width), bool(line.draw_overlay))
             for line in polylines
         )
-        groups: dict[tuple[str, int, bool], list[tuple[object, object, object]]] = {}
-        modelled = set()        # groups holding more than annotation lines
+        groups: dict[tuple[str, int, bool, str], list[tuple[object, object, object]]] = {}
         for line in polylines:
             points = np.asarray(line.points, dtype=float)
             binding = self._pick_binding(line.pick_owners, line.tag)
-            key = (snap(str(line.color)), int(line.width), bool(line.draw_overlay))
+            key = (snap(str(line.color)), int(line.width), bool(line.draw_overlay), line.role)
             for start, end in zip(points, points[1:]):
                 groups.setdefault(key, []).append((start, end, binding))
-            if not line.annotation:
-                modelled.add(key)
 
-        for (color, width, draw_overlay), segments in groups.items():
-            if draw_overlay and self.active_backend != "gpu" and (color, width, draw_overlay) in modelled:
+        self._line_type_handles = {}
+        for (color, width, draw_overlay, role), segments in groups.items():
+            if draw_overlay and self.active_backend != "gpu" and not role:
                 for start, end, binding in segments:
                     options: dict[str, Any] = {
                         "color": color,
@@ -1554,7 +1552,7 @@ class SceneViewport:
             }
             if draw_overlay:
                 options["draw_overlay"] = True
-            self.canvas.add_mesh_arrays(
+            handle = self.canvas.add_mesh_arrays(
                 MeshArrays(
                     positions,
                     np.empty((0, 3), dtype=np.uint32),
@@ -1562,6 +1560,23 @@ class SceneViewport:
                 ),
                 **options,
             )
+            if role:
+                self._line_type_handles[role] = handle
+
+    def preview_line_widths(self, widths: Mapping[str, int]) -> None:
+        """Change the drawn thickness of line types in place, for a slider being dragged.
+
+        The style is unchanged: :meth:`set_visualization` applies and redraws the final choice.
+        """
+
+        setter = getattr(self.canvas, "set_mesh_style", None)
+        if not callable(setter):
+            return
+        for role, width in widths.items():
+            handle = getattr(self, "_line_type_handles", {}).get(role)
+            if handle is not None and not handle.removed:
+                setter(handle, width=width)
+        self.canvas.redraw()
 
 
     def _draw_point(self, marker: PointMarker) -> None:
