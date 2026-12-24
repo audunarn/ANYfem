@@ -19,6 +19,6 @@ Shows where other plates and beams meet the inside of a plate, on a pale model:
 - thin blue lines: a beam runs along the plate, away from its outline;
 - blue points: a beam ends in or passes through the plate where no line is drawn.
 
-Plate outlines, corners between two plates and seams between two plates are not intersections. The lines show through plates, cannot be picked and do not change the model.
+Plate outlines, corners between two plates and seams between two plates are not intersections. The lines show through plates, cannot be picked and do not change the model. Supports, loads and wet surfaces are hidden in this view.
 
 In Model, shared edges appear at once and the other crossings follow from a background calculation of the authored geometry. The legend says while that runs, and gives the reason if it cannot be completed; missing lines then do not mean that there is no crossing. A large model with many curved plates can take several minutes. In Mesh, the lines follow the connected elements and need no calculation; plate joints that the mesh ties without shared nodes are counted in the legend but not drawn.

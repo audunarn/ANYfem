@@ -2502,6 +2502,8 @@ class WorkbenchWorkflow:
 
         if not self._show_attributes.get():
             return scene
+        if getattr(self, "_model_colour_mode", "default") == "intersections" and self._view_mode in ("geometry", "mesh"):
+            return scene  # load arrows and wet outlines use the same colours as the intersections
         project = self.project if project is None else project
         overlay = build_attribute_overlay(
             project,

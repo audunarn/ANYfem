@@ -51,6 +51,15 @@ def test_button_shows_crossings_from_the_worker_and_default_restores(window, qap
     assert len(joints(window)) == 1 and window._intersection_view.worker is None      # kept, not repeated
 
 
+def test_supports_and_loads_are_hidden_only_in_this_view(window, qapp, held):
+    from anyfem.application import examples
+    window._set_project(examples.floating_barge_section()); window.show_geometry()
+    symbols = len(window.viewport._scene.arrows)
+    assert symbols
+    window.set_model_colour_mode("intersections"); assert not window.viewport._scene.arrows
+    window.set_model_colour_mode("default"); assert len(window.viewport._scene.arrows) == symbols
+
+
 class HeldWorker:
     """A worker that never finishes by itself."""
 
