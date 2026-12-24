@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 
-__all__ = ["GEOMETRY_DETAILS", "RENDER_MODES", "VisualizationStyle", "VISUAL_PRESETS", "visual_preset"]
+__all__ = ["GEOMETRY_DETAILS", "LINE_TYPES", "LINE_STYLE_FIELDS", "MAX_LINE_WIDTH", "RENDER_MODES", "VisualizationStyle", "VISUAL_PRESETS", "visual_preset"]
 
 
 RENDER_MODES = ("Shaded", "Shaded with edges", "Wireframe")
@@ -20,6 +20,11 @@ RENDER_MODES = ("Shaded", "Shaded with edges", "Wireframe")
 # every ring/segment cell.  This is a display policy only; it never changes
 # geometry, mesh controls or solver inputs.
 GEOMETRY_DETAILS = ("Auto", "Fine", "Balanced", "Fast")
+# The three line types of the Intersections view: style field prefix and name shown to the user.
+LINE_TYPES = (("plate_edge", "Plate edges"), ("plate_intersection", "Other plates inside a plate"),
+              ("beam_intersection", "Beams inside a plate"))
+LINE_STYLE_FIELDS = frozenset(name + part for name, _label in LINE_TYPES for part in ("_color", "_width"))
+MAX_LINE_WIDTH = 12
 VISUAL_PRESETS = ("Model", "Results", "Presentation", "Simple")
 
 
@@ -50,11 +55,22 @@ class VisualizationStyle:
     ambient_occlusion: str = 'Low'
     ao_strength: float = .8
     ao_radius: int = 24
+    plate_edge_color: str = "#4a6572"
+    plate_edge_width: int = 1
+    plate_intersection_color: str = "#c62828"
+    plate_intersection_width: int = 5
+    beam_intersection_color: str = "#1565c0"
+    beam_intersection_width: int = 2
 
     def __post_init__(self) -> None:
         if self.ambient_occlusion not in {'Off','Low','High'}:raise ValueError('ambient occlusion must be Off, Low or High')
         if not math.isfinite(float(self.ao_strength)) or not 0<=self.ao_strength<=2:raise ValueError('AO strength must be between 0 and 2')
         if not math.isfinite(float(self.ao_radius)) or not 1<=self.ao_radius<=256:raise ValueError('AO radius must be between 1 and 256 pixels')
+        for name, label in LINE_TYPES:
+            if not 1 <= int(getattr(self, name + "_width")) <= MAX_LINE_WIDTH:
+                raise ValueError(f"{label.lower()}: line thickness must be between 1 and {MAX_LINE_WIDTH} pixels")
+            if not str(getattr(self, name + "_color")).strip():
+                raise ValueError(f"{label.lower()}: line colour cannot be empty")
         if self.antialiasing not in {"Off","4x"}:raise ValueError('antialiasing must be Off or 4x')
         if self.lighting not in {"Flat","Studio"}:raise ValueError('lighting must be Flat or Studio')
         if self.render_mode not in RENDER_MODES:

@@ -11,6 +11,7 @@ from itertools import islice, chain, repeat
 from types import MappingProxyType
 from uuid import UUID
 import numpy as np
+from ..ui.visualization import LINE_STYLE_FIELDS
 from ..ui.scene import _ramp_color as _REFERENCE_RAMP_COLOR, _blend as _REFERENCE_BLEND
 
 _REFERENCE_RAMP_CODE = _REFERENCE_RAMP_COLOR.__code__
@@ -55,7 +56,7 @@ def geometry_style_key(style):
 APPEARANCE_FIELDS = frozenset({'background','render_mode','surface_opacity',
     'edge_color','edge_width','show_legend','legend_font_size','legend_width',
     'result_colormap','show_model_lines','antialiasing','lighting','background_gradient','feature_edges',
-    'ambient_occlusion','ao_strength','ao_radius'})
+    'ambient_occlusion','ao_strength','ao_radius'}) | LINE_STYLE_FIELDS
 
 
 def snapshot_appearance_field(field):

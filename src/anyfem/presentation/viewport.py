@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, List, Mapping, Optional
 
@@ -22,7 +23,7 @@ from ..selection import (
     parse_entity_tag,
 )
 from .scene import PointMarker, Scene
-from .visualization import VisualizationStyle
+from .visualization import LINE_STYLE_FIELDS, VisualizationStyle
 
 __all__ = ["SceneViewport"]
 
@@ -648,6 +649,14 @@ class SceneViewport:
                     colour_check(colour)
                 except Exception as error:
                     raise ValueError(f"invalid {label} colour {colour!r}") from error
+        old = self._visualization
+        restyled = any(getattr(old, name) != getattr(style, name) for name in LINE_STYLE_FIELDS)
+        refresh = getattr(self, "on_line_style_changed", None) if restyled else None
+        if restyled and style == replace(old, **{name: getattr(style, name) for name in LINE_STYLE_FIELDS}):
+            self._visualization = style         # no other view uses these settings
+            if callable(refresh):
+                refresh()
+            return
         self._apply_render_quality(style)
         if SceneViewport._update_result_style(self, style) or SceneViewport._update_result_opacity(self, style):
             return
@@ -659,6 +668,8 @@ class SceneViewport:
             widget.configure(background=style.background)
         if getattr(self, "_scene", None) is not None:
             self._refresh_visualization_scene()
+        if callable(refresh):
+            refresh()
 
     def _apply_render_quality(self,style):
         # Numerical contours keep their original palette values even if a
@@ -1247,6 +1258,7 @@ class SceneViewport:
 
     def _draw(self, scene: Scene) -> None:
         point3d = self._point3d
+        self._line_type_handles = {}
 
         face_patches = [patch for patch in scene.faces if patch.polygons]
         if self._commercial_selection and len(face_patches) > 1:
@@ -1341,6 +1353,8 @@ class SceneViewport:
     def _face_style(self, patch) -> tuple[str, float, bool]:
         """Resolve global visualization settings for one face patch."""
 
+        if getattr(patch, "wireframe", False):
+            return "", 0.0, False
         style = self._visualization
         outline = patch.outline
         opacity = style.surface_opacity
@@ -1495,16 +1509,16 @@ class SceneViewport:
             (str(line.color), int(line.width), bool(line.draw_overlay))
             for line in polylines
         )
-        groups: dict[tuple[str, int, bool], list[tuple[object, object, object]]] = {}
+        groups: dict[tuple[str, int, bool, str], list[tuple[object, object, object]]] = {}
         for line in polylines:
             points = np.asarray(line.points, dtype=float)
             binding = self._pick_binding(line.pick_owners, line.tag)
-            key = (snap(str(line.color)), int(line.width), bool(line.draw_overlay))
+            key = (snap(str(line.color)), int(line.width), bool(line.draw_overlay), line.role)
             for start, end in zip(points, points[1:]):
                 groups.setdefault(key, []).append((start, end, binding))
 
-        for (color, width, draw_overlay), segments in groups.items():
-            if draw_overlay and self.active_backend != "gpu":
+        for (color, width, draw_overlay, role), segments in groups.items():
+            if draw_overlay and self.active_backend != "gpu" and not role:
                 for start, end, binding in segments:
                     options: dict[str, Any] = {
                         "color": color,
@@ -1538,7 +1552,7 @@ class SceneViewport:
             }
             if draw_overlay:
                 options["draw_overlay"] = True
-            self.canvas.add_mesh_arrays(
+            handle = self.canvas.add_mesh_arrays(
                 MeshArrays(
                     positions,
                     np.empty((0, 3), dtype=np.uint32),
@@ -1546,6 +1560,24 @@ class SceneViewport:
                 ),
                 **options,
             )
+            if role:
+                self._line_type_handles[role] = handle
+
+    def preview_line_widths(self, widths: Mapping[str, int]) -> None:
+        """Change the drawn thickness of line types in place, for a slider being dragged.
+
+        The style is unchanged: :meth:`set_visualization` applies and redraws the final choice.
+        """
+
+        setter = getattr(self.canvas, "set_mesh_style", None)
+        if not callable(setter):
+            return
+        drawn = [(handle, widths[role]) for role, handle in getattr(self, "_line_type_handles", {}).items()
+                 if role in widths and not handle.removed]
+        for handle, width in drawn:
+            setter(handle, width=width)
+        if drawn:
+            self.canvas.redraw()
 
 
     def _draw_point(self, marker: PointMarker) -> None:

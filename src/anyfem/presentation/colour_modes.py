@@ -8,7 +8,7 @@ from ..model.regions import EntityRef
 from ..selection import MeshEntityRef
 
 UNASSIGNED = '#9b9fa5'
-MODES = {'default', 'thickness', 'section', 'density'}
+MODES = {'default', 'thickness', 'section', 'density', 'intersections'}
 
 
 def _category_colour(key):
@@ -38,7 +38,57 @@ def _target_field(project):
         return None, 'Target unavailable: '+str(error)
 
 
-def colour_scene(scene, project, mode='default', *, mesh=None):
+def _intersection_scene(scene, found, style, parts):
+    """Wireframe of plate edges and the plates and beams inside them.
+
+    Plates are not drawn but stay selectable, and so do the plate edges that the
+    ordinary view shows. The lines are drawn through everything in front of them.
+    ``parts`` are the faces of each generated part shown as one: a seam where its
+    surface merely continues is not drawn until the part is exploded.
+    """
+    from ..ui.scene import PointMarker, Polyline
+    from ..ui.visualization import LINE_TYPES, VisualizationStyle
+    style = VisualizationStyle() if style is None else style
+    look = {name: (getattr(style, name + '_color'), getattr(style, name + '_width')) for name, _label in LINE_TYPES}
+    result = scene.copy()
+    result.faces = [replace(patch, wireframe=True) for patch in scene.faces
+                    if getattr(patch.ref, 'kind', 'face') != 'edge']            # not the bodies of beams
+    result.lines, result.points = [], []
+    entries = [(label, look[name][0]) for name, label in LINE_TYPES]
+    if found is None:
+        note = 'Not calculated'
+    else:
+        shown = {line.ref for line in scene.lines if line.ref is not None}
+
+        def draw(name, lines, refs=None):
+            colour, width = look[name]
+            for index, points in enumerate(lines):
+                ref = EntityRef('edge', refs[index]) if refs else None
+                result.lines.append(Polyline(ref if ref in shown else None, points, color=colour, width=width,
+                                             draw_overlay=True, annotation=True, role=name))
+
+        part = {face: index for index, faces in enumerate(parts) for face in faces}
+        kept = [index for index in range(len(found.plate_edges))
+                if not (found.edge_seams and (seam := found.edge_seams[index])
+                        and part.get(seam[0], -1) == part.get(seam[1], -2))]
+        draw('plate_edge', [found.plate_edges[index] for index in kept],
+             [found.edge_ids[index] for index in kept] if found.edge_ids else None)
+        inside = [('plate_intersection', found.plate_lines), ('beam_intersection', found.beam_lines)]
+        for name, lines in sorted(inside, key=lambda item: -look[item[0]][1]):  # thinner on top: both stay visible
+            draw(name, lines)
+        for name, points, label in (('beam_intersection', found.points, 'Beam ends or passes through (point)'),
+                                    ('plate_intersection', found.plate_points, 'Plates touch only at a point')):
+            result.points += [PointMarker(None, point, color=look[name][0]) for point in points]
+            if len(points):
+                entries.append((label, look[name][0]))
+        note = found.note or ('' if found.complete else 'Not complete')
+        if not result.faces:
+            note = 'No plates to show'
+    result.legend = {'title': 'Internal intersections', 'entries': entries, 'note': note}
+    return result
+
+
+def colour_scene(scene, project, mode='default', *, mesh=None, intersections=None, style=None, parts=()):
     """Return independent coloured draw records, preserving every pick binding.
 
     Geometry target sizes are sampled at displayed face/line centres. FE sizes
@@ -47,6 +97,7 @@ def colour_scene(scene, project, mode='default', *, mesh=None):
     if mode not in MODES:raise ValueError('unknown model colour mode')
     result=scene.copy()
     if mode=='default' or scene.result_field is not None:return result
+    if mode=='intersections':return _intersection_scene(scene, intersections, style, parts)
     field,note=_target_field(project) if mode=='density' and mesh is None else (None,'')
     values={}
     element_faces={} if mesh is None else {eid:fid for fid,ids in mesh.elements_of_face.items() for eid in ids}
