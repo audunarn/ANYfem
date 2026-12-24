@@ -673,14 +673,19 @@ CODEX_R3_FACET = np.array([
 
 def test_the_warpage_decision_is_the_solvers_at_the_threshold():
     """Codex A r3 #1: a genuine warped facet (solver warpage 1.0000001e-10)
-    that the vectorized screen alone put below the threshold."""
+    that the vectorized screen alone put below the threshold.
+
+    The solver's own rounding depends on the processor (0.9999993e-10 with
+    OpenBLAS's Haswell kernels), so its side of the threshold is not asserted:
+    the value must be the solver's to the last bit."""
 
     from anyfesolver.e4_pl_element import equation7_frame
 
     from anyfem.post.result_axes_binding import Q4_PLANAR_TOLERANCE, q4_warpage_many
 
-    assert equation7_frame(CODEX_R3_FACET)[2] > Q4_PLANAR_TOLERANCE
-    assert q4_warpage_many(CODEX_R3_FACET[None])[0] > Q4_PLANAR_TOLERANCE
+    genuine = equation7_frame(CODEX_R3_FACET)[2]
+    assert genuine == pytest.approx(Q4_PLANAR_TOLERANCE, rel=1e-5)
+    assert q4_warpage_many(CODEX_R3_FACET[None])[0] == genuine
     # facets around the threshold, near and far from the origin
     rng = np.random.default_rng(11)
     facets = []
