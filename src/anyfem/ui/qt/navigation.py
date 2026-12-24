@@ -16,6 +16,7 @@ _DRAWINGS={
     "mode_model": '<path d="M5 10 16 4 27 10 27 23 16 29 5 23Z" fill="#dbeafe"/><path d="M5 10 16 16 27 10 M16 16V29"/><path d="M5 10 16 16V29 5 23Z" fill="#b9d0f0"/>',
     "mode_mesh": '<path d="M5 10 16 4 27 10 27 23 16 29 5 23Z M5 10 16 16 27 10 M16 16V29 M10.5 7 21.5 13 M21.5 7 10.5 13 M10.5 19.5 10.5 26 M21.5 19.5 21.5 26 M5 16.5 16 22.5 27 16.5"/>',
     "mode_results": '<path d="M5 10 16 4 27 10 27 23 16 29 5 23Z" fill="#7fb2f0"/><path d="M16 4 27 10 27 23 16 16Z" fill="#f2c14e"/><path d="M27 10 27 23 21.5 26 21.5 13Z" fill="#e8604c"/><path d="M5 10 16 16 27 10 M16 16V29"/>',
+    "intersections": '<path d="M3 21 13 13 29 13 19 21Z" fill="#dbeafe"/><path d="M8 21 18 13" stroke="#c62828" stroke-width="3.4"/><path d="M8 21V28L18 20V13 M8 21V12L18 4V13"/><path d="M15 21 25 13" stroke-width="1.2"/>',
     "geometry": '<path d="M5 10 16 4 27 10 27 23 16 29 5 23Z M5 10 16 16 27 10 M16 16V29 M16 4V16"/>',
     "construction": '<path d="M4 8H23 M4 16H23 M8 4V25 M16 4V25 M13 26 26 13 29 16 16 29Z"/>',
     "generators": '<ellipse cx="14" cy="7" rx="9" ry="4"/><path d="M5 7V24C5 30 23 30 23 24V7 M23 18H30 M26 15V21"/>',

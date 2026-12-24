@@ -907,13 +907,26 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
             ("thickness","Thickness","mode_model","Colour plates by actual thickness; grey means unassigned"),
             ("section","Section","sections","Colour structural members by beam section; grey means unassigned"),
             ("density","Density","mode_mesh","Model: requested target size sampled on geometry. Mesh: actual shell √area or beam length"),
+            ("intersections","Intersections","intersections","Show where other plates (thick) and beams (thin) meet the inside of each plate"),
             ("default","Default","geometry","Restore default model and mesh colours")):
             action=QAction(navigation_icon(icon),label,self);action.setCheckable(True);action.setToolTip(tip)
             action.setProperty("colour_base_tip",tip)
             group.addAction(action);toolbar.addAction(action);self._model_colour_actions[key]=action
-            button=toolbar.widgetForAction(action);button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon);button.setAccessibleName({"thickness":"Plate thickness","section":"Beam section","density":"Mesh density","default":"Default"}[key]+" colours")
+            button=toolbar.widgetForAction(action);button.setToolButtonStyle(Qt.ToolButtonIconOnly if key=="intersections" else Qt.ToolButtonTextBesideIcon);button.setAccessibleName({"thickness":"Plate thickness","section":"Beam section","density":"Mesh density","intersections":"Internal intersections","default":"Default"}[key]+" colours")
             action.triggered.connect(lambda checked=False,key=key:self.guarded(lambda:self.set_model_colour_mode(key))())
         self._model_colour_actions["default"].setChecked(True)
+
+    def _internal_intersections(self,mesh=None):
+        if mesh is not None:return super()._internal_intersections(mesh)
+        view=getattr(self,"_intersection_view",None)
+        if view is None:
+            from .intersection_view import InternalIntersections
+            view=self._intersection_view=InternalIntersections(self)
+        return view.lines()
+
+    def _cancel_intersections(self):
+        view=getattr(self,"_intersection_view",None)
+        if view is not None:view.cancel()
 
     def _build_view_mode_buttons(self,toolbar):
         from .navigation import navigation_icon
@@ -1194,6 +1207,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         self.viewport.cancel_plate()
         self.panels["Scripts"].reset()
         self.panels["Results"].reset()
+        self._cancel_intersections()
         super()._set_project(*args,**kwargs)
         self.panels["Solve"].reset()  # only after a successful replacement: a failed switch keeps the Solve controls
         self.panels["Visualization"].presentation_controls.reset_project()
@@ -1261,6 +1275,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         settings=QSettings("ANY","ANYfem-Qt")
         settings.setValue("geometry",self.saveGeometry());settings.setValue("docks",self.saveState())
         self._closing=True
+        self._cancel_intersections()
         if getattr(self,"_sat_import",None) is not None:
             self._sat_import.cancel()
         self.panels["Submodelling"].dispose()

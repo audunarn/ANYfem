@@ -1,0 +1,276 @@
+"""Lines and points where other plates and beams meet the inside of a plate.
+
+Display only: nothing here changes a project, declares a joint or judges a
+connection.  "Inside" is decided per plate face:
+
+* a line is internal to a face when it is not on that face's own boundary;
+* a boundary shared by three or more faces is internal too, because a plate
+  that was split along a joint still has that joint in its middle;
+* a corner or a seam between two plates is outline, never an intersection;
+* a beam on a seam between two plates is internal unless the plates form a corner.
+
+Three sources use that one rule: shared geometry edges (instant), ANYgeometry's
+read-only intersection plan (complete, possibly slow) and a finished mesh.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass, field, replace
+
+import numpy as np
+
+__all__ = ["IntersectionSet", "geometry_intersections", "mesh_intersections", "topology_intersections"]
+
+CURVE_SAMPLES = 33
+#: Two plate normals further apart than this (cosine of 20 degrees) form a corner.
+CORNER_COSINE = 0.94
+
+
+def _no_points():
+    return np.empty((0, 3))
+
+
+@dataclass(frozen=True)
+class IntersectionSet:
+    """Display lines; ``complete`` is False whenever some may be missing, and ``note`` says why."""
+
+    plate_lines: tuple = ()
+    beam_lines: tuple = ()
+    points: np.ndarray = field(default_factory=_no_points)
+    complete: bool = True
+    note: str = ""
+
+
+def _face_edges(geometry):
+    return {face_id: {use.edge for loop in (face.loop, *face.holes) for use in loop}
+            for face_id, face in geometry.faces.items()}
+
+
+def _beam_edges(project):
+    return {int(edge) for edge in project.edge_sections} | {
+        use.edge_id for use in project.geometry.member_edge_uses.values()}
+
+
+def _flat_normal(geometry, face_id):
+    """Unit normal of a flat face, or None for a curved or undecided one."""
+    from anygeometry import Plane, Straight
+    face = geometry.faces[face_id]
+    if isinstance(face.surface, Plane):
+        normal, ring = np.asarray(face.surface.normal, dtype=float), None
+    else:
+        edges = [geometry.edges[use.edge] for use in face.loop]
+        if not all(isinstance(edge.curve, Straight) for edge in edges):
+            return None
+        ring = np.array([geometry.vertex_position(edge.start if use.forward else edge.end)
+                         for use, edge in zip(face.loop, edges)], dtype=float)
+        ring = ring - ring.mean(axis=0)
+        normal = np.cross(ring, np.roll(ring, -1, axis=0)).sum(axis=0)
+    length = float(np.linalg.norm(normal))
+    if not length:
+        return None
+    normal = normal / length
+    if ring is not None and np.max(np.abs(ring @ normal)) > 1e-6 * np.max(np.linalg.norm(ring, axis=1)):
+        return None
+    return normal
+
+
+def _is_corner(geometry, first, second):
+    """True only for two flat plates at an angle; an undecided pair is drawn, not hidden."""
+    normals = [_flat_normal(geometry, face) for face in (first, second)]
+    return all(normal is not None for normal in normals) and abs(float(normals[0] @ normals[1])) < CORNER_COSINE
+
+
+def _internal_beam(geometry, faces):
+    faces = sorted(set(faces))
+    return len(faces) > 2 or (len(faces) == 2 and not _is_corner(geometry, *faces))
+
+
+def _sample(curve):
+    from anygeometry import Straight
+    from anygeometry.arrangement_geometry import LinePath
+    count = 2 if isinstance(curve, (Straight, LinePath)) else CURVE_SAMPLES
+    return np.asarray(curve.evaluate(np.linspace(0., 1., count)), dtype=float).reshape(-1, 3)
+
+
+class _Lines:
+    """Lines once each: both plates of a joint report it, possibly reversed."""
+
+    def __init__(self):
+        self._items = {}
+
+    def add(self, points):
+        rounded = np.round(points, 7) + 0.
+        ends = sorted((tuple(rounded[0]), tuple(rounded[-1])))
+        middle = tuple(np.round(points[len(points) // 2], 5) + 0.) if len(points) > 2 else ()
+        self._items.setdefault((*ends, middle), points)
+
+    def result(self):
+        return tuple(self._items.values())
+
+
+def topology_intersections(project) -> IntersectionSet:
+    """Joints already present as shared edges.  Never complete: crossings without an edge are missing."""
+    from anygeometry import Straight
+    geometry = project.geometry
+
+    def key(edge_id):
+        # Straight edges between the same two points coincide even when each plate has its own.
+        edge = geometry.edges[edge_id]
+        return ((min(edge.start, edge.end), max(edge.start, edge.end))
+                if isinstance(edge.curve, Straight) else edge_id)
+
+    owners, drawn = defaultdict(set), {}
+    for face_id, edges in _face_edges(geometry).items():
+        for edge in edges:
+            owners[key(edge)].add(face_id)
+            drawn.setdefault(key(edge), edge)
+    beams = {key(edge) for edge in _beam_edges(project) if edge in geometry.edges}
+    plates, traces = _Lines(), _Lines()
+    for shared, faces in owners.items():
+        if len(faces) < 2:
+            continue
+        joint, trace = len(faces) > 2, shared in beams and _internal_beam(geometry, faces)
+        if not (joint or trace):
+            continue
+        edge = drawn[shared]
+        count = 2 if isinstance(geometry.edges[edge].curve, Straight) else CURVE_SAMPLES
+        points = np.asarray(geometry.sample_edge(edge, np.linspace(0., 1., count)), dtype=float)
+        if joint:
+            plates.add(points)
+        if trace:
+            traces.add(points)
+    return IntersectionSet(plates.result(), traces.result(), complete=False, note="Only shared edges are shown")
+
+
+def geometry_intersections(project) -> IntersectionSet:
+    """Every internal intersection of the authored geometry, from ANYgeometry's plan.
+
+    The plan is made on a private copy and never applied.  A refusal returns the
+    shared edges with the reason, marked incomplete.
+    """
+    from anygeometry import GeometryError, IntersectionBatchPolicy, plan_intersections
+
+    geometry = project.geometry.clone(include_features=True, preserve_identity=True)
+    owned = {use.edge_id for use in geometry.member_edge_uses.values()}
+    for edge in sorted(set(map(int, project.edge_sections)) - owned):
+        geometry.add_member((edge,))
+    operands = [geometry.handle("face", face) for face in sorted(geometry.faces)]
+    operands += [geometry.handle("member", member) for member in sorted(geometry.members)]
+    if not geometry.faces:
+        return IntersectionSet()
+    try:
+        plan = plan_intersections(geometry, operands, policy=IntersectionBatchPolicy())
+    except GeometryError as error:
+        return replace(topology_intersections(project),
+                       note=f"Only shared edges are shown. The other crossings could not be calculated: {error}")
+    return _from_plan(geometry, plan, topology_intersections(project))
+
+
+def _from_plan(geometry, plan, shared):
+    # The plan does not repeat a beam that already uses a plate's own edge, so shared edges come first.
+    boundary = _face_edges(geometry)
+    plates, traces = _Lines(), _Lines()
+    for points in shared.plate_lines:
+        plates.add(points)
+    for points in shared.beam_lines:
+        traces.add(points)
+    on_path = defaultdict(list)
+    for arrangement in plan.arrangements:
+        own = boundary[arrangement.face_id]
+        for path in arrangement.paths:
+            if path.decomposition:
+                continue
+            points = _sample(path.curve)
+            on_path[arrangement.face_id] += [points[0], points[-1]]
+            faces = set(path.owners)
+            inside = path.source_edge not in own
+            if len(faces) > 2 or (inside and faces - {arrangement.face_id}):
+                plates.add(points)
+            if path.member_ids and (inside or _internal_beam(geometry, faces)):
+                traces.add(points)
+    found = {}
+    for contact in (*plan.contacts, *plan.face_contacts):
+        # A beam-to-beam contact has no face; one on a drawn line or on the outline ends a path there.
+        face_ids = getattr(contact, "face_ids", None) or (contact.face_id,)
+        position = np.asarray(contact.position, dtype=float)
+        limit = max(1e-7, 10 * contact.world_tolerance)
+        for face in face_ids:
+            if face is None:
+                continue
+            ends = on_path.get(face)
+            if ends and np.min(np.linalg.norm(np.asarray(ends) - position, axis=1)) <= limit:
+                continue
+            found.setdefault(tuple(np.round(position, 7) + 0.), position)
+    special = sum(len(getattr(plan, name)) for name in (
+        "interior_contacts", "cone_interior_contacts", "coincident_contacts", "skew_contacts"))
+    note = f"{special} curved contact(s) may not be drawn" if special else ""
+    return IntersectionSet(plates.result(), traces.result(),
+                           np.array(list(found.values())).reshape(-1, 3), complete=not special, note=note)
+
+
+def mesh_intersections(mesh) -> IntersectionSet:
+    """Internal intersections as connected in a finished mesh."""
+    shells = {**mesh.quads, **mesh.tris}
+    if not shells:
+        return IntersectionSet()
+    corners = [mesh.corners_of(element) for element in shells]
+    rows, pairs, normals = [], [], np.empty((len(corners), 3))
+    for size in (3, 4):
+        index = np.array([i for i, item in enumerate(corners) if len(item) == size], dtype=np.int64)
+        if not len(index):
+            continue
+        nodes = np.array([corners[i] for i in index], dtype=np.int64)
+        xyz = np.array([[mesh.nodes[node] for node in item] for item in nodes.tolist()], dtype=float)
+        normal = np.cross(xyz[:, 2] - xyz[:, 0], xyz[:, -1] - xyz[:, 1])
+        normals[index] = normal / np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-300)
+        for k in range(size):
+            pairs.append(np.sort(nodes[:, [k, (k + 1) % size]], axis=1))
+            rows.append(index)
+    pairs, rows = np.concatenate(pairs), np.concatenate(rows)
+    edges, inverse, counts = np.unique(pairs, axis=0, return_inverse=True, return_counts=True)
+    order = np.argsort(inverse.reshape(-1), kind="stable")
+    first = np.concatenate(([0], np.cumsum(counts)[:-1]))
+    one, two = rows[order[first]], rows[order[first + counts - 1]]
+    corner = (counts == 2) & (np.abs(np.einsum("ij,ij->i", normals[one], normals[two])) < CORNER_COSINE)
+    joint, field_edge = counts > 2, (counts == 2) & ~corner
+
+    def line(nodes):
+        return np.array([mesh.nodes[node] for node in nodes], dtype=float)
+
+    plates = tuple(line(edge) for edge in edges[joint].tolist())
+    inside = {tuple(edge) for edge in edges[joint | field_edge].tolist()}
+    covered = set(edges[~field_edge].reshape(-1).tolist())     # joints, corners and free edges
+    # An eccentric or tied beam stands off the plate: follow its couplings back to the plate.
+    plate_node, tied_at = {}, {}
+    for coupling in mesh.couplings.values():
+        if coupling.is_node_to_node:
+            plate_node[int(coupling.beam_node)] = coupling.plate_node
+        else:
+            tied_at[int(coupling.beam_node)] = np.asarray(coupling.weights) @ line(coupling.plate_nodes)
+    shell_nodes = set(edges.reshape(-1).tolist())
+    traces, tied_lines, ends, tied_ends = {}, [], set(), set()
+    for nodes in mesh.beams.values():
+        nodes = [plate_node.get(int(node), int(node)) for node in nodes]
+        first_end, last_end = nodes[0], nodes[-1]
+        ends.update((first_end, last_end))
+        key = (min(first_end, last_end), max(first_end, last_end))
+        if key in inside:
+            middle = [node for node in nodes[1:-1] if node in shell_nodes]
+            traces.setdefault(key, line([first_end, *middle, last_end]))
+        elif all(node in tied_at or node in shell_nodes for node in key) and any(node in tied_at for node in key):
+            tied_lines.append(np.array([tied_at.get(node, mesh.nodes[node]) for node in (first_end, last_end)]))
+            covered.update(key)
+    covered.update(node for key in traces for node in key)
+    points = [mesh.nodes[node] for node in sorted((ends & shell_nodes) - covered)]
+    points += [tied_at[node] for node in sorted((ends & set(tied_at)) - covered)]
+    tied = int(mesh.automatic_shell_connections)
+    note = f"{tied} tied plate joint(s) are not drawn" if tied else ""
+    return IntersectionSet(plates, (*traces.values(), *tied_lines), np.array(points, dtype=float).reshape(-1, 3),
+                           complete=not tied, note=note)
+
+
+def intersect_snapshot_project(*, project, progress=None, cancellation_token=None) -> IntersectionSet:
+    """Importable entry point for the application worker process."""
+    if progress is not None:
+        progress("Calculating internal intersections")
+    return geometry_intersections(project)

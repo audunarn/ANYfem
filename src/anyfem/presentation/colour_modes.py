@@ -8,7 +8,11 @@ from ..model.regions import EntityRef
 from ..selection import MeshEntityRef
 
 UNASSIGNED = '#9b9fa5'
-MODES = {'default', 'thickness', 'section', 'density'}
+MODES = {'default', 'thickness', 'section', 'density', 'intersections'}
+PLATE_JOINT = '#c62828'
+BEAM_TRACE = '#1565c0'
+BACKDROP = '#e3e6ea'
+BACKDROP_LINE = '#b4bac2'
 
 
 def _category_colour(key):
@@ -38,7 +42,34 @@ def _target_field(project):
         return None, 'Target unavailable: '+str(error)
 
 
-def colour_scene(scene, project, mode='default', *, mesh=None):
+def _intersection_scene(scene, found):
+    """Pale model, thick lines at other plates and thin lines at beams; picking is unchanged.
+
+    The added lines have no owner and show through the plates, so joints inside
+    a closed structure are visible.
+    """
+    from ..ui.scene import PointMarker, Polyline
+    result = scene.copy()
+    result.faces = [replace(patch, colors=[BACKDROP]*len(patch.colors)) for patch in scene.faces]
+    result.lines = [line if line.annotation else replace(line, color=BACKDROP_LINE, width=1, draw_overlay=False)
+                    for line in scene.lines]
+    result.points = [replace(marker, color=BACKDROP_LINE) for marker in scene.points]
+    entries = [('Other plates (thick)', PLATE_JOINT), ('Beams (thin)', BEAM_TRACE)]
+    if found is None:
+        note = 'Not calculated'
+    else:
+        for lines, colour, width in ((found.plate_lines, PLATE_JOINT, 5), (found.beam_lines, BEAM_TRACE, 2)):
+            result.lines += [Polyline(None, points, color=colour, width=width, draw_overlay=True, annotation=True)
+                             for points in lines]
+        result.points = result.points + [PointMarker(None, point, color=BEAM_TRACE) for point in found.points]
+        if len(found.points):
+            entries.append(('Beam ends or passes through (point)', BEAM_TRACE))
+        note = found.note or ('' if found.complete else 'Not complete')
+    result.legend = {'title': 'Internal intersections', 'entries': entries, 'note': note}
+    return result
+
+
+def colour_scene(scene, project, mode='default', *, mesh=None, intersections=None):
     """Return independent coloured draw records, preserving every pick binding.
 
     Geometry target sizes are sampled at displayed face/line centres. FE sizes
@@ -47,6 +78,7 @@ def colour_scene(scene, project, mode='default', *, mesh=None):
     if mode not in MODES:raise ValueError('unknown model colour mode')
     result=scene.copy()
     if mode=='default' or scene.result_field is not None:return result
+    if mode=='intersections':return _intersection_scene(scene, intersections)
     field,note=_target_field(project) if mode=='density' and mesh is None else (None,'')
     values={}
     element_faces={} if mesh is None else {eid:fid for fid,ids in mesh.elements_of_face.items() for eid in ids}

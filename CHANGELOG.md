@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New Intersections view next to Thickness, Section and Density: thick lines where other plates, and thin lines where beams, meet the inside of each plate, in Model and Mesh. The Model view calculates crossings in a background process and says in the legend when lines may be missing. See `docs/model-colours.md`.
 - Faster result display. Barge example, median of 3 interleaved runs before and after: first contour 1177 -> 504 ms, component
   switch 476-726 -> 40-46 ms (longest GUI stall 123-202 -> 10-31 ms), frame step 572-640 -> 158-177 ms once stepping (first step
   369 ms), loading stresses for fatigue 672 -> 591 ms and shell stresses of all elements 1402 -> 136 ms. Opening a project,
