@@ -4616,7 +4616,7 @@ def _mesh_quality_certifiable(diagnostics):
     angles = diagnostics.get("t3_angle_rule")
     if angles is None:
         return diagnostics.get("certifiable", True)
-    return isinstance(angles, dict) and angles.get("warning_count") == 0
+    return isinstance(angles, Mapping) and angles.get("warning_count") == 0
 
 
 def _job_progress_text(message: str, payload: Any = None) -> str:

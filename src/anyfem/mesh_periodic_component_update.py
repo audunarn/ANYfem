@@ -1,6 +1,7 @@
 """Whole-component density updates for a closed, source-certified cylindrical sheet."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from collections import Counter
 from dataclasses import dataclass, replace
 import math
@@ -186,7 +187,7 @@ def _verify(project, mesh, settings, atlas, check):
     # "certifiable" is about a strict audit of the geometry; the element angles have their own record.
     angles = diagnostics.get("t3_angle_rule")
     _require(diagnostics.get("route") == "quad-first-cylindrical"
-             and isinstance(angles, dict) and angles.get("warning_count") == 0
+             and isinstance(angles, Mapping) and angles.get("warning_count") == 0
              and {int(k) for k in diagnostics.get("validation", {}).get("faces", {})} == set(maps["face"]),
              "The full generator lacks its cylindrical physical validation record.")
     claimed_nodes, claimed_cells = set(), set()
