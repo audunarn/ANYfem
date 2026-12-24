@@ -30,6 +30,7 @@ def test_live_buttons_use_semantic_icons_and_keep_help(window, qapp):
         assert len(strip.buttons)==combo.count()
         for index,button in enumerate(strip.buttons):
             assert button.toolTip() and button.accessibleName()==combo.itemText(index)
-            assert button.icon().pixmap(24,24).toImage() == navigation_icon(combo.itemText(index)).pixmap(24,24).toImage()
+            key=str(combo.itemData(index) or combo.itemText(index))     # the visible name may differ from the icon key
+            assert button.icon().pixmap(24,24).toImage() == navigation_icon(key).pixmap(24,24).toImage()
         strip.buttons[-1].click()
         assert combo.currentIndex()==combo.count()-1

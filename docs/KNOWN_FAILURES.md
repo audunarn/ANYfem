@@ -1,6 +1,6 @@
 # Known test failures
 
-List: [`tests/known_failures.tsv`](../tests/known_failures.tsv) (57 entries).
+List: [`tests/known_failures.tsv`](../tests/known_failures.tsv) (25 entries).
 Gate: [`tools/known_failures.py`](../tools/known_failures.py), run through
 [`tools/known_failures_run.py`](../tools/known_failures_run.py).
 
@@ -136,6 +136,13 @@ dialog left behind reproduces the exact error in all four, so state left by an
 earlier test in the same worker is the likely cause; which test is not established.
 A full run on 2026-12-08 that checked after every test found no such state and the
 four passed. The failure message now reports the state.
+
+32 entries were removed on 2026-12-24, when the hosted full lane was brought back to
+green: each was fixed in the application or, where the test described older behaviour
+or an older owner package, in the test. Measured at the owner revisions the lane pins,
+one process per file. The fifteen `test_floating_direct_lid.py`,
+`test_floating_panel_source.py` and `test_floating_waterline_admission.py` entries
+describe ANYfem and ANYloads code that was never committed.
 
 `test-scopes.md` names further intermittent tests; any of them failing also fails
 the gate.

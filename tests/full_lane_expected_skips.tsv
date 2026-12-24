@@ -44,8 +44,17 @@ tests/test_macos_containment.py::test_startup_refusal_never_dispatches	native ma
 tests/test_macos_containment.py::test_unrelated_processes_are_never_signalled	native macOS containment scenarios
 tests/test_macos_containment.py::test_worker_crash_retires_the_pool_child	native macOS containment scenarios
 tests/test_macos_containment.py::test_worker_leads_its_group_and_guardian_acknowledged_before_go	native macOS containment scenarios
+tests/test_mcp_provider.py::test_provider_conforms_to_the_host_contract	could not import 'anymcp': No module named 'anymcp'
 tests/test_mesh_numbering_authority.py::test_parallel_join_full_publications_preserve_global_ids_and_worker_evidence	enable the real two-worker mesher explicitly
 tests/test_mesh_parallel_integration.py	Skipped: set ANYFEM_RUN_PARALLEL_MESH_TESTS=1 for real parallel meshing
+tests/test_mesh_publication_numbers.py::test_barge_quality_recovery_publishes_in_process[auto]	opt in to the full 15 m process-worker regression
+tests/test_mesh_publication_numbers.py::test_barge_quality_recovery_publishes_in_process[quad_first]	opt in to the full 15 m process-worker regression
+tests/test_meshability_proc.py::test_failed_start_terminates_the_job_before_any_wait	the meshability runner is Windows only
+tests/test_meshability_proc.py::test_job_cleanup_runs_even_when_killing_the_child_fails	the meshability runner is Windows only
+tests/test_meshability_proc.py::test_orphaned_descendant_is_killed_after_a_normal_exit	the meshability runner is Windows only
+tests/test_meshability_proc.py::test_oserror_while_reaping_the_killed_child_carries_the_pid	the meshability runner is Windows only
+tests/test_meshability_proc.py::test_timeout_kills_the_whole_tree	the meshability runner is Windows only
+tests/test_meshability_proc.py::test_unconfirmed_child_exit_after_a_failed_start_is_reported	the meshability runner is Windows only
 tests/test_modeling_tools_ui.py::test_details_panel_copies_and_measures_through_public_commands	real Tk GUI test is opt-in; set ANYFEM_RUN_GUI_TESTS=1
 tests/test_modeling_tools_ui.py::test_details_panel_creates_an_editable_structural_generator	real Tk GUI test is opt-in; set ANYFEM_RUN_GUI_TESTS=1
 tests/test_modeling_tools_ui.py::test_details_panel_keeps_neutral_trim_separate_from_mesh_decomposition	real Tk GUI test is opt-in; set ANYFEM_RUN_GUI_TESTS=1
@@ -61,6 +70,7 @@ tests/test_prepared_mesh_remap.py	Skipped: prepared-mesh candidate execution req
 tests/test_prepared_mesh_remap_copy_hook.py	Skipped: prepared-mesh candidate execution requires explicit reviewed run
 tests/test_prepared_mesh_remap_review.py	Skipped: prepared-mesh candidate execution requires explicit reviewed run
 tests/test_prepared_model_identity.py::test_saved_tripod_route_on_equals_serial_modulo_model_id_derived_fields	saved tripod outputs not on this machine
+tests/test_qt_camera_responsiveness.py::test_gpu_orbit_keeps_drawing_the_complete_scene	no OpenGL 3.3 context
 tests/test_qt_fatigue_picking.py::test_live_result_picks_follow_its_deformed_shape[gpu]	Qt OpenGL context is unavailable
 tests/test_qt_fatigue_picking.py::test_live_result_picks_follow_its_deformed_shape[webgpu]	WebGPU requires a hardware Vulkan adapter; none available
 tests/test_qt_fatigue_picking.py::test_subpixel_foreground_boundary_does_not_mask_the_visible_weld[gpu]	Qt OpenGL context is unavailable
@@ -90,6 +100,10 @@ tests/test_real_bundle_t1.py::test_planted_file_is_refused	no built runtime bund
 tests/test_real_bundle_t1.py::test_wrong_bundle_digest_in_the_lock_is_refused	no built runtime bundle in ANYGEOMETRY_THREAD_RUNTIME
 tests/test_real_bundle_t1.py::test_wrong_numpy_pin_in_the_lock_is_refused	no built runtime bundle in ANYGEOMETRY_THREAD_RUNTIME
 tests/test_real_bundle_t1.py::test_wrong_source_digest_in_the_lock_is_refused	no built runtime bundle in ANYGEOMETRY_THREAD_RUNTIME
+tests/test_runtime_lock.py::test_directory_junction_in_the_bundle_is_refused_not_ignored	directory junctions exist on Windows only
+tests/test_runtime_lock.py::test_excluded_folder_that_is_itself_a_junction_is_refused	directory junctions exist on Windows only
+tests/test_runtime_lock.py::test_junction_in_the_interpreter_source_is_refused	directory junctions exist on Windows only
+tests/test_runtime_lock.py::test_traversal_root_that_is_a_junction_is_refused	directory junctions exist on Windows only
 tests/test_seam_policy_per_model.py::test_thread_route_job_carries_the_policy_and_the_child_does_not_inherit_the_variable	the thread route is Windows only
 tests/test_shell_axes_light_child.py::test_queued_refusal_wins_when_job_assignment_fails	job-object assignment is Windows-only
 tests/test_shell_axes_parallel.py::test_a_contained_analysis_job_can_run_contained_child_jobs	nested contained child jobs are qualified on Windows only

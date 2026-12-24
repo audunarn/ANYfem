@@ -78,8 +78,8 @@ def test_qt_transfers_preparation_only_for_unfiltered_copy(monkeypatch, hidden):
     pytest.importorskip('PySide6')
     from anyfem.ui.qt.viewport import QtViewport
     scene = result_scene(); prepared = object(); scene._prepared_result_batches = prepared
-    view = SimpleNamespace(_window=SimpleNamespace(project=None, mesh=None, active_job_id=None),
-        _visibility_mesh=None, _visibility_job=None, visibility=SelectionVisibility())
+    view = SimpleNamespace(_window=SimpleNamespace(project=SimpleNamespace(document_id='document'), mesh=None, active_job_id=None),
+        _visibility_mesh=None, _visibility_job=None, _visibility_scene=None, visibility=SelectionVisibility())
     if hidden:view.visibility.hidden.add(('element', 1))
     captured = []
     monkeypatch.setattr(SceneViewport, 'show', lambda self, visible, **kw: captured.append(visible))

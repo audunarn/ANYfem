@@ -168,7 +168,8 @@ def test_refusal_is_unchanged_outside_the_contract(case):
     size = .9 if case == 'planar' else .25
     with pytest.raises(StructuredElementLimitExceeded) as caught:
         project.generate_mesh(size, **options)
-    assert not getattr(caught.value, '__notes__', None)
+    # At most the stage where it stopped is recorded; no fallback ran.
+    assert getattr(caught.value, '__notes__', []) in ([], ['ANYfem mesh stage: generation'])
 
 
 def test_a_failing_fallback_keeps_the_original_refusal_as_context():
@@ -203,7 +204,7 @@ def test_strict_automatic_keeps_the_refusal():
     with pytest.raises(StructuredElementLimitExceeded) as caught:
         cylinder().generate_mesh(.25, order='linear', strategy='auto', structured_controls=LIMIT,
                                  automation=MeshAutomationOptions(strict_method=True))
-    assert not getattr(caught.value, '__notes__', None)
+    assert caught.value.__notes__ == ['ANYfem mesh stage: generation']
 
 
 def test_an_empty_strategy_is_automatic_too():

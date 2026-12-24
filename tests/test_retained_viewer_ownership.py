@@ -195,6 +195,7 @@ def test_qt_close_drops_handles_before_destroying_the_viewer(view):
     pytest.importorskip("PySide6")
     from anyfem.ui.qt import viewport as qt
     view.selection = SimpleNamespace(remove_listener=lambda callback: None)
+    view._selection_changed = lambda *_: None
     qt.QtViewport.close(view)
     assert view.canvas.closed
     assert view._retained_result is view._retained_result_canvas is None

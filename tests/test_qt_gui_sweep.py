@@ -20,7 +20,7 @@ GEOMETRY_OPERATIONS = {
     "AddPoint", "MovePoint", "AddLine", "AddPlate", "AddFace", "AddArc", "AddPolyline", "AddCylinder",
     "AddCone", "AddStiffenedPanel", "AddConstructionPlane", "AddSketch", "EditFeature", "SuppressFeature",
     "DeleteFeature", "DeleteEntity", "CopyEntities", "LinearPattern", "CircularPattern", "MirrorEntities",
-    "Extrude", "Revolve", "ReverseEntity", "SplitEdge", "SplitFace", "StripFace", "SetFaceCorners",
+    "Extrude", "Loft", "Revolve", "ReverseEntity", "SplitEdge", "SplitFace", "StripFace", "SetFaceCorners",
     "JoinSheet", "FragmentPlateOverlaps", "TriangleToQuads", "ButterflyHoleDecomposition",
     "NeutralTrimHole", "MeasureGeometry",
 }
@@ -52,7 +52,7 @@ def test_standard_save_shortcut_and_show_selected_moved(window):
 
 def test_selection_controls_show_words_and_keep_internal_values(window, qapp):
     assert [window.selection_mode.itemText(i) for i in range(window.selection_mode.count())] == [
-        "Points", "Lines", "Faces", "Mesh nodes", "Mesh elements"]
+        "Points", "Lines", "Plate edges", "Faces", "Mesh nodes", "Mesh elements"]
     window.selection_mode.set_value("edge")
     assert window.selection.mode == "edge"
     window.selection_tool.set_value("lasso"); window.selection_depth.set_value("through")
@@ -130,7 +130,12 @@ def test_unit_hint_follows_project_unit_profile(window, qapp):
 def test_workspace_forms_scroll_once(window, qapp):
     for name, panel in window.panels.items():
         window.notebook.select(name); qapp.processEvents()
-        assert not panel.findChildren(QScrollArea), name
+        for scroll in panel.findChildren(QScrollArea):       # only a workspace that scrolls each of its own tabs
+            outer = scroll.parentWidget()
+            while outer is not None:
+                assert not isinstance(outer, QScrollArea), name
+                outer = outer.parentWidget()
+        assert name == "Submodelling" or not panel.findChildren(QScrollArea), name
 
 
 def test_choice_fields_submit_internal_values(window, qapp):

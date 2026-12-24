@@ -154,11 +154,14 @@ def test_actual_shift_rightclick_and_beam_choice(window,qapp,monkeypatch):
     monkeypatch.setattr(QInputDialog,"getItem",lambda *args:(chosen,True))
     monkeypatch.setattr(window,"run",run)
     window.geometry_actions.assign_beams(edges)
-    assert len(captured)==1 and isinstance(captured[0],commands.CompositeCommand)
-    assert [(item.edge_id,item.section) for item in captured[0].commands] == [(identifier,chosen) for identifier in edge_ids]
+    # connected lines become one physical beam
+    assert len(captured)==1 and isinstance(captured[0],commands.AddBeamMember)
+    assert (tuple(captured[0].edge_ids),captured[0].section) == (tuple(edge_ids),chosen)
+    assert len(window.project.geometry.members) == 1
     assert all(window.project.edge_sections[identifier] == chosen for identifier in edge_ids)
     window.undo()
     assert all(identifier not in window.project.edge_sections for identifier in edge_ids)
+    assert not window.project.geometry.members
 
 
 def test_invalid_text_and_replacement_cancel(window):

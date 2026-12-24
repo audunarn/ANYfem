@@ -142,7 +142,7 @@ def test_sorted_filtered_edit_and_stale_project_refusal(window,qapp):
     table.close()
 
 
-def test_large_table_is_complete_lazy_and_selection_preserves_scene(window,qapp,monkeypatch):
+def test_large_table_is_complete_lazy_and_selection_preserves_scene(window,qapp,monkeypatch,tmp_path):
     import json
     from pathlib import Path
     from time import perf_counter
@@ -165,8 +165,8 @@ def test_large_table_is_complete_lazy_and_selection_preserves_scene(window,qapp,
         qapp.processEvents();samples.append((perf_counter()-started)*1000)
     assert window.viewport._scene is scene and p.geometry.revision==revision
     assert len(window.viewport._collection_refs)==1
-    Path('C:/ANYworkspaceWork/table-native-performance-20261022.json').write_text(json.dumps({
+    (tmp_path/'table-native-performance.json').write_text(json.dumps({
         'rows':2051,'backend':'software','open_ms':opened,'selection_samples_ms':samples,
         'full_scene_or_tree_rebuilds':0,'per_cell_widgets':False},indent=2))
-    table.grab().save('C:/ANYworkspaceWork/table-points-light-20261022.png')
+    assert table.grab().save(str(tmp_path/'table-points-light.png'))
     table.close()

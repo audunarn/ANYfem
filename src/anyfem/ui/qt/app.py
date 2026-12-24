@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt, QSettings, QSize, QObject, QEvent, QPoint, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QStandardItemModel, QStandardItem
 from PySide6.QtWidgets import (QApplication, QDockWidget, QHBoxLayout, QMainWindow,
     QPlainTextEdit, QPushButton, QTabWidget, QTabBar, QTableView, QVBoxLayout, QWidget,
-    QInputDialog, QLabel, QCheckBox, QScrollArea, QMenu, QStyle, QToolButton)
+    QInputDialog, QLabel, QCheckBox, QScrollArea, QMenu, QStyle, QToolBar, QToolButton)
 from shiboken6 import isValid
 
 from ...application.controller import WorkbenchController, default_project
@@ -127,6 +127,7 @@ class _Workspace(QTabWidget):
                 return
 
     def addTab(self,panel,name):
+        if getattr(panel,"SCROLLS_ITSELF",False):return super().addTab(panel,name)      # never a scroll area in a scroll area
         layout=panel.layout()
         if (isinstance(layout,QVBoxLayout) and not getattr(panel,"FILLS_HEIGHT",False)
                 and (layout.count()==0 or layout.itemAt(layout.count()-1).spacerItem() is None)):
@@ -522,6 +523,8 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         jobs_dock=self._dock("Jobs",self.job_status,Qt.BottomDockWidgetArea)
         self.log=QPlainTextEdit();self.log.setReadOnly(True)
         messages_dock=self._dock("Messages",self.log,Qt.BottomDockWidgetArea)
+        # On a small screen the view needs the room more than these two lists do.
+        self.job_status.setMinimumHeight(48);self.log.setMinimumHeight(48)
         self.tabifyDockWidget(jobs_dock,messages_dock);jobs_dock.raise_()
         from .run_progress import QtRunMonitor
         self.run_monitor=QtRunMonitor(self)
@@ -530,7 +533,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         self.run_dock.hide();jobs_dock.raise_()
         self._workspace_docks=(model_dock,tasks_dock,jobs_dock,messages_dock,self.run_dock)
         self.resizeDocks([model_dock,tasks_dock],[280,380],Qt.Horizontal)
-        self.resizeDocks([jobs_dock,messages_dock],[140,140],Qt.Vertical)
+        self.resizeDocks([jobs_dock,messages_dock],[self._lists_height(140)]*2,Qt.Vertical)
         self._actions={}
         self._menus()
         self._default_workspace_state=self.saveState()
@@ -545,7 +548,9 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         self.show_geometry(reset_view=True)
         settings=QSettings("ANY", "ANYfem-Qt")
         if settings.contains("geometry"):self.restoreGeometry(settings.value("geometry"))
-        if settings.contains("docks"):self.restoreState(settings.value("docks"))
+        if settings.contains("docks"):
+            self.restoreState(settings.value("docks"))
+            if not settings.contains("view_toolbar"):self._place_view_toolbar()      # saved before that toolbar existed
         from .button_help import ButtonHelp
         self.button_help=ButtonHelp(self)
         self.panels["Visualization"].presentation_controls.reset_project()
@@ -559,11 +564,20 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         dock.setWidget(widget);self.addDockWidget(area,dock)
         return dock
 
+    def _lists_height(self,normal):
+        """Starting height of the job and message lists: lower on a small screen, to leave the view room."""
+        return normal if self.screen().availableGeometry().height()>=900 else 100
+
+    def _place_view_toolbar(self):
+        """Put the View toolbar right after Workbench, on the first row."""
+        workbench,view=(self.findChild(QToolBar,name) for name in ("Workbench","View"))
+        self.insertToolBar(workbench,view);self.insertToolBar(view,workbench)
+
     def reset_workspace_layout(self):
         self.restoreState(self._default_workspace_state)
         model,tasks,jobs,messages,run=self._workspace_docks
         self.resizeDocks([model,tasks],[280,390],Qt.Horizontal)
-        self.resizeDocks([jobs],[150],Qt.Vertical)
+        self.resizeDocks([jobs],[self._lists_height(150)],Qt.Vertical)
         jobs.raise_()
 
     def _action(self,menu,name,callback,shortcut=None):
@@ -695,6 +709,8 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
             toolbar.addAction(self._actions[name])
             toolbar.widgetForAction(self._actions[name]).setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         toolbar.widgetForAction(self._actions["Solve"]).setObjectName("PrimaryToolButton")
+        # What the view shows. On the first row: the selection row alone is wider than most windows.
+        view_toolbar=self.addToolBar("View");view_toolbar.setObjectName("View")
         from .navigation import navigation_icon
         self.addToolBarBreak()
         workspaces=self.addToolBar("Workspaces");workspaces.setObjectName("Workspaces")
@@ -770,9 +786,9 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         toolbar.widgetForAction(self._actions["Fit"]).setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self._actions["Fit"].setToolTip("Fit the model in the view")
         for name in ["Iso","Top","Front","Side"]:self._actions[name].setToolTip(f"{name} view")
-        self._build_model_colour_buttons(toolbar)
-        spacer2=QWidget();spacer2.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Preferred);toolbar.addWidget(spacer2)
-        self._build_view_mode_buttons(toolbar)
+        self._build_view_mode_buttons(view_toolbar)
+        view_toolbar.addSeparator()
+        self._build_model_colour_buttons(view_toolbar)
         self.renderer=ValueCombo((("auto","Automatic"),("gpu","GPU (OpenGL)"),
                                   ("webgpu","WebGPU"),("software","Software")))
         self.renderer.set_value(self._viewer_backend)
@@ -1281,7 +1297,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         self.tree.cancel_pending_search()
         self.geometry_actions.close()
         settings=QSettings("ANY","ANYfem-Qt")
-        settings.setValue("geometry",self.saveGeometry());settings.setValue("docks",self.saveState())
+        settings.setValue("geometry",self.saveGeometry());settings.setValue("docks",self.saveState());settings.setValue("view_toolbar",1)
         self._closing=True
         self._cancel_intersections()
         if getattr(self,"_sat_import",None) is not None:

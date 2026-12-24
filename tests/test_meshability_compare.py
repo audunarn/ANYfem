@@ -300,10 +300,11 @@ def test_primary_case_past_its_own_limit_is_a_timeout_even_with_route_allowance(
     assert "late_outcome" in src  # behaviour is exercised in test_meshability_proc via run_one below
 
 
-def test_restart_removes_the_old_run_json(tmp_path):
+def test_restart_removes_the_old_run_json(tmp_path, monkeypatch):
     """m0b P2: an interrupted restart in a finished directory must not leave the old run.json to be judged."""
     from tools.meshability import runner
 
+    monkeypatch.setattr(runner, "pin_problems", lambda *_: [])  # not about the installed versions
     (tmp_path / "run.json").write_text("{}", encoding="utf-8")
     try:
         runner.main(["smoke", str(tmp_path), "--only", "no-such-case-id"])

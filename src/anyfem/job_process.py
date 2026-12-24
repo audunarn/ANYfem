@@ -474,6 +474,10 @@ def _linux_group_survivor(group: int, deadline: float | None = None) -> int | No
     worker and the guardian are exactly that until the caller joins).  A
     process that disappears mid-scan is benign (already dead); every other
     inspection failure raises so the caller fails closed.
+
+    Only members of the group have their state read.  Opening a file for every
+    process on the machine gives up the interpreter lock each time; with a busy
+    interface thread about 300 processes took the whole cleanup deadline.
     """
 
     try:
@@ -486,6 +490,13 @@ def _linux_group_survivor(group: int, deadline: float | None = None) -> int | No
         if not entry.isdigit():
             continue
         pid = int(entry)
+        try:
+            if os.getpgid(pid) != int(group):
+                continue
+        except ProcessLookupError:
+            continue  # gone mid-scan: already dead
+        except PermissionError:
+            pass  # its group may not be asked for: read it below
         try:
             with open(f"/proc/{pid}/stat", encoding="utf-8", errors="surrogateescape") as stat:
                 content = stat.read()
