@@ -731,6 +731,7 @@ class QtViewport(SceneViewport):
         width=max(80,min(self.visualization.legend_width,self.widget.width()-24))
         height=max(24,self.widget.height()-24)
         label.setFixedWidth(width)
+        label.setMinimumHeight(0);label.setMaximumHeight(16777215)      # forget the height of a longer text
         entries=data.get("entries",())
         count=min(12,len(entries))
         def render(count):

@@ -2093,7 +2093,24 @@ class WorkbenchWorkflow:
 
     def _colour_model_scene(self, scene, *, mesh=None):
         from ..presentation.colour_modes import colour_scene
-        return colour_scene(scene, self.project, getattr(self, "_model_colour_mode", "default"), mesh=mesh)
+        mode = getattr(self, "_model_colour_mode", "default")
+        found = self._internal_intersections(mesh) if mode == "intersections" else None
+        if found is None:
+            return colour_scene(scene, self.project, mode, mesh=mesh)
+        from ..selection import collapsed_plate_groups
+        return colour_scene(scene, self.project, mode, mesh=mesh, intersections=found,
+                            style=self.viewport.visualization,
+                            parts=collapsed_plate_groups(self.project, self.tree.exploded_feature_ids))
+
+    def _internal_intersections(self, mesh=None):
+        """Lines for the Intersections view: mesh connectivity, else the authored geometry."""
+        from ..presentation.intersections import mesh_intersections, topology_intersections
+        if mesh is None:
+            return topology_intersections(self.project)
+        cached = getattr(self, "_mesh_intersection_cache", None)
+        if cached is None or cached[0] is not mesh:
+            cached = self._mesh_intersection_cache = (mesh, mesh_intersections(mesh))
+        return cached[1]
 
     def set_model_colour_mode(self, mode):
         from ..presentation.colour_modes import MODES
@@ -2490,6 +2507,8 @@ class WorkbenchWorkflow:
 
         if not self._show_attributes.get():
             return scene
+        if getattr(self, "_model_colour_mode", "default") == "intersections" and self._view_mode in ("geometry", "mesh"):
+            return scene  # only the three line types, no load arrows or wet outlines
         project = self.project if project is None else project
         overlay = build_attribute_overlay(
             project,

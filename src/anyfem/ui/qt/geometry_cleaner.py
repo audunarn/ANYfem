@@ -47,20 +47,24 @@ class DiagnosisWorker(QThread):
         if self.cancelled:
             tree.terminate()
 
+    def _call(self):
+        """The importable function the worker process runs, its arguments and its priority."""
+        from ...geometry_diagnosis_worker import diagnose_snapshot_project
+        return diagnose_snapshot_project, {"options": self.options, "submitted_at": time.perf_counter()}, "normal"
+
     def run(self):
         try:
             from ...job_process import run_in_worker_process
-            from ...geometry_diagnosis_worker import diagnose_snapshot_project
-            submitted_at = time.perf_counter()
+            function, kwargs, priority = self._call()
             self.progress_changed.emit("Preparing model for diagnosis")
             snapshot = self.snapshot.for_worker()
             self.progress_changed.emit("Starting diagnosis")
             result = run_in_worker_process(
-                function=diagnose_snapshot_project, kwargs={"options": self.options, "submitted_at": submitted_at},
+                function=function, kwargs=kwargs,
                 snapshot=snapshot, project_override=None,
                 progress=lambda value: self.progress_changed.emit(str(value)), token=self.token,
                 containment=True, on_tree=self._own_tree, terminate_on_cancel=True,
-                worker_priority="normal",
+                worker_priority=priority,
             )
             if not self.cancelled:
                 self.completed.emit(result)
@@ -672,11 +676,15 @@ class GeometryCleanerDialog(QDialog):
         super().done(result)
 
 
-def open_geometry_cleaner(app):
+def connect_worker_shutdown():
     application = QApplication.instance()
     if application is not None and not getattr(application, "_cleaner_shutdown_connected", False):
         application.aboutToQuit.connect(_shutdown_workers)
         application._cleaner_shutdown_connected = True
+
+
+def open_geometry_cleaner(app):
+    connect_worker_shutdown()
     existing = getattr(app, "_geometry_cleaner_dialog", None)
     if existing is not None and existing.isVisible():
         existing.raise_()

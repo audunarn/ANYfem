@@ -192,6 +192,8 @@ class FacePatch:
     outline_groups: Optional[List[object]] = None
     # Exact canonical connectivity in each display polygon vertex order.
     polygon_node_ids: Optional[List[tuple[int, ...]]] = None
+    # Draw nothing but keep the surface selectable, whatever the render mode.
+    wireframe: bool = False
 
     def __post_init__(self) -> None:
         if self.polygon_node_ids is not None and (len(self.polygon_node_ids)!=len(self.polygons) or any(len(ids)!=len(polygon) for ids,polygon in zip(self.polygon_node_ids,self.polygons))):
@@ -234,6 +236,8 @@ class Polyline:
     draw_overlay: bool = False
     # Display annotations can share geometric owners without being model axes.
     annotation: bool = False
+    # Line type of the Intersections view; its thickness can change without a redraw.
+    role: str = ""
     point_node_ids: Optional[tuple[int, ...]] = None
 
     @property

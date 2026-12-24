@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Intersections view in Model and Mesh: a wireframe of plate edges, other plates inside a plate and beams inside a plate, each with its own thickness slider and colour under Visualization.
 - Faster result display. Barge example, median of 3 interleaved runs before and after: first contour 1177 -> 504 ms, component
   switch 476-726 -> 40-46 ms (longest GUI stall 123-202 -> 10-31 ms), frame step 572-640 -> 158-177 ms once stepping (first step
   369 ms), loading stresses for fatigue 672 -> 591 ms and shell stresses of all elements 1402 -> 136 ms. Opening a project,

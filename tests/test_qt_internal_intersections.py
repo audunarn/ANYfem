@@ -1,0 +1,234 @@
+"""The Intersections button: background calculation, stale results and legend."""
+import os
+import time
+
+import pytest
+
+if os.environ.get("ANYFEM_RUN_QT_TESTS") != "1":
+    pytest.skip("set ANYFEM_RUN_QT_TESTS=1", allow_module_level=True)
+
+from test_qt_geometry_actions import qapp, window
+from anyfem import commands as cmd
+from anyfem.ui.qt.intersection_view import InternalIntersections
+
+JOINT = "#c62828"
+
+
+def crossing(window):
+    for ring in (((0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0)), ((2, -1, -1), (2, 5, -1), (2, 5, 1), (2, -1, 1))):
+        window.run(cmd.AddPlate([window.run(cmd.AddPoint(*point)) for point in ring]))
+    window.show_geometry()
+
+
+def joints(window):
+    return [line for line in window.viewport._scene.lines if line.color == JOINT]
+
+
+def note(window):
+    return window.viewport._scene.legend["note"]
+
+
+def wait(qapp, condition, seconds=60):
+    end = time.monotonic() + seconds
+    while not condition() and time.monotonic() < end:
+        qapp.processEvents(); time.sleep(.01)
+    assert condition()
+
+
+def test_button_shows_crossings_from_the_worker_and_default_restores(window, qapp):
+    crossing(window)
+    before = [tuple(patch.colors) for patch in window.viewport._scene.faces]
+    revision = window.project.geometry.revision
+    window._model_colour_actions["intersections"].trigger()
+    assert not joints(window) and "Calculating" in note(window)
+    wait(qapp, lambda: window._intersection_view._done)
+    assert len(joints(window)) == 1 and not note(window)
+    assert "Internal intersections" in window.viewport._colour_legend.text()
+    assert window.project.geometry.revision == revision and not window.project.geometry.members
+    window._model_colour_actions["default"].trigger()
+    assert not joints(window) and [tuple(patch.colors) for patch in window.viewport._scene.faces] == before
+    window._model_colour_actions["intersections"].trigger()
+    assert len(joints(window)) == 1 and window._intersection_view.worker is None      # kept, not repeated
+
+
+def row(window, name):
+    return window.panels["Visualization"].line_rows[name]
+
+
+def widths(window):
+    return {line.color: line.width for line in window.viewport._scene.lines}
+
+
+def test_sliders_and_colours_change_only_their_own_line_type(window, qapp, held, monkeypatch):
+    from PySide6.QtGui import QColor
+    from anyfem.ui.qt import tasks
+    from anyfem.presentation.intersections import geometry_intersections
+    crossing(window); deck = window.run(cmd.AddLine(*[window.run(cmd.AddPoint(*q)) for q in ((1, 1, 0), (1, 3, 0))]))
+    window._model_colour_actions["intersections"].trigger()
+    wait(qapp, lambda: held, 5)
+    window._intersection_view._received(held[0], geometry_intersections(window.project))
+    style = window.viewport.visualization
+    for name, value in (("plate_edge", 4), ("plate_intersection", 9)):
+        row(window, name).slider.setValue(value)
+        assert row(window, name).value.text() == f"{value} px"
+        wait(qapp, lambda: widths(window).get(getattr(style, name + "_color")) == value, 5)
+    assert row(window, "beam_intersection").slider.value() == style.beam_intersection_width
+    monkeypatch.setattr(tasks.QColorDialog, "getColor", lambda *args: QColor("#00aa55"))
+    row(window, "plate_intersection").colour.click()
+    assert widths(window) == {style.plate_edge_color: 4, "#00aa55": 9}
+    assert len(held) == 1                                              # restyling never recalculates
+    record = window.project.presentation["workspace"]["appearance"]
+    assert record["plate_intersection_color"] == "#00aa55" and record["plate_edge_width"] == 4
+    window.panels["Visualization"].reset()
+    assert widths(window) == {style.plate_edge_color: style.plate_edge_width,
+                              style.plate_intersection_color: style.plate_intersection_width}
+    assert row(window, "plate_intersection").slider.value() == style.plate_intersection_width
+
+
+def test_dragging_previews_and_only_the_release_saves(window, qapp, held, monkeypatch):
+    crossing(window); window.set_model_colour_mode("intersections")
+    controls = window.panels["Visualization"].presentation_controls
+    saved = []; monkeypatch.setattr(controls, "save_workspace", lambda: saved.append(1))
+    edges = row(window, "plate_edge"); colour = window.viewport.visualization.plate_edge_color
+    drawn = lambda: {entry["appearance"]["line_width"] for entry in window.viewport.canvas._entries.values()
+                     if entry["appearance"].get("line_color") == colour}
+    redrawn = []; show = window.viewport.show
+    monkeypatch.setattr(window.viewport, "show", lambda *args, **kw: (redrawn.append(1), show(*args, **kw)))
+    edges.slider.setSliderDown(True); edges.slider.setValue(7)
+    wait(qapp, lambda: drawn() == {7}, 5)
+    assert not saved and not redrawn                                   # only the width of the drawn lines changed
+    edges.slider.setValue(1); edges.slider.setSliderDown(False)
+    assert drawn() == {1} and window.viewport.visualization.plate_edge_width == 1
+    saved.clear(); edges.slider.setSliderDown(True); edges.slider.setValue(7)
+    edges.slider.setSliderDown(False)
+    assert saved == [1] and window.viewport.visualization.plate_edge_width == 7
+
+
+def test_dragging_outside_the_view_or_after_a_renderer_switch_is_harmless(window, qapp, held, monkeypatch):
+    crossing(window); window.set_model_colour_mode("intersections")
+    old = dict(window.viewport._line_type_handles); assert "plate_edge" in old
+    window.switch_viewer_backend("software"); window.viewport.preview_line_widths({"plate_edge": 6})
+    assert not {id(handle) for handle in old.values()} & {id(h) for h in window.viewport._line_type_handles.values()}
+    window.set_model_colour_mode("default"); assert not window.viewport._line_type_handles
+    redrawn = []; monkeypatch.setattr(window.viewport.canvas, "redraw", lambda *args: redrawn.append(1))
+    window.viewport.preview_line_widths({"plate_edge": 6}); assert not redrawn
+
+
+def test_restored_view_is_not_overwritten_by_the_old_slider_values(window, qapp, held):
+    crossing(window); window.set_model_colour_mode("intersections")
+    panel = window.panels["Visualization"]; controls = panel.presentation_controls
+    edges = row(window, "plate_edge")
+    edges.slider.setValue(8); panel._apply_lines(); saved = controls.record()
+    edges.slider.setValue(4); panel._apply_lines()
+    controls.restore_record(saved)
+    assert edges.slider.value() == 8 and edges.value.text() == "8 px"
+    panel.render.setCurrentText("Shaded")
+    assert window.viewport.visualization.plate_edge_width == 8
+
+
+def test_legend_shrinks_after_a_long_note(window, qapp, held):
+    from dataclasses import replace
+    crossing(window); window.set_model_colour_mode("intersections")
+    label, scene = window.viewport._colour_legend, window.viewport._scene
+    window.viewport._draw_legend(replace(scene, legend={**scene.legend, "note": ""})); short = label.height()
+    window.viewport._draw_legend(replace(scene, legend={**scene.legend, "note": "long " * 60})); assert label.height() > short
+    window.viewport._draw_legend(replace(scene, legend={**scene.legend, "note": ""})); assert label.height() == short
+
+
+def test_view_is_a_wireframe_whatever_the_render_mode(window, qapp, held):
+    crossing(window)
+    patch = window.viewport._scene.faces[0]
+    assert window.viewport._face_style(patch)[1] == 1.
+    window.set_model_colour_mode("intersections")
+    patch = window.viewport._scene.faces[0]
+    assert patch.wireframe and window.viewport._face_style(patch) == ("", 0., False)
+
+
+def test_supports_and_loads_are_hidden_only_in_this_view(window, qapp, held):
+    from anyfem.application import examples
+    window._set_project(examples.floating_barge_section()); window.show_geometry()
+    symbols = len(window.viewport._scene.arrows)
+    assert symbols
+    window.set_model_colour_mode("intersections"); assert not window.viewport._scene.arrows
+    window.set_model_colour_mode("default"); assert len(window.viewport._scene.arrows) == symbols
+
+
+def test_edit_during_a_real_calculation_retires_it_and_the_new_model_wins(window, qapp):
+    crossing(window)
+    window.set_model_colour_mode("intersections")
+    wait(qapp, lambda: window._intersection_view.worker is not None and window._intersection_view.worker.process is not None)
+    old = window._intersection_view.worker
+    window.run(cmd.AddPlate([window.run(cmd.AddPoint(*point)) for point in ((1, 1, 0), (1, 3, 0), (1, 3, 1), (1, 1, 1))]))
+    window.show_geometry()
+    assert old.cancelled and old.wait(20000) and old.retired
+    wait(qapp, lambda: window._intersection_view._done)
+    # The planner may draw one joint in pieces: 4 m of the old crossing and 2 m of the new plate.
+    length = sum(float(((line.points[-1] - line.points[0]) ** 2).sum() ** .5) for line in joints(window))
+    assert abs(length - 6.) < 1e-9 and not note(window)
+
+
+class HeldWorker:
+    """A worker that never finishes by itself."""
+
+
+@pytest.fixture
+def held(monkeypatch):
+    started = []
+    def start(view):
+        worker = HeldWorker(); worker.cancelled = False
+        worker.cancel = lambda: setattr(worker, "cancelled", True)
+        view.worker = worker; started.append(worker)
+    monkeypatch.setattr(InternalIntersections, "_start", start)
+    monkeypatch.setattr(InternalIntersections, "DELAY_MS", 0)
+    return started
+
+
+def test_edit_cancels_and_a_stale_result_is_never_drawn(window, qapp, held):
+    from anyfem.presentation.intersections import geometry_intersections
+    crossing(window); window.set_model_colour_mode("intersections")
+    wait(qapp, lambda: held, 5)
+    old = geometry_intersections(window.project)
+    window.run(cmd.AddPoint(9, 9, 9)); window.show_geometry()
+    assert held[0].cancelled
+    window._intersection_view._received(held[0], old)
+    assert not joints(window) and "Calculating" in note(window)
+    wait(qapp, lambda: len(held) == 2, 5)
+    window._intersection_view._received(held[1], geometry_intersections(window.project))
+    assert len(joints(window)) == 1
+
+
+def test_nothing_heavy_starts_or_lands_while_a_mouse_button_is_held(window, qapp, monkeypatch):
+    from PySide6.QtCore import Qt
+    from anyfem.presentation.intersections import geometry_intersections
+    from anyfem.ui.qt import intersection_view as module
+    started = []; buttons = [Qt.LeftButton]
+    monkeypatch.setattr(module, "_mouse_buttons", lambda: buttons[0])
+    monkeypatch.setattr(InternalIntersections, "DELAY_MS", 0)
+    monkeypatch.setattr(InternalIntersections, "RETRY_MS", 5)
+    monkeypatch.setattr(module, "IntersectionWorker", lambda snapshot: started.append(1) or 1 / 0)
+    crossing(window); window.set_model_colour_mode("intersections")
+    def pause():
+        end = time.monotonic() + .1
+        while time.monotonic() < end: qapp.processEvents()
+    pause(); assert not started
+    buttons[0] = Qt.NoButton; wait(qapp, lambda: started, 5)
+    view = window._intersection_view; found = geometry_intersections(window.project)
+    buttons[0] = Qt.LeftButton; view._finish(found); pause()
+    assert not joints(window)
+    buttons[0] = Qt.NoButton; wait(qapp, lambda: len(joints(window)) == 1, 5)
+
+
+def test_failure_is_stated_and_not_retried_for_the_same_model(window, qapp, held):
+    crossing(window); window.set_model_colour_mode("intersections")
+    wait(qapp, lambda: held, 5)
+    window._intersection_view._received(held[0], "worker stopped")
+    assert "could not be calculated: worker stopped" in note(window)
+    window.show_geometry(); qapp.processEvents(); time.sleep(.05); qapp.processEvents()
+    assert len(held) == 1
+
+
+def test_new_project_and_close_cancel_the_worker(window, qapp, held):
+    crossing(window); window.set_model_colour_mode("intersections")
+    wait(qapp, lambda: held, 5)
+    window.session.mark_saved(); window.new_project()
+    assert held[0].cancelled

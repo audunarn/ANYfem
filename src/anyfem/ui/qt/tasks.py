@@ -1659,6 +1659,48 @@ class ExportTask(QWidget):
     def refresh(self):pass
 
 
+class LineStyleRow(QWidget):
+    """Thickness slider and colour button of one line type in the Intersections view."""
+    def __init__(self,label,changed,preview):
+        super().__init__();self.label=label;self.changed=changed;self.preview=preview;self._colour="#000000"
+        from ...presentation.visualization import MAX_LINE_WIDTH
+        layout=QHBoxLayout(self);layout.setContentsMargins(0,0,0,0);layout.setSpacing(6)
+        self.slider=QSlider(Qt.Horizontal);self.slider.setRange(1,MAX_LINE_WIDTH);self.slider.setPageStep(1)
+        self.slider.setAccessibleName(f"{label}: line thickness");self.slider.setToolTip("Line thickness in pixels")
+        self.value=QLabel();self.value.setMinimumWidth(36)
+        self.colour=QPushButton();self.colour.setAccessibleName(f"{label}: line colour")
+        self.colour.setToolTip("Choose the line colour")
+        layout.addWidget(self.slider,1);layout.addWidget(self.value);layout.addWidget(self.colour)
+        # The view follows the slider, but redraws once per pause rather than once per step.
+        # The setting is saved with the project when the slider is released.
+        self._timer=QTimer(self);self._timer.setSingleShot(True);self._timer.setInterval(60);self._timer.timeout.connect(self._paused)
+        self.slider.sliderReleased.connect(changed);self.slider.valueChanged.connect(self._moved);self.colour.clicked.connect(self._choose)
+
+    def _moved(self,value):
+        self.value.setText(f"{value} px");self._timer.start()
+
+    def _paused(self):
+        (self.preview if self.slider.isSliderDown() else self.changed)()
+
+    def _choose(self):
+        colour=QColorDialog.getColor(QColor(self._colour),self,f"{self.label}: line colour")
+        if colour.isValid():self._show_colour(colour.name());self.changed()
+
+    def _show_colour(self,colour):
+        from PySide6.QtGui import QIcon,QPixmap
+        self._colour=str(colour);swatch=QPixmap(16,16);swatch.fill(QColor(self._colour))
+        self.colour.setIcon(QIcon(swatch));self.colour.setText(self._colour)
+
+    def values(self):
+        self._timer.stop()
+        return self._colour,self.slider.value()
+
+    def load(self,colour,width):
+        self._timer.stop()
+        with QSignalBlocker(self.slider):self.slider.setValue(int(width))
+        self.value.setText(f"{int(width)} px");self._show_colour(colour)
+
+
 class VisualizationTask(QWidget):
     def __init__(self,app):
         super().__init__();self.app=app
@@ -1690,8 +1732,14 @@ class VisualizationTask(QWidget):
             section=Collapsible(title,expanded=False);section.setSizePolicy(QSizePolicy.Preferred,QSizePolicy.Maximum);layout.addWidget(section)
             group_form=QFormLayout();group_form.setRowWrapPolicy(QFormLayout.WrapLongRows)
             section.addLayout(group_form);groups[title]=group_form
+        from ...presentation.visualization import GEOMETRY_DETAILS,LINE_STYLE_FIELDS,LINE_TYPES
+        self.line_section=Collapsible('Intersections view',expanded=False)
+        self.line_section.setSizePolicy(QSizePolicy.Preferred,QSizePolicy.Maximum);layout.addWidget(self.line_section)
+        line_form=QFormLayout();line_form.setRowWrapPolicy(QFormLayout.WrapAllRows);self.line_section.addLayout(line_form)
+        self.line_rows={}
+        for name,label in LINE_TYPES:
+            self.line_rows[name]=LineStyleRow(label,app.guarded(self._apply_lines),app.guarded(self._preview_lines));line_form.addRow(label,self.line_rows[name])
         self.appearance={}
-        from ...presentation.visualization import GEOMETRY_DETAILS
         ordered=sorted(fields(VisualizationStyle),key=lambda field:0 if field.name in {"show_model_lines","show_beam_sections","show_mesh_nodes"} else 1)
         labels={"show_model_lines":"Show model lines / beam axes","show_beam_sections":"Show beam section shapes",
                 "show_mesh_nodes":"Show mesh nodes",
@@ -1718,7 +1766,7 @@ class VisualizationTask(QWidget):
                 else 'Lighting and quality' if name in {'antialiasing','lighting','background_gradient','feature_edges','ambient_occlusion','ao_strength','ao_radius'}
                 else 'Colours and edges' if name in {'background','edge_color','edge_width'} else 'Results and legend')
             form=groups[group]
-            if field.name in {"render_mode","surface_opacity"}:continue
+            if field.name in {"render_mode","surface_opacity"} or field.name in LINE_STYLE_FIELDS:continue
             value=getattr(app.viewport.visualization,field.name)
             if isinstance(value,bool):
                 widget=QCheckBox();widget.setChecked(value)
@@ -1755,6 +1803,17 @@ class VisualizationTask(QWidget):
         self.transparency_value.setText(f"{value}%")
         self.app.guarded(self.apply)()
 
+    def _preview_lines(self):
+        self.app.viewport.preview_line_widths({name:row.values()[1] for name,row in self.line_rows.items()})
+
+    def _apply_lines(self):
+        self._preview_lines()       # also when the slider is back where it started and nothing is redrawn
+        values={}
+        for name,row in self.line_rows.items():values[name+"_color"],values[name+"_width"]=row.values()
+        self.app.viewport.set_visualization(replace(self.app.viewport.visualization,**values))
+        controls=getattr(self,'presentation_controls',None)
+        if controls is not None and hasattr(getattr(self.app,'session',None),'transaction'):controls.save_workspace()
+
     def apply_preset(self):
         from ...presentation.visualization import visual_preset
         if self.preset.currentText()=='Simple':
@@ -1763,7 +1822,7 @@ class VisualizationTask(QWidget):
             self.app.viewport._presentation_shadows='Off'
         style=visual_preset(self.preset.currentText(),self.app.viewport.visualization)
         from .theme import is_dark,VIEWPORT
-        if is_dark():style=replace(style,**VIEWPORT['dark'])
+        if is_dark():style=replace(style,**{key:VIEWPORT['dark'][key] for key in ('background','edge_color')})
         self.app.viewport.set_visualization(style)
         self.sync_from_viewport()
         self.app.set_status(f'{self.preset.currentText()} visual preset applied')
@@ -1775,6 +1834,7 @@ class VisualizationTask(QWidget):
         for name,widget in self.appearance.items():
             old=getattr(self.app.viewport.visualization,name)
             values[name]=widget.isChecked() if isinstance(widget,QCheckBox) else widget.currentText() if isinstance(widget,QComboBox) else int(widget.text()) if isinstance(old,int) else float(widget.text()) if isinstance(old,float) else widget.text()
+        for name,row in self.line_rows.items():values[name+"_color"],values[name+"_width"]=row.values()
         old_style=self.app.viewport.visualization
         style=replace(old_style,render_mode=self.render.currentText(),surface_opacity=float(self.opacity.text()),**values)
         for label,colour in (("background",style.background),("surface edge",style.edge_color)):
@@ -1817,6 +1877,7 @@ class VisualizationTask(QWidget):
             if isinstance(widget,QCheckBox):widget.setChecked(value)
             elif isinstance(widget,QComboBox):widget.setCurrentText(value)
             else:widget.setText(str(value))
+        for name,row in self.line_rows.items():row.load(getattr(style,name+"_color"),getattr(style,name+"_width"))
 
     def section(self):
         self.presentation_controls.apply_plane()

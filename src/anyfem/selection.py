@@ -216,16 +216,11 @@ class SelectionFilter:
         return frozenset(f"{self.domain.value}.{kind}" for kind in self.kinds)
 
 
-def plate_boundary_edge_ids(project, exposed_feature_ids=()) -> frozenset[int]:
-    """Plate perimeter/hole topology, respecting collapsed compound generators.
-
-    A shared edge inside a collapsed generated sheet is a partition, whereas
-    each independent manually authored plate retains its own full boundary.
-    No coordinate comparisons or visual tessellation infer adjacency.
-    """
+def collapsed_plate_groups(project, exposed_feature_ids=()) -> list[set[int]]:
+    """Faces of each compound generator that is shown as one part."""
     geometry=project.geometry
     exposed=set(exposed_feature_ids)
-    groups=[]; grouped=set()
+    groups=[]
     for record in geometry.features.records:
         if not record.kind.startswith('generator.') or record.feature_id in exposed:
             continue
@@ -234,7 +229,20 @@ def plate_boundary_edge_ids(project, exposed_feature_ids=()) -> frozenset[int]:
             if ref.kind=='face':
                 faces.update(r.id for r in geometry.resolve_ref(ref) if r.kind=='face' and r.id in geometry.faces)
         if faces:
-            groups.append(faces); grouped.update(faces)
+            groups.append(faces)
+    return groups
+
+
+def plate_boundary_edge_ids(project, exposed_feature_ids=()) -> frozenset[int]:
+    """Plate perimeter/hole topology, respecting collapsed compound generators.
+
+    A shared edge inside a collapsed generated sheet is a partition, whereas
+    each independent manually authored plate retains its own full boundary.
+    No coordinate comparisons or visual tessellation infer adjacency.
+    """
+    geometry=project.geometry
+    groups=collapsed_plate_groups(project, exposed_feature_ids)
+    grouped=set().union(*groups)
     groups.extend({face_id} for face_id in geometry.faces if face_id not in grouped)
     eligible=set()
     for face_ids in groups:
