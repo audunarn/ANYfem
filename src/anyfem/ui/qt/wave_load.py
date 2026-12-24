@@ -350,8 +350,11 @@ class WaveLoadDialog(QDialog):
         runner.completed.connect(completed)
         runner.failed.connect(lambda message:self.failure(message) if current() else None)
         runner.progress_changed.connect(lambda message:self.status.setText(message) if current() else None)
-        # A cancelled or timed-out job must still give the form back; finished_run ignores retired jobs.
-        runner.finished.connect(lambda:self.finished_run(runner,generation) if current() or runner.cancelled else None)
+        def finished():
+            # The registered job gives the form back also after a cancel or time limit; a retired one never does.
+            if current() or runner.cancelled and self.runner is runner and self._token is generation:
+                self.finished_run(runner,generation)
+        runner.finished.connect(finished)
         QApplication.instance().aboutToQuit.connect(runner.shutdown)
 
     def invalidate_preview(self,key=None):
