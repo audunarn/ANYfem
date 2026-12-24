@@ -4614,7 +4614,9 @@ def _mesh_quality_certifiable(diagnostics):
     The mesher's own ``certifiable`` answers something else: a strict audit of the geometry.
     """
     angles = diagnostics.get("t3_angle_rule")
-    return diagnostics.get("certifiable", True) if angles is None else angles.get("warning_count") == 0
+    if angles is None:
+        return diagnostics.get("certifiable", True)
+    return isinstance(angles, dict) and angles.get("warning_count") == 0
 
 
 def _job_progress_text(message: str, payload: Any = None) -> str:

@@ -174,6 +174,7 @@ def test_four_sector_complete_component_remeshes():
 @pytest.mark.parametrize("diagnostics, expected", [
     ({"certifiable": False, "t3_angle_rule": {"warning_count": 0}}, True),
     ({"certifiable": True, "t3_angle_rule": {"warning_count": 2}}, False),
+    ({"certifiable": True, "t3_angle_rule": "damaged"}, False),
     ({"certifiable": False}, False), ({}, True)])
 def test_mesh_quality_record_follows_the_element_angles_not_the_geometry_audit(diagnostics, expected):
     from anyfem.application.workflow import _mesh_quality_certifiable

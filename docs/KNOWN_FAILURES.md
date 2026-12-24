@@ -137,7 +137,7 @@ earlier test in the same worker is the likely cause; which test is not establish
 A full run on 2026-12-08 that checked after every test found no such state and the
 four passed. The failure message now reports the state.
 
-33 entries were removed on 2026-12-24, when the hosted full lane was brought back to
+32 entries were removed on 2026-12-24, when the hosted full lane was brought back to
 green: each was fixed in the application or, where the test described older behaviour
 or an older owner package, in the test. Measured at the owner revisions the lane pins,
 one process per file. The fifteen `test_floating_direct_lid.py`,
