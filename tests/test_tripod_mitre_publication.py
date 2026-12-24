@@ -1,7 +1,6 @@
 """Equal-radius 45 degree mitres from the tripod, with either support first.
 
-The pinned geometry refuses two of the twelve jobs before generation. Check
-their refusal and absence of publication separately from the ten mesh passes.
+All twelve jobs must publish a mesh that both tubes share along the joint.
 """
 from dataclasses import replace
 from time import monotonic, sleep

@@ -1,6 +1,6 @@
 # Known test failures
 
-List: [`tests/known_failures.tsv`](../tests/known_failures.tsv) (25 entries).
+List: [`tests/known_failures.tsv`](../tests/known_failures.tsv) (10 entries).
 Gate: [`tools/known_failures.py`](../tools/known_failures.py), run through
 [`tools/known_failures_run.py`](../tools/known_failures_run.py).
 
@@ -140,9 +140,15 @@ four passed. The failure message now reports the state.
 32 entries were removed on 2026-12-24, when the hosted full lane was brought back to
 green: each was fixed in the application or, where the test described older behaviour
 or an older owner package, in the test. Measured at the owner revisions the lane pins,
-one process per file. The fifteen `test_floating_direct_lid.py`,
-`test_floating_panel_source.py` and `test_floating_waterline_admission.py` entries
-describe ANYfem and ANYloads code that was never committed.
+one process per file.
+
+`test_floating_direct_lid.py`, `test_floating_panel_source.py` and seven of the eight
+tests in `test_floating_waterline_admission.py` (15 entries) were removed from the suite
+and from this list on 2026-12-24 by the owner's decision. They describe floating lid,
+panel source and waterline admission settings (`direct_lid_profile`, `source_profile`,
+`_clearance_for_settings`, ANYloads `ADMITTED_INTERVAL_KEY`) whose code was never
+committed. The passing test of the incident wave's waterline is kept. Recover the others
+with `git show 0e97b39:tests/<file>`.
 
 `test-scopes.md` names further intermittent tests; any of them failing also fails
 the gate.
