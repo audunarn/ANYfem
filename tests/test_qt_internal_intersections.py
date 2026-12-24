@@ -104,6 +104,16 @@ def test_dragging_previews_and_only_the_release_saves(window, qapp, held, monkey
     assert saved == [1] and window.viewport.visualization.plate_edge_width == 7
 
 
+def test_dragging_outside_the_view_or_after_a_renderer_switch_is_harmless(window, qapp, held, monkeypatch):
+    crossing(window); window.set_model_colour_mode("intersections")
+    old = dict(window.viewport._line_type_handles); assert "plate_edge" in old
+    window.switch_viewer_backend("software"); window.viewport.preview_line_widths({"plate_edge": 6})
+    assert not {id(handle) for handle in old.values()} & {id(h) for h in window.viewport._line_type_handles.values()}
+    window.set_model_colour_mode("default"); assert not window.viewport._line_type_handles
+    redrawn = []; monkeypatch.setattr(window.viewport.canvas, "redraw", lambda *args: redrawn.append(1))
+    window.viewport.preview_line_widths({"plate_edge": 6}); assert not redrawn
+
+
 def test_restored_view_is_not_overwritten_by_the_old_slider_values(window, qapp, held):
     crossing(window); window.set_model_colour_mode("intersections")
     panel = window.panels["Visualization"]; controls = panel.presentation_controls

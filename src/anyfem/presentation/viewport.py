@@ -1258,6 +1258,7 @@ class SceneViewport:
 
     def _draw(self, scene: Scene) -> None:
         point3d = self._point3d
+        self._line_type_handles = {}
 
         face_patches = [patch for patch in scene.faces if patch.polygons]
         if self._commercial_selection and len(face_patches) > 1:
@@ -1516,7 +1517,6 @@ class SceneViewport:
             for start, end in zip(points, points[1:]):
                 groups.setdefault(key, []).append((start, end, binding))
 
-        self._line_type_handles = {}
         for (color, width, draw_overlay, role), segments in groups.items():
             if draw_overlay and self.active_backend != "gpu" and not role:
                 for start, end, binding in segments:
@@ -1572,11 +1572,12 @@ class SceneViewport:
         setter = getattr(self.canvas, "set_mesh_style", None)
         if not callable(setter):
             return
-        for role, width in widths.items():
-            handle = getattr(self, "_line_type_handles", {}).get(role)
-            if handle is not None and not handle.removed:
-                setter(handle, width=width)
-        self.canvas.redraw()
+        drawn = [(handle, widths[role]) for role, handle in getattr(self, "_line_type_handles", {}).items()
+                 if role in widths and not handle.removed]
+        for handle, width in drawn:
+            setter(handle, width=width)
+        if drawn:
+            self.canvas.redraw()
 
 
     def _draw_point(self, marker: PointMarker) -> None:
