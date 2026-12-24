@@ -32,11 +32,15 @@ def _no_points():
 
 @dataclass(frozen=True)
 class IntersectionSet:
-    """Display lines; ``complete`` is False whenever some may be missing, and ``note`` says why."""
+    """Display lines; ``complete`` is False whenever some may be missing, and ``note`` says why.
+
+    ``points`` are beams that end in or pass through a plate, ``plate_points`` plates that only touch.
+    """
 
     plate_lines: tuple = ()
     beam_lines: tuple = ()
     points: np.ndarray = field(default_factory=_no_points)
+    plate_points: np.ndarray = field(default_factory=_no_points)
     complete: bool = True
     note: str = ""
 
@@ -148,7 +152,7 @@ def geometry_intersections(project) -> IntersectionSet:
     The plan is made on a private copy and never applied.  A refusal returns the
     shared edges with the reason, marked incomplete.
     """
-    from anygeometry import GeometryError, IntersectionBatchPolicy, plan_intersections
+    from anygeometry import ConnectionIntent, GeometryError, IntersectionBatchPolicy, plan_intersections
 
     geometry = project.geometry.clone(include_features=True, preserve_identity=True)
     owned = {use.edge_id for use in geometry.member_edge_uses.values()}
@@ -159,7 +163,7 @@ def geometry_intersections(project) -> IntersectionSet:
     if not geometry.faces:
         return IntersectionSet()
     try:
-        plan = plan_intersections(geometry, operands, policy=IntersectionBatchPolicy())
+        plan = plan_intersections(geometry, operands, policy=IntersectionBatchPolicy(ConnectionIntent.CONNECT))
     except GeometryError as error:
         return replace(topology_intersections(project),
                        note=f"Only shared edges are shown. The other crossings could not be calculated: {error}")
@@ -178,20 +182,21 @@ def _from_plan(geometry, plan, shared):
     for arrangement in plan.arrangements:
         own = boundary[arrangement.face_id]
         for path in arrangement.paths:
-            if path.decomposition:
-                continue
+            faces = set(path.owners)
+            if path.decomposition and not path.member_ids and not faces - {arrangement.face_id}:
+                continue                # a helper cut of the planner, not a joint
             points = _sample(path.curve)
             on_path[arrangement.face_id] += [points[0], points[-1]]
-            faces = set(path.owners)
             inside = path.source_edge not in own
             if len(faces) > 2 or (inside and faces - {arrangement.face_id}):
                 plates.add(points)
             if path.member_ids and (inside or _internal_beam(geometry, faces)):
                 traces.add(points)
-    found = {}
-    for contact in (*plan.contacts, *plan.face_contacts):
+    beam_points, plate_points = {}, {}
+    contacts = [(contact, (contact.face_id,), beam_points) for contact in plan.contacts]
+    contacts += [(contact, contact.face_ids, plate_points) for contact in plan.face_contacts]
+    for contact, face_ids, found in contacts:
         # A beam-to-beam contact has no face; one on a drawn line or on the outline ends a path there.
-        face_ids = getattr(contact, "face_ids", None) or (contact.face_id,)
         position = np.asarray(contact.position, dtype=float)
         limit = max(1e-7, 10 * contact.world_tolerance)
         for face in face_ids:
@@ -205,7 +210,8 @@ def _from_plan(geometry, plan, shared):
         "interior_contacts", "cone_interior_contacts", "coincident_contacts", "skew_contacts"))
     note = f"{special} curved contact(s) may not be drawn" if special else ""
     return IntersectionSet(plates.result(), traces.result(),
-                           np.array(list(found.values())).reshape(-1, 3), complete=not special, note=note)
+                           *(np.array(list(found.values()), dtype=float).reshape(-1, 3)
+                             for found in (beam_points, plate_points)), complete=not special, note=note)
 
 
 def mesh_intersections(mesh) -> IntersectionSet:
@@ -214,22 +220,27 @@ def mesh_intersections(mesh) -> IntersectionSet:
     if not shells:
         return IntersectionSet()
     corners = [mesh.corners_of(element) for element in shells]
-    rows, pairs, normals = [], [], np.empty((len(corners), 3))
+    # Quadratic elements list one mid-side node per side after the corners; -1 stands for none.
+    sides = [nodes[len(item):2 * len(item)] or (-1,) * len(item) for nodes, item in zip(shells.values(), corners)]
+    rows, pairs, middles, normals = [], [], [], np.empty((len(corners), 3))
     for size in (3, 4):
         index = np.array([i for i, item in enumerate(corners) if len(item) == size], dtype=np.int64)
         if not len(index):
             continue
         nodes = np.array([corners[i] for i in index], dtype=np.int64)
+        middle = np.array([sides[i] for i in index], dtype=np.int64)
         xyz = np.array([[mesh.nodes[node] for node in item] for item in nodes.tolist()], dtype=float)
         normal = np.cross(xyz[:, 2] - xyz[:, 0], xyz[:, -1] - xyz[:, 1])
         normals[index] = normal / np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-300)
         for k in range(size):
             pairs.append(np.sort(nodes[:, [k, (k + 1) % size]], axis=1))
+            middles.append(middle[:, k])
             rows.append(index)
-    pairs, rows = np.concatenate(pairs), np.concatenate(rows)
+    pairs, middles, rows = (np.concatenate(item) for item in (pairs, middles, rows))
     edges, inverse, counts = np.unique(pairs, axis=0, return_inverse=True, return_counts=True)
     order = np.argsort(inverse.reshape(-1), kind="stable")
     first = np.concatenate(([0], np.cumsum(counts)[:-1]))
+    middles = middles[order[first]]
     one, two = rows[order[first]], rows[order[first + counts - 1]]
     corner = (counts == 2) & (np.abs(np.einsum("ij,ij->i", normals[one], normals[two])) < CORNER_COSINE)
     joint, field_edge = counts > 2, (counts == 2) & ~corner
@@ -237,9 +248,10 @@ def mesh_intersections(mesh) -> IntersectionSet:
     def line(nodes):
         return np.array([mesh.nodes[node] for node in nodes], dtype=float)
 
-    plates = tuple(line(edge) for edge in edges[joint].tolist())
+    plates = tuple(line([start, middle, end] if middle >= 0 else [start, end])
+                   for (start, end), middle in zip(edges[joint].tolist(), middles[joint].tolist()))
     inside = {tuple(edge) for edge in edges[joint | field_edge].tolist()}
-    covered = set(edges[~field_edge].reshape(-1).tolist())     # joints, corners and free edges
+    covered = {*edges[~field_edge].reshape(-1).tolist(), *middles[~field_edge].tolist()}   # joints, corners, free edges
     # An eccentric or tied beam stands off the plate: follow its couplings back to the plate.
     plate_node, tied_at = {}, {}
     for coupling in mesh.couplings.values():
@@ -247,7 +259,7 @@ def mesh_intersections(mesh) -> IntersectionSet:
             plate_node[int(coupling.beam_node)] = coupling.plate_node
         else:
             tied_at[int(coupling.beam_node)] = np.asarray(coupling.weights) @ line(coupling.plate_nodes)
-    shell_nodes = set(edges.reshape(-1).tolist())
+    shell_nodes = {*edges.reshape(-1).tolist(), *middles.tolist()} - {-1}
     traces, tied_lines, ends, tied_ends = {}, [], set(), set()
     for nodes in mesh.beams.values():
         nodes = [plate_node.get(int(node), int(node)) for node in nodes]

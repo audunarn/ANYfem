@@ -128,6 +128,15 @@ def test_point_on_a_drawn_line_or_on_the_outline_is_not_repeated():
     assert not len(geometry_intersections(p).points)
 
 
+def test_plate_corner_touching_a_plate_is_a_plate_point():
+    p = Project("touch"); plate(p, DECK); plate(p, [(2, 2, 0), (3, 2, 1), (2, 2, 1)])
+    result = geometry_intersections(p)
+    assert not len(result.points) and np.allclose(result.plate_points, [(2, 2, 0)])
+    scene = colour_scene(build_geometry_scene(p), p, "intersections", intersections=result)
+    assert scene.points[-1].color == dict(scene.legend["entries"])["Other plates (thick)"]
+    assert not any("Beam ends" in text for text, _colour in scene.legend["entries"])
+
+
 def test_query_leaves_the_project_unchanged():
     from anygeometry.serialization import to_dict
     p = Project("unchanged"); plate(p, DECK); beam(p, (1, 1, 0), (3, 1, 0))
@@ -194,6 +203,28 @@ def test_mesh_offset_and_tied_beams_are_drawn_on_the_plate():
     result = mesh_intersections(mesh)
     assert spans(result, "beam_lines") == {((1, 1, 0), (2, 1, 0)), ((.5, .5, 0), (1.5, .5, 0))}
     assert points(result) == {(3.5, .5, 0)}
+
+
+def test_quadratic_mesh_lines_follow_the_mid_side_nodes():
+    at = lambda x, y: (x, y, x * (2. - x))                     # a deck curved along x
+    nodes, ids, quads = {}, {}, {}
+    def node(*position):
+        return ids.setdefault(position, len(ids) + 1)
+    def element(corner):
+        ring = [corner(*q) for q in ((0, 0), (2, 0), (2, 2), (0, 2), (1, 0), (2, 1), (1, 2), (0, 1))]
+        quads[len(quads) + 1] = tuple(node(*position) for position in ring)
+    element(lambda u, v: at(u, v)); element(lambda u, v: at(u, v + 2.))
+    element(lambda u, v: (*at(u, 2.)[:2], at(u, 2.)[2] + v))   # a web standing on the seam y=2
+    first = ids[at(1, 2.)]                                     # node 0 is a real node of an imported mesh
+    ids = {position: 0 if identifier == first else identifier for position, identifier in ids.items()}
+    quads = {element: tuple(0 if n == first else n for n in ring) for element, ring in quads.items()}
+    nodes = {identifier: np.array(position, dtype=float) for position, identifier in ids.items()}
+    seam = tuple(ids[at(x, 2.)] for x in (0, 1, 2))
+    web = Mesh(nodes=nodes, quads=quads, order="quadratic")
+    assert [sorted(line.tolist()) for line in mesh_intersections(web).plate_lines] == [[[0, 2, 0], [1, 2, 1], [2, 2, 0]]]
+    deck = Mesh(nodes=nodes, quads={1: quads[1], 2: quads[2]}, beams={9: seam}, order="quadratic")
+    result = mesh_intersections(deck)
+    assert [sorted(line.tolist()) for line in result.beam_lines] == [[[0, 2, 0], [1, 2, 1], [2, 2, 0]]] and not len(result.points)
 
 
 def test_scene_draws_plates_thick_beams_thin_and_keeps_the_cache():

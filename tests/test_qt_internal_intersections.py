@@ -60,6 +60,20 @@ def test_supports_and_loads_are_hidden_only_in_this_view(window, qapp, held):
     window.set_model_colour_mode("default"); assert len(window.viewport._scene.arrows) == symbols
 
 
+def test_edit_during_a_real_calculation_retires_it_and_the_new_model_wins(window, qapp):
+    crossing(window)
+    window.set_model_colour_mode("intersections")
+    wait(qapp, lambda: window._intersection_view.worker is not None and window._intersection_view.worker.process is not None)
+    old = window._intersection_view.worker
+    window.run(cmd.AddPlate([window.run(cmd.AddPoint(*point)) for point in ((1, 1, 0), (1, 3, 0), (1, 3, 1), (1, 1, 1))]))
+    window.show_geometry()
+    assert old.cancelled and old.wait(20000) and old.retired
+    wait(qapp, lambda: window._intersection_view._done)
+    # The planner may draw one joint in pieces: 4 m of the old crossing and 2 m of the new plate.
+    length = sum(float(((line.points[-1] - line.points[0]) ** 2).sum() ** .5) for line in joints(window))
+    assert abs(length - 6.) < 1e-9 and not note(window)
+
+
 class HeldWorker:
     """A worker that never finishes by itself."""
 

@@ -61,9 +61,12 @@ def _intersection_scene(scene, found):
         for lines, colour, width in ((found.plate_lines, PLATE_JOINT, 5), (found.beam_lines, BEAM_TRACE, 2)):
             result.lines += [Polyline(None, points, color=colour, width=width, draw_overlay=True, annotation=True)
                              for points in lines]
-        result.points = result.points + [PointMarker(None, point, color=BEAM_TRACE) for point in found.points]
+        result.points = result.points + [PointMarker(None, point, color=colour) for points, colour in (
+            (found.points, BEAM_TRACE), (found.plate_points, PLATE_JOINT)) for point in points]
         if len(found.points):
             entries.append(('Beam ends or passes through (point)', BEAM_TRACE))
+        if len(found.plate_points):
+            entries.append(('Plates touch only at a point', PLATE_JOINT))
         note = found.note or ('' if found.complete else 'Not complete')
     result.legend = {'title': 'Internal intersections', 'entries': entries, 'note': note}
     return result
