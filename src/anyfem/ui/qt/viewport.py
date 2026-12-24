@@ -729,6 +729,7 @@ class QtViewport(SceneViewport):
         if label is None or data is None:return
         from html import escape
         width=max(80,min(self.visualization.legend_width,self.widget.width()-24))
+        label.ensurePolished()      # the style sheet sets the padding, which is part of the height
         height=max(24,self.widget.height()-24)
         label.setFixedWidth(width)
         label.setMinimumHeight(0);label.setMaximumHeight(16777215)      # forget the height of a longer text

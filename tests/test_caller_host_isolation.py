@@ -75,6 +75,8 @@ def test_all_phases_execute_once_and_merge_exact_inventory(tmp_path,monkeypatch)
     import json
     data=inventory();seen=[];env={'ANYGEOMETRY_REQUIRE_QUALIFIED_PLANNING_TESTS':'1','ANYFEM_VERIFICATION_OUT':'original'}
     def execute(command,log,environment):
+        # the driver hands each phase what is left of its time; nothing else may differ
+        environment=dict(environment);assert 0<float(environment.pop('ANYFEM_TEST_TIMEOUT_SECONDS'))<=1200
         assert environment==env
         manifest=Path(command[-1]);d=json.loads(manifest.read_text());seen.append(d)
         if d['kind']=='collect':
@@ -101,10 +103,21 @@ def test_unselected_profiles_retain_original_execute_path(tmp_path,monkeypatch,p
     if profile=='full':
         monkeypatch.setitem(__import__('sys').modules,'anyfem.verification',type('Verification',(),{'cases':staticmethod(lambda:[])})())
     seen=[]
+    nodes=['tests/test_qt_workbench.py::test_real_qt_mesh_solve_save_reopen']
+    if profile=='qt':nodes+=r.PARALLEL_QT_POSITIVES
     def execute(command,log,env):
-        seen.append(command);suite=ET.Element('testsuite',tests='1',failures='0',errors='0',skipped='0')
-        ET.SubElement(suite,'testcase',classname='tests.test_qt_workbench',name='test_real')
-        root=ET.Element('testsuites');root.append(suite);ET.ElementTree(root).write(log.parent/'pytest.xml');return 0
+        # what the real child leaves behind: its collection receipt and one identified row per test
+        import os
+        seen.append(command);suite=ET.Element('testsuite',tests=str(len(nodes)),failures='0',errors='0',skipped='0')
+        for node in nodes:
+            path,name=node.split('::')
+            case=ET.SubElement(suite,'testcase',classname=path[:-3].replace('/','.'),name=name)
+            ET.SubElement(ET.SubElement(case,'properties'),'property',name='anyfem_original_nodeid',value=node)
+        root=ET.Element('testsuites');root.append(suite);ET.ElementTree(root).write(log.parent/'pytest.xml')
+        receipt=r._suite_plan().manifest(nodes,'full')
+        receipt.update(profile=env['ANYFEM_SUITE_PROFILE'],suite_root=env['ANYFEM_SUITE_ROOT'],collection_owner_pid=os.getpid(),
+                       collection_errors=0,collection_skips=[])
+        Path(env['ANYFEM_SUITE_MANIFEST']).write_text(json.dumps(receipt));return 0
     monkeypatch.setattr(r,'execute',execute)
     args=['--profile',profile,'--out',str(tmp_path/'out')]
     if profile=='focused':args+=['tests/test_tiny.py::test_real']

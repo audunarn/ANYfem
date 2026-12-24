@@ -69,11 +69,13 @@ def test_wrapped_colour_legend_includes_coarsest_level_without_clipping(window,q
     label=viewport._colour_legend
     assert label.width()==190
     visible=label.property('visible_colour_entries')
-    if font_size<28:
+    assert '0.5 m' in label.toolTip()
+    if font_size<28 or visible==7:       # whether 28 fits depends on the installed font
         assert visible==7 and '0.5 m' in label.text()
-    else:
-        assert visible<7 and ('+'+str(7-visible)+' more') in label.text()
-        assert '0.5 m' in label.toolTip()
+        # One pixel too little for the full key: a complete row goes, and is counted.
+        viewport.widget.resize(400,label.height()+23);viewport._position_colour_legend()
+        visible=label.property('visible_colour_entries')
+    assert 0<visible<7 and ('+'+str(7-visible)+' more') in label.text()
     assert label.height()>=label.heightForWidth(label.width())
     assert label.height()<=viewport.widget.height()-24
     # Smaller canvases remove complete rows and report the actual omitted count.

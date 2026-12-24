@@ -164,7 +164,7 @@ def test_worktree_single_beam_edit_uses_degrees_and_preserves_other_properties(w
         assert section.attachment_side==original.attachment_side and section.material==original.material
 
 
-def test_bulk_edit_one_refresh_with_existing_mesh_controls(window,qapp,monkeypatch):
+def test_bulk_edit_one_refresh_with_existing_mesh_controls(window,qapp,monkeypatch,tmp_path):
     import json
     from pathlib import Path
     from time import perf_counter
@@ -190,6 +190,6 @@ def test_bulk_edit_one_refresh_with_existing_mesh_controls(window,qapp,monkeypat
     assert len(calls)==1
     assert all(p.beam_section_of(ref.id).rotation_deg==30. for ref in refs)
     assert len(p.beam_sections)==2
-    Path('C:/ANYworkspaceWork/bulk-edit-performance-20261022.json').write_text(json.dumps({
+    (tmp_path/'bulk-edit-performance.json').write_text(json.dumps({
         'beams':len(refs),'mesh_controls':len(p.refinements),'backend':'software',
         'open_ms':opened,'apply_ms':elapsed,'scene_refreshes':len(calls),'undo_steps':1},indent=2))

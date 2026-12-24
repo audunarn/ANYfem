@@ -261,10 +261,24 @@ class LoadTask(CommandEditor):
     def case_changed(self,value):
         if 'case' in self.fields and self.fields['case'][0] is not self.case:self.fields['case'][0].setText(value)
 
+    def _usable_case(self,cases):
+        """A case that can be solved: a series definition or template cannot, but its first step can."""
+        for name,case in cases.items():
+            if case.parent is None and not case.is_template:return name
+        for name,case in cases.items():
+            if case.parent is None:
+                children=self.app.project.series_children(name)
+                if children:return children[0].name
+        return 'default'
+
     def refresh(self):
         if not self._interactive_ready:return super().refresh()
-        self.case.set_choices([(name,name) for name,case in self.app.project.load_cases.items() if case.parent is None])
-        if not self.case.text():self.case.setText('default')
+        cases=self.app.project.load_cases;current=self.case.text()
+        if current not in cases:        # another project, or the case was deleted or renamed
+            current=self._usable_case(cases);self.case.setText(current)
+        choices=[(name,name) for name,case in cases.items() if case.parent is None]
+        if (current,current) not in choices:choices.append((current,current))
+        self.case.set_choices(choices)
         if self.using_primary():self.frame.set_choices(self.coordinate_choices())
         if not self.using_primary():super().refresh();self.case_changed(self.case_name())
         else:self.selection_changed()

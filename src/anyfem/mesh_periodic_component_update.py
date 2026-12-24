@@ -183,7 +183,9 @@ def _verify(project, mesh, settings, atlas, check):
     tol = atlas.certificate.tolerance_surface
     working, maps = _working_owners(project)
     diagnostics = mesh.hybrid_diagnostics
-    _require(diagnostics.get("route") == "quad-first-cylindrical" and diagnostics.get("certifiable") is True
+    # "certifiable" is about a strict audit of the geometry; the element angles have their own record.
+    angles = diagnostics.get("t3_angle_rule") or {}
+    _require(diagnostics.get("route") == "quad-first-cylindrical" and angles.get("warning_count") == 0
              and {int(k) for k in diagnostics.get("validation", {}).get("faces", {})} == set(maps["face"]),
              "The full generator lacks its cylindrical physical validation record.")
     claimed_nodes, claimed_cells = set(), set()

@@ -8,8 +8,7 @@ from PySide6.QtCore import QThread,Signal,Qt,QPoint
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget,QLineEdit
 from test_qt_geometry_actions import qapp
-from wave_window_helpers import irregular_record
-from anyfem.application.hydro_wave_input import ApplyWavePressure,select_prepared_wave_window
+from test_wave_hydrostatic import apply_series,retained_force_record
 from anyfem.application.irregular_wave_input import IrregularWaveInput
 from anyfem.document import DocumentSession,canonical_hash
 from anyfem.io.project_file import project_to_dict,project_from_dict
@@ -27,8 +26,8 @@ def wait(qapp,predicate):
 def test_retained_late_window_drag_numeric_rename_and_stale_guards(qapp,monkeypatch,tmp_path):
     import anyfem.ui.qt.wave_load as ui
     import anyfem.application.hydro_wave_input as service
-    p,old,new,config,h,result=irregular_record()
-    owner=ApplyWavePressure(select_prepared_wave_window(result,6.,8.1)).do(p)
+    p,old,new,config,h=retained_force_record(tmp_path)
+    _,owner=apply_series(p,new,config,h,tmp_path,start=6.,end=8.1)
     def forbidden(*args,**kwargs):raise AssertionError('must use retained source/phases without generation')
     monkeypatch.setattr(service,'compute_wave_input',forbidden)
     monkeypatch.setattr(IrregularWaveInput,'realization',forbidden)

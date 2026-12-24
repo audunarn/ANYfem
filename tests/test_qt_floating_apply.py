@@ -143,7 +143,9 @@ def test_real_apply_click_selected_interval_worker_reopen_undo_redo_and_shared_p
 
     # the REAL Apply click: production worker reopens/validates (no BEM), then the command runs in the app
     QTest.mouseClick(dialog.apply_button, Qt.LeftButton)
-    wait(qapp, lambda: NAME in project.load_cases or dialog.result() == QDialog.Accepted, seconds=90)
+    # a refused job ends too: stop waiting, and let the next line say what it reported
+    wait(qapp, lambda: NAME in project.load_cases or dialog.result() == QDialog.Accepted
+         or not dialog.runner.isRunning(), seconds=90)
     assert NAME in project.load_cases, dialog.status.text()
     history = fa.floating_history_of(project.load_cases[NAME])
     assert history.times == (1.0, 2.0, 3.0) and history.selected_window == (1.0, 3.0)

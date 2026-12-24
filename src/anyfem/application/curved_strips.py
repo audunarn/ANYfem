@@ -27,6 +27,10 @@ from anygeometry.surfaces import Cylinder
 DRAWING_CHORD = .00005
 
 
+class ClosedCylinderError(ValueError):
+    """The patches close around one cylinder: valid, without overlap, but flat only after a seam is chosen."""
+
+
 class StripOverlapError(ValueError):
     """The patches of a Sheet overlap, fold back or touch without a shared edge.
 
@@ -292,6 +296,28 @@ def _check_overlaps(frames, axis, shared, origin, tolerance):
                                  "shared edge (they overlap)")
 
 
+def _one_cylinder(frames, axis, tolerance):
+    """Whether every patch lies on the same cylinder (parallel axes are already established)."""
+    first = next(iter(frames.values()))
+    for frame in frames.values():
+        apart = frame["centre"] - first["centre"]
+        if (np.linalg.norm(apart - (apart @ axis) * axis) > tolerance
+                or abs(frame["radius"] - first["radius"]) > tolerance):
+            return False
+    return True
+
+
+def _connected(links):
+    """Whether shared edges join every patch to every other."""
+    seen, pending = set(), [next(iter(links))]
+    while pending:
+        face = pending.pop()
+        if face not in seen:
+            seen.add(face)
+            pending.extend(other for other, _ in links[face])
+    return len(seen) == len(links)
+
+
 def _unit_axis(vector):
     vector = np.asarray(vector, dtype=float) / np.linalg.norm(vector)
     return -vector if vector[np.argmax(np.abs(vector))] < 0 else vector
@@ -476,7 +502,10 @@ def _compute_curved_strip(geometry, faces, sheet=None) -> CurvedStrip:
                 raise ValueError(f"Curved strip patches do not develop consistently along edge {edge_id}")
             if other in placed:
                 if placed[other][1] != other_sign or abs(placed[other][0] - other_x0) > 2 * tolerance:
-                    raise ValueError("Curved strip patches do not develop consistently (a closed ring needs a seam)")
+                    message = "Curved strip patches do not develop consistently (a closed ring needs a seam)"
+                    if _one_cylinder(frames, axis, tolerance) and _connected(links):
+                        raise ClosedCylinderError(message)
+                    raise ValueError(message)
                 continue
             placed[other] = (other_x0, other_sign)
             queue.append(other)

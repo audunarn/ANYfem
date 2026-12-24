@@ -318,13 +318,17 @@ def _sheet_cuts(project, faces, view, edges, sampled, notes, side="centre", repr
         # ruling joint. A Sheet that fails is omitted with the reason, never cut
         # face by face: a per-face fallback could draw an overlap that the failed
         # validation never reached (owner contract, 13 Nov 2026).
-        from .curved_strips import curved_strip
+        # A closed cylinder passed the same overlap check and has no kinks; only its
+        # development needs a seam, and a section does not develop anything.
+        from .curved_strips import ClosedCylinderError, curved_strip
         try:
             strip = curved_strip(geometry, faces)
+        except ClosedCylinderError:
+            strip = None
         except (ValueError, ImportError) as error:
             notes.append(f"Faces {', '.join(str(f.id) for f in faces)} omitted (not a valid curved strip: {error})")
             return
-        if representation == "solid":
+        if strip is not None and representation == "solid":
             widest = max(band.values(), key=lambda b: b[1] - b[0])
             refusal = strip.solid_refusal(widest, side)
             if refusal:

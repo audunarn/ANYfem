@@ -85,7 +85,11 @@ def test_gpu_orbit_keeps_drawing_the_complete_scene(tmp_path, monkeypatch):
     from anyfem.io import recovery
     monkeypatch.setattr(recovery, "default_recovery_root", lambda: tmp_path / "recovery")
     app = QApplication.instance() or QApplication([])
-    window = QtFemWindow(viewer_backend="gpu")
+    from any3dview.errors import GPUUnavailableError
+    try:
+        window = QtFemWindow(viewer_backend="gpu")
+    except GPUUnavailableError:
+        pytest.skip("no OpenGL 3.3 context")
     try:
         window.show()
         view = window.viewport

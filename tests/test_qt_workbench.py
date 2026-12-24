@@ -110,6 +110,15 @@ def test_workspace_option_icons_choose_existing_options_and_wrap(window,qapp):
         if name=="Export":
             assert panel.isAncestorOf(panel.presentation_controls.export_controls)
             continue
+        if name=="Submodelling":
+            # Submodelling is a sequence of steps in tabs, not a list of operations.
+            assert [panel.tabs.tabText(i) for i in range(panel.tabs.count())]==["Define","Children","Results"]
+            assert panel.tabs.isVisible()
+            continue
+        if name=="Drawings":
+            # Drawings shows its sources as tabs, with their own controls.
+            assert panel.mode.count()>1 and panel.mode.isVisible()
+            continue
         strip=panel.option_icons
         assert strip.buttons
         for button in strip.buttons:
@@ -2433,6 +2442,30 @@ def test_qt_attribute_visibility_and_viewport_keys_preserve_document(window,qapp
         assert not window.viewport.construction_active
         assert window.project.geometry.entity_keys()==entities
     assert window.session.revision==revision and window.session.dirty==dirty
+
+
+def test_layout_saved_before_the_view_toolbar_keeps_every_view_button(qapp,tmp_path,monkeypatch):
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QToolBar
+    from anyfem.ui.qt import app as qt_app
+    settings=QSettings(str(tmp_path/"layout.ini"),QSettings.IniFormat)
+    monkeypatch.setattr(qt_app,"QSettings",lambda *_:settings)
+    old=QtFemWindow(viewer_backend="software");new=None
+    try:
+        old.show();qapp.processEvents()
+        old.removeToolBar(old.findChild(QToolBar,"View"));state=old.saveState()
+        old.session.mark_saved();old.close();qapp.processEvents()
+        settings.setValue("docks",state);settings.remove("view_toolbar")
+        new=QtFemWindow(viewer_backend="software");new.show();new.resize(3000,1000);qapp.processEvents()
+        bars={bar.objectName():bar for bar in new.findChildren(QToolBar)}
+        assert bars["View"].y()==bars["Workbench"].y()<bars["Workspaces"].y()
+        assert bars["Workbench"].x()<bars["View"].x()
+        for action in (*new._view_mode_actions.values(),*new._model_colour_actions.values()):
+            assert bars["View"].widgetForAction(action).isVisible(),action.text()
+    finally:
+        for candidate in (old,new):
+            if candidate is not None:candidate.session.mark_saved();candidate.close()
+        qapp.processEvents()
 
 
 def test_qt_initial_docks_leave_viewport_space_and_restore_layout(qapp,tmp_path,monkeypatch):

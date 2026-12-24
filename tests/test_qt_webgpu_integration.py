@@ -115,7 +115,7 @@ def test_split_screen_toolbar_toggle_allocates_both_panes(window, qapp):
     primary=window.viewport;scene=primary._scene
     from PySide6.QtWidgets import QToolBar
     toolbar=next(bar for bar in window.findChildren(QToolBar)
-                 if bar.objectName()=='Selection and renderer')
+                 if bar.objectName()=='View')
     actions=toolbar.actions()
     assert actions[actions.index(action)+1] is window.reset_view_action
     assert actions[actions.index(action)+2] is window._view_mode_actions['geometry']

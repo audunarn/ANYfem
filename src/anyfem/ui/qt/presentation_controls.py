@@ -136,7 +136,9 @@ class PresentationControls(QWidget):
         state=exporter() if callable(exporter) else None
         self._seen_clip=None if state is None else (state.section_box,state.section_plane);self._clip_candidate=None
     @staticmethod
-    def numbers(text):return [float(value.strip()) for value in text.split(',') if value.strip()]
+    def numbers(text):
+        from ..numeric_input import parse_numeric_sequence
+        return parse_numeric_sequence(text)
     def apply_plane(self):
         self.app.viewport.set_section_plane(normal=self.numbers(self.plane.text()),offset=float(self.offset.text()))
         self.save_workspace()
