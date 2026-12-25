@@ -16,7 +16,7 @@ on:
         options: [all, reported-spline-four-face]
       mesher_ref:
         type: string
-        default: '793e946df48efbc4804c6f97d2a419a6ee0401c1'
+        default: 'e779d9f22ea34b10e47b6ca7bcaa711f29cc88e7'
 permissions:
   contents: read
 # Superseded pull-request runs are cancelled.  A re-run attempt and every other run (main pushes, tags, schedules,
