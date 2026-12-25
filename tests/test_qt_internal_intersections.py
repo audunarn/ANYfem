@@ -302,6 +302,18 @@ def test_leaving_the_view_before_the_start_leaves_a_usable_button(window, qapp, 
     assert button.isEnabled() and window._intersection_view.worker is None
 
 
+def test_an_edit_in_another_view_retires_the_request_and_frees_the_button(window, qapp, held):
+    from anyfem.presentation.intersections import geometry_intersections
+    crossing(window); panel = window.panels["Visualization"]; panel.live_intersections.click()
+    panel.calculate_intersections.click(); wait(qapp, lambda: held, 5)
+    old = geometry_intersections(window.project)
+    window.set_model_colour_mode("default"); window.run(cmd.AddPoint(9, 9, 9)); window.show_geometry()
+    window._intersection_view._received(held[0], old)
+    assert panel.calculate_intersections.text() == "Calculate now"
+    window.set_model_colour_mode("intersections"); settle(qapp)
+    assert len(held) == 1 and not joints(window) and "Press Calculate now" in note(window)
+
+
 def test_the_button_works_from_the_mesh_view_and_a_new_project_resets_it(window, qapp, held):
     crossing(window); panel = window.panels["Visualization"]; panel.live_intersections.click()
     record = window.generate_mesh_async(1.)

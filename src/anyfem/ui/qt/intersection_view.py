@@ -128,6 +128,7 @@ class InternalIntersections(QObject):
 
     def _start(self):
         if self.worker is not None or self._done or not self._is_current() or not self._wanted():
+            self._report()
             return
         if getattr(self.app, "_model_colour_mode", None) != "intersections":
             self._asked = False
@@ -161,6 +162,7 @@ class InternalIntersections(QObject):
             plan_shelf(self.app).offer(result.plan)
             result = result.lines
         if not self._is_current():
+            self._report()
             return                      # the redraw after the edit starts the next calculation
         if isinstance(result, IntersectionSet):
             self._finish(result)
