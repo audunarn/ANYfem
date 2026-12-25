@@ -23,7 +23,7 @@ GEOMETRY_DETAILS = ("Auto", "Fine", "Balanced", "Fast")
 # The three line types of the Intersections view: style field prefix and name shown to the user.
 LINE_TYPES = (("plate_edge", "Plate edges"), ("plate_intersection", "Other plates inside a plate"),
               ("beam_intersection", "Beams inside a plate"))
-LINE_STYLE_FIELDS = frozenset(name + part for name, _label in LINE_TYPES for part in ("_color", "_width"))
+LINE_STYLE_FIELDS = frozenset(name + part for name, _label in LINE_TYPES for part in ("_color", "_width")) | {"live_intersections"}
 MAX_LINE_WIDTH = 12
 VISUAL_PRESETS = ("Model", "Results", "Presentation", "Simple")
 
@@ -61,6 +61,7 @@ class VisualizationStyle:
     plate_intersection_width: int = 5
     beam_intersection_color: str = "#1565c0"
     beam_intersection_width: int = 2
+    live_intersections: bool = True             # off: the crossings are calculated only when the user asks
 
     def __post_init__(self) -> None:
         if self.ambient_occlusion not in {'Off','Low','High'}:raise ValueError('ambient occlusion must be Off, Low or High')

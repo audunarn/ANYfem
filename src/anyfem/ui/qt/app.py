@@ -938,15 +938,24 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         if mode=="intersections":self.panels["Visualization"].line_section.set_expanded(True)
 
     def _line_style_changed(self):
-        if self._model_colour_mode=="intersections":self.set_model_colour_mode("intersections")
+        view=getattr(self,"_intersection_view",None)
+        if view is not None:view.follow_setting()
+        if getattr(self,"_model_colour_mode",None)=="intersections":self.set_model_colour_mode("intersections")
 
     def _internal_intersections(self,mesh=None):
         if mesh is not None:return super()._internal_intersections(mesh)
+        return self._intersection_controller().lines()
+
+    def _intersection_controller(self):
         view=getattr(self,"_intersection_view",None)
         if view is None:
             from .intersection_view import InternalIntersections
             view=self._intersection_view=InternalIntersections(self)
-        return view.lines()
+        return view
+
+    def calculate_intersections(self):
+        if self._view_mode!="geometry":self.show_geometry()
+        self._intersection_controller().calculate()
 
     def _cancel_intersections(self):
         view=getattr(self,"_intersection_view",None)

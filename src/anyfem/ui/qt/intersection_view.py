@@ -34,7 +34,11 @@ class InternalIntersections(QObject):
 
     One result is kept, for one geometry revision and one set of beam edges.
     A newer model cancels the running calculation; leaving the view does not.
+    With live calculation off it starts only when asked, and once per request.
     """
+
+    CALCULATING = "Calculating the other crossings; only shared edges are shown"
+    WAITING = "Only shared edges are shown. Press Calculate now in Visualization > Intersections view for the other crossings"
 
     RETRY_MS = 100          # copying the model or redrawing must not interrupt a rotation or a slider
     DELAY_MS = 300          # a burst of edits starts one calculation, not one per edit
@@ -46,6 +50,7 @@ class InternalIntersections(QObject):
         self._key = None
         self._current = None
         self._done = False
+        self._asked = False
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._start)
@@ -63,22 +68,61 @@ class InternalIntersections(QObject):
         if not self._is_current():
             self.cancel()
             self._key = self._model_key()
-            self._current = replace(topology_intersections(self.app.project),
-                                    note="Calculating the other crossings; only shared edges are shown")
-        if not self._done and self.worker is None and not self._timer.isActive():
-            self._timer.start(self.DELAY_MS)
-        return self._current
+            self._current = topology_intersections(self.app.project)
+        self.follow_setting()
+        if self._done:
+            return self._current
+        if self._wanted() and not self.running:
+            self._timer.start(0 if self._asked else self.DELAY_MS)
+            self._report()
+        return replace(self._current, note=self.CALCULATING if self.running else self.WAITING)
 
-    def cancel(self):
+    @property
+    def live(self):
+        return self.app.viewport.visualization.live_intersections
+
+    @property
+    def running(self):
+        return self.worker is not None or self._timer.isActive()
+
+    def _wanted(self):
+        return self.live or self._asked
+
+    def _report(self):
+        self.app.panels["Visualization"].show_intersection_state(self.running, self.live)
+
+    def follow_setting(self):
+        """Switching live calculation off stops a calculation that nobody asked for."""
+        if self.running and not self._wanted():
+            self._stop()
+        self._report()
+
+    def calculate(self):
+        """The button: start for the present model, or stop what the button started."""
+        if self.running and not self.live:
+            self._asked = False
+            self._stop()
+        else:
+            self.lines()                        # first the present model, which drops an earlier request
+            if self._done and not self._current.complete:
+                self._done = False              # try again after a failure
+                self._current = topology_intersections(self.app.project)
+            self._asked = True
+        self.app.set_model_colour_mode("intersections")
+
+    def _stop(self):
         self._timer.stop()
         worker, self.worker = self.worker, None
         if worker is not None:
             worker.cancel()
+
+    def cancel(self):
+        self._stop()
         self._key = self._current = None
-        self._done = False
+        self._done = self._asked = False
 
     def _start(self):
-        if self.worker is not None or self._done or not self._is_current():
+        if self.worker is not None or self._done or not self._is_current() or not self._wanted():
             return
         if getattr(self.app, "_model_colour_mode", None) != "intersections":
             return
@@ -121,7 +165,8 @@ class InternalIntersections(QObject):
                              note=f"Only shared edges are shown. The other crossings could not be calculated: {message}"))
 
     def _finish(self, result):
-        self._current, self._done = result, True
+        self._current, self._done, self._asked = result, True, False
+        self._report()
         self._show()
 
     def _show(self):

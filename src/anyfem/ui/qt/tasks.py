@@ -1739,6 +1739,12 @@ class VisualizationTask(QWidget):
         self.line_rows={}
         for name,label in LINE_TYPES:
             self.line_rows[name]=LineStyleRow(label,app.guarded(self._apply_lines),app.guarded(self._preview_lines));line_form.addRow(label,self.line_rows[name])
+        self.live_intersections=QCheckBox('Calculate automatically')
+        self.live_intersections.setToolTip('On: the crossings are calculated when this view is shown and after every change of the model. Off: only when you press Calculate now. Meshing is not affected.')
+        self.live_intersections.toggled.connect(app.guarded(self._apply_lines))
+        self.calculate_intersections=QPushButton('Calculate now')
+        self.calculate_intersections.clicked.connect(lambda checked=False:app.guarded(app.calculate_intersections)())
+        line_form.addRow(self.live_intersections);line_form.addRow(self.calculate_intersections)
         self.appearance={}
         ordered=sorted(fields(VisualizationStyle),key=lambda field:0 if field.name in {"show_model_lines","show_beam_sections","show_mesh_nodes"} else 1)
         labels={"show_model_lines":"Show model lines / beam axes","show_beam_sections":"Show beam section shapes",
@@ -1806,10 +1812,15 @@ class VisualizationTask(QWidget):
     def _preview_lines(self):
         self.app.viewport.preview_line_widths({name:row.values()[1] for name,row in self.line_rows.items()})
 
+    def show_intersection_state(self,running,live):
+        self.calculate_intersections.setText('Stop' if running and not live else 'Calculate now')
+        self.calculate_intersections.setEnabled(not (running and live))
+
     def _apply_lines(self):
         self._preview_lines()       # also when the slider is back where it started and nothing is redrawn
         values={}
         for name,row in self.line_rows.items():values[name+"_color"],values[name+"_width"]=row.values()
+        values['live_intersections']=self.live_intersections.isChecked()
         self.app.viewport.set_visualization(replace(self.app.viewport.visualization,**values))
         controls=getattr(self,'presentation_controls',None)
         if controls is not None and hasattr(getattr(self.app,'session',None),'transaction'):controls.save_workspace()
@@ -1835,6 +1846,7 @@ class VisualizationTask(QWidget):
             old=getattr(self.app.viewport.visualization,name)
             values[name]=widget.isChecked() if isinstance(widget,QCheckBox) else widget.currentText() if isinstance(widget,QComboBox) else int(widget.text()) if isinstance(old,int) else float(widget.text()) if isinstance(old,float) else widget.text()
         for name,row in self.line_rows.items():values[name+"_color"],values[name+"_width"]=row.values()
+        values['live_intersections']=self.live_intersections.isChecked()
         old_style=self.app.viewport.visualization
         style=replace(old_style,render_mode=self.render.currentText(),surface_opacity=float(self.opacity.text()),**values)
         for label,colour in (("background",style.background),("surface edge",style.edge_color)):
@@ -1869,7 +1881,8 @@ class VisualizationTask(QWidget):
 
     def sync_from_viewport(self,style=None):
         style=self.app.viewport.visualization if not isinstance(style,VisualizationStyle) else style
-        blockers=[QSignalBlocker(widget) for widget in (self.render,self.opacity,self.transparency,*self.appearance.values())]
+        blockers=[QSignalBlocker(widget) for widget in (self.render,self.opacity,self.transparency,self.live_intersections,*self.appearance.values())]
+        self.live_intersections.setChecked(style.live_intersections)
         self.render.setCurrentText(style.render_mode);self.opacity.setText(str(style.surface_opacity))
         self.transparency.setValue(round(100*(1-style.surface_opacity)));self.transparency_value.setText(f"{self.transparency.value()}%")
         for name,widget in self.appearance.items():
