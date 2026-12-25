@@ -478,9 +478,13 @@ def prepare_structural_connectivity(
     from ._batch_prepare import plan_apply_phase, report_rows_phase
     from ._preparation_context import _record_preparation_plan
     try:
-        # Opt-in child-process route (off by default): the child plans, this process adopts the plan through the
-        # owner's verified adoption API and applies it; None means: run the ordinary in-process path below.
+        # Child-process planning: from the start when switched on, by default only beside an ordinary planner that takes
+        # long.  This process adopts the plan through the owner's verified adoption API and applies it; None means: run the
+        # ordinary in-process path below.
         state = thread_route.try_prepare(geometry, operands, cancellation_check=cancellation_check, seam_policy=seam_policy)
+        if state is None:
+            state = thread_route.late_prepare(geometry, operands, cancellation_check=cancellation_check,
+                                              record_plan=_record_preparation_plan, seam_policy=seam_policy)
         if state is None:
             state = plan_apply_phase(geometry, operands, cancellation_check=cancellation_check,
                                      record_plan=_record_preparation_plan, seam_policy=seam_policy)
