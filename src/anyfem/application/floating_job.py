@@ -123,7 +123,8 @@ def _summary(prepared, record_path):
                 nodes=len(h.node_ids),
                 mass=prepared.mass, pose=prepared.pose, preview_times=list(prepared.settings['times']),
                 rotation_envelope_deg=math.degrees(d['rotation_envelope_rad']), waterline_envelope_m=d['waterline_envelope_m'],
-                clearance_m=d['clearance_m'], source_panels=d['source_panels'], target_cells=d['target_cells'],
+                clearance_m=d['clearance_m'], waterline_history=d.get('waterline_history'),
+                source_panels=d['source_panels'], target_cells=d['target_cells'],
                 source_closure_max=max((r['relative'] for r in d['source_closure']), default=0.0),
                 mapping_wrench_rel_max=max((e['relative'] for e in d['mapping_error']), default=0.0),
                 mapped_closure_passed=all(r['passed'] for r in d['mapped_closure']),
@@ -150,17 +151,18 @@ def _canonical(value):
 
 
 def reopen_floating_job(*, project=None, document, mesh_data, settings, cache_directory=None, record_path, progress=None,
-                        cancellation_token=None, publication_directory=None):
+                        cancellation_token=None, publication_directory=None, record_payload=None):
     """Offline reopen/validate/remap of a saved record (never BEM); rewrites the record only when it was re-assembled."""
     from .floating_apply import recover_prepared, reopen_or_remap, save_prepared
     p, mesh = _load(document, mesh_data, project)
     st = _settings(settings)
-    old = recover_prepared(record_path)
+    source = record_path if record_payload is None else record_payload
+    old = recover_prepared(source)
     before = (old.history.array_sha256, _canonical(old.stage_keys), _canonical(old.settings))
     cancel = _cancel(cancellation_token)
-    prepared = reopen_or_remap(p, mesh, st, record_path, cancel=cancel)
+    prepared = reopen_or_remap(p, mesh, st, source, cancel=cancel)
     # Re-gated proof metadata (keys/settings/marker) is published even when every array is identical.
-    if (prepared.history.array_sha256, _canonical(prepared.stage_keys), _canonical(prepared.settings)) != before:
+    if record_payload is not None or (prepared.history.array_sha256, _canonical(prepared.stage_keys), _canonical(prepared.settings)) != before:
         if cancel is not None and cancel():
             raise FloatingPrepareError('cancelled before publication; the existing record is untouched', 'publish')
         save_prepared(prepared, record_path, cancel=cancel, workspace=publication_directory)
@@ -182,6 +184,13 @@ def estimate_floating_job(*, project=None, document, mesh_data, settings, cache_
     mp = fsrc.MeanPose(np.array(pose['rotation_body_to_world']),
                        np.array([pose['datum_xy_m'][0], pose['datum_xy_m'][1], pose['origin_z_m']]))
     target = fsrc.prepare_target_cells(p, mesh, mp)
-    source = fsrc.prepare_source(p, mesh, mp, target, panel_size=st.panel_size, max_panels=st.max_panels)
-    return dict(missing_families=missing_solve_count(cache_directory, st, source, pose), components=len(st.components),
-                active_components=len(_active(st)), source_panels=len(source.triangles), pose=pose, mass=props.mass)
+    source = fsrc.source_for_settings(p, mesh, mp, target, st)
+    result = dict(missing_families=missing_solve_count(cache_directory, st, source, pose), components=len(st.components),
+                  active_components=len(_active(st)), source_panels=len(source.triangles), pose=pose, mass=props.mass)
+    if st.direct_lid_profile is not None:
+        from anyhydro.direct_lid_profile import profile_from_dict
+        from anyhydro.floating_radiation_fields import DIRECT_LID_RECIPE
+        profile = profile_from_dict(st.direct_lid_profile)
+        result.update(full_source_panels=len(profile.source_faces), mathematical_lid_panels=len(profile.lid_faces),
+                      family_recipe=DIRECT_LID_RECIPE)
+    return result

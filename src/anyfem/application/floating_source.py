@@ -6,6 +6,10 @@ mesh; the TARGET manifest is the structural wet cells.  Mapping keeps the actual
 cell); ``map_pressure_nodal`` integrates the element's own pressure virtual work over each physical region through the
 solver owner (``anyfesolver.floating_pressure_regions``), so dry portions never load and force, moment and native S3 rotational
 work follow the actual shape functions.  No averaging, no nearest panel, no global rescale.
+
+The explicit refined profile (``anymesher.floating_quad_source``) produces native quads.  ``SourceManifest.triangles`` then holds
+one convex (4,3) panel polygon per face, validated against ``vertices[faces]`` (legacy name, kept for saved records): one pressure
+per native face over its true polygon.  Triangle-only consumers go through ``source_triangles_closed``, which fans the polygons.
 """
 from __future__ import annotations
 
@@ -16,6 +20,9 @@ import json
 import numpy as np
 
 from anygeometry import floating_overlap as ov
+
+
+QUAD_GENERATOR = 'anymesher.floating_quad_source.v1'
 
 
 class FloatingSourceError(ValueError):
@@ -56,13 +63,38 @@ class TargetCells:
 @dataclass(frozen=True)
 class SourceManifest:
     vertices: np.ndarray         # (nv,3) world, z<=0
-    faces: np.ndarray            # (n,4) degenerate quads (a,b,c,c), outward
+    faces: np.ndarray            # (n,4) degenerate quads (a,b,c,c), or native quads for the refined profile; outward
     surface_ids: tuple
-    triangles: tuple             # (n) arrays (3,3)
+    triangles: tuple             # (n) arrays (3,3), or convex panel polygons (4,3) for the refined profile
     areas: np.ndarray
     centers: np.ndarray
     normals: np.ndarray
     provenance: dict
+
+    def __post_init__(self):
+        if self.provenance.get('generator')=='anymesher.floating_panel_source.quad.v1':
+            from anymesher.floating_panel_source import normalise_profile,QUAD_PROFILE_NAME
+            profile=normalise_profile(self.provenance.get('source_profile'))
+            n=self.provenance.get('panels')
+            if (profile['name']!=QUAD_PROFILE_NAME or not isinstance(n,int) or n!=3*self.provenance.get('base_triangles',-1)
+                    or n>profile['full_panel_limit'] or self.faces.shape!=(n,4)
+                    or any(len(a)!=n for a in (self.surface_ids,self.triangles,self.areas,self.centers,self.normals))
+                    or any(len(set(face))!=4 for face in self.faces.tolist())
+                    or not np.array_equal(np.array(self.triangles),self.vertices[self.faces])):
+                raise FloatingSourceError('faceted quad source counts/polygons disagree with its versioned profile')
+            return
+        if self.provenance.get('generator') != QUAD_GENERATOR:
+            return
+        from anymesher.floating_quad_source import normalise_profile, full_panel_count
+        try:
+            n = full_panel_count(normalise_profile(self.provenance.get('profile'))['resolution'])
+        except ValueError as error:
+            raise FloatingSourceError(f'refined source provenance is invalid: {error}') from error
+        if (self.faces.shape != (n, 4) or self.provenance.get('panels') != n or any(len(a) != n for a in (self.surface_ids,
+                self.triangles, self.areas, self.centers, self.normals))):
+            raise FloatingSourceError('refined source panel counts disagree with the versioned profile')
+        if any(len(set(face)) != 4 for face in self.faces.tolist()) or not np.array_equal(np.array(self.triangles), self.vertices[self.faces]):
+            raise FloatingSourceError('refined source polygons must be the distinct-corner native quads of the manifest')
 
     def digest(self):
         h = hashlib.sha256(json.dumps(self.provenance, sort_keys=True, default=str).encode())
@@ -133,6 +165,21 @@ def _convex(poly) -> bool:
     return True
 
 
+def _require_closed(v, f):
+    edges = {}
+    for face in f:
+        for a, b in zip(face.tolist(), np.roll(face, -1).tolist()):
+            if a != b:
+                edges.setdefault(tuple(sorted((a, b))), []).append((a, b))
+    for key, uses in edges.items():
+        if len(uses) == 1:
+            if not np.allclose(v[list(key), 2], 0.0, atol=1e-9, rtol=0.0):
+                raise FloatingSourceError('source panels have an open or non-conforming seam below the waterline '
+                                          '(plate junction subdivided differently); adjust panel_size')
+        elif len(uses) != 2 or uses[0] != uses[1][::-1]:
+            raise FloatingSourceError('source panels are non-manifold or inconsistently oriented')
+
+
 def _bem_arrays(tris, labels, provenance):
     index, verts, faces = {}, [], []
     for t in tris:
@@ -144,17 +191,7 @@ def _bem_arrays(tris, labels, provenance):
             f.append(index[key])
         faces.append([f[0], f[1], f[2], f[2]])
     v = np.array(verts); f = np.array(faces, dtype=np.int64)
-    edges = {}
-    for face in f:
-        for a, b in ((face[0], face[1]), (face[1], face[2]), (face[2], face[0])):
-            edges.setdefault(tuple(sorted((int(a), int(b)))), []).append((int(a), int(b)))
-    for key, uses in edges.items():
-        if len(uses) == 1:
-            if not np.allclose(v[list(key), 2], 0.0, atol=1e-9, rtol=0.0):
-                raise FloatingSourceError('source panels have an open or non-conforming seam below the waterline '
-                                          '(plate junction subdivided differently); adjust panel_size')
-        elif len(uses) != 2 or uses[0] != uses[1][::-1]:
-            raise FloatingSourceError('source panels are non-manifold or inconsistently oriented')
+    _require_closed(v, f)
     areas = np.array([ov.polygon_area(t) for t in tris])
     cen = np.array([t.mean(axis=0) for t in tris])
     nrm = np.array([ov.polygon_plane(t)[0] for t in tris])
@@ -163,17 +200,32 @@ def _bem_arrays(tris, labels, provenance):
     return SourceManifest(v, f, tuple(labels), tuple(tris), areas, cen, nrm, provenance)
 
 
-def prepare_source(project, mesh, pose: MeanPose, target: TargetCells, *, panel_size: float = 0.0,
-                   max_panels: int = 600) -> SourceManifest:
-    """Budgeted wet-hull BEM source from the project's GEOMETRY plates (never from the structural mesh)."""
-    from anymesher.floating_source_mesh import build_wet_source_mesh, SourceMeshError
-    if not 4 <= int(max_panels) <= 600:
-        raise FloatingSourceError(f'max_panels={max_panels} is outside 4..600 (native BEM body limit)')
+def reads_full_boundary(settings) -> bool:
+    """Whether these settings (object or saved mapping) read whole plate boundaries: only with an explicit source profile."""
+    profile = settings.get('source_profile') if isinstance(settings, dict) else settings.source_profile
+    return profile is not None
+
+
+def plate_vertex_ids(geom, face_id, *, full_boundary: bool = False):
+    """Corner vertices of a plate in loop order.
+
+    An ordinary hull uses the four mapped corners, so an edge split by a neighbouring plate changes neither its panels, its
+    clearance nor its saved identity.  An explicit profile uses every boundary vertex and refuses curved or holed plates.
+    """
+    if not full_boundary:
+        return geom.face_corner_vertices(face_id)
+    from anygeometry.floating_envelope import planar_boundary_vertex_ids
+    return planar_boundary_vertex_ids(geom, face_id)
+
+
+def _wet_plates(project, mesh, pose: MeanPose, target: TargetCells, *, full_boundary: bool = True):
+    """The wet part of each geometry plate, oriented into the fluid; a plate its elements do not cover exactly refuses."""
     cell = {int(e): k for k, e in enumerate(target.element_ids)}
     geom = project.geometry
     plates = []
     for label, face_id, wet_elements, all_elements in target.plate_polygons:
-        corners = np.array([geom.vertex_position(v) for v in geom.face_corner_vertices(face_id)], dtype=float)
+        corners = np.array([geom.vertex_position(v) for v in plate_vertex_ids(geom, face_id, full_boundary=full_boundary)],
+                           dtype=float)
         poly = pose.world(corners)
         n_ref = ov.polygon_plane(target.polygons_wet[cell[wet_elements[0]]])[0]
         try:
@@ -191,11 +243,72 @@ def prepare_source(project, mesh, pose: MeanPose, target: TargetCells, *, panel_
         wet = ov.wet_polygon(poly, 0.0)
         if wet is not None:
             plates.append(dict(label=label, polygon=_snap_waterline(wet)))
+    return plates
+
+
+def prepare_source(project, mesh, pose: MeanPose, target: TargetCells, *, panel_size: float = 0.0,
+                   max_panels: int = 600) -> SourceManifest:
+    """Budgeted wet-hull BEM source from the project's GEOMETRY plates (never from the structural mesh)."""
+    from anymesher.floating_source_mesh import build_wet_source_mesh, SourceMeshError
+    if not 4 <= int(max_panels) <= 600:
+        raise FloatingSourceError(f'max_panels={max_panels} is outside 4..600 (native BEM body limit)')
+    plates = _wet_plates(project, mesh, pose, target, full_boundary=False)
     try:
         built = build_wet_source_mesh(plates, size=panel_size, max_panels=max_panels, require_closed=True)   # complete hull
     except SourceMeshError as error:
         raise FloatingSourceError(str(error)) from error
     return _bem_arrays([_snap_waterline(t) for t in built['triangles']], built['labels'], built['provenance'])
+
+
+def quad_manifest(built) -> SourceManifest:
+    """Manifest of the owner quad source: native faces and their true polygons (no shared-vertex search, no triangle split)."""
+    v, f = built['vertices'], built['faces']
+    _require_closed(v, f)
+    polygons = tuple(built['polygons'])
+    planes = [ov.polygon_plane(q) for q in polygons]
+    nrm = np.array([p[0] for p in planes]); cen = np.array([p[1] for p in planes]); areas = np.array([p[2] for p in planes])
+    if float(np.sum(np.einsum('ij,ij->i', cen, nrm) * areas) / 3.0) <= 0.0:
+        raise FloatingSourceError('source hull winding must enclose positive volume below z=0')
+    return SourceManifest(v, f, tuple(built['labels']), polygons, areas, cen, nrm, built['provenance'])
+
+
+def prepare_quad_source(project, mesh, pose: MeanPose, target: TargetCells, profile) -> SourceManifest:
+    """Explicit refined profile from the same geometry plates; an unsupported hull refuses, the legacy route is never substituted."""
+    from anymesher.floating_quad_source import build_wet_quad_source, QuadSourceError
+    plates = _wet_plates(project, mesh, pose, target)
+    try:
+        return quad_manifest(build_wet_quad_source(plates, profile))
+    except QuadSourceError as error:
+        raise FloatingSourceError(str(error)) from error
+
+
+def _physical_source_for_settings(project, mesh, pose: MeanPose, target: TargetCells, settings) -> SourceManifest:
+    if settings.source_profile is not None:
+        if settings.source_profile.get('name') in ('faceted_hull_v1','faceted_quad_hull_v1'):
+            from anymesher.floating_panel_source import build_faceted_source
+            from anymesher.floating_source_mesh import SourceMeshError
+            try:
+                built=build_faceted_source(_wet_plates(project,mesh,pose,target),settings.source_profile)
+            except SourceMeshError as error:
+                raise FloatingSourceError(str(error)) from error
+            if 'polygons' in built:return quad_manifest(built)
+            return _bem_arrays([_snap_waterline(t) for t in built['triangles']],built['labels'],built['provenance'])
+        return prepare_quad_source(project, mesh, pose, target, settings.source_profile)
+    return prepare_source(project, mesh, pose, target, panel_size=settings.panel_size, max_panels=settings.max_panels)
+
+
+def source_for_settings(project, mesh, pose: MeanPose, target: TargetCells, settings) -> SourceManifest:
+    """Physical hull only; an explicit mathematical lid is bound separately by its owner."""
+    source = _physical_source_for_settings(project, mesh, pose, target, settings)
+    if settings.direct_lid_profile is not None:
+        from anyhydro.direct_lid_profile import profile_from_dict
+        from anyhydro.wave_surface_fields import _numeric_hash
+        profile = profile_from_dict(settings.direct_lid_profile)
+        actual = _numeric_hash(dict(surface_ids=tuple(str(x) for x in source.surface_ids)),
+                               dict(vertices=np.asarray(source.vertices, np.float64), faces=np.asarray(source.faces, np.int64)))
+        if actual != profile.hull_hash:
+            raise FloatingSourceError('saved mathematical lid belongs to a different physical hull; prepare an explicit new profile')
+    return source
 
 
 @dataclass(frozen=True)
@@ -221,7 +334,7 @@ def build_overlap_map(source: SourceManifest, target: TargetCells, pose: MeanPos
     return OverlapMap({j: (np.array(t), np.array(s, dtype=np.int64)) for j, (t, s) in regions.items()}, rep)
 
 
-def hull_geometry_key(project, extra_face_ids=()):
+def hull_geometry_key(project, extra_face_ids=(), *, full_boundary: bool = False):
     """Identity of the hull reference geometry (wet plates + closing faces): geometry vertex ids and exact positions."""
     geom = project.geometry
     wet = {int(s.ref.id): s for s in project.wet_surfaces}
@@ -234,7 +347,8 @@ def hull_geometry_key(project, extra_face_ids=()):
         return ['wet', str(s.fluid_side),
                 None if s.interior_point is None else [float(x).hex() for x in np.asarray(s.interior_point, dtype=float)]]
 
-    record = [[f, role(f), [[int(v), *[float(x).hex() for x in geom.vertex_position(v)]] for v in geom.face_corner_vertices(f)]]
+    record = [[f, role(f), [[int(v), *[float(x).hex() for x in geom.vertex_position(v)]]
+                            for v in plate_vertex_ids(geom, f, full_boundary=full_boundary)]]
               for f in ids]
     return hashlib.sha256(json.dumps(record).encode()).hexdigest()
 
@@ -259,6 +373,25 @@ def map_pressure_nodal(fe_model, node_ids, target: TargetCells, omap: OverlapMap
     return nodal
 
 
+def pressure_operator(fe_model, node_ids, target: TargetCells, omap: OverlapMap, n_panels: int, kernel_proof=None):
+    """Sparse real ``T`` with ``(T @ p).reshape(-1, 6) == map_pressure_nodal(p)``: the same owner element work once per overlap pair.
+    The refined profile has ten times more regions per element, so one build replaces one full integration per wave component."""
+    from scipy import sparse
+    from anyfesolver.floating_pressure_regions import region_nodal_vectors
+    row = {int(n): i for i, n in enumerate(node_ids)}
+    rows, cols, values = [], [], []
+    for j, (tris, src) in omap.regions.items():
+        element = fe_model.mesh.elements[int(target.element_ids[j])]
+        for k in np.unique(src):
+            rv = region_nodal_vectors(element, fe_model.mesh, tris[src == k], lambda pts, ti: np.ones(len(pts)),
+                                      sign=float(target.sign[j]), kernel_proof=kernel_proof)
+            at = np.array([row[int(n)] for n in rv.node_ids], dtype=np.int64)
+            rows.append((6 * at[:, None] + np.arange(6)).ravel()); cols.append(np.full(at.size * 6, int(k)))
+            values.append(np.asarray(rv.vectors, dtype=float).ravel())
+    return sparse.csr_matrix((np.concatenate(values), (np.concatenate(rows), np.concatenate(cols))),
+                             shape=(6 * len(node_ids), int(n_panels)))
+
+
 def wet_region_nodal(fe_model, node_ids, target: TargetCells, pose: MeanPose, magnitude_world, kernel_proof=None):
     """Direct field on the mean WET region of each element: ``magnitude_world(points_world) -> (m,)`` (affine hydrostatics)."""
     from anyfesolver.floating_pressure_regions import region_nodal_vectors
@@ -275,4 +408,7 @@ def wet_region_nodal(fe_model, node_ids, target: TargetCells, pose: MeanPose, ma
 
 
 def source_triangles_closed(source: SourceManifest):
-    return source.vertices, source.faces[:, :3]
+    if source.faces[:, 2].tolist() == source.faces[:, 3].tolist():
+        return source.vertices, source.faces[:, :3]
+    triangles = np.array([t for polygon in source.triangles for t in ov.fan_triangles(polygon)])
+    return triangles.reshape(-1, 3), np.arange(triangles.size // 3).reshape(-1, 3)
