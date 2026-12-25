@@ -18,6 +18,8 @@ def wait(qapp,predicate,seconds=40):
     while not predicate():
         if time.monotonic()>deadline:raise AssertionError('Qt wave calculation did not finish')
         QTest.qWait(50);qapp.processEvents()
+    # A worker stops before the window has received its queued signals: deliver them before the caller looks.
+    qapp.processEvents()
 
 
 def opened(window,qapp):
