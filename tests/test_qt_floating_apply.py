@@ -59,7 +59,7 @@ class App:
         self.statuses.append(text)
 
 
-def test_real_apply_click_selected_interval_worker_reopen_undo_redo_and_shared_plot_navigation(qapp, tmp_path):
+def test_real_apply_click_selected_interval_worker_reopen_undo_redo_and_shared_plot_navigation(qapp, tmp_path, monkeypatch):
     project, faces = pipe.box_project()
     mesh = pipe.meshed(project, pipe.BASE)
     app = App(project, mesh, tmp_path / 'p.anyfem')
@@ -142,10 +142,18 @@ def test_real_apply_click_selected_interval_worker_reopen_undo_redo_and_shared_p
         dialog.grab().save(str(Path(evidence) / 'floating-dialog.png'))
 
     # the REAL Apply click: production worker reopens/validates (no BEM), then the command runs in the app
+    # The job is over when the window has received the worker's `finished` signal, which it gets after `completed`/`failed`.
+    # `isRunning()` is no such sign: it turns false in the worker while those signals still wait for the window's thread.
+    ended, bind = [], dialog._bind_runner
+
+    def bind_and_watch(runner, stage):
+        bind(runner, stage)                                      # the dialog's own slots first, before the worker starts
+        runner.finished.connect(lambda: ended.append((runner, stage)))
+    monkeypatch.setattr(dialog, '_bind_runner', bind_and_watch)
     QTest.mouseClick(dialog.apply_button, Qt.LeftButton)
     # a refused job ends too: stop waiting, and let the next line say what it reported
-    wait(qapp, lambda: NAME in project.load_cases or dialog.result() == QDialog.Accepted
-         or not dialog.runner.isRunning(), seconds=90)
+    wait(qapp, lambda: ended, seconds=90)
+    assert ended == [(dialog.runner, 'apply')]
     assert NAME in project.load_cases, dialog.status.text()
     history = fa.floating_history_of(project.load_cases[NAME])
     assert history.times == (1.0, 2.0, 3.0) and history.selected_window == (1.0, 3.0)
