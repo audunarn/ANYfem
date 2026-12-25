@@ -407,7 +407,10 @@ def _real_convert(tmp_path, monkeypatch, plan, names, workers, timeout=120):
         error = caught
     seconds = time.perf_counter() - started
     helpers = [int(file.name) for file in (tool/"helpers").iterdir()]
-    surviving = [pid for pid in helpers if _alive(pid)]
+    # A killed helper is gone only when the system has collected it, an instant later.  It would sleep for 60 s.
+    end = time.monotonic() + 5
+    while (surviving := [pid for pid in helpers if _alive(pid)]) and time.monotonic() < end:
+        time.sleep(0.01)
     for pid in surviving:  # only helpers this test's own stand-in started and recorded
         if os.name == "nt":
             subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
