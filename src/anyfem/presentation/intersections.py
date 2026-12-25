@@ -311,8 +311,48 @@ def mesh_intersections(mesh) -> IntersectionSet:
                            complete=not tied, note=note, plate_edges=plate_edges, edge_seams=seams)
 
 
-def intersect_snapshot_project(*, project, progress=None, cancellation_token=None) -> IntersectionSet:
+def shared_intersections(project, handover) -> IntersectionSet | None:
+    """The same lines from the plan a mesh job makes or already made; None when the two may differ.
+
+    A mesh leaves out members without a beam section, and some models are planned on another route.
+    """
+    import anygeometry
+    from .._batch_prepare import make_policy
+    from ..structural_preparation import batch_operands, seam_policy_of
+    geometry = project.geometry
+    owned = {use.edge_id for use in geometry.member_edge_uses.values()}
+    seam_policy = seam_policy_of(project.native_mesh_settings)
+    if (not geometry.faces or seam_policy is not None or not owned >= set(project.edge_sections)
+            or project.mesh_members() != set(geometry.members)):
+        return None
+    policy = make_policy(None, seam_policy)
+    try:
+        working = project.extract_mesh_closure(**handover.closure_options).working_model
+        operands = batch_operands(working, tuple(sorted(working.members)))
+        if not handover.transferable(working, operands, policy):
+            return None
+        plan = handover.adopt(working, operands, policy)
+        if plan is None:
+            plan = anygeometry.plan_intersections(working, operands, policy=policy)
+            handover.record(plan)
+    except anygeometry.GeometryError:
+        return None                             # the authored model gives the refusal its own numbers
+    return _from_plan(working, plan, topology_intersections(project))
+
+
+@dataclass(frozen=True)
+class SharedIntersections:
+    lines: IntersectionSet
+    plan: object = None                         # a PlanPacket made on the way, for the next mesh
+
+
+def intersect_snapshot_project(*, project, plan_request=None, progress=None, cancellation_token=None):
     """Importable entry point for the application worker process."""
     if progress is not None:
         progress("Calculating internal intersections")
-    return geometry_intersections(project)
+    if plan_request is None:
+        return geometry_intersections(project)
+    from ..plan_handover import PlanHandover
+    handover = PlanHandover(plan_request)
+    lines = shared_intersections(project, handover)
+    return SharedIntersections(geometry_intersections(project) if lines is None else lines, handover.produced)

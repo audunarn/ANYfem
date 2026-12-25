@@ -6,7 +6,7 @@ from dataclasses import replace
 from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 
-from ...presentation.intersections import IntersectionSet, topology_intersections
+from ...presentation.intersections import IntersectionSet, SharedIntersections, topology_intersections
 from .geometry_cleaner import DiagnosisWorker, _retain_worker, connect_worker_shutdown
 
 
@@ -17,12 +17,14 @@ def _mouse_buttons():
 class IntersectionWorker(DiagnosisWorker):
     """The owned worker process of the geometry cleaner, with the intersection query."""
 
+    plan_request = None
+
     def __init__(self, snapshot):
         super().__init__(snapshot, None)
 
     def _call(self):
         from ...presentation.intersections import intersect_snapshot_project
-        return intersect_snapshot_project, {}, "background"
+        return intersect_snapshot_project, {"plan_request": self.plan_request}, "background"
 
 
 class InternalIntersections(QObject):
@@ -84,6 +86,7 @@ class InternalIntersections(QObject):
         try:
             from ...geometry_diagnosis_worker import snapshot_project_for_diagnosis
             worker = IntersectionWorker(snapshot_project_for_diagnosis(self.app.project))
+            worker.plan_request = self.app.intersection_plans.request(self.app.project)
         except Exception as error:
             self._fail(str(error))
             return
@@ -98,6 +101,9 @@ class InternalIntersections(QObject):
         if worker is not self.worker:
             return
         self.worker = None
+        if isinstance(result, SharedIntersections):
+            self.app.intersection_plans.offer(result.plan)
+            result = result.lines
         if not self._is_current():
             return                      # the redraw after the edit starts the next calculation
         if isinstance(result, IntersectionSet):

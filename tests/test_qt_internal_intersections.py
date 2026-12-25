@@ -232,3 +232,19 @@ def test_new_project_and_close_cancel_the_worker(window, qapp, held):
     wait(qapp, lambda: held, 5)
     window.session.mark_saved(); window.new_project()
     assert held[0].cancelled
+
+
+def test_a_mesh_made_after_the_view_reuses_its_plan_and_an_edit_does_not(window, qapp):
+    crossing(window)
+    window._model_colour_actions["intersections"].trigger()
+    wait(qapp, lambda: window._intersection_view._done)
+    used = []
+    for size in (1., .5):
+        record = window.generate_mesh_async(size)
+        wait(qapp, lambda: window.project.mesh_records[record.id].status not in ("running", "queued"))
+        used.append(window.project.mesh_records[record.id].summary["execution"]["intersections"])
+    window.run(cmd.AddPlate([window.run(cmd.AddPoint(*point)) for point in ((3, -1, -1), (3, 5, -1), (3, 5, 1), (3, -1, 1))]))
+    record = window.generate_mesh_async(1.)
+    wait(qapp, lambda: window.project.mesh_records[record.id].status not in ("running", "queued"))
+    used.append(window.project.mesh_records[record.id].summary["execution"]["intersections"])
+    assert used == ["reused", "reused", "calculated"]

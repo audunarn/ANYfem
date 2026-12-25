@@ -298,6 +298,71 @@ def _candidate_pairs(
     return tuple(pairs)
 
 
+def batch_operands(geometry, active_members) -> tuple:
+    """What one preparation plans together: every plate, by its Sheet where it has one, and the given members."""
+    owned_faces = {geometry.face_uses[use].face_id for sheet in geometry.sheets.values()
+                   for use in sheet.face_use_ids}
+    operands = (*[geometry.handle("sheet", sheet) for sheet in sorted(geometry.sheets)],
+                *[geometry.handle("face", face) for face in sorted(set(geometry.faces) - owned_faces)],
+                *[geometry.handle("member", member) for member in active_members])
+    # The bounded NURBS owner accepts complete face scopes. A Sheet selector
+    # otherwise dispatches this exact same geometry to the legacy bilinear
+    # contact service. This selector hint grants no geometric authority: the
+    # complete public batch plan qualifies exact supports, references and every
+    # original face/pair. Raw topology Coons profiles acquire their exact chart
+    # in that owner route, so the generic chart service cannot precede it.
+    from anygeometry import Plane, CoonsSurface
+    from anygeometry.nurbs import NurbsSurface, NurbsCurve
+    bounded_hint = (not active_members
+        and sum(isinstance(face.surface, Plane) for face in geometry.faces.values()) == 1
+        and any(isinstance(face.surface, NurbsSurface)
+            or isinstance(face.parameterization, NurbsSurface)
+            or isinstance(face.surface, CoonsSurface) and any(
+                isinstance(geometry.edges[use.edge].curve, NurbsCurve)
+                for use in face.loop)
+            for face in geometry.faces.values()))
+    faces = tuple(geometry.faces.values())
+    # Necessary family hint only: the public batch owner still proves the
+    # complete material relation, source binding and actual CONNECT ownership.
+    same_support_hint = (not active_members and len(faces) >= 2
+        and all(type(face.surface) is NurbsSurface
+            and (face.parameterization is None or face.parameterization is face.surface)
+            for face in faces)
+        and all(face.surface == faces[0].surface for face in faces))
+    if bounded_hint or same_support_hint:
+        operands = tuple(geometry.handle('face', face) for face in sorted(geometry.faces))
+    return operands
+
+
+class _NotAdopted(Exception):
+    """The owner refused the handed-over plan; nothing has been applied."""
+
+
+def _adopted_state(geometry, operands, handover, cancellation_check, seam_policy):
+    """Apply the plan handed over by an earlier calculation, or None (geometry untouched) without a usable one."""
+    if handover is None or handover.request.packet is None:
+        return None
+    from . import thread_route
+    from ._batch_prepare import plan_apply_phase
+    from ._preparation_context import _record_preparation_plan
+
+    def source(policy):
+        plan = handover.adopt(geometry, operands, policy)
+        if plan is None:
+            raise _NotAdopted
+        return plan
+
+    try:
+        state = plan_apply_phase(geometry, operands, cancellation_check=cancellation_check,
+                                 record_plan=_record_preparation_plan, plan_source=source, seam_policy=seam_policy)
+    except _NotAdopted:
+        return None
+    problem = thread_route._genuine_proof(geometry)
+    if problem:     # the owner's own apply just ran, so this should never happen, and there is no sound way back
+        raise thread_route.AdoptedPreparationFailed(f"reused intersection plan failed the owner proof check: {problem}")
+    return state
+
+
 def prepare_structural_connectivity(
     geometry,
     *,
@@ -306,6 +371,7 @@ def prepare_structural_connectivity(
     member_ids: Iterable[int] | None = None,
     cancellation_check: Callable[[str], None] | None = None,
     seam_policy: str | None = None,
+    handover=None,
 ) -> StructuralPreparationReport:
     """Declare every qualified plate/beam connection on ``geometry``.
 
@@ -325,6 +391,8 @@ def prepare_structural_connectivity(
     silently welded or ignored.  ``member_ids`` limits beam connectivity to
     active FE members; generated but unassigned construction members remain
     available in the editable model without entering this mesh job.
+    ``handover`` (a :class:`~anyfem.plan_handover.PlanHandover`) may supply the plan of an earlier
+    calculation of this model, and keeps the plan made here for a later one.
     """
 
     # Keep headless project imports available with published owner versions.
@@ -429,27 +497,8 @@ def prepare_structural_connectivity(
                     )
                 report.working_revision = int(geometry.revision)
                 return report
-    owned_faces = {geometry.face_uses[use].face_id for sheet in geometry.sheets.values()
-                   for use in sheet.face_use_ids}
-    operands = (*[geometry.handle("sheet", sheet) for sheet in sorted(geometry.sheets)],
-                *[geometry.handle("face", face) for face in sorted(set(geometry.faces) - owned_faces)],
-                *[geometry.handle("member", member) for member in active_members])
-    # The bounded NURBS owner accepts complete face scopes. A Sheet selector
-    # otherwise dispatches this exact same geometry to the legacy bilinear
-    # contact service. This selector hint grants no geometric authority: the
-    # complete public batch plan qualifies exact supports, references and every
-    # original face/pair. Raw topology Coons profiles acquire their exact chart
-    # in that owner route, so the generic chart service cannot precede it.
-    from anygeometry import Plane, CoonsSurface
-    from anygeometry.nurbs import NurbsSurface, NurbsCurve
-    bounded_hint = (not active_members
-        and sum(isinstance(face.surface, Plane) for face in geometry.faces.values()) == 1
-        and any(isinstance(face.surface, NurbsSurface)
-            or isinstance(face.parameterization, NurbsSurface)
-            or isinstance(face.surface, CoonsSurface) and any(
-                isinstance(geometry.edges[use.edge].curve, NurbsCurve)
-                for use in face.loop)
-            for face in geometry.faces.values()))
+    from anygeometry import Plane
+    from anygeometry.nurbs import NurbsSurface
     if (not active_members and not geometry.junctions and not geometry.attachments
             and len(geometry.face_uses) == len(geometry.faces)
             and set(_face_sheet_map(geometry)) == set(geometry.faces)
@@ -464,30 +513,29 @@ def prepare_structural_connectivity(
                 report.working_revision = geometry.revision
                 report.diagnostics.append("Separated finite planar and NURBS source faces by their control hulls")
                 return report
-    faces = tuple(geometry.faces.values())
-    # Necessary family hint only: the public batch owner still proves the
-    # complete material relation, source binding and actual CONNECT ownership.
-    same_support_hint = (not active_members and len(faces) >= 2
-        and all(type(face.surface) is NurbsSurface
-            and (face.parameterization is None or face.parameterization is face.surface)
-            for face in faces)
-        and all(face.surface == faces[0].surface for face in faces))
-    if bounded_hint or same_support_hint:
-        operands = tuple(geometry.handle('face', face) for face in sorted(geometry.faces))
+    operands = batch_operands(geometry, active_members)
     from . import thread_route
     from ._batch_prepare import plan_apply_phase, report_rows_phase
     from ._preparation_context import _record_preparation_plan
+    record = _record_preparation_plan
+    if handover is not None:
+        def record(plan):
+            _record_preparation_plan(plan)
+            handover.record(plan)
     try:
         # Child-process planning: from the start when switched on, by default only beside an ordinary planner that takes
         # long.  This process adopts the plan through the owner's verified adoption API and applies it; None means: run the
         # ordinary in-process path below.
-        state = thread_route.try_prepare(geometry, operands, cancellation_check=cancellation_check, seam_policy=seam_policy)
+        state = _adopted_state(geometry, operands, handover, cancellation_check, seam_policy)
+        if state is None:
+            state = thread_route.try_prepare(geometry, operands, cancellation_check=cancellation_check,
+                                             seam_policy=seam_policy)
         if state is None:
             state = thread_route.late_prepare(geometry, operands, cancellation_check=cancellation_check,
-                                              record_plan=_record_preparation_plan, seam_policy=seam_policy)
+                                              record_plan=record, seam_policy=seam_policy)
         if state is None:
             state = plan_apply_phase(geometry, operands, cancellation_check=cancellation_check,
-                                     record_plan=_record_preparation_plan, seam_policy=seam_policy)
+                                     record_plan=record, seam_policy=seam_policy)
     except GeometryError as error:
         if "positive-area" in str(error):
             raise StructuralPreparationError(

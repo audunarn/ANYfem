@@ -2405,6 +2405,18 @@ class Project:
         return ((staged_trim is not None and staged_trim(geometry))
                 or (classify is not None and classify(geometry)))
 
+    def mesh_members(self) -> set[int]:
+        """Structural members with a beam section on at least one edge; the others are not meshed."""
+        return {member_id for edge_id in self.beam_edges for member_id in self.geometry.members_using_edge(edge_id)}
+
+    def extract_mesh_closure(self, **options):
+        """The detached working model a mesh is prepared on: every plate and Sheet, and the beams."""
+        geometry = self.geometry
+        handles = [geometry.handle(kind, identifier) for kind, identifiers in (
+            ("face", geometry.faces), ("edge", self.beam_edges), ("sheet", geometry.sheets),
+            ("member", self.mesh_members())) for identifier in sorted(identifiers)]
+        return extract_model_closure(geometry, handles, include_structural_closure=True, include_features=False, **options)
+
     def generate_mesh(self, target_size: float | None = None, **options) -> Mesh:
         """Mesh every plate, plus every line carrying a beam.
 
@@ -2521,6 +2533,7 @@ class Project:
         change_set: object | None = None,
         cancellation_check: Callable[[str], None] | None = None,
         _source_cancellation=None,
+        _plan_handover=None,
         execution_policy: object | None = None,
         pool_lease: object | None = None,
     ) -> Mesh:
@@ -2538,6 +2551,7 @@ class Project:
         used in-process only and never transported into the Qt workbench.
         """
 
+        # ``_plan_handover`` comes from a mesh job; see anyfem.plan_handover.
         self._last_mesh_execution: dict[str, object] = {
             "route": "serial",
             "workers": None,
@@ -2736,29 +2750,7 @@ class Project:
             if not is_cancellation_signal(_source_cancellation):
                 raise ProjectError("source cancellation requires an owner-issued signal")
             source_check = _source_cancellation
-        source_members = {
-            member_id
-            for edge_id in self.beam_edges
-            for member_id in source_geometry.members_using_edge(edge_id)
-        }
-        closure_handles = tuple(
-            [
-                source_geometry.handle("face", identifier)
-                for identifier in sorted(source_geometry.faces)
-            ]
-            + [
-                source_geometry.handle("edge", identifier)
-                for identifier in self.beam_edges
-            ]
-            + [
-                source_geometry.handle("sheet", identifier)
-                for identifier in sorted(source_geometry.sheets)
-            ]
-            + [
-                source_geometry.handle("member", identifier)
-                for identifier in sorted(source_members)
-            ]
-        )
+        source_members = self.mesh_members()
         cache_key = (
             id(source_geometry), str(source_geometry.model_id),
             int(source_geometry.revision),
@@ -2793,12 +2785,7 @@ class Project:
             preparation = deepcopy(cached[2])
             preparation_runtime = {}
         else:
-            closure = extract_model_closure(
-                source_geometry,
-                closure_handles,
-                include_structural_closure=True,
-                include_features=False,
-            )
+            closure = self.extract_mesh_closure(**({} if _plan_handover is None else _plan_handover.closure_options))
         if not cache_hit:
             # Planar input keeps the scalar bound without source publication;
             # a curved route needs both owner services or is refused.
@@ -2846,6 +2833,7 @@ class Project:
                         member_ids=working_member_ids,
                         cancellation_check=cancellation_check,
                         seam_policy=seam_policy,
+                        **({} if _plan_handover is None else {"handover": _plan_handover}),
                     )
             except StructuralPreparationError as error:
                 raise _StructuralMeshPreparationError(error, preparation_runtime) from error
@@ -3269,6 +3257,8 @@ class Project:
             raise ProjectError("source geometry changed during mesh generation; stale result rejected")
         owner_parallel = getattr(mesh, "hybrid_diagnostics", {}).get("parallel")
         self._last_mesh_execution["preparation_cache_hit"] = cache_hit
+        if _plan_handover is not None:
+            self._last_mesh_execution["intersections"] = _plan_handover.outcome
         if isinstance(owner_parallel, Mapping) and "used" in owner_parallel:
             used = bool(owner_parallel["used"])
             runtime = owner_parallel.get("runtime", {})
