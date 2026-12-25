@@ -1181,12 +1181,12 @@ class WorkbenchWorkflow:
 
     def _poll_mesh_jobs(self) -> None:
         for event in self.mesh_task_manager.poll():
+            if event.kind == "failed":
+                plan_shelf(self).job_failed(event.message)
             record = self.project.mesh_records.get(event.job_id)
             if record is None:
                 continue
             submission = self._mesh_submissions.get(record.id)
-            if event.kind == "failed":
-                plan_shelf(self).job_failed(event.message)
             review_pending = event.kind == "completed" and submission is not None and submission.candidate_review is not None
             if not review_pending:
                 self._observe_run_event("mesh", event)

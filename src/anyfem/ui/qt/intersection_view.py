@@ -50,7 +50,8 @@ class InternalIntersections(QObject):
         self._key = None
         self._current = None
         self._done = False
-        self._asked = False
+        self._asked = False         # the button started it; with live calculation on every start is automatic
+        self._failed = False
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._start)
@@ -93,6 +94,8 @@ class InternalIntersections(QObject):
 
     def follow_setting(self):
         """Switching live calculation off stops a calculation that nobody asked for."""
+        if self.live:
+            self._asked = False
         if self.running and not self._wanted():
             self._stop()
         self._report()
@@ -104,8 +107,8 @@ class InternalIntersections(QObject):
             self._stop()
         else:
             self.lines()                        # first the present model, which drops an earlier request
-            if self._done and not self._current.complete:
-                self._done = False              # try again after a failure
+            if self._done and self._failed:
+                self._done = self._failed = False           # try again
                 self._current = topology_intersections(self.app.project)
             self._asked = True
         self.app.set_model_colour_mode("intersections")
@@ -119,12 +122,16 @@ class InternalIntersections(QObject):
     def cancel(self):
         self._stop()
         self._key = self._current = None
-        self._done = self._asked = False
+        self._done = self._asked = self._failed = False
+        if not getattr(self.app, "_closing", False):
+            self._report()
 
     def _start(self):
         if self.worker is not None or self._done or not self._is_current() or not self._wanted():
             return
         if getattr(self.app, "_model_colour_mode", None) != "intersections":
+            self._asked = False
+            self._report()                      # shown again, the view starts anew or waits for the button
             return
         if _mouse_buttons() != Qt.NoButton:
             self._timer.start(self.RETRY_MS)
@@ -161,6 +168,7 @@ class InternalIntersections(QObject):
             self._fail(result)
 
     def _fail(self, message):
+        self._failed = True
         self._finish(replace(self._current, complete=False,
                              note=f"Only shared edges are shown. The other crossings could not be calculated: {message}"))
 

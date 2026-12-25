@@ -271,6 +271,48 @@ def test_switching_live_calculation_off_stops_it_and_on_starts_it(window, qapp, 
     assert held[1].cancelled                                           # also while another view is shown
 
 
+def test_the_button_keeps_a_finished_result_that_is_marked_incomplete(window, qapp, held):
+    from dataclasses import replace
+    from anyfem.presentation.intersections import geometry_intersections
+    crossing(window); window.panels["Visualization"].live_intersections.click()
+    button = window.panels["Visualization"].calculate_intersections
+    button.click(); wait(qapp, lambda: held, 5)
+    found = replace(geometry_intersections(window.project), complete=False, note="1 curved contact may not be drawn")
+    window._intersection_view._received(held[0], found)
+    button.click(); settle(qapp)
+    assert len(held) == 1 and len(joints(window)) == 1 and "curved contact" in note(window)
+
+
+def test_live_calculation_takes_over_a_requested_one(window, qapp, held):
+    crossing(window); panel = window.panels["Visualization"]; panel.live_intersections.click()
+    panel.calculate_intersections.click(); wait(qapp, lambda: held, 5)
+    panel.live_intersections.click(); settle(qapp)
+    assert len(held) == 1 and not held[0].cancelled and not panel.calculate_intersections.isEnabled()
+    panel.live_intersections.click(); settle(qapp)
+    assert held[0].cancelled and len(held) == 1 and panel.calculate_intersections.text() == "Calculate now"
+
+
+def test_leaving_the_view_before_the_start_leaves_a_usable_button(window, qapp, monkeypatch):
+    from anyfem.ui.qt import intersection_view as module
+    monkeypatch.setattr(InternalIntersections, "DELAY_MS", 30)
+    monkeypatch.setattr(module, "IntersectionWorker", lambda snapshot: pytest.fail("started outside the view"))
+    crossing(window); button = window.panels["Visualization"].calculate_intersections
+    window.set_model_colour_mode("intersections"); assert not button.isEnabled()
+    window.set_model_colour_mode("default"); settle(qapp)
+    assert button.isEnabled() and window._intersection_view.worker is None
+
+
+def test_the_button_works_from_the_mesh_view_and_a_new_project_resets_it(window, qapp, held):
+    crossing(window); panel = window.panels["Visualization"]; panel.live_intersections.click()
+    record = window.generate_mesh_async(1.)
+    wait(qapp, lambda: window.project.mesh_records[record.id].status not in ("running", "queued"))
+    window.show_mesh(); assert window._view_mode == "mesh"
+    panel.calculate_intersections.click(); wait(qapp, lambda: held, 5)
+    assert window._view_mode == "geometry" and panel.calculate_intersections.text() == "Stop"
+    window.session.mark_saved(); window.new_project()
+    assert held[0].cancelled and panel.calculate_intersections.text() == "Calculate now"
+
+
 def test_manual_calculation_is_saved_with_the_project_and_reset_restores_live(window, qapp, held):
     crossing(window); panel = window.panels["Visualization"]; controls = panel.presentation_controls
     panel.live_intersections.click(); saved = controls.record()
