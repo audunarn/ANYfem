@@ -1049,7 +1049,7 @@ def _late_race(geometry, operands, cancellation_check, seam_policy) -> Optional[
 
 
 def late_prepare(geometry, operands, *, cancellation_check: Optional[Callable[[str], None]] = None, record_plan=None,
-                 seam_policy=None):
+                 seam_policy=None, planner=None):
     """Plan here as always and, when that takes long, also in the child; apply the first plan in this process.
 
     Returns the applied ``BatchState``, or None when the call is not eligible (then nothing has happened).  Same contract as
@@ -1065,6 +1065,8 @@ def late_prepare(geometry, operands, *, cancellation_check: Optional[Callable[[s
 
     def plan_source(policy):
         try:
+            if planner is not None:             # the ordinary planner of this process, with the steps of an earlier plan
+                return planner(geometry, operands, policy)
             return anygeometry.plan_intersections(geometry, operands, policy=policy)
         except _LatePlanReady:
             pass

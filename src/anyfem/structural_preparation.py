@@ -517,9 +517,12 @@ def prepare_structural_connectivity(
     operands = batch_operands(geometry, active_members)
     from . import thread_route
     from ._batch_prepare import plan_apply_phase, report_rows_phase
-    from ._preparation_context import _record_preparation_plan
-    record = _record_preparation_plan
+    from ._preparation_context import _preparation_evidence, _record_preparation_plan
+    record, planner = _record_preparation_plan, None
     if handover is not None:
+        if not _preparation_evidence.get():     # an evidence run calculates every step itself
+            planner = handover.plan             # the ordinary planner, which keeps the steps an edit did not touch
+
         def record(plan):
             _record_preparation_plan(plan)
             handover.record(plan)
@@ -533,10 +536,11 @@ def prepare_structural_connectivity(
                                              seam_policy=seam_policy)
         if state is None:
             state = thread_route.late_prepare(geometry, operands, cancellation_check=cancellation_check,
-                                              record_plan=record, seam_policy=seam_policy)
+                                              record_plan=record, seam_policy=seam_policy, planner=planner)
         if state is None:
             state = plan_apply_phase(geometry, operands, cancellation_check=cancellation_check,
-                                     record_plan=record, seam_policy=seam_policy)
+                                     record_plan=record, seam_policy=seam_policy,
+                                     plan_source=None if planner is None else lambda policy: planner(geometry, operands, policy))
         if handover is not None:
             handover.searched()
     except GeometryError as error:

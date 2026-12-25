@@ -351,7 +351,7 @@ def test_new_project_and_close_cancel_the_worker(window, qapp, held):
     assert held[0].cancelled
 
 
-def test_a_mesh_made_after_the_view_reuses_its_plan_and_an_edit_does_not(window, qapp):
+def test_a_mesh_made_after_the_view_reuses_its_plan_and_after_an_edit_its_steps(window, qapp):
     crossing(window)
     window._model_colour_actions["intersections"].trigger()
     wait(qapp, lambda: window._intersection_view._done)
@@ -364,4 +364,4 @@ def test_a_mesh_made_after_the_view_reuses_its_plan_and_an_edit_does_not(window,
     record = window.generate_mesh_async(1.)
     wait(qapp, lambda: window.project.mesh_records[record.id].status not in ("running", "queued"))
     used.append(window.project.mesh_records[record.id].summary["execution"]["intersections"])
-    assert used == ["reused", "reused", "calculated"]
+    assert used[:2] == ["reused", "reused"] and used[2].startswith("updated (")

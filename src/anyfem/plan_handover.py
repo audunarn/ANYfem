@@ -7,12 +7,16 @@ the packet against the worker's own model, operands and policy, so a stale packe
 found again.  Applying the plan is never skipped; receipts and proofs are made in the process that uses them.
 
 Both processes must extract the same working document, so each model state gets one random ``working_id``.
+
+After an edit the plan no longer fits, but most of its steps do.  The worker therefore also sends back the steps of
+its calculation (``anygeometry.IntersectionReuse``), and the next calculation gets them along.
+ANYgeometry uses a step again only when its complete input is the same, so the plan is that of a full calculation.
 """
 from __future__ import annotations
 
 import inspect
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from uuid import uuid4
 
 from anygeometry.errors import GeometryError
@@ -21,8 +25,9 @@ from anygeometry.errors import GeometryError
 @dataclass(frozen=True, repr=False)
 class PlanPacket:
     working_id: str
-    source_checksum: str
-    data: bytes
+    source_checksum: str | None
+    data: bytes | None                          # the plan of this very state
+    steps: bytes | None = None                  # the steps behind it, for later states
 
 
 @dataclass(frozen=True)
@@ -31,17 +36,20 @@ class PlanRequest:
 
     working_id: str
     packet: PlanPacket | None = None
+    steps: bytes | None = None
 
 
+STEPS_LIMIT = 32 * 1024 * 1024                  # they travel with every calculation after an edit
 PROOF_FAILED = "reused intersection plan failed the owner proof check"
 
 
 class PlanShelf:
-    """The application's side: at most one plan, for one state of one model."""
+    """The application's side: at most one plan, for one state of one model, and the steps of the last calculation."""
 
     def __init__(self):
         self._geometry = lambda: None
-        self._state = self._working_id = self._packet = None
+        self._state = self._working_id = self._packet = self._steps = None
+        self._given = set()                     # every name given out here
 
     def request(self, project) -> PlanRequest:
         from .structural_preparation import seam_policy_of
@@ -50,17 +58,22 @@ class PlanShelf:
         if self._geometry() is not geometry or self._state != state:
             self._geometry, self._state = weakref.ref(geometry), state
             self._working_id, self._packet = str(uuid4()), None
-        return PlanRequest(self._working_id, self._packet)
+            self._given.add(self._working_id)
+        return PlanRequest(self._working_id, self._packet, self._steps if self._packet is None else None)
 
     def offer(self, packet: PlanPacket | None) -> None:
-        """Keep a worker's plan; one for an earlier model state has another name and is dropped."""
-        if packet is not None and packet.working_id == self._working_id:
-            self._packet = packet
+        """Keep a worker's plan; one for an earlier model state has another name and is dropped, but not its steps."""
+        if packet is None or packet.working_id not in self._given:
+            return
+        if packet.steps is not None:
+            self._steps = packet.steps
+        if packet.data is not None and packet.working_id == self._working_id:
+            self._packet = replace(packet, steps=None)
 
     def job_failed(self, message) -> None:
         """Do not hand out again a plan that failed after it was applied; the next job calculates."""
         if PROOF_FAILED in str(message):
-            self._packet = None
+            self._packet = self._steps = None
 
 
 def plan_shelf(app) -> PlanShelf:
@@ -83,12 +96,49 @@ class PlanHandover:
     def __init__(self, request: PlanRequest):
         self._owner = _owner()
         self.request = request
-        self.produced: PlanPacket | None = None
-        self.outcome = "not needed"             # then "calculated" (and why a given plan was refused) or "reused"
+        self._plan = None
+        self._store = self._used = None
+        self.outcome = "not needed"             # then "calculated" (and why a given plan was refused), "updated" or "reused"
 
     @property
     def closure_options(self) -> dict:
         return {} if self._owner is None else {"model_id": self.request.working_id}
+
+    @property
+    def produced(self) -> PlanPacket | None:
+        """What this job has for the application's shelf."""
+        steps = None
+        if self._used:
+            try:
+                steps = self._store.to_bytes()
+            except GeometryError:
+                pass
+        if self._plan is None and steps is None:
+            return None
+        checksum, data = self._plan or (None, None)
+        return PlanPacket(self.request.working_id, checksum, data, steps)
+
+    def plan(self, geometry, operands, policy):
+        """``anygeometry.plan_intersections``, with the steps of earlier calculations where the owner has that."""
+        import anygeometry
+        reuse = None if self._owner is None else getattr(anygeometry, "IntersectionReuse", None)
+        if reuse is None:
+            return anygeometry.plan_intersections(geometry, operands, policy=policy)
+        if self._store is None:
+            try:
+                self._store = None if self.request.steps is None else reuse.from_bytes(self.request.steps)
+            except GeometryError:               # another installation, or damaged
+                pass
+            if self._store is None:
+                self._store = reuse(max_bytes=STEPS_LIMIT)
+        self._used = True
+        plan = anygeometry.plan_intersections(geometry, operands, policy=policy, reuse=self._store)
+        report = self._store.report
+        counts = [getattr(report, kind) for kind in ("face_pair", "axis_face", "axis_axis", "arrangement")]
+        same, new = sum(count.reused for count in counts), sum(count.calculated for count in counts)
+        if same and self.outcome == "not needed":
+            self.outcome = f"updated ({same} of {same + new} steps unchanged)"
+        return plan
 
     def adopt(self, geometry, operands, policy):
         """The given plan, checked by its owner against this process's model, or None."""
@@ -119,7 +169,7 @@ class PlanHandover:
             data = self._owner.encode_intersection_plan(plan, job_id=self.request.working_id)
         except self._owner.PlanAdoptionRefused:
             return
-        self.produced = PlanPacket(self.request.working_id, plan.source_checksum, data)
+        self._plan = plan.source_checksum, data
 
     def transferable(self, geometry, operands, policy) -> bool:
         """Whether the owner would accept any plan for this model; decided before it looks at the packet."""
