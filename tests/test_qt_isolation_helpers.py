@@ -173,8 +173,9 @@ def test_settings_built_with_only_a_parent_are_redirected():
         assert settings.parent() is parent
 
 
-@pytest.mark.parametrize("turn", ["leaves Shift down", "starts without it"])
-def test_a_simulated_shift_click_does_not_reach_the_next_test(turn):
+# Each case starts with what the one before left: without the cleanup after each test the second one fails.
+@pytest.mark.parametrize("keys", [("Shift",), ("Control",), ("Shift", "Control"), ("Alt",)], ids="+".join)
+def test_simulated_modifier_keys_do_not_reach_the_next_test(keys):
     if os.environ.get("ANYFEM_RUN_QT_TESTS") != "1":
         pytest.skip("Qt opt-in")
     from PySide6.QtCore import Qt
@@ -182,8 +183,15 @@ def test_a_simulated_shift_click_does_not_reach_the_next_test(turn):
     from PySide6.QtWidgets import QApplication, QWidget
     application = QApplication.instance() or QApplication([])
     assert application.keyboardModifiers() == Qt.NoModifier
-    widget = QWidget()
-    widget.show()
-    QTest.mouseClick(widget, Qt.LeftButton, Qt.ShiftModifier)
-    widget.close()
-    assert application.keyboardModifiers() == Qt.ShiftModifier      # what the cleanup after each test is for
+    held = Qt.NoModifier
+    for key in keys:
+        held |= getattr(Qt, key + "Modifier")
+    for cleaned in (True, False):                   # by the helper, then by the fixture after this test
+        widget = QWidget()
+        widget.show()
+        QTest.mouseClick(widget, Qt.LeftButton, held)
+        widget.close()
+        assert application.keyboardModifiers() == held
+        if cleaned:
+            _qt_isolation.release_modifiers()
+            assert application.keyboardModifiers() == Qt.NoModifier

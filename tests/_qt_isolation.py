@@ -168,4 +168,4 @@ def release_modifiers() -> None:
     from PySide6.QtCore import Qt
     if application.keyboardModifiers() != Qt.NoModifier:
         from PySide6.QtTest import QTest
-        QTest.keyRelease(widgets.QWidget(), Qt.Key_Shift)
+        QTest.keyRelease(widgets.QWidget(), Qt.Key_Shift)       # an event without modifiers clears them all
