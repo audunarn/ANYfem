@@ -20,4 +20,5 @@ do not tell which models gain. Measured with 4 threads from the start: 41 plates
 the same counts as a grid with columns inside its cells 12 to 15-17 s.
 
 **Cost:** every call that could use the second planner first writes the model once (3 to 80 ms in models of up to 111 faces, 0.1 s for the
-tripod). While both planners run: up to 4 more processor cores and a second process (about 800 MB for the 453-face tripod).
+tripod). While both planners run: up to 4 more processor cores and a second process (about 800 MB for the 453-face tripod), and the threads of this process take turns every
+0.2 ms instead of 5 ms (`sys.setswitchinterval`), so that starting the second planner is not held up; restored afterwards.

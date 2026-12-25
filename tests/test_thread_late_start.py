@@ -222,12 +222,13 @@ def test_threaded_plan_relieves_a_long_ordinary_planner_with_the_same_result(mon
 def test_background_work_is_not_starved_by_the_busy_planner(monkeypatch, host):
     """Measured before the shorter switch interval: reading and hashing the sources took 39 s beside a computing planner (0.08 s
     alone), because every file operation waits for the interpreter lock again; the child then came far too late."""
-    child, took = Child(monkeypatch), []
+    child, took, intervals = Child(monkeypatch), [], []
     child.gate.set()
 
     def health(python, *, cancellation_check=None, **kwargs):
         monkeypatch.setattr(tr, "_digest_cache", {})
         started = time.perf_counter()
+        intervals.append(sys.getswitchinterval())
         tr._parent_source_digest()
         took.append(time.perf_counter() - started)
         return tr.ChildOutcome(status=tr.OK, body={})
@@ -243,6 +244,37 @@ def test_background_work_is_not_starved_by_the_busy_planner(monkeypatch, host):
     tr.configure(late_start=0)
     prepare_structural_connectivity(crossing())
     assert tr.last_adoption["adopted"] is True and took[0] < 8.
+    assert intervals == [pytest.approx(tr.LATE_SWITCH_SECONDS)]
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_an_interrupt_while_the_thread_starts_leaves_nothing_behind(monkeypatch, host, when):
+    child, real_start = Child(monkeypatch), threading.Thread.start
+    child.gate.set()
+
+    def start(self):
+        if when == "after":
+            real_start(self)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(threading.Thread, "start", start)
+    held(monkeypatch, lambda: False)
+    tr.configure(late_start=0)
+    with pytest.raises(KeyboardInterrupt):
+        prepare_structural_connectivity(crossing())
+    assert not late_threads() and tr._switches["races"] == 0  # the fixture compares the interval
+
+
+def test_closing_twice_counts_once(monkeypatch, host):
+    child = Child(monkeypatch)
+    child.gate.set()
+    tr.configure(late_start=0)
+    model = crossing()
+    race = tr._late_race(model, tuple(model.handle("face", face) for face in sorted(model.faces)), None, None)
+    race.check("planning")
+    assert tr._switches["races"] == 1
+    race.close()
+    race.close()
+    assert tr._switches["races"] == 0
 
 
 def test_no_thread_to_be_had_leaves_the_ordinary_planner(monkeypatch, host):

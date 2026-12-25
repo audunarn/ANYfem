@@ -940,7 +940,7 @@ class _LateStart:
         self.packet: Optional[bytes] = None
         self.thread: Optional[threading.Thread] = None
         self.stop = threading.Event()
-        self.open, self.started = True, False
+        self.open, self.started, self.short = True, False, False
         self.begun = _late_clock()
 
     def check(self, phase: str) -> None:
@@ -952,15 +952,14 @@ class _LateStart:
             raise _LatePlanReady
         if not self.started and _late_clock() - self.begun >= self.delay:
             self.started = True
-            thread = threading.Thread(target=self._run, name=LATE_THREAD_NAME, daemon=True)
+            # ``close`` undoes both, also when an interrupt (Ctrl+C) arrives in between
+            self.thread = threading.Thread(target=self._run, name=LATE_THREAD_NAME, daemon=True)
+            self.short = True
             _short_switches(+1)
             try:
-                thread.start()
+                self.thread.start()
             except RuntimeError as exc:  # no more threads: the ordinary planner goes on alone
-                _short_switches(-1)
                 self.outcome = ChildOutcome(status=UNAVAILABLE, reason="cannot start the background thread: %s" % exc)
-            else:
-                self.thread = thread
 
     def _stopped(self, phase: str = "") -> None:
         if self.stop.is_set():
@@ -1001,10 +1000,12 @@ class _LateStart:
         global last_outcome
         self.open = False
         self.stop.set()
-        if self.thread is not None:
-            try:
+        try:
+            if self.thread is not None and self.thread.ident is not None:  # it did start
                 self.thread.join(LATE_CLOSE_SECONDS)
-            finally:
+        finally:
+            if self.short:
+                self.short = False
                 _short_switches(-1)
         if self.started:
             if self.thread is not None and self.thread.is_alive():
