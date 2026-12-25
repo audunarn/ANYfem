@@ -4918,7 +4918,8 @@ def _execute_analysis_job(
         elif "load_case" in resolved:
             build_options["load_case"] = resolved["load_case"]
         if analysis_name == "Modal":
-            build_options.update(load_case=_load_free_case(project), require_loads=False, require_supports=False)
+            build_options.setdefault("load_case", _load_free_case(project))
+            build_options.update(require_loads=False, require_supports=False)
         elif allow_free_static:
             build_options["require_supports"] = False
         elif analysis_name == "Impact" and resolved.get("load_case") is None:

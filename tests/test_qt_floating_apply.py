@@ -151,6 +151,7 @@ def test_real_apply_click_selected_interval_worker_reopen_undo_redo_and_shared_p
         runner.finished.connect(lambda: ended.append((runner, stage)))
     monkeypatch.setattr(dialog, '_bind_runner', bind_and_watch)
     QTest.mouseClick(dialog.apply_button, Qt.LeftButton)
+    assert dialog._active_stage == 'apply', dialog.status.text()                        # refused before any job was started
     # a refused job ends too: stop waiting, and let the next line say what it reported
     wait(qapp, lambda: ended, seconds=90)
     assert ended == [(dialog.runner, 'apply')]
