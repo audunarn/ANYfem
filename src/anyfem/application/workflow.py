@@ -33,6 +33,7 @@ from ..io.result_artifact import write_solution_artifact
 from ..io.sesam import import_sesam
 from ..solve.build import build_fe_model
 from ..model.project import Project, ProjectError
+from ..plan_handover import plan_shelf
 from ..structural_preparation import seam_policy_of
 from ..model.records import AnalysisDefinition, MeshRecord
 from ..selection import MeshEntityRef
@@ -1039,7 +1040,7 @@ class WorkbenchWorkflow:
         from .mesh_publication import require_snapshot_of_ticket
         require_snapshot_of_ticket(snapshot, ticket)
         if not _regional_update:
-            settings = replace(settings, intersection_plan=self.intersection_plans.request(self.project))
+            settings = replace(settings, intersection_plan=plan_shelf(self).request(self.project))
         record = MeshRecord(
             name=f"Mesh {len(self.project.mesh_records) + 1}",
             source_model_hash=snapshot.revision.model_hash,
@@ -1107,12 +1108,6 @@ class WorkbenchWorkflow:
         self.refresh_panels()
         return record
 
-
-    @property
-    def intersection_plans(self):
-        """The last intersection plan, shared by mesh jobs and the Intersections view."""
-        from ..plan_handover import PlanShelf
-        return self.__dict__.setdefault("_intersection_plans", PlanShelf())
 
     @property
     def mesh_job_running(self) -> bool:
@@ -1204,7 +1199,7 @@ class WorkbenchWorkflow:
                 result = event.payload
                 if not isinstance(result, MeshJobResult):
                     continue
-                self.intersection_plans.offer(result.intersection_plan)
+                plan_shelf(self).offer(result.intersection_plan)
                 current = record.source_model_hash == self.session.revision.model_hash
                 submission = self._mesh_submissions.pop(record.id)
                 ticket, settings = submission.ticket, submission.settings

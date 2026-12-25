@@ -7,6 +7,8 @@ from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 
 from ...presentation.intersections import IntersectionSet, SharedIntersections, topology_intersections
+from ...plan_handover import plan_shelf
+from ...structural_preparation import StructuralPreparationError
 from .geometry_cleaner import DiagnosisWorker, _retain_worker, connect_worker_shutdown
 
 
@@ -86,7 +88,10 @@ class InternalIntersections(QObject):
         try:
             from ...geometry_diagnosis_worker import snapshot_project_for_diagnosis
             worker = IntersectionWorker(snapshot_project_for_diagnosis(self.app.project))
-            worker.plan_request = self.app.intersection_plans.request(self.app.project)
+            try:
+                worker.plan_request = plan_shelf(self.app).request(self.app.project)
+            except StructuralPreparationError:
+                pass                    # a mesh setting no mesh accepts; the view does not depend on it
         except Exception as error:
             self._fail(str(error))
             return
@@ -102,7 +107,7 @@ class InternalIntersections(QObject):
             return
         self.worker = None
         if isinstance(result, SharedIntersections):
-            self.app.intersection_plans.offer(result.plan)
+            plan_shelf(self.app).offer(result.plan)
             result = result.lines
         if not self._is_current():
             return                      # the redraw after the edit starts the next calculation

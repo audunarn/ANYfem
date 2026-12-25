@@ -55,6 +55,11 @@ class PlanShelf:
             self._packet = packet
 
 
+def plan_shelf(app) -> PlanShelf:
+    """The one shelf of an application, for its mesh jobs and its Intersections view."""
+    return vars(app).setdefault("_intersection_plans", PlanShelf())
+
+
 def _owner():
     """ANYgeometry's plan transport, or None when this version cannot name a working document."""
     try:
@@ -71,7 +76,7 @@ class PlanHandover:
         self._owner = _owner()
         self.request = request
         self.produced: PlanPacket | None = None
-        self.outcome = "calculated"             # "reused", or why a given plan was refused
+        self.outcome = "not needed"             # then "calculated" (and why a given plan was refused) or "reused"
 
     @property
     def closure_options(self) -> dict:
@@ -86,14 +91,16 @@ class PlanHandover:
             plan = self._owner.adopt_intersection_plan(
                 geometry, packet.data, policy=policy, operands=operands, job_id=packet.working_id,
                 expected_source_checksum=packet.source_checksum)
-        except self._owner.PlanAdoptionRefused as refusal:
-            self.outcome = f"calculated (saved result refused: {refusal.reason})"
+        except GeometryError as refusal:         # PlanAdoptionRefused is one
+            self.outcome = f"calculated (saved result refused: {getattr(refusal, 'reason', 'error')})"
             return None
         self.outcome = "reused"
         return plan
 
     def record(self, plan) -> None:
         """Pack a plan made here.  Owner-issued and very large plans cannot travel and are not kept."""
+        if self.outcome == "not needed":
+            self.outcome = "calculated"
         if self._owner is None:
             return
         try:

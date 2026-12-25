@@ -329,7 +329,9 @@ def shared_intersections(project, handover) -> IntersectionSet | None:
     try:
         working = project.extract_mesh_closure(**handover.closure_options).working_model
         operands = batch_operands(working, tuple(sorted(working.members)))
-        if not handover.transferable(working, operands, policy):
+        # Sheets are planned plate by plate, so both ways of asking agree unless one takes a special route.
+        parts = [working.handle(kind, i) for kind, ids in (("face", working.faces), ("member", working.members)) for i in sorted(ids)]
+        if not all(handover.transferable(working, asked, policy) for asked in (operands, parts)):
             return None
         plan = handover.adopt(working, operands, policy)
         if plan is None:

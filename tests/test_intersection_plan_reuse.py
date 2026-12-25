@@ -151,6 +151,51 @@ def test_the_view_keeps_its_own_calculation_when_a_mesh_asks_something_else(proj
     assert found.plan is None and lines(found.lines) == lines(geometry_intersections(project))
 
 
+def test_the_view_keeps_its_own_calculation_for_a_model_with_a_seam_policy(project):
+    project.native_mesh_settings = NativeMeshSettings.create(1., element_order="linear", backend="quad_first",
+                                                             parameters={"seam_policy": "ring_split"})
+    assert shared_intersections(project, PlanHandover(PlanShelf().request(project))) is None
+
+
+def box_girder():
+    """One Sheet of four plates, a bulkhead across it and a deck through its side."""
+    made = Project(); geometry = made.geometry
+    corners = geometry.add_points(((0, 0, 0), (0, 2, 0), (0, 2, 2), (0, 0, 2)))
+    geometry.add_sheet(geometry.extrude(geometry.add_polyline(corners, close=True), (6, 0, 0)))
+    plate(made, ((3, -1, -1), (3, 3, -1), (3, 3, 3), (3, -1, 3)))
+    plate(made, ((1, 1.5, 1), (5, 1.5, 1), (5, 4, 1), (1, 4, 1)))
+    return made
+
+
+def pipe_through_a_plate():
+    made = Project(); geometry = made.geometry
+    ring = geometry.add_points(((1, 0, -1), (0, 1, -1), (-1, 0, -1), (0, -1, -1)))
+    middle = geometry.add_points([(x * .5 ** .5, y * .5 ** .5, -1) for x, y in ((1, 1), (-1, 1), (-1, -1), (1, -1))])
+    arcs = [geometry.add_arc(a, m, b) for a, m, b in zip(ring, middle, ring[1:] + ring[:1])]
+    geometry.add_sheet(geometry.extrude(arcs, (0, 0, 2)))
+    plate(made, ((-3, -3, 0), (3, -3, 0), (3, 3, 0), (-3, 3, 0)))
+    return made
+
+
+@pytest.mark.parametrize("model", [box_girder, pipe_through_a_plate])
+def test_the_view_shows_the_same_lines_for_sheets_and_curved_plates(model):
+    project = model()
+    found = intersect_snapshot_project(project=project, plan_request=PlanShelf().request(project))
+    expected = geometry_intersections(project)
+    assert found.plan is not None and len(expected.plate_lines) > 0
+    assert lines(found.lines) == lines(expected) and found.lines.note == expected.note
+
+
+def test_an_unexpected_owner_error_is_a_refusal(project, planned, monkeypatch):
+    from anygeometry import GeometryError, plan_adoption
+    shelf = PlanShelf(); shelf.offer(mesh(project, shelf.request(project)).intersection_plan); planned.clear()
+    def broken(*args, **options):
+        raise GeometryError("not a refusal")
+    monkeypatch.setattr(plan_adoption, "adopt_intersection_plan", broken)
+    result = mesh(project, shelf.request(project))
+    assert len(planned) == 1 and result.execution["intersections"] == "calculated (saved result refused: error)"
+
+
 def test_a_refusal_in_the_view_reads_as_before():
     project = Project()
     for shift in (0, 1):                                          # two plates on top of each other
