@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Pin ANYmesher e779d9f (ANYmesher #49-#59). Quad-first and triangle meshes are made faster; nodes, elements and reports are unchanged.
-- Pin ANYgeometry 89ef6d2 (ANYgeometry #137-#141). The material area of uncut pipe and cone faces is found faster. Some answers change:
+- Pin ANYgeometry 683e6e5 (ANYgeometry #137-#142). The material area of uncut pipe and cone faces is found faster. Some answers change:
   a curve that ends on or within tolerance of a side of a flat plate, and a spline that ends on, touches or follows a pipe, now has its
   contact found where it was missed before; a curve too close to the tolerance to decide is refused. Faces with a loop across the seam
   of a full-turn pipe and faces with a very narrow part are answered instead of refused.
