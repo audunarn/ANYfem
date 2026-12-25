@@ -15,6 +15,17 @@ def test_nothing_to_destroy_does_not_import_qt(monkeypatch):
     _qt_isolation.destroy_windows([])
 
 
+def test_no_held_key_does_not_import_qt_either(monkeypatch):
+    """Also after an earlier test has made the application."""
+    if os.environ.get("ANYFEM_RUN_QT_TESTS") != "1":
+        pytest.skip("Qt opt-in")
+    from PySide6.QtWidgets import QApplication
+    assert QApplication.instance() or QApplication([])
+    for name in ("PySide6", "PySide6.QtCore", "PySide6.QtTest"):
+        monkeypatch.setitem(sys.modules, name, None)
+    _qt_isolation.release_modifiers()
+
+
 class _Session:
     def mark_saved(self):
         pass

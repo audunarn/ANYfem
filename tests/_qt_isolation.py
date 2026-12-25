@@ -163,9 +163,9 @@ def release_modifiers() -> None:
     """Undo a modifier key that a test's simulated click or key left down."""
     widgets = sys.modules.get("PySide6.QtWidgets")
     application = None if widgets is None else widgets.QApplication.instance()
-    if not isinstance(application, getattr(widgets, "QApplication", ())):
+    # A test's stand-in QApplication has no keyboard, and a test may block Qt imports: import only for a held key.
+    if not hasattr(application, "keyboardModifiers") or not application.keyboardModifiers().value:
         return
     from PySide6.QtCore import Qt
-    if application.keyboardModifiers() != Qt.NoModifier:
-        from PySide6.QtTest import QTest
-        QTest.keyRelease(widgets.QWidget(), Qt.Key_Shift)       # an event without modifiers clears them all
+    from PySide6.QtTest import QTest
+    QTest.keyRelease(widgets.QWidget(), Qt.Key_Shift)       # an event without modifiers clears them all
