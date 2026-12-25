@@ -390,12 +390,12 @@ class GeometryCleanerDialog(QDialog):
     def _received(self, worker, report):
         if worker is not self.runner or worker.cancelled:
             return
+        self._elapsed_timer.stop()
         if not self._binding_is_current():
             self.summary.setText("The document changed during diagnosis. Run diagnosis again.")
             self.feedback.setText("The stale result was discarded; the model was not changed.")
             return
         self.report = report
-        self._elapsed_timer.stop()
         self.delivery_seconds = time.perf_counter() - self._started
         pages = max(1, (len(report.findings) + self.PAGE_SIZE - 1) // self.PAGE_SIZE)
         self.page.setRange(1, pages)

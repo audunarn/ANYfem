@@ -313,10 +313,12 @@ def test_changed_document_discards_background_result(window, qapp):
     install(window)
     dialog = window.open_geometry_cleaner()
     dialog.review()
+    clock = []                      # a tick after the result would overwrite the message below
+    dialog.runner.completed.connect(lambda *_: clock.append(dialog._elapsed_timer.isActive()))
     window.run(commands.AddPoint(4, 0))
     before = project_to_dict(window.project)
     wait_until(lambda: dialog.runner is None)
-    assert dialog.report is None
+    assert dialog.report is None and clock == [False]
     assert "changed" in dialog.summary.text().lower()
     assert not dialog.export_button.isEnabled()
     assert project_to_dict(window.project) == before
