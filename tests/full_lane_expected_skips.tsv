@@ -155,6 +155,7 @@ tests/test_t5_stress.py::test_repeat_equals_route_off[r18-t2]	no built runtime b
 tests/test_t5_stress.py::test_repeat_equals_route_off[r19-t4]	no built runtime bundle in ANYGEOMETRY_THREAD_RUNTIME
 tests/test_t5_stress.py::test_repeat_equals_route_off[r20-t8]	no built runtime bundle in ANYGEOMETRY_THREAD_RUNTIME
 tests/test_t5_stress.py::test_the_off_reference	no built runtime bundle in ANYGEOMETRY_THREAD_RUNTIME
+tests/test_thread_late_start.py::test_real_child_relieves_the_ordinary_planner_and_is_stopped_when_it_does_not	no free-threaded runtime at C:\ANYworkspaceWork\anygeometry-r11-20261103\venv-314t
 tests/test_thread_route.py::test_active_evidence_collector_keeps_the_route_off	the thread route is Windows only
 tests/test_thread_route.py::test_adopted_child_plan_gives_the_genuine_proof_equal_to_serial	no free-threaded runtime at C:\ANYworkspaceWork\anygeometry-r11-20261103\venv-314t
 tests/test_thread_route.py::test_application_checksum_mismatch_is_a_hard_failure_and_disables_the_route_for_the_session	no free-threaded runtime at C:\ANYworkspaceWork\anygeometry-r11-20261103\venv-314t
