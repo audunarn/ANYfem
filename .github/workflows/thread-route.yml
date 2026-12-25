@@ -22,6 +22,7 @@ on:
       - 'tests/test_runtime_health.py'
       - 'tests/test_build_runtime.py'
       - 'tests/test_thread_route.py'
+      - 'tests/test_thread_late_start.py'
       - 'tests/test_thread_route_canaries.py'
       - 'tests/test_ci_junit_floor.py'
       - 'tools/ci_junit_floor.py'
@@ -50,6 +51,7 @@ on:
       - 'tests/test_runtime_health.py'
       - 'tests/test_build_runtime.py'
       - 'tests/test_thread_route.py'
+      - 'tests/test_thread_late_start.py'
       - 'tests/test_thread_route_canaries.py'
       - 'tests/test_ci_junit_floor.py'
       - 'tools/ci_junit_floor.py'
@@ -83,7 +85,7 @@ jobs:
     env:
       OMP_NUM_THREADS: '1'
       OPENBLAS_NUM_THREADS: '1'
-      # No free-threaded runtime exists on this runner: the tests that need one skip (68 of 216 at this commit), the rest must run.
+      # No free-threaded runtime exists on this runner: the tests that need one skip (69 of 256 at this commit), the rest must run.
       ANYGEOMETRY_THREAD_RUNTIME: 'C:/no-such-runtime-on-ci'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -103,10 +105,10 @@ jobs:
           python -m pip install --no-deps -e .
       - name: Route, lock, health and build tests
         shell: bash
-        run: python -m pytest -q -p no:cacheprovider --junitxml=t2.xml tests/test_runtime_lock.py tests/test_runtime_health.py tests/test_build_runtime.py tests/test_thread_route.py
+        run: python -m pytest -q -p no:cacheprovider --junitxml=t2.xml tests/test_runtime_lock.py tests/test_runtime_health.py tests/test_build_runtime.py tests/test_thread_route.py tests/test_thread_late_start.py
       - name: Executed and skipped counts must match the known floor
         shell: bash
-        run: python tools/ci_junit_floor.py t2.xml --min-tests 148 --max-skipped 68
+        run: python tools/ci_junit_floor.py t2.xml --min-tests 187 --max-skipped 69
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -206,10 +208,10 @@ jobs:
         shell: bash
         run: |
           export ANYGEOMETRY_THREAD_RUNTIME="$PWD/bundles/one/runtime-314t"
-          python -m pytest -q -p no:cacheprovider --junitxml=t1.xml tests/test_real_bundle_t1.py tests/test_runtime_lock.py tests/test_runtime_health.py tests/test_build_runtime.py tests/test_thread_route.py
-      - name: Nothing may skip (the 68 needs_runtime tests and the real-bundle tests must run)
+          python -m pytest -q -p no:cacheprovider --junitxml=t1.xml tests/test_real_bundle_t1.py tests/test_runtime_lock.py tests/test_runtime_health.py tests/test_build_runtime.py tests/test_thread_route.py tests/test_thread_late_start.py
+      - name: Nothing may skip (the 69 needs_runtime tests and the real-bundle tests must run)
         shell: bash
-        run: python tools/ci_junit_floor.py t1.xml --min-tests 226 --max-skipped 0
+        run: python tools/ci_junit_floor.py t1.xml --min-tests 266 --max-skipped 0
       # T3: sector60 prepared through a REAL child of the built smoke bundle with PATH holding system directories only (the test sets it);
       # route ON with the default and with 1 and 4 threads, each compared with route OFF computed in the same process (model, report and
       # bindings digests, proof flag, 223 source-edge paths), and the child's plan must really have been adopted (no serial fallback).

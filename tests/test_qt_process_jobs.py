@@ -114,5 +114,10 @@ def test_releasing_the_workbench_stops_the_worker(window, qapp, action):
     else:
         from anyfem import Project
         window._set_project(Project("Replacement"))
-    process.join(20)
-    assert not process.is_alive()
+    # The job thread waits for the same process.  On Linux only one of the two gets its exit status, and until that
+    # thread has stored it the process still counts as alive here: ask again instead of once.  No Qt events: the
+    # worker must stop without them.
+    end = time.monotonic() + 20
+    while process.is_alive():
+        assert time.monotonic() < end, "the worker is still running"
+        time.sleep(0.01)

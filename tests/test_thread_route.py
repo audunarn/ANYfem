@@ -1,7 +1,7 @@
 """Fault-injection tests of the opt-in thread route (child-process prepare).  Normal Python, no heavy planning.
 
 Every failure ends in the right outcome; every ``route_unavailable`` ends in a serial result identical to route-off; the
-setting is OFF by default; a golden digest fails if the route-off path changes.  Tests that need the free-threaded runtime
+route from the start is OFF by default (the late start has its own tests); a golden digest fails if the route-off path changes.  Tests that need the free-threaded runtime
 use ``ANYGEOMETRY_THREAD_RUNTIME`` or the programme's ``venv-314t`` and are skipped (not weakened) when it is absent.
 """
 from __future__ import annotations
@@ -222,8 +222,16 @@ def stub(tmp_path, body: str) -> Path:
 
 # ------------------------------------------------------------------------------------------ setting / eligibility
 
-def test_default_is_off_and_does_not_touch_the_runtime(monkeypatch):
-    assert tr.route_enabled() is False
+def test_default_never_plans_in_the_child_from_the_start(monkeypatch):
+    assert tr.route_enabled() is False and tr.route_mode() == "late"
+    monkeypatch.setattr(tr, "run_child", lambda *a, **k: pytest.fail("child spawned for a small model"))
+    report = prepare_structural_connectivity(crossing())
+    assert report.connections and tr.last_outcome is None
+
+
+def test_switched_off_does_not_touch_the_runtime(monkeypatch):
+    monkeypatch.setenv(tr.ENV_ENABLE, "0")
+    assert tr.route_mode() == "off"
     monkeypatch.setattr(tr, "run_child", lambda *a, **k: pytest.fail("child spawned with the route off"))
     monkeypatch.setattr(tr, "locate_runtime", lambda: pytest.fail("runtime located with the route off"))
     model = crossing()

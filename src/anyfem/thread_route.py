@@ -1,6 +1,15 @@
-"""Opt-in thread route for structural preparation: run plan + apply in a free-threaded child process.
+"""Thread route for structural preparation: plan in a free-threaded child process.
 
-OFF by default.  When enabled (``ANYFEM_THREAD_ROUTE=1`` or ``configure(enabled=True)``) and eligible, the batch plan/apply of
+Three modes (``ANYFEM_THREAD_ROUTE`` or ``configure``):
+
+* ``late`` (default): the ordinary planner starts at once in this process.  If it is still planning after
+  ``ANYFEM_THREAD_LATE_START`` seconds (default 10), the child plans beside it; a plan of the child that is ready at one of
+  the ordinary planner's cancellation checks is used, otherwise the ordinary plan, and the other planner is stopped.  Face counts cannot tell in advance which models gain from threads, the elapsed time can.  Only a plan of the
+  child counts: its refusals and failures leave the decision to the ordinary planner.  See ``late_prepare``.
+* ``on`` (``ANYFEM_THREAD_ROUTE=1`` or ``configure(enabled=True)``): the child plans from the start (next paragraph).
+* ``off`` (``ANYFEM_THREAD_ROUTE=0`` or ``configure(enabled=False)``): the ordinary planner alone.
+
+``on``: when eligible, the batch plan/apply of
 ``structural_preparation.prepare_structural_connectivity`` runs in a child interpreter on a free-threaded CPython
 (``ANYGEOMETRY_PLANNING_THREADS=<n>`` is the only ANYgeometry interface used).  Every failure of the route ends in the
 ordinary serial in-process path on the untouched geometry; a typed geometry refusal is reported as is and never retried.
@@ -22,12 +31,14 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -43,7 +54,9 @@ __all__ = [
     "configure",
     "locate_runtime",
     "check_health",
+    "late_prepare",
     "route_enabled",
+    "route_mode",
     "try_prepare",
 ]
 
@@ -56,7 +69,13 @@ ENV_RUNTIME = "ANYGEOMETRY_THREAD_RUNTIME"
 ENV_THREADS = "ANYFEM_THREAD_COUNT"
 ENV_MIN_FACES = "ANYFEM_THREAD_MIN_FACES"
 ENV_APP_DIR = "ANYFEM_APP_DIR"
+ENV_LATE_START = "ANYFEM_THREAD_LATE_START"
 DEFAULT_MIN_FACES = 40
+DEFAULT_LATE_START = 10.0
+LATE_THREADS = 4  # measured on a 16-core PC: 8 threads use half as much CPU again and are no faster over the whole step
+LATE_THREAD_NAME = "anyfem-late-start"
+LATE_SWITCH_SECONDS = 2e-4  # interpreter switch interval while two planners run; see _short_switches
+LATE_CLOSE_SECONDS = 30.0  # normally a fraction of a second: the child is polled every 0.02 s
 BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 CREATE_NO_WINDOW = 0x08000000
 OK, REFUSAL, UNAVAILABLE, CANCELLED = "ok", "refusal", "route_unavailable", "cancelled"
@@ -123,21 +142,45 @@ class ChildOutcome:
 
 
 def configure(*, enabled: Optional[bool] = None, threads: Optional[int] = None, min_faces: Optional[int] = None,
-              runtime: Optional[str] = None, verify_apply: Optional[bool] = None, reset: bool = False) -> None:
+              runtime: Optional[str] = None, verify_apply: Optional[bool] = None, late_start: Optional[float] = None,
+              reset: bool = False) -> None:
     """Programmatic setting (an application checkbox would call this); ``reset=True`` drops all overrides."""
     if reset:
         _override.clear()
         _session["disabled"] = ""
     for key, value in (("enabled", enabled), ("threads", threads), ("min_faces", min_faces), ("runtime", runtime),
-                       ("verify_apply", verify_apply)):
+                       ("verify_apply", verify_apply), ("late_start", late_start)):
         if value is not None:
             _override[key] = value
 
 
-def route_enabled() -> bool:
+def route_mode() -> str:
+    """``on`` (child from the start), ``late`` (child beside a long ordinary planner; the default) or ``off``."""
     if "enabled" in _override:
-        return bool(_override["enabled"])
-    return os.environ.get(ENV_ENABLE, "").strip().lower() in ("1", "on", "true", "yes")
+        return "on" if _override["enabled"] else "off"
+    value = os.environ.get(ENV_ENABLE, "").strip().lower()
+    return "on" if value in ("1", "on", "true", "yes") else "late" if value in ("", "late") else "off"
+
+
+def route_enabled() -> bool:
+    return route_mode() == "on"
+
+
+def late_start_seconds() -> float:
+    try:
+        value = float(_override.get("late_start", os.environ.get(ENV_LATE_START, DEFAULT_LATE_START)))
+    except (TypeError, ValueError):
+        return DEFAULT_LATE_START
+    return value if math.isfinite(value) and value >= 0. else DEFAULT_LATE_START
+
+
+def _late_threads() -> int:
+    """An explicit thread count, else a quarter of the processors, at most four; 0 when that is a single thread, which is
+    slower than the ordinary planner."""
+    if "threads" in _override or os.environ.get(ENV_THREADS):
+        return thread_count()
+    count = min(LATE_THREADS, (os.cpu_count() or 0) // 4)
+    return count if count >= 2 else 0
 
 
 def _min_faces() -> int:
@@ -816,6 +859,14 @@ def try_prepare(geometry, operands, *, cancellation_check: Optional[Callable[[st
                                             plan_source=plan_source, seam_policy=seam_policy)
     if adopted["plan"] is None:
         return state  # adoption refused: the ordinary serial plan + apply has just run
+    return _settle(geometry, state, outcome, verify)
+
+
+def _settle(geometry, state, outcome: ChildOutcome, verify: bool):
+    """Checks after this process has applied a plan of the child; returns ``state`` or raises ``AdoptedPreparationFailed``."""
+    global last_adoption
+    from anygeometry.serialization import to_dict
+    body = outcome.body or {}
     failure = _genuine_proof(geometry)
     if not failure and verify and body.get("apply_checksum") != to_dict(geometry)["checksum"]["value"]:
         failure = "application checksum differs between child and parent"
@@ -829,3 +880,205 @@ def try_prepare(geometry, operands, *, cancellation_check: Optional[Callable[[st
         raise AdoptedPreparationFailed("adopted child plan failed the owner proof check after the apply: %s" % failure)
     last_adoption = dict(adopted=True, fingerprint=binding_fingerprint(geometry))
     return state
+
+
+# -------------------------------------------------------------------------------------------------- late start
+
+class _LateStop(BaseException):
+    """Raised inside the background thread: its child is no longer needed."""
+
+
+class _LatePlanReady(BaseException):
+    """Raised out of the ordinary planner's cancellation callback: the child's plan is ready.  Not an ``Exception``, so that no
+    handler for ordinary planning errors takes it."""
+
+
+def _late_host() -> bool:
+    return os.name == "nt"  # as for ``try_prepare``: job-object containment exists for Windows only
+
+
+def _late_clock() -> float:
+    return time.monotonic()
+
+
+_switch_lock = threading.Lock()
+_switches = dict(races=set(), before=None)
+
+
+def _short_switches(race, wanted: bool) -> None:
+    """Short interpreter switch interval while any race has a background thread; the last one to leave restores it.
+
+    The ordinary planner computes without pause.  After every file operation the background thread then waits a whole switch
+    interval (5 ms) for the interpreter lock: its health check took 103 s instead of 2 s on the tripod.  The interval decides
+    only how the threads of this process share the time, not any result.  A set, not a count: entering or leaving twice, or
+    leaving without having entered (an interrupt in between), changes nothing."""
+    with _switch_lock:
+        races = _switches["races"]
+        if wanted:
+            races.add(race)
+            before = sys.getswitchinterval()
+            if _switches["before"] is None and before > LATE_SWITCH_SECONDS:
+                _switches["before"] = before
+                sys.setswitchinterval(LATE_SWITCH_SECONDS)
+        else:
+            races.discard(race)
+            if not races and _switches["before"] is not None:
+                sys.setswitchinterval(_switches["before"])
+                _switches["before"] = None
+
+
+class _LateStart:
+    """One race.  ``check`` runs in the planning thread; ``_run`` in the background thread.
+
+    The background thread never touches the geometry: the document was written before planning began.  It hands over by
+    setting ``packet`` last.  The planning thread looks at it only between ``__init__`` and ``close``, so a plan that comes
+    after the ordinary one is ignored and nothing is raised out of the apply."""
+
+    def __init__(self, python: Path, job: dict, document: bytes, user_check, *, threads: int, timeout: float, delay: float,
+                 route: list, health_kwargs: dict, run_kwargs: dict) -> None:
+        self.python, self.job, self.document, self.user_check = python, job, document, user_check
+        self.threads, self.timeout, self.delay, self.route = threads, timeout, delay, route
+        self.health_kwargs, self.run_kwargs = health_kwargs, run_kwargs
+        self.outcome: Optional[ChildOutcome] = None
+        self.checksum = ""
+        self.packet: Optional[bytes] = None
+        self.thread: Optional[threading.Thread] = None
+        self.stop = threading.Event()
+        self.open, self.started = True, False
+        self.begun = _late_clock()
+
+    def check(self, phase: str) -> None:
+        if self.user_check is not None:
+            self.user_check(phase)
+        if not self.open:
+            return
+        if self.packet is not None:
+            raise _LatePlanReady
+        if not self.started and _late_clock() - self.begun >= self.delay:
+            self.started = True
+            # ``close`` undoes both, also when an interrupt (Ctrl+C) arrives in between
+            self.thread = threading.Thread(target=self._run, name=LATE_THREAD_NAME, daemon=True)
+            _short_switches(self, True)
+            try:
+                self.thread.start()
+            except RuntimeError as exc:  # no more threads: the ordinary planner goes on alone
+                self.outcome = ChildOutcome(status=UNAVAILABLE, reason="cannot start the background thread: %s" % exc)
+
+    def _stopped(self, phase: str = "") -> None:
+        if self.stop.is_set():
+            raise _LateStop
+
+    def _run(self) -> None:
+        outcome = ChildOutcome(status=UNAVAILABLE)
+        try:
+            self._stopped()
+            health = check_health(self.python, cancellation_check=self._stopped, **self.health_kwargs)
+            if health.status != OK:
+                outcome.reason = "health check failed: %s" % (health.reason or health.status)
+                return
+            job = dict(self.job, source_digest=_parent_source_digest())
+            outcome = run_child(self.python, job, self.document, threads=self.threads, timeout=self.timeout,
+                                cancellation_check=self._stopped, **self.run_kwargs)
+            if outcome.status != OK:
+                return
+            packet, problem = _check_plan_body(outcome.body or {}, self.python, self.route, _identity_of(health.body))
+            if packet is None:
+                outcome.status, outcome.reason = UNAVAILABLE, "invalid child result: %s" % problem
+                return
+            self.outcome = outcome
+            self.packet = packet
+        except _LateStop:
+            outcome.status, outcome.reason = CANCELLED, "the ordinary planner ended first"
+        except BaseException as exc:  # a background failure is never the caller's
+            outcome.status, outcome.reason = UNAVAILABLE, "background planning failed: %r" % (exc,)
+        finally:
+            self.outcome = outcome
+
+    def close(self) -> None:
+        """End the race: stop a child that still runs and wait until it and its folder are gone.
+
+        The wait is bounded, so that a background step that hangs (reading the runtime from a dead network drive) cannot hold
+        up the caller.  The thread then ends by itself: ``stop`` is set, and a child it still starts is killed at its first
+        poll.  That case is reported."""
+        global last_outcome
+        self.open = False
+        self.stop.set()
+        try:
+            if self.thread is not None and self.thread.ident is not None:  # it did start
+                self.thread.join(LATE_CLOSE_SECONDS)
+        finally:
+            _short_switches(self, False)
+        if self.started:
+            if self.thread is not None and self.thread.is_alive():
+                last_outcome = ChildOutcome(status=UNAVAILABLE, reason="the background thread did not end within %.0f s; "
+                                            "it stops at its next check" % LATE_CLOSE_SECONDS)
+            else:
+                last_outcome = self.outcome or ChildOutcome(status=UNAVAILABLE, reason="the background thread left no outcome")
+            if last_outcome.status == UNAVAILABLE:
+                LOG.warning("late thread start gave no plan: %s", last_outcome.reason)
+
+
+def _late_race(geometry, operands, cancellation_check, seam_policy) -> Optional[_LateStart]:
+    """The race for one eligible call, or None.  Reads the geometry here, before planning; starts nothing yet."""
+    from ._preparation_context import _preparation_evidence
+    if (route_mode() != "late" or _session["disabled"] or not _late_host() or _preparation_evidence.get()
+            or os.environ.get("ANYGEOMETRY_PLANNING_THREADS", "").strip() not in ("", "0")):
+        return None  # the last one: this process already plans with threads
+    threads, python, adoption = _late_threads(), locate_runtime(), _adoption_api()
+    if not threads or python is None or adoption is None:
+        return None
+    from anygeometry.serialization import to_dict
+    try:
+        route = (_batch_prepare.resolved_route() if seam_policy is None else _batch_prepare.resolved_route(seam_policy))
+        if _declined_before_spawn(adoption, geometry, operands, seam_policy):
+            return None
+        source = to_dict(geometry)
+        document = json.dumps(source, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        job = dict(kind="plan", operands=[[h.kind, h.id] for h in operands], verify_apply=bool(_override.get("verify_apply")),
+                   **({} if seam_policy is None else {"seam_policy": seam_policy}))
+        checksum = str(source["checksum"]["value"])
+        timeout = _planning_timeout(geometry)
+    except (GeometryError, TypeError, ValueError, AttributeError, KeyError, OSError):
+        return None  # the ordinary planner reports whatever is wrong
+    shared = {k: v for k, v in _INJECT.items() if k in ("temp_root", "extra_env")}
+    race = _LateStart(python, job, document, cancellation_check, threads=threads, timeout=timeout, delay=late_start_seconds(),
+                      route=route, health_kwargs=shared,
+                      run_kwargs={**shared, "extra_env": {**_planning_env(seam_policy), **(shared.get("extra_env") or {})}})
+    race.checksum = checksum
+    return race
+
+
+def late_prepare(geometry, operands, *, cancellation_check: Optional[Callable[[str], None]] = None, record_plan=None,
+                 seam_policy=None):
+    """Plan here as always and, when that takes long, also in the child; apply the first plan in this process.
+
+    Returns the applied ``BatchState``, or None when the call is not eligible (then nothing has happened).  Same contract as
+    ``try_prepare``: nobody else edits the geometry meanwhile; an adopted plan passes every check of the owner's adoption, and
+    if it is refused the ordinary planner starts again on the untouched geometry."""
+    global last_adoption
+    race = _late_race(geometry, operands, cancellation_check, seam_policy)
+    if race is None:
+        return None
+    import anygeometry
+    last_adoption = {}
+    adopted = {"plan": None}
+
+    def plan_source(policy):
+        try:
+            return anygeometry.plan_intersections(geometry, operands, policy=policy)
+        except _LatePlanReady:
+            pass
+        finally:
+            race.close()
+        adoption = _adoption_api()
+        try:
+            adopted["plan"] = adoption.adopt_intersection_plan(
+                geometry, race.packet, policy=policy, operands=operands, job_id=race.outcome.job_id,
+                expected_source_checksum=race.checksum)
+        except adoption.PlanAdoptionRefused as exc:
+            _unavailable("plan adoption refused (%s): %s" % (getattr(exc, "reason", "?"), exc), race.outcome)
+        return adopted["plan"]  # None -> plan_apply_phase plans again, without a race
+
+    state = _batch_prepare.plan_apply_phase(geometry, operands, cancellation_check=race.check, record_plan=record_plan,
+                                            plan_source=plan_source, seam_policy=seam_policy)
+    return state if adopted["plan"] is None else _settle(geometry, state, race.outcome, race.job["verify_apply"])

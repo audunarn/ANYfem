@@ -137,6 +137,9 @@ def pytest_collection_modifyitems(items):
 # mouse/desktop updates.  Explicit performance qualification opts into its own
 # resource policy; ordinary functional tests use one numerical worker.
 _TEST_THREADS = os.environ.get("ANYFEM_TEST_THREADS", "1")
+# For the same reason a slow model in a parallel test run does not start planner threads beside the ordinary planner; the tests
+# of the thread route select their mode themselves.  An explicit setting wins.
+os.environ.setdefault("ANYFEM_THREAD_ROUTE", "0")
 for _name in (
     "OMP_NUM_THREADS",
     "OPENBLAS_NUM_THREADS",
