@@ -52,3 +52,52 @@ def test_relative_project_path_yields_an_absolute_record_path_and_an_enterable_p
     with owned_publication_workspace(record) as workspace:             # previously refused: "must be absolute"
         assert workspace.is_dir() and workspace.parent == record.parent
     assert not workspace.exists()
+
+
+@pytest.mark.parametrize('profile',[
+    dict(name='faceted_hull_v1',full_panel_limit=2500),
+    dict(name='faceted_quad_hull_v1',full_panel_limit=4000),
+])
+def test_faceted_hull_profile_is_preserved_in_worker_kwargs(window,qapp,tmp_path,profile):
+    panel=opened(window,qapp)
+    QTest.mouseClick(panel.wave_button,Qt.LeftButton);qapp.processEvents()
+    d=panel._wave_dialog
+    d.body_mode.setCurrentIndex(d.body_mode.findData('floating'));qapp.processEvents()
+    d._source_profile=profile
+    d.floating_fields['source_resolution'].setText('')
+    window.path=str(tmp_path/'l01.anyfem')
+    assert d.floating_kwargs(d.settings())['settings']['floating']['source_profile']==d._source_profile
+
+
+def test_waterline_label_distinguishes_realization_from_amplitude_bound():
+    from anyfem.ui.qt.wave_load import _floating_waterline_text
+    report=dict(minimum_m=-.07,maximum_m=.03,minimum_time_s=4.,maximum_time_s=2.,extrema_error_bound_m=.001,interval_s=[0.,10.])
+    text=_floating_waterline_text(dict(waterline_history=report,waterline_envelope_m=2.))
+    assert '-0.07 m at 4 s' in text and '+0.03 m at 2 s' in text
+    assert 'amplitude-sum bound 2 m (diagnostic only)' in text
+    assert 'prepared interval 0–10 s' in text
+    assert 'zero dynamic load' in _floating_waterline_text(dict(static=True,waterline_envelope_m=0.))
+    with pytest.raises(ValueError,match='revalidate'):
+        _floating_waterline_text(dict(waterline_envelope_m=2.,static=False))
+
+
+def test_saved_floating_prepare_uses_embedded_offline_revalidation(window,qapp,tmp_path,monkeypatch):
+    import numpy as np
+    from types import SimpleNamespace
+    from anyloads.floating_history import FloatingCoupledLoadHistory,BINDING_KEYS
+    import anyfem.ui.qt.wave_load as module
+    panel=opened(window,qapp);QTest.mouseClick(panel.wave_button,Qt.LeftButton);qapp.processEvents();d=panel._wave_dialog
+    d.body_mode.setCurrentIndex(d.body_mode.findData('floating'));qapp.processEvents()
+    d._editing_history=FloatingCoupledLoadHistory([1.],[1.],[0.],{k:np.zeros((1,1,6),complex) for k in ('pressure','weight','inertia')},
+        np.zeros((1,6)),(1,),'a'*64,{k:k for k in BINDING_KEYS},payload=b'embedded-route-control')
+    d.body_mode_changed();window.path=str(tmp_path/'project.anyfem')
+    calls=[]
+    def runner(kwargs,parent):
+        calls.append(kwargs);return SimpleNamespace(start=lambda:None,isRunning=lambda:False)
+    monkeypatch.setattr(module,'WaveCalculation',runner)
+    monkeypatch.setattr(d,'_bind_runner',lambda runner,stage:setattr(d,'runner',runner))
+    assert 'no BEM' in d.prepare_button.text()
+    d.start();assert calls[-1]['_wave_stage']=='floating_reopen'
+    assert calls[-1]['record_payload']==d._editing_history.payload
+    d.start(repair_cache=True);assert calls[-1]['_wave_stage']=='floating' and 'record_payload' not in calls[-1]
+    d.deadline.stop()

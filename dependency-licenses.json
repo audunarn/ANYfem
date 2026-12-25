@@ -380,7 +380,7 @@
       "bundled": false,
       "license_expression": "MPL-2.0",
       "name": "ANYloads",
-      "requirement": "ANYloads @ git+https://github.com/audunarn/ANYloads.git@0a671a30bfd213c30df16bb7142cfe4fa8e1fece",
+      "requirement": "ANYloads @ git+https://github.com/audunarn/ANYloads.git@1fad22f8508fc822b356acd3f916fc4b19cb04f4",
       "scope": "optional:orcawave",
       "upstream": "https://github.com/audunarn/ANYloads"
     },

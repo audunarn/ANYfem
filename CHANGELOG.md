@@ -3,6 +3,18 @@
 ## Unreleased
 
 - Long structural preparations use planner threads by themselves. The ordinary planner starts as before; if it is still planning after 10 seconds and the free-threaded Python is installed (`runtime-314t` beside the application, or `ANYGEOMETRY_THREAD_RUNTIME`), a second planner with up to 4 threads starts beside it, the first plan ready is used and the other planner is stopped. The result is the same. Without that Python, on fewer than 8 logical processors and outside Windows nothing changes. `ANYFEM_THREAD_ROUTE=0` switches it off, `ANYFEM_THREAD_ROUTE=1` plans with threads from the start as before, `ANYFEM_THREAD_LATE_START` sets the delay in seconds.
+- Floating wave loads: the restoring-force check uses the relative waterline actually reached during the prepared time interval,
+  with a certified error bound, instead of the sum of all wave amplitudes. Some cases that were refused are now accepted, and the
+  accepted ones are valid only inside that interval: evaluating the load at any other time is refused. The summary shows the reached
+  minimum and maximum and their times; the amplitude sum is shown for information only.
+- Floating load cases and records saved before this change must be revalidated before Apply or Solve. Choose "Revalidate saved
+  response (no BEM)" in the wave-load dialog; the hydrodynamic source is not solved again. Newly prepared histories get new identities
+  because they carry their interval; the loads of ordinary hulls are bit-identical.
+- Floating wave loads: Inspect, the pressure view and the floating transient window work when a load series is named `default`. Before,
+  they were refused with "'default' is a load series definition".
+- Optional floating source settings `source_profile` (refined or faceted quad hull source) and `direct_lid_profile` (internal lid). They
+  are used only when set; ordinary settings keep the standard source. With them, the source and the clearance check follow
+  every corner of a plate whose edge is divided by a neighbouring plate. Needs ANYfeSolver 2a1016f and ANYloads 1fad22f.
 - Require ANYfeSolver 0.5.1 and pin fba5483. Its reaction recovery works for supports in a rotated coordinate system (solver commits between ANYfeSolver #114 and #118 raised an error there). The solver's constraint-force diagnostics give total support forces, including stiffener couplings that end on a support, for models without rotated supports and connections; for others they say that they are unavailable. The inertia-relief mechanism check confirms a pass with a second search, so a model with a hidden extra zero-stiffness mode is now refused. Large shell and beam-shell models solve faster.
 - Intersections view in Model and Mesh: a wireframe of plate edges, other plates inside a plate and beams inside a plate, each with its own thickness slider and colour under Visualization.
 - Faster result display. Barge example, median of 3 interleaved runs before and after: first contour 1177 -> 504 ms, component

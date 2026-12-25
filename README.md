@@ -44,7 +44,7 @@ that file compatibility does not qualify older installed package generations.
 ANYtimeseries remains independent of this release graph.
 
 Current development requires ANYfeSolver 0.5.1 or later in 0.5 and ANYfeSolver-results 2.2 or later in major version 2. CI and the solver installation
-command below pin `fba54834bc70a0a4a9819e066d16777b18fb6b5b`, which includes
+command below pin `2a1016f56ab13a1fa98ec9743671de2fa5a9713e`, which includes
 the Q4 assumed-strain plastic route, unified Q4 elastic response, S3 von
 Karman response and the opt-in shell result-axes module
 (`anyfesolver.shell_axes_outputs`, ANYfeSolver#94) with its public admission
@@ -172,7 +172,7 @@ ANY3dView checkout at candidate commit
 Install this exact source candidate before the ANYfem GUI extra:
 
 ```bash
-python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@fba54834bc70a0a4a9819e066d16777b18fb6b5b" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@8fcff98c1d096d7d54e27f2372f6805a09a75c76" "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@793e946df48efbc4804c6f97d2a419a6ee0401c1"
+python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@2a1016f56ab13a1fa98ec9743671de2fa5a9713e" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@8fcff98c1d096d7d54e27f2372f6805a09a75c76" "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@793e946df48efbc4804c6f97d2a419a6ee0401c1"
 python -m pip install "ANY3dView[gpu,qt] @ git+https://github.com/audunarn/ANY3dView.git@9f88d1aff6ee26d100829c89b0a22104c3eebb5d"
 python -m pip install -e ".[gui]"
 ```

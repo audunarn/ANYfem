@@ -23,7 +23,7 @@ The list holds for this environment only; it is not a hosted-CI list.
   Pillow 12.3.0, wgpu 0.32.0, moderngl 5.13.0
 - ANYgeometry `601baa99734ffe015813737100f857efaa2b06d6`
 - ANYfeSolver and `packages/results` `52c6e3dc9ffe281323ef05069ca2f84b11fcd34f`
-  (historical measured revision; the current CI pin is `fba54834bc70a0a4a9819e066d16777b18fb6b5b`)
+  (historical measured revision; the current CI pin is `2a1016f56ab13a1fa98ec9743671de2fa5a9713e`)
 - ANYmesh `594e6ae5b4573a8ffa7d52bf3acb16fc4c93af4a`, native build (same tree as
   the pinned `7539043a502d9912b2cdc88e9dc4ae24f5fb5834`)
 - ANYpost `9eb9713`, ANYmaterial `d8a233e`, ANYhydro `0575864`, ANYstability
@@ -121,7 +121,8 @@ Fixed, with a regression test in the same file.
 `anymesher.floating_quad_source` and ANYfem source (`floating_source.quad_manifest`,
 the `source_profile` setting) that was never committed. It was the only record here of
 what that code should do; recover it with
-`git show 64974ac:tests/test_floating_passivity.py`.
+`git show 64974ac:tests/test_floating_passivity.py`. Restored on 2026-12-25 with the
+code (see the end of this page).
 
 `test_qt_section_library.py` was removed from the list on 2026-12-08: the lane now
 pins ANYsection `fc76b02d`, which has `SectionChoice`. Use that revision, not the
@@ -149,6 +150,13 @@ panel source and waterline admission settings (`direct_lid_profile`, `source_pro
 `_clearance_for_settings`, ANYloads `ADMITTED_INTERVAL_KEY`) whose code was never
 committed. The passing test of the incident wave's waterline is kept. Recover the others
 with `git show 0e97b39:tests/<file>`.
+
+The code was found on 2026-12-25 in the records of the sessions that wrote it in October
+2026, and the 15 tests are back with it, unchanged. `test_floating_passivity.py` is back
+too, with one line corrected: its "ordinary settings" case must also omit
+`direct_lid_profile`, which was added after that test was written. None of them is a
+known failure. The code needs ANYfeSolver `2a1016f` (`floating_waterline`) and
+ANYloads `1fad22f` (`ADMITTED_INTERVAL_KEY`).
 
 `test-scopes.md` names further intermittent tests; any of them failing also fails
 the gate.
