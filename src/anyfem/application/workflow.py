@@ -4336,7 +4336,7 @@ class WorkbenchWorkflow:
         from ..solve.build import build_fe_model
 
         return build_fe_model(
-            self.project, self.mesh,
+            self.project, self.mesh, load_case=_load_free_case(self.project),
             require_loads=False, require_supports=False,
         )
 
@@ -4867,6 +4867,17 @@ def _requested_recovery(output_scopes):
     return flags
 
 
+def _load_free_case(project: Project) -> Optional[str]:
+    """The case a load-free build names: ``"default"`` as always, or none when that name is a load series.
+
+    A series definition is not a load case and is refused by the builder, but a
+    modal solve and the model behind imported results do not use its loads.
+    """
+
+    case = project.load_cases.get("default")
+    return None if case is not None and case.times is not None else "default"
+
+
 def _execute_analysis_job(
     *,
     project: Project,
@@ -4907,6 +4918,7 @@ def _execute_analysis_job(
         elif "load_case" in resolved:
             build_options["load_case"] = resolved["load_case"]
         if analysis_name == "Modal":
+            build_options.setdefault("load_case", _load_free_case(project))
             build_options.update(require_loads=False, require_supports=False)
         elif allow_free_static:
             build_options["require_supports"] = False
