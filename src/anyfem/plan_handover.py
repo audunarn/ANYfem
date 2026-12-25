@@ -33,6 +33,9 @@ class PlanRequest:
     packet: PlanPacket | None = None
 
 
+PROOF_FAILED = "reused intersection plan failed the owner proof check"
+
+
 class PlanShelf:
     """The application's side: at most one plan, for one state of one model."""
 
@@ -53,6 +56,11 @@ class PlanShelf:
         """Keep a worker's plan; one for an earlier model state has another name and is dropped."""
         if packet is not None and packet.working_id == self._working_id:
             self._packet = packet
+
+    def job_failed(self, message) -> None:
+        """Do not hand out again a plan that failed after it was applied; the next job calculates."""
+        if PROOF_FAILED in str(message):
+            self._packet = None
 
 
 def plan_shelf(app) -> PlanShelf:
@@ -97,10 +105,14 @@ class PlanHandover:
         self.outcome = "reused"
         return plan
 
-    def record(self, plan) -> None:
-        """Pack a plan made here.  Owner-issued and very large plans cannot travel and are not kept."""
+    def searched(self) -> None:
+        """The crossings are known now; unless a plan was reused or refused, they were searched for."""
         if self.outcome == "not needed":
             self.outcome = "calculated"
+
+    def record(self, plan) -> None:
+        """Pack a plan made here.  Owner-issued and very large plans cannot travel and are not kept."""
+        self.searched()
         if self._owner is None:
             return
         try:

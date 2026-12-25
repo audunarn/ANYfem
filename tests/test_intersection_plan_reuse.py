@@ -196,6 +196,26 @@ def test_an_unexpected_owner_error_is_a_refusal(project, planned, monkeypatch):
     assert len(planned) == 1 and result.execution["intersections"] == "calculated (saved result refused: error)"
 
 
+def test_a_plan_that_fails_after_it_was_applied_is_not_used_again(project, planned, monkeypatch):
+    from anyfem import thread_route
+    shelf = PlanShelf(); shelf.offer(mesh(project, shelf.request(project)).intersection_plan)
+    monkeypatch.setattr(thread_route, "_genuine_proof", lambda geometry: "no proof")
+    with pytest.raises(Exception, match="reused intersection plan failed") as failure:
+        mesh(project, shelf.request(project))
+    monkeypatch.undo()
+    shelf.job_failed("another reason"); assert shelf.request(project).packet is not None
+    shelf.job_failed(str(failure.value)); assert shelf.request(project).packet is None
+    assert mesh(project, shelf.request(project)).execution["intersections"] == "calculated"
+
+
+def test_an_evidence_run_searches_for_itself(project, planned):
+    from anyfem._preparation_context import _collect_preparation_evidence
+    shelf = PlanShelf(); shelf.offer(mesh(project, shelf.request(project)).intersection_plan); planned.clear()
+    with _collect_preparation_evidence() as rows:
+        result = mesh(project, shelf.request(project))
+    assert len(planned) == 1 and len(rows) == 1 and result.execution["intersections"] == "calculated"
+
+
 def test_a_refusal_in_the_view_reads_as_before():
     project = Project()
     for shift in (0, 1):                                          # two plates on top of each other

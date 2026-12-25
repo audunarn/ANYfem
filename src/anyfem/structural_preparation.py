@@ -340,11 +340,12 @@ class _NotAdopted(Exception):
 
 def _adopted_state(geometry, operands, handover, cancellation_check, seam_policy):
     """Apply the plan handed over by an earlier calculation, or None (geometry untouched) without a usable one."""
-    if handover is None or handover.request.packet is None:
-        return None
+    from ._preparation_context import _preparation_evidence, _record_preparation_plan
+    if handover is None or handover.request.packet is None or _preparation_evidence.get():
+        return None                             # an evidence run looks at the plan of its own process
     from . import thread_route
     from ._batch_prepare import plan_apply_phase
-    from ._preparation_context import _record_preparation_plan
+    from .plan_handover import PROOF_FAILED
 
     def source(policy):
         plan = handover.adopt(geometry, operands, policy)
@@ -359,7 +360,7 @@ def _adopted_state(geometry, operands, handover, cancellation_check, seam_policy
         return None
     problem = thread_route._genuine_proof(geometry)
     if problem:     # the owner's own apply just ran, so this should never happen, and there is no sound way back
-        raise thread_route.AdoptedPreparationFailed(f"reused intersection plan failed the owner proof check: {problem}")
+        raise thread_route.AdoptedPreparationFailed(f"{PROOF_FAILED}: {problem}")
     return state
 
 
@@ -536,6 +537,8 @@ def prepare_structural_connectivity(
         if state is None:
             state = plan_apply_phase(geometry, operands, cancellation_check=cancellation_check,
                                      record_plan=record, seam_policy=seam_policy)
+        if handover is not None:
+            handover.searched()
     except GeometryError as error:
         if "positive-area" in str(error):
             raise StructuralPreparationError(
