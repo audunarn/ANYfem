@@ -9,6 +9,8 @@
 - Floating load cases and records saved before this change must be revalidated before Apply or Solve. Choose "Revalidate saved
   response (no BEM)" in the wave-load dialog; the hydrodynamic source is not solved again. Newly prepared histories get new identities
   because they carry their interval; the loads of ordinary hulls are bit-identical.
+- Floating wave loads: Inspect, the pressure view and the floating transient window work when a load series is named `default`. Before,
+  they were refused with "'default' is a load series definition".
 - Optional floating source settings `source_profile` (refined or faceted quad hull source) and `direct_lid_profile` (internal lid). They
   are used only when set; ordinary settings keep the standard source. With them, the source and the clearance check follow
   every corner of a plate whose edge is divided by a neighbouring plate. Needs ANYfeSolver 2a1016f and ANYloads 1fad22f.

@@ -24,7 +24,7 @@ def _validate_current_inputs(history, project, mesh) -> None:
     if current != history.mesh_content_sha256.removeprefix('sha256:'):
         raise FloatingStale('the current mesh content differs from the mesh the applied floating history was built on; the field is not '
                             'remapped here - reopen/remap the floating load first', 'mesh')
-    built = build_fe_model(project, mesh, require_loads=False, require_supports=False)
+    built = build_fe_model(project, mesh, load_case=None, require_loads=False, require_supports=False)
     require_current_binding(history, built.fe_model, project)          # dry mass/CG/inertia + wet/closing faces, side, interior point
 
 

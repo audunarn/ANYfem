@@ -178,7 +178,7 @@ def estimate_floating_job(*, project=None, document, mesh_data, settings, cache_
     from .floating_prepare import solve_equilibrium, missing_solve_count, _active
     p, mesh = _load(document, mesh_data, project)
     st = _settings(settings)
-    built = build_fe_model(p, mesh, require_loads=False, require_supports=False)
+    built = build_fe_model(p, mesh, load_case=None, require_loads=False, require_supports=False)
     props = dry_mass_properties(built.fe_model)
     pose = solve_equilibrium(p, st, props, cancel=_cancel(cancellation_token))      # returns the accepted pose dict
     mp = fsrc.MeanPose(np.array(pose['rotation_body_to_world']),
