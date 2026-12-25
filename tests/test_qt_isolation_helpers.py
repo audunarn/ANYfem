@@ -1,5 +1,6 @@
 """The Qt teardown helpers must not need Qt when idle, nor hide a bad teardown."""
 
+import os
 import sys
 
 import pytest
@@ -170,3 +171,19 @@ def test_settings_built_with_only_a_parent_are_redirected():
                      QtCore.QSettings("ANY", "ANYfem-Qt", parent=parent)):
         assert str(_qt_isolation._directory.name) in settings.fileName()
         assert settings.parent() is parent
+
+
+@pytest.mark.parametrize("turn", ["leaves Shift down", "starts without it"])
+def test_a_simulated_shift_click_does_not_reach_the_next_test(turn):
+    if os.environ.get("ANYFEM_RUN_QT_TESTS") != "1":
+        pytest.skip("Qt opt-in")
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QWidget
+    application = QApplication.instance() or QApplication([])
+    assert application.keyboardModifiers() == Qt.NoModifier
+    widget = QWidget()
+    widget.show()
+    QTest.mouseClick(widget, Qt.LeftButton, Qt.ShiftModifier)
+    widget.close()
+    assert application.keyboardModifiers() == Qt.ShiftModifier      # what the cleanup after each test is for

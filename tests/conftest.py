@@ -189,6 +189,7 @@ def _isolate_qt_state(monkeypatch):
     _qt_isolation.destroy_windows(
         [window for window in _qt_isolation.main_windows() if window not in existing]
     )
+    _qt_isolation.release_modifiers()
 
 
 @pytest.fixture(scope="session", autouse=True)
