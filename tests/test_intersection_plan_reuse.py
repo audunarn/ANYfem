@@ -320,6 +320,15 @@ def test_unreadable_steps_are_calculated_again(project, steps):
     same_mesh(result, mesh(project, None))
 
 
+@pytest.mark.parametrize("error", [OSError("the network drive is gone"), MemoryError()])
+def test_steps_that_cannot_be_packed_do_not_fail_a_finished_mesh(project, monkeypatch, error):
+    def broken(store):
+        raise error
+    monkeypatch.setattr(anygeometry.IntersectionReuse, "to_bytes", broken)
+    made = mesh(project, PlanShelf().request(project)).intersection_plan
+    assert made.data is not None and made.steps is None
+
+
 def test_an_owner_without_steps_still_shares_plans(project, monkeypatch):
     monkeypatch.delattr(anygeometry, "IntersectionReuse")
     shelf = PlanShelf(); made = mesh(project, shelf.request(project)).intersection_plan

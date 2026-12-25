@@ -111,7 +111,7 @@ class PlanHandover:
         if self._used:
             try:
                 steps = self._store.to_bytes()
-            except GeometryError:
+            except (GeometryError, OSError, MemoryError):   # it reads the package files; the finished job must not fail
                 pass
         if self._plan is None and steps is None:
             return None

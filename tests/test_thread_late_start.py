@@ -232,6 +232,46 @@ def test_threaded_plan_relieves_a_long_ordinary_planner_with_the_same_result(mon
     assert tr.last_adoption["adopted"] is True and tr.last_outcome.status == tr.OK
 
 
+def test_a_threaded_plan_that_ends_a_planner_with_steps_keeps_its_finished_steps(monkeypatch, host):
+    """The interruption passes through ANYgeometry's step store: the child's plan is used and recorded, and the steps
+    that were finished here serve the next calculation."""
+    from dataclasses import replace
+    from anyfem.plan_handover import PlanHandover, PlanRequest
+    expected, name = ordinary(), "12345678-1234-5678-1234-567812345679"
+    child, polls, limit = Child(monkeypatch), [0], [None]
+
+    def plan(geometry, operands, *, policy, reuse):
+        def check():
+            polls[0] += 1
+            deadline = time.monotonic() + WAIT
+            while limit[0] is not None and polls[0] >= limit[0]:
+                policy.cancellation_check()                 # raises when the child's plan is ready
+                assert time.monotonic() < deadline, "the ordinary planner was never relieved"
+                time.sleep(.0005)
+            return policy.cancellation_check()
+        return REAL_PLAN(geometry, operands, policy=replace(policy, cancellation_check=check), reuse=reuse)
+    monkeypatch.setattr(anygeometry, "plan_intersections", plan)
+
+    def prepared(handover):
+        model = crossing()
+        return result_of(model, prepare_structural_connectivity(model, handover=handover))
+    tr.configure(late_start=3600)
+    full = PlanHandover(PlanRequest(name))
+    assert prepared(full) == expected
+    limit[0], polls[0] = polls[0], 0                         # now stop it at its last question, with steps finished
+    tr.configure(late_start=0)
+    child.gate.set()
+    relieved = PlanHandover(PlanRequest(name))
+    assert prepared(relieved) == expected
+    assert tr.last_adoption["adopted"] is True and relieved.outcome == full.outcome == "calculated"
+    assert relieved.produced.data == full.produced.data and relieved.produced.steps
+    tr.configure(late_start=3600)
+    limit[0] = None
+    after = PlanHandover(PlanRequest(name, steps=relieved.produced.steps))
+    assert prepared(after) == expected
+    assert after.outcome.startswith("updated") and after.produced.data == full.produced.data
+
+
 def test_background_work_is_not_starved_by_the_busy_planner(monkeypatch, host):
     """Measured before the shorter switch interval: reading and hashing the sources took 39 s beside a computing planner (0.08 s
     alone), because every file operation waits for the interpreter lock again; the child then came far too late."""
