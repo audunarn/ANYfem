@@ -9,6 +9,7 @@ import base64
 import hashlib
 import json
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -66,9 +67,11 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(tr, "_INJECT", {})
     monkeypatch.setattr(tr, "last_adoption", {})
     monkeypatch.setattr(tr, "last_outcome", None)
+    interval = sys.getswitchinterval()
     yield
     tr.configure(reset=True)
     assert not late_threads()
+    assert sys.getswitchinterval() == interval  # whatever way the call ended
 
 
 def late_threads():
@@ -216,6 +219,65 @@ def test_threaded_plan_relieves_a_long_ordinary_planner_with_the_same_result(mon
     assert tr.last_adoption["adopted"] is True and tr.last_outcome.status == tr.OK
 
 
+def test_background_work_is_not_starved_by_the_busy_planner(monkeypatch, host):
+    """Measured before the shorter switch interval: reading and hashing the sources took 39 s beside a computing planner (0.08 s
+    alone), because every file operation waits for the interpreter lock again; the child then came far too late."""
+    child, took = Child(monkeypatch), []
+    child.gate.set()
+
+    def health(python, *, cancellation_check=None, **kwargs):
+        monkeypatch.setattr(tr, "_digest_cache", {})
+        started = time.perf_counter()
+        tr._parent_source_digest()
+        took.append(time.perf_counter() - started)
+        return tr.ChildOutcome(status=tr.OK, body={})
+    monkeypatch.setattr(tr, "check_health", health)
+
+    def plan(geometry, operands, *, policy):
+        deadline = time.monotonic() + WAIT
+        while time.monotonic() < deadline:
+            policy.cancellation_check()
+            sum(i * i for i in range(2000))  # computes all the time, as the real planner does
+        pytest.fail("the ordinary planner was never relieved")
+    monkeypatch.setattr(anygeometry, "plan_intersections", plan)
+    tr.configure(late_start=0)
+    prepare_structural_connectivity(crossing())
+    assert tr.last_adoption["adopted"] is True and took[0] < 8.
+
+
+def test_no_thread_to_be_had_leaves_the_ordinary_planner(monkeypatch, host):
+    expected, tried = ordinary(), []
+
+    def refuse(self):
+        tried.append(1)
+        raise RuntimeError("can't start new thread")
+    monkeypatch.setattr(threading.Thread, "start", refuse)
+    held(monkeypatch, lambda: bool(tried))
+    tr.configure(late_start=0)
+    model = crossing()
+    assert result_of(model, prepare_structural_connectivity(model)) == expected
+    assert tried == [1] and "cannot start the background thread" in tr.last_outcome.reason
+
+
+def test_switch_interval_is_short_only_while_a_race_runs_and_shared_by_nested_races(monkeypatch):
+    before = sys.getswitchinterval()
+    tr._short_switches(+1)
+    tr._short_switches(+1)
+    assert sys.getswitchinterval() == pytest.approx(tr.LATE_SWITCH_SECONDS)
+    tr._short_switches(-1)
+    assert sys.getswitchinterval() == pytest.approx(tr.LATE_SWITCH_SECONDS)
+    tr._short_switches(-1)
+    assert sys.getswitchinterval() == before
+    sys.setswitchinterval(1e-4)  # already shorter: left alone
+    try:
+        tr._short_switches(+1)
+        assert sys.getswitchinterval() == pytest.approx(1e-4)
+        tr._short_switches(-1)
+        assert sys.getswitchinterval() == pytest.approx(1e-4)
+    finally:
+        sys.setswitchinterval(before)
+
+
 def test_child_waits_for_the_delay(monkeypatch, host):
     child, seen = Child(monkeypatch), []
     child.gate.set()
@@ -284,6 +346,144 @@ def test_cancellation_while_both_plan_stops_the_child_and_leaves_the_model(monke
     with pytest.raises(Cancel):
         prepare_structural_connectivity(model, cancellation_check=check)
     assert digest(to_dict(model)) == before and child.stopped == ["_LateStop"] and not late_threads()
+
+
+def test_the_users_cancellation_wins_over_a_plan_that_is_ready(monkeypatch, host):
+    child, adopted = Child(monkeypatch), []
+    child.gate.set()
+    monkeypatch.setattr(tr, "_settle", lambda *a, **k: adopted.append(a))
+
+    def plan(geometry, operands, *, policy):
+        policy.cancellation_check()  # starts the child
+        while not child.started.is_set() or late_threads():
+            time.sleep(.001)
+        policy.cancellation_check()  # the plan is ready and the user cancels, in the same call
+        pytest.fail("neither was raised")
+    monkeypatch.setattr(anygeometry, "plan_intersections", plan)
+    tr.configure(late_start=0)
+    phases = []
+
+    def check(phase):
+        phases.append(phase)
+        if len(phases) == 2:
+            raise Cancel(phase)
+    with pytest.raises(Cancel):
+        prepare_structural_connectivity(crossing(), cancellation_check=check)
+    assert adopted == [] and len(phases) == 2
+
+
+def test_cancellation_during_the_apply_of_an_adopted_plan_propagates(monkeypatch, host):
+    child, calls, real_apply, applying = Child(monkeypatch), [], anygeometry.apply_intersections, []
+    child.gate.set()
+    held(monkeypatch, lambda: False, calls)
+
+    def apply(geometry, plan, *, policy):
+        applying.append(1)
+        return real_apply(geometry, plan, policy=policy)
+    monkeypatch.setattr(anygeometry, "apply_intersections", apply)
+    tr.configure(late_start=0)
+
+    def check(phase):
+        if applying:
+            raise Cancel(phase)
+    model = crossing()
+    before = digest(to_dict(model))
+    with pytest.raises(Cancel):
+        prepare_structural_connectivity(model, cancellation_check=check)
+    assert calls == ["plan"] and applying == [1] and digest(to_dict(model)) == before
+
+
+def test_a_model_edited_meanwhile_is_planned_again_as_it_is_now(monkeypatch, host):
+    """Outside the contract, but the wrong plan must still not be applied: the owner compares the source checksum."""
+    def edit(model):
+        model.add_plate(model.add_points(((0, 1, -1), (4, 1, -1), (4, 1, 1), (0, 1, 1))))
+    tr.configure(enabled=False)
+    model = crossing()
+    operands = tuple(model.handle("face", face) for face in sorted(model.faces))
+    edit(model)
+    expected = to_dict_of_planned(model, operands)
+    tr.configure(reset=True)
+    child, calls = Child(monkeypatch), []
+    child.gate.set()
+    model = crossing()
+    operands = tuple(model.handle("face", face) for face in sorted(model.faces))
+
+    def plan(geometry, rows, *, policy):
+        calls.append("plan")
+        if len(calls) == 1:
+            policy.cancellation_check()
+            while not child.started.is_set() or late_threads():
+                time.sleep(.001)
+            edit(geometry)
+            policy.cancellation_check()
+            pytest.fail("the ready plan did not end the ordinary planner")
+        return REAL_PLAN(geometry, rows, policy=policy)
+    monkeypatch.setattr(anygeometry, "plan_intersections", plan)
+    tr.configure(late_start=0)
+    tr.late_prepare(model, operands)
+    assert calls == ["plan", "plan"] and digest(to_dict(model)) == expected
+    assert tr.last_adoption == {} and "plan adoption refused" in tr.last_outcome.reason
+
+
+def to_dict_of_planned(model, operands) -> str:
+    _batch_prepare.plan_apply_phase(model, operands)
+    return digest(to_dict(model))
+
+
+def test_a_background_step_that_hangs_does_not_hold_up_the_caller(monkeypatch, host, caplog):
+    expected, release, entered, runs = ordinary(), threading.Event(), threading.Event(), []
+    Child(monkeypatch)
+    monkeypatch.setattr(tr, "run_child", lambda *a, **k: runs.append(1))
+
+    def hang(python, *, cancellation_check=None, **kwargs):
+        entered.set()
+        assert release.wait(WAIT)
+        cancellation_check("health")
+        pytest.fail("the stop was not seen")
+    monkeypatch.setattr(tr, "check_health", hang)
+    monkeypatch.setattr(tr, "LATE_CLOSE_SECONDS", .05)
+    held(monkeypatch, entered.is_set)
+    tr.configure(late_start=0)
+    model = crossing()
+    try:
+        assert result_of(model, prepare_structural_connectivity(model)) == expected
+        assert "did not end within" in tr.last_outcome.reason and "did not end within" in caplog.text
+    finally:
+        release.set()
+    for thread in late_threads():
+        thread.join(WAIT)
+    assert runs == [] and not late_threads()
+
+
+@pytest.mark.parametrize("matches", [True, False])
+def test_the_apply_check_setting_holds_for_a_late_plan_too(monkeypatch, host, matches):
+    tr.configure(enabled=False)
+    model = crossing()
+    prepare_structural_connectivity(model)
+    checksum = to_dict(model)["checksum"]["value"] if matches else "0" * 64
+    tr.configure(reset=True)
+    child = Child(monkeypatch, change=lambda body: body.update(apply_checksum=checksum))
+    child.gate.set()
+    held(monkeypatch, lambda: False)
+    tr.configure(late_start=0, verify_apply=True)
+    if matches:
+        prepare_structural_connectivity(crossing())
+        assert tr.last_adoption["adopted"] is True
+    else:
+        with pytest.raises(StructuralPreparationError, match="application checksum differs"):
+            prepare_structural_connectivity(crossing())
+
+
+@pytest.mark.parametrize("error", [OSError("disk"), ValueError("not finite")])
+def test_an_error_while_the_race_is_prepared_leaves_the_ordinary_planner(monkeypatch, host, error):
+    def broken(geometry):  # inside the same guard as writing the model, which the owner's planner does as well
+        raise error
+    expected = ordinary()
+    monkeypatch.setattr(tr, "_planning_timeout", broken)
+    monkeypatch.setattr(tr, "run_child", lambda *a, **k: pytest.fail("child started"))
+    tr.configure(late_start=0)
+    model = crossing()
+    assert result_of(model, prepare_structural_connectivity(model)) == expected
 
 
 def test_an_error_of_the_ordinary_planner_is_reported_and_stops_the_child(monkeypatch, host):

@@ -3,8 +3,8 @@
 Three modes (``ANYFEM_THREAD_ROUTE`` or ``configure``):
 
 * ``late`` (default): the ordinary planner starts at once in this process.  If it is still planning after
-  ``ANYFEM_THREAD_LATE_START`` seconds (default 10), the child plans beside it; the first plan is used and the other planner
-  is stopped.  Face counts cannot tell in advance which models gain from threads, the elapsed time can.  Only a plan of the
+  ``ANYFEM_THREAD_LATE_START`` seconds (default 10), the child plans beside it; a plan of the child that is ready at one of
+  the ordinary planner's cancellation checks is used, otherwise the ordinary plan, and the other planner is stopped.  Face counts cannot tell in advance which models gain from threads, the elapsed time can.  Only a plan of the
   child counts: its refusals and failures leave the decision to the ordinary planner.  See ``late_prepare``.
 * ``on`` (``ANYFEM_THREAD_ROUTE=1`` or ``configure(enabled=True)``): the child plans from the start (next paragraph).
 * ``off`` (``ANYFEM_THREAD_ROUTE=0`` or ``configure(enabled=False)``): the ordinary planner alone.
@@ -74,6 +74,8 @@ DEFAULT_MIN_FACES = 40
 DEFAULT_LATE_START = 10.0
 LATE_THREADS = 4  # measured on a 16-core PC: 8 threads use half as much CPU again and are no faster over the whole step
 LATE_THREAD_NAME = "anyfem-late-start"
+LATE_SWITCH_SECONDS = 2e-4  # interpreter switch interval while two planners run; see _short_switches
+LATE_CLOSE_SECONDS = 30.0  # normally a fraction of a second: the child is polled every 0.02 s
 BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 CREATE_NO_WINDOW = 0x08000000
 OK, REFUSAL, UNAVAILABLE, CANCELLED = "ok", "refusal", "route_unavailable", "cancelled"
@@ -899,6 +901,28 @@ def _late_clock() -> float:
     return time.monotonic()
 
 
+_switch_lock = threading.Lock()
+_switches = dict(races=0, before=None)
+
+
+def _short_switches(change: int) -> None:
+    """+1 when a background thread starts, -1 when its race ends; the last one restores the interval.
+
+    The ordinary planner computes without pause.  After every file operation the background thread then waits a whole switch
+    interval (5 ms) for the interpreter lock: its health check took 103 s instead of 2 s on the tripod.  The interval decides
+    only how the threads of this process share the time, not any result."""
+    with _switch_lock:
+        _switches["races"] += change
+        if change > 0 and _switches["races"] == 1:
+            before = sys.getswitchinterval()
+            _switches["before"] = before if before > LATE_SWITCH_SECONDS else None
+            if _switches["before"] is not None:
+                sys.setswitchinterval(LATE_SWITCH_SECONDS)
+        elif _switches["races"] == 0 and _switches["before"] is not None:
+            sys.setswitchinterval(_switches["before"])
+            _switches["before"] = None
+
+
 class _LateStart:
     """One race.  ``check`` runs in the planning thread; ``_run`` in the background thread.
 
@@ -929,9 +953,11 @@ class _LateStart:
         if not self.started and _late_clock() - self.begun >= self.delay:
             self.started = True
             thread = threading.Thread(target=self._run, name=LATE_THREAD_NAME, daemon=True)
+            _short_switches(+1)
             try:
                 thread.start()
             except RuntimeError as exc:  # no more threads: the ordinary planner goes on alone
+                _short_switches(-1)
                 self.outcome = ChildOutcome(status=UNAVAILABLE, reason="cannot start the background thread: %s" % exc)
             else:
                 self.thread = thread
@@ -967,14 +993,25 @@ class _LateStart:
             self.outcome = outcome
 
     def close(self) -> None:
-        """End the race: stop a child that still runs and wait until it and its folder are gone."""
+        """End the race: stop a child that still runs and wait until it and its folder are gone.
+
+        The wait is bounded, so that a background step that hangs (reading the runtime from a dead network drive) cannot hold
+        up the caller.  The thread then ends by itself: ``stop`` is set, and a child it still starts is killed at its first
+        poll.  That case is reported."""
         global last_outcome
         self.open = False
         self.stop.set()
         if self.thread is not None:
-            self.thread.join(30.)
+            try:
+                self.thread.join(LATE_CLOSE_SECONDS)
+            finally:
+                _short_switches(-1)
         if self.started:
-            last_outcome = self.outcome or ChildOutcome(status=UNAVAILABLE, reason="the background thread did not end in time")
+            if self.thread is not None and self.thread.is_alive():
+                last_outcome = ChildOutcome(status=UNAVAILABLE, reason="the background thread did not end within %.0f s; "
+                                            "it stops at its next check" % LATE_CLOSE_SECONDS)
+            else:
+                last_outcome = self.outcome or ChildOutcome(status=UNAVAILABLE, reason="the background thread left no outcome")
             if last_outcome.status == UNAVAILABLE:
                 LOG.warning("late thread start gave no plan: %s", last_outcome.reason)
 
@@ -995,11 +1032,11 @@ def _late_race(geometry, operands, cancellation_check, seam_policy) -> Optional[
             return None
         source = to_dict(geometry)
         document = json.dumps(source, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        job = dict(kind="plan", operands=[[h.kind, h.id] for h in operands], verify_apply=False,
+        job = dict(kind="plan", operands=[[h.kind, h.id] for h in operands], verify_apply=bool(_override.get("verify_apply")),
                    **({} if seam_policy is None else {"seam_policy": seam_policy}))
         checksum = str(source["checksum"]["value"])
         timeout = _planning_timeout(geometry)
-    except (GeometryError, TypeError, ValueError, AttributeError, KeyError):
+    except (GeometryError, TypeError, ValueError, AttributeError, KeyError, OSError):
         return None  # the ordinary planner reports whatever is wrong
     shared = {k: v for k, v in _INJECT.items() if k in ("temp_root", "extra_env")}
     race = _LateStart(python, job, document, cancellation_check, threads=threads, timeout=timeout, delay=late_start_seconds(),
@@ -1042,4 +1079,4 @@ def late_prepare(geometry, operands, *, cancellation_check: Optional[Callable[[s
 
     state = _batch_prepare.plan_apply_phase(geometry, operands, cancellation_check=race.check, record_plan=record_plan,
                                             plan_source=plan_source, seam_policy=seam_policy)
-    return state if adopted["plan"] is None else _settle(geometry, state, race.outcome, False)
+    return state if adopted["plan"] is None else _settle(geometry, state, race.outcome, race.job["verify_apply"])
