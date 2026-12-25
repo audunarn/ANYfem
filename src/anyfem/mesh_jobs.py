@@ -25,6 +25,7 @@ from .job_process import WorkerProcessError, run_in_worker_process
 from .jobs import _resolve_executor
 from .mesh_controls import MeshControls, StructuredMeshControls
 from .mesh_numbering import MeshNumbering, number_full_mesh
+from .plan_handover import PlanHandover, PlanPacket, PlanRequest
 
 __all__ = [
     "clone_mesh_for_job",
@@ -152,6 +153,8 @@ class MeshSettings:
         default=None, kw_only=True, compare=False
     )
     publication_allocation: MeshNumbering | None = dataclass_field(default=None, kw_only=True, repr=False, compare=False)
+    # Execution-only: the intersection plan the application may already have (anyfem.plan_handover).
+    intersection_plan: PlanRequest | None = dataclass_field(default=None, kw_only=True, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.regional is not None and not isinstance(self.regional, RegionalJobInput):
@@ -160,6 +163,8 @@ class MeshSettings:
             not isinstance(self.publication_allocation, MeshNumbering) or self.regional is not None
         ):
             raise ValueError("a full publication allocation requires an independent full generation")
+        if self.intersection_plan is not None and not isinstance(self.intersection_plan, PlanRequest):
+            raise TypeError("intersection_plan must be a PlanRequest")
         explicit = self.quality_policy_explicit
         if explicit is None:
             explicit = bool(self.quality_policy)
@@ -375,6 +380,8 @@ class MeshJobResult:
     retained_node_ids: tuple[int, ...] = ()
     retained_element_ids: tuple[int, ...] = ()
     mesh_input_hash: str = ""
+    # The plan this job had to make itself, for later jobs on the same model; never saved or hashed.
+    intersection_plan: PlanPacket | None = dataclass_field(default=None, repr=False, compare=False)
 
 
 # Execution-route diagnostics the owner parallel block records beside the
@@ -941,6 +948,7 @@ class MeshTaskManager:
             regional_baseline=transport.regional_baseline,
             retained_node_ids=tuple(transport.retained_node_ids),
             retained_element_ids=tuple(transport.retained_element_ids),
+            intersection_plan=transport.intersection_plan,
         )
 
     def _spawn_worker(
@@ -1063,6 +1071,9 @@ def run_mesh_job(
 
     from .native_meshing import NativeMeshingCancellation
 
+    handover = None
+    if settings.intersection_plan is not None and settings.regional is None:
+        handover = PlanHandover(settings.intersection_plan)
     native_token = cancellation if type(cancellation) is NativeMeshingCancellation else None
     regional_result = None
     if settings.regional is not None:
@@ -1104,6 +1115,7 @@ def run_mesh_job(
         cancellation_check=check_and_report,
         **({"_source_cancellation": native_token.geometry_cancellation}
            if native_token is not None and auto_source else {}),
+        **({} if handover is None else {"_plan_handover": handover}),
         execution_policy=settings.execution_policy,
     )
     if regional_result is not None:
@@ -1201,6 +1213,7 @@ def run_mesh_job(
         regional_baseline=regional_baseline,
         retained_node_ids=retained_nodes,
         retained_element_ids=retained_elements,
+        intersection_plan=None if handover is None else handover.produced,
     )
 
 
@@ -1222,6 +1235,7 @@ class _MeshTransport:
     retained_node_ids: tuple[int, ...] = ()
     retained_element_ids: tuple[int, ...] = ()
     mesh_input_hash: str = ""
+    intersection_plan: PlanPacket | None = None
 
 
 def mesh_job_entry(*, project, progress, cancellation_token, settings, model_hash):
@@ -1245,6 +1259,7 @@ def mesh_job_entry(*, project, progress, cancellation_token, settings, model_has
         ),
         retained_node_ids=tuple(result.retained_node_ids),
         retained_element_ids=tuple(result.retained_element_ids),
+        intersection_plan=result.intersection_plan,
     )
 
 

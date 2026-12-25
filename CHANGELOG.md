@@ -3,12 +3,19 @@
 ## Unreleased
 
 - Pin ANYmesher e779d9f (ANYmesher #49-#59). Quad-first and triangle meshes are made faster; nodes, elements and reports are unchanged.
-- Pin ANYgeometry 89ef6d2 (ANYgeometry #137-#141). The material area of uncut pipe and cone faces is found faster. Some answers change:
+- Pin ANYgeometry 683e6e5 (ANYgeometry #137-#142). The material area of uncut pipe and cone faces is found faster. Some answers change:
   a curve that ends on or within tolerance of a side of a flat plate, and a spline that ends on, touches or follows a pipe, now has its
   contact found where it was missed before; a curve too close to the tolerance to decide is refused. Faces with a loop across the seam
   of a full-turn pipe and faces with a very narrow part are answered instead of refused.
   A contact beside a flat plate now gives its distance to the plate's material, not to its plane. Connecting a plate to a member that
   meets it only within tolerance no longer stops with a `ValueError`, and a loose attachment of a member is no longer hidden.
+- The plate and beam crossings of a model are found once and shared by its meshes and the Intersections view, until the geometry
+  changes. A second mesh of the floating tripod is prepared in 14 s instead of 245 s (CPU), a second mesh job of the large barge takes
+  11 s instead of 15 s; meshes are unchanged. ANYgeometry checks a saved result before it is used, and otherwise the crossings are
+  calculated as before. The Intersections view can calculate automatically (as before) or only when asked: see Calculate automatically
+  and Calculate now in Visualization > Intersections view. A line setting changed before a colour mode was chosen is now saved. A
+  mesh record says in its execution summary whether they were `calculated` or `reused`.
+- Geometry cleaner: when the model changes during a diagnosis, the message about it is no longer overwritten by the running clock.
 - Modal analysis and attaching imported results work when a load series is named `default`. Before, they were refused with
   "'default' is a load series definition". Neither uses the loads. Projects with an ordinary `default` case are unaffected.
 - Long structural preparations use planner threads by themselves. The ordinary planner starts as before; if it is still planning after 10 seconds and the free-threaded Python is installed (`runtime-314t` beside the application, or `ANYGEOMETRY_THREAD_RUNTIME`), a second planner with up to 4 threads starts beside it, the first plan ready is used and the other planner is stopped. The result is the same. Without that Python, on fewer than 8 logical processors and outside Windows nothing changes. `ANYFEM_THREAD_ROUTE=0` switches it off, `ANYFEM_THREAD_ROUTE=1` plans with threads from the start as before, `ANYFEM_THREAD_LATE_START` sets the delay in seconds.

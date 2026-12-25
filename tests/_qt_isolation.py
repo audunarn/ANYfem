@@ -1,6 +1,6 @@
 """Keep real-Qt tests independent of each other and of the developer's desktop.
 
-Two kinds of state otherwise survive a test:
+Three kinds of state otherwise survive a test:
 
 * ``QtFemWindow`` instances.  ``close()`` does not delete a Qt window, so each
   one stayed alive with its widgets until the interpreter exited.
@@ -8,6 +8,8 @@ Two kinds of state otherwise survive a test:
   keeps them in the per-user native store, so one test's layout shaped the next
   test, parallel workers raced each other, and test runs overwrote the
   developer's own ANYfem layout.
+* Modifier keys.  A click sent with Shift leaves Qt believing Shift is down, so
+  the next test's list rows were selected as with Shift held.
 
 Only test processes are affected; product code is unchanged.
 """
@@ -155,3 +157,15 @@ def destroy_windows(windows: list) -> None:
             QCoreApplication.sendPostedEvents(window, QEvent.DeferredDelete)
     if problems:
         raise RuntimeError("; ".join(problems))
+
+
+def release_modifiers() -> None:
+    """Undo a modifier key that a test's simulated click or key left down."""
+    widgets = sys.modules.get("PySide6.QtWidgets")
+    application = None if widgets is None else widgets.QApplication.instance()
+    # A test's stand-in QApplication has no keyboard, and a test may block Qt imports: import only for a held key.
+    if not hasattr(application, "keyboardModifiers") or not application.keyboardModifiers().value:
+        return
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    QTest.keyRelease(widgets.QWidget(), Qt.Key_Shift)       # an event without modifiers clears them all

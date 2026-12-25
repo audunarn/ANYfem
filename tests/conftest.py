@@ -186,6 +186,7 @@ def _isolate_qt_state(monkeypatch):
     # Windows owned by a wider-scoped fixture already exist here and are kept.
     existing = _qt_isolation.main_windows()
     yield
+    _qt_isolation.release_modifiers()
     _qt_isolation.destroy_windows(
         [window for window in _qt_isolation.main_windows() if window not in existing]
     )

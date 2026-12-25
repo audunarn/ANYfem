@@ -1,5 +1,6 @@
 """The Qt teardown helpers must not need Qt when idle, nor hide a bad teardown."""
 
+import os
 import sys
 
 import pytest
@@ -12,6 +13,17 @@ def test_nothing_to_destroy_does_not_import_qt(monkeypatch):
     for name in ("PySide6", "PySide6.QtCore"):
         monkeypatch.setitem(sys.modules, name, None)
     _qt_isolation.destroy_windows([])
+
+
+def test_no_held_key_does_not_import_qt_either(monkeypatch):
+    """Also after an earlier test has made the application."""
+    if os.environ.get("ANYFEM_RUN_QT_TESTS") != "1":
+        pytest.skip("Qt opt-in")
+    from PySide6.QtWidgets import QApplication
+    assert QApplication.instance() or QApplication([])
+    for name in ("PySide6", "PySide6.QtCore", "PySide6.QtTest"):
+        monkeypatch.setitem(sys.modules, name, None)
+    _qt_isolation.release_modifiers()
 
 
 class _Session:
@@ -170,3 +182,27 @@ def test_settings_built_with_only_a_parent_are_redirected():
                      QtCore.QSettings("ANY", "ANYfem-Qt", parent=parent)):
         assert str(_qt_isolation._directory.name) in settings.fileName()
         assert settings.parent() is parent
+
+
+# Each case starts with what the one before left: without the cleanup after each test the second one fails.
+@pytest.mark.parametrize("keys", [("Shift",), ("Control",), ("Shift", "Control"), ("Alt",)], ids="+".join)
+def test_simulated_modifier_keys_do_not_reach_the_next_test(keys):
+    if os.environ.get("ANYFEM_RUN_QT_TESTS") != "1":
+        pytest.skip("Qt opt-in")
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QWidget
+    application = QApplication.instance() or QApplication([])
+    assert application.keyboardModifiers() == Qt.NoModifier
+    held = Qt.NoModifier
+    for key in keys:
+        held |= getattr(Qt, key + "Modifier")
+    for cleaned in (True, False):                   # by the helper, then by the fixture after this test
+        widget = QWidget()
+        widget.show()
+        QTest.mouseClick(widget, Qt.LeftButton, held)
+        widget.close()
+        assert application.keyboardModifiers() == held
+        if cleaned:
+            _qt_isolation.release_modifiers()
+            assert application.keyboardModifiers() == Qt.NoModifier

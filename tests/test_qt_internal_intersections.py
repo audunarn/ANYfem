@@ -227,8 +227,141 @@ def test_failure_is_stated_and_not_retried_for_the_same_model(window, qapp, held
     assert len(held) == 1
 
 
+def test_a_line_setting_changed_before_any_colour_mode_is_chosen_is_saved(window, qapp):
+    row(window, "plate_edge").slider.setValue(7); settle(qapp)
+    assert window.project.presentation["workspace"]["appearance"]["plate_edge_width"] == 7
+
+
+def settle(qapp):
+    end = time.monotonic() + .08
+    while time.monotonic() < end: qapp.processEvents()
+
+
+def test_manual_calculation_starts_only_when_asked_and_once_per_request(window, qapp, held):
+    from anyfem.presentation.intersections import geometry_intersections
+    crossing(window); panel = window.panels["Visualization"]; button = panel.calculate_intersections
+    assert panel.live_intersections.isChecked() and button.isEnabled()
+    panel.live_intersections.click()
+    window._model_colour_actions["intersections"].trigger(); settle(qapp)
+    assert not held and "Press Calculate now" in note(window)
+    button.click(); wait(qapp, lambda: held, 5)
+    assert "Calculating" in note(window) and button.text() == "Stop"
+    window._intersection_view._received(held[0], geometry_intersections(window.project))
+    assert len(joints(window)) == 1 and not note(window) and button.text() == "Calculate now"
+    window.run(cmd.AddPoint(9, 9, 9)); window.show_geometry(); settle(qapp)
+    assert len(held) == 1 and not joints(window) and "Press Calculate now" in note(window)    # no old lines, no new start
+    button.click(); wait(qapp, lambda: len(held) == 2, 5)
+    button.click(); settle(qapp)
+    assert held[1].cancelled and len(held) == 2 and "Press Calculate now" in note(window)
+    button.click(); wait(qapp, lambda: len(held) == 3, 5)
+    window._intersection_view._received(held[2], "worker stopped"); settle(qapp)
+    assert len(held) == 3 and "worker stopped" in note(window)
+    button.click(); wait(qapp, lambda: len(held) == 4, 5)
+
+
+def test_switching_live_calculation_off_stops_it_and_on_starts_it(window, qapp, held):
+    crossing(window); window.set_model_colour_mode("intersections"); wait(qapp, lambda: held, 5)
+    panel = window.panels["Visualization"]
+    assert not panel.calculate_intersections.isEnabled()
+    panel.live_intersections.click(); settle(qapp)
+    assert held[0].cancelled and len(held) == 1 and "Press Calculate now" in note(window)
+    assert panel.calculate_intersections.isEnabled()
+    panel.live_intersections.click(); wait(qapp, lambda: len(held) == 2, 5)
+    window.set_model_colour_mode("default"); panel.live_intersections.click(); settle(qapp)
+    assert held[1].cancelled                                           # also while another view is shown
+
+
+def test_the_button_keeps_a_finished_result_that_is_marked_incomplete(window, qapp, held):
+    from dataclasses import replace
+    from anyfem.presentation.intersections import geometry_intersections
+    crossing(window); window.panels["Visualization"].live_intersections.click()
+    button = window.panels["Visualization"].calculate_intersections
+    button.click(); wait(qapp, lambda: held, 5)
+    found = replace(geometry_intersections(window.project), complete=False, note="1 curved contact may not be drawn")
+    window._intersection_view._received(held[0], found)
+    button.click(); settle(qapp)
+    assert len(held) == 1 and len(joints(window)) == 1 and "curved contact" in note(window)
+
+
+def test_live_calculation_takes_over_a_requested_one(window, qapp, held):
+    crossing(window); panel = window.panels["Visualization"]; panel.live_intersections.click()
+    panel.calculate_intersections.click(); wait(qapp, lambda: held, 5)
+    panel.live_intersections.click(); settle(qapp)
+    assert len(held) == 1 and not held[0].cancelled and not panel.calculate_intersections.isEnabled()
+    panel.live_intersections.click(); settle(qapp)
+    assert held[0].cancelled and len(held) == 1 and panel.calculate_intersections.text() == "Calculate now"
+
+
+def test_leaving_the_view_before_the_start_leaves_a_usable_button(window, qapp, monkeypatch):
+    from anyfem.ui.qt import intersection_view as module
+    monkeypatch.setattr(InternalIntersections, "DELAY_MS", 30)
+    monkeypatch.setattr(module, "IntersectionWorker", lambda snapshot: pytest.fail("started outside the view"))
+    crossing(window); button = window.panels["Visualization"].calculate_intersections
+    window.set_model_colour_mode("intersections"); assert not button.isEnabled()
+    window.set_model_colour_mode("default"); settle(qapp)
+    assert button.isEnabled() and window._intersection_view.worker is None
+
+
+def test_an_edit_in_another_view_retires_the_request_and_frees_the_button(window, qapp, held):
+    from anyfem.presentation.intersections import geometry_intersections
+    crossing(window); panel = window.panels["Visualization"]; panel.live_intersections.click()
+    panel.calculate_intersections.click(); wait(qapp, lambda: held, 5)
+    old = geometry_intersections(window.project)
+    window.set_model_colour_mode("default"); window.run(cmd.AddPoint(9, 9, 9)); window.show_geometry()
+    window._intersection_view._received(held[0], old)
+    assert panel.calculate_intersections.text() == "Calculate now"
+    window.set_model_colour_mode("intersections"); settle(qapp)
+    assert len(held) == 1 and not joints(window) and "Press Calculate now" in note(window)
+
+
+def test_the_button_works_from_the_mesh_view_and_a_new_project_resets_it(window, qapp, held):
+    crossing(window); panel = window.panels["Visualization"]; panel.live_intersections.click()
+    record = window.generate_mesh_async(1.)
+    wait(qapp, lambda: window.project.mesh_records[record.id].status not in ("running", "queued"))
+    window.show_mesh(); assert window._view_mode == "mesh"
+    panel.calculate_intersections.click(); wait(qapp, lambda: held, 5)
+    assert window._view_mode == "geometry" and panel.calculate_intersections.text() == "Stop"
+    window.session.mark_saved(); window.new_project()
+    assert held[0].cancelled and panel.calculate_intersections.text() == "Calculate now"
+
+
+def test_manual_calculation_is_saved_with_the_project_and_reset_restores_live(window, qapp, held):
+    crossing(window); panel = window.panels["Visualization"]; controls = panel.presentation_controls
+    panel.live_intersections.click(); saved = controls.record()
+    assert window.project.presentation["workspace"]["appearance"]["live_intersections"] is False
+    panel.reset(); assert panel.live_intersections.isChecked() and window.viewport.visualization.live_intersections
+    controls.restore_record(saved)
+    assert not panel.live_intersections.isChecked() and not window.viewport.visualization.live_intersections
+    old = dict(saved, appearance={k: v for k, v in saved["appearance"].items() if k != "live_intersections"})
+    controls.restore_record(old); assert panel.live_intersections.isChecked()
+
+
+def test_the_button_shows_the_view_and_a_real_manual_result(window, qapp):
+    crossing(window); panel = window.panels["Visualization"]; panel.live_intersections.click()
+    panel.calculate_intersections.click()
+    assert window._model_colour_mode == "intersections"
+    wait(qapp, lambda: window._intersection_view._done)
+    assert len(joints(window)) == 1 and not note(window)
+
+
 def test_new_project_and_close_cancel_the_worker(window, qapp, held):
     crossing(window); window.set_model_colour_mode("intersections")
     wait(qapp, lambda: held, 5)
     window.session.mark_saved(); window.new_project()
     assert held[0].cancelled
+
+
+def test_a_mesh_made_after_the_view_reuses_its_plan_and_an_edit_does_not(window, qapp):
+    crossing(window)
+    window._model_colour_actions["intersections"].trigger()
+    wait(qapp, lambda: window._intersection_view._done)
+    used = []
+    for size in (1., .5):
+        record = window.generate_mesh_async(size)
+        wait(qapp, lambda: window.project.mesh_records[record.id].status not in ("running", "queued"))
+        used.append(window.project.mesh_records[record.id].summary["execution"]["intersections"])
+    window.run(cmd.AddPlate([window.run(cmd.AddPoint(*point)) for point in ((3, -1, -1), (3, 5, -1), (3, 5, 1), (3, -1, 1))]))
+    record = window.generate_mesh_async(1.)
+    wait(qapp, lambda: window.project.mesh_records[record.id].status not in ("running", "queued"))
+    used.append(window.project.mesh_records[record.id].summary["execution"]["intersections"])
+    assert used == ["reused", "reused", "calculated"]
