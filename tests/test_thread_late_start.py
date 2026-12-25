@@ -131,6 +131,19 @@ def held(monkeypatch, until, calls=None):
     monkeypatch.setattr(anygeometry, "plan_intersections", plan)
 
 
+def adoptions(monkeypatch) -> list:
+    """The source checksum of every adoption tried; the call with an empty packet only asks whether the model is eligible."""
+    from anygeometry import plan_adoption
+    tried, adopt = [], plan_adoption.adopt_intersection_plan
+
+    def recorded(geometry, packet, **kwargs):
+        if packet:
+            tried.append(kwargs["expected_source_checksum"])
+        return adopt(geometry, packet, **kwargs)
+    monkeypatch.setattr(plan_adoption, "adopt_intersection_plan", recorded)
+    return tried
+
+
 # ---------------------------------------------------------------------------------------------------- setting
 
 def test_late_start_is_the_default_and_the_switch_still_turns_everything_off_or_on(monkeypatch):
@@ -190,7 +203,7 @@ def test_ineligible_calls_plan_exactly_as_before(monkeypatch, host, case, caplog
 def test_plan_collector_keeps_the_late_start_out(monkeypatch, host):
     from anyfem import _preparation_context as context
     tr.configure(late_start=0)
-    monkeypatch.setattr(tr, "run_child", lambda *a, **k: pytest.fail("child started"))
+    monkeypatch.setattr(tr, "_LateStart", lambda *a, **k: pytest.fail("a race was prepared"))
     with context._collect_preparation_evidence() as rows:
         prepare_structural_connectivity(crossing())
     assert rows and rows[0]["plan"] is not None
@@ -381,27 +394,26 @@ def test_cancellation_while_both_plan_stops_the_child_and_leaves_the_model(monke
 
 
 def test_the_users_cancellation_wins_over_a_plan_that_is_ready(monkeypatch, host):
-    child, adopted = Child(monkeypatch), []
+    child, adopted = Child(monkeypatch), adoptions(monkeypatch)
     child.gate.set()
-    monkeypatch.setattr(tr, "_settle", lambda *a, **k: adopted.append(a))
 
     def plan(geometry, operands, *, policy):
         policy.cancellation_check()  # starts the child
         while not child.started.is_set() or late_threads():
             time.sleep(.001)
+        ready.append(1)
         policy.cancellation_check()  # the plan is ready and the user cancels, in the same call
         pytest.fail("neither was raised")
     monkeypatch.setattr(anygeometry, "plan_intersections", plan)
     tr.configure(late_start=0)
-    phases = []
+    ready = []
 
     def check(phase):
-        phases.append(phase)
-        if len(phases) == 2:
+        if ready:
             raise Cancel(phase)
     with pytest.raises(Cancel):
         prepare_structural_connectivity(crossing(), cancellation_check=check)
-    assert adopted == [] and len(phases) == 2
+    assert ready == [1] and tr.last_outcome.status == tr.OK and adopted == []
 
 
 def test_cancellation_during_the_apply_of_an_adopted_plan_propagates(monkeypatch, host):
@@ -435,9 +447,10 @@ def test_a_model_edited_meanwhile_is_planned_again_as_it_is_now(monkeypatch, hos
     edit(model)
     expected = to_dict_of_planned(model, operands)
     tr.configure(reset=True)
-    child, calls = Child(monkeypatch), []
+    child, calls, sources = Child(monkeypatch), [], adoptions(monkeypatch)
     child.gate.set()
     model = crossing()
+    planned = to_dict(model)["checksum"]["value"]
     operands = tuple(model.handle("face", face) for face in sorted(model.faces))
 
     def plan(geometry, rows, *, policy):
@@ -454,6 +467,7 @@ def test_a_model_edited_meanwhile_is_planned_again_as_it_is_now(monkeypatch, hos
     tr.configure(late_start=0)
     tr.late_prepare(model, operands)
     assert calls == ["plan", "plan"] and digest(to_dict(model)) == expected
+    assert sources == [planned] and to_dict(model)["checksum"]["value"] != planned
     assert tr.last_adoption == {} and "plan adoption refused" in tr.last_outcome.reason
 
 
@@ -542,6 +556,7 @@ def test_a_child_without_a_plan_leaves_the_decision_to_the_ordinary_planner(monk
     model = crossing()
     assert result_of(model, prepare_structural_connectivity(model)) == expected
     assert child.kinds == ["plan"] and tr.last_adoption == {}  # started once, not again
+    assert (tr.last_outcome.status, tr.last_outcome.reason) == (status, "stand-in")  # the child's own word is kept
 
 
 @pytest.mark.parametrize("where", ["check_health", "run_child", "_check_plan_body"])
