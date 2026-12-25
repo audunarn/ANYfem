@@ -902,25 +902,29 @@ def _late_clock() -> float:
 
 
 _switch_lock = threading.Lock()
-_switches = dict(races=0, before=None)
+_switches = dict(races=set(), before=None)
 
 
-def _short_switches(change: int) -> None:
-    """+1 when a background thread starts, -1 when its race ends; the last one restores the interval.
+def _short_switches(race, wanted: bool) -> None:
+    """Short interpreter switch interval while any race has a background thread; the last one to leave restores it.
 
     The ordinary planner computes without pause.  After every file operation the background thread then waits a whole switch
     interval (5 ms) for the interpreter lock: its health check took 103 s instead of 2 s on the tripod.  The interval decides
-    only how the threads of this process share the time, not any result."""
+    only how the threads of this process share the time, not any result.  A set, not a count: entering or leaving twice, or
+    leaving without having entered (an interrupt in between), changes nothing."""
     with _switch_lock:
-        _switches["races"] += change
-        if change > 0 and _switches["races"] == 1:
+        races = _switches["races"]
+        if wanted:
+            races.add(race)
             before = sys.getswitchinterval()
-            _switches["before"] = before if before > LATE_SWITCH_SECONDS else None
-            if _switches["before"] is not None:
+            if _switches["before"] is None and before > LATE_SWITCH_SECONDS:
+                _switches["before"] = before
                 sys.setswitchinterval(LATE_SWITCH_SECONDS)
-        elif _switches["races"] == 0 and _switches["before"] is not None:
-            sys.setswitchinterval(_switches["before"])
-            _switches["before"] = None
+        else:
+            races.discard(race)
+            if not races and _switches["before"] is not None:
+                sys.setswitchinterval(_switches["before"])
+                _switches["before"] = None
 
 
 class _LateStart:
@@ -940,7 +944,7 @@ class _LateStart:
         self.packet: Optional[bytes] = None
         self.thread: Optional[threading.Thread] = None
         self.stop = threading.Event()
-        self.open, self.started, self.short = True, False, False
+        self.open, self.started = True, False
         self.begun = _late_clock()
 
     def check(self, phase: str) -> None:
@@ -954,8 +958,7 @@ class _LateStart:
             self.started = True
             # ``close`` undoes both, also when an interrupt (Ctrl+C) arrives in between
             self.thread = threading.Thread(target=self._run, name=LATE_THREAD_NAME, daemon=True)
-            self.short = True
-            _short_switches(+1)
+            _short_switches(self, True)
             try:
                 self.thread.start()
             except RuntimeError as exc:  # no more threads: the ordinary planner goes on alone
@@ -1004,9 +1007,7 @@ class _LateStart:
             if self.thread is not None and self.thread.ident is not None:  # it did start
                 self.thread.join(LATE_CLOSE_SECONDS)
         finally:
-            if self.short:
-                self.short = False
-                _short_switches(-1)
+            _short_switches(self, False)
         if self.started:
             if self.thread is not None and self.thread.is_alive():
                 last_outcome = ChildOutcome(status=UNAVAILABLE, reason="the background thread did not end within %.0f s; "

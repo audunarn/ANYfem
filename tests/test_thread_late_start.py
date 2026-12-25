@@ -274,7 +274,7 @@ def test_an_interrupt_while_the_thread_starts_leaves_nothing_behind(monkeypatch,
     tr.configure(late_start=0)
     with pytest.raises(KeyboardInterrupt):
         prepare_structural_connectivity(crossing())
-    assert not late_threads() and tr._switches["races"] == 0  # the fixture compares the interval
+    assert not late_threads() and not tr._switches["races"]  # the fixture compares the interval
 
 
 def test_closing_twice_counts_once(monkeypatch, host):
@@ -284,10 +284,10 @@ def test_closing_twice_counts_once(monkeypatch, host):
     model = crossing()
     race = tr._late_race(model, tuple(model.handle("face", face) for face in sorted(model.faces)), None, None)
     race.check("planning")
-    assert tr._switches["races"] == 1
+    assert tr._switches["races"] == {race}
     race.close()
     race.close()
-    assert tr._switches["races"] == 0
+    assert not tr._switches["races"]
 
 
 def test_no_thread_to_be_had_leaves_the_ordinary_planner(monkeypatch, host):
@@ -306,18 +306,20 @@ def test_no_thread_to_be_had_leaves_the_ordinary_planner(monkeypatch, host):
 
 def test_switch_interval_is_short_only_while_a_race_runs_and_shared_by_nested_races(monkeypatch):
     before = sys.getswitchinterval()
-    tr._short_switches(+1)
-    tr._short_switches(+1)
+    tr._short_switches("never entered", False)
+    for race in ("one", "two", "two"):
+        tr._short_switches(race, True)
     assert sys.getswitchinterval() == pytest.approx(tr.LATE_SWITCH_SECONDS)
-    tr._short_switches(-1)
+    tr._short_switches("two", False)
+    tr._short_switches("two", False)  # leaving twice does not end the other race
     assert sys.getswitchinterval() == pytest.approx(tr.LATE_SWITCH_SECONDS)
-    tr._short_switches(-1)
+    tr._short_switches("one", False)
     assert sys.getswitchinterval() == before
     sys.setswitchinterval(1e-4)  # already shorter: left alone
     try:
-        tr._short_switches(+1)
+        tr._short_switches("one", True)
         assert sys.getswitchinterval() == pytest.approx(1e-4)
-        tr._short_switches(-1)
+        tr._short_switches("one", False)
         assert sys.getswitchinterval() == pytest.approx(1e-4)
     finally:
         sys.setswitchinterval(before)
