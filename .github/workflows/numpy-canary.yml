@@ -15,7 +15,7 @@ on:
 permissions:
   contents: read
 env:
-  ANYGEOMETRY_REF: 8fcff98c1d096d7d54e27f2372f6805a09a75c76
+  ANYGEOMETRY_REF: 89ef6d2cf9512fb55e625617ea35061467615ffe
 jobs:
   numpy-canary:
     runs-on: windows-latest

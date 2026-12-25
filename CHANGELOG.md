@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Pin ANYmesher e779d9f (ANYmesher #49-#59). Quad-first and triangle meshes are made faster; nodes, elements and reports are unchanged.
+- Pin ANYgeometry 89ef6d2 (ANYgeometry #137-#141). The material area of uncut pipe and cone faces is found faster. Some answers change:
+  a curve that ends on or within tolerance of a side of a flat plate, and a spline that ends on, touches or follows a pipe, now has its
+  contact found where it was missed before; a curve too close to the tolerance to decide is refused. Faces with a loop across the seam
+  of a full-turn pipe and faces with a very narrow part are answered instead of refused.
+  A contact beside a flat plate now gives its distance to the plate's material, not to its plane. Connecting a plate to a member that
+  meets it only within tolerance no longer stops with a `ValueError`, and a loose attachment of a member is no longer hidden.
 - Modal analysis and attaching imported results work when a load series is named `default`. Before, they were refused with
   "'default' is a load series definition". Neither uses the loads. Projects with an ordinary `default` case are unaffected.
 - Long structural preparations use planner threads by themselves. The ordinary planner starts as before; if it is still planning after 10 seconds and the free-threaded Python is installed (`runtime-314t` beside the application, or `ANYGEOMETRY_THREAD_RUNTIME`), a second planner with up to 4 threads starts beside it, the first plan ready is used and the other planner is stopped. The result is the same. Without that Python, on fewer than 8 logical processors and outside Windows nothing changes. `ANYFEM_THREAD_ROUTE=0` switches it off, `ANYFEM_THREAD_ROUTE=1` plans with threads from the start as before, `ANYFEM_THREAD_LATE_START` sets the delay in seconds.
