@@ -53,7 +53,7 @@ def inspect_record(record_path, project, mesh, time: float, *, relief_result=Non
     from anyloads.floating_history import FloatingCoupledLoadHistory
     from ..solve.build import build_fe_model
     history = FloatingCoupledLoadHistory.from_payload(Path(record_path).read_bytes())
-    built = build_fe_model(project, mesh, require_loads=False, require_supports=False)
+    built = build_fe_model(project, mesh, load_case=None, require_loads=False, require_supports=False)
     return inspect_floating_load(history, built.fe_model, time, relief_result=relief_result)
 
 

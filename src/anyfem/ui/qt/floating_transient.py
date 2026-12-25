@@ -280,7 +280,8 @@ class FloatingTransientDialog(QDialog):
     # ---------------------------------------------------------------- services
     def _default_fe_model(self):
         from ...solve.build import build_fe_model
-        return build_fe_model(self.app.project, self.app.mesh, require_loads=False, require_supports=False).fe_model
+        return build_fe_model(self.app.project, self.app.mesh, load_case=None, require_loads=False,
+                              require_supports=False).fe_model
 
     def runtime_settings(self, base):
         faces = tuple(int(x) for x in self.fields['envelope_faces'].text().replace(',', ' ').split())

@@ -9,6 +9,20 @@ from ...document import canonical_hash
 from ...io.project_file import project_to_dict
 
 
+def _floating_waterline_text(result):
+    history=result.get('waterline_history')
+    if history:
+        actual=(f'relative waterline {history["minimum_m"]:+.3g} m at {history["minimum_time_s"]:.4g} s '
+                f'to {history["maximum_m"]:+.3g} m at {history["maximum_time_s"]:.4g} s '
+                f'(extrema error ≤{history["extrema_error_bound_m"]:.2g} m; '
+                f'prepared interval {history["interval_s"][0]:.6g}–{history["interval_s"][1]:.6g} s)')
+    elif result.get('static'):
+        actual='relative waterline 0 m (zero dynamic load)'
+    else:
+        raise ValueError('Floating summary lacks the current relative-waterline history; reopen and revalidate')
+    return actual+f' · amplitude-sum bound {result["waterline_envelope_m"]:.3g} m (diagnostic only)'
+
+
 class WaveCalculation(QThread):
     completed=Signal(object)
     failed=Signal(str)
@@ -162,7 +176,8 @@ class WaveLoadDialog(QDialog):
         for key,label in (('equilibrium_python','Isolated equilibrium Python (pinned ANYgeometry runtime)'),
                 ('owner_wheel','Pinned ANYgeometry owner wheel path'),('stability_source','ANYstability source path (optional)'),
                 ('envelope_extra_face_ids','Closing face ids for the displacement envelope (comma separated)'),
-                ('panel_size','BEM source panel size (m; 0 = automatic within 600 panels)')):
+                ('panel_size','BEM source panel size (m; 0 = automatic within 600 panels)'),
+                ('source_resolution','Refined direct quad source cells nx,ny,nz (blank = standard source)')):
             edit=QLineEdit('0' if key=='panel_size' else '');edit.setObjectName('floating_'+key);self.floating_fields[key]=edit;form.addRow(label,edit)
         self.floating_dev=QCheckBox('Allow engineering (development) equilibrium');self.floating_dev.setObjectName('floating_allow_development')
         self.floating_native=QCheckBox('Allow native BEM solves in Prepare');self.floating_native.setObjectName('floating_allow_native')
@@ -182,6 +197,16 @@ class WaveLoadDialog(QDialog):
             for key in ('equilibrium_python','owner_wheel','stability_source'):self.floating_fields[key].setText(str(saved_floating.get(key,'')))
             self.floating_fields['envelope_extra_face_ids'].setText(','.join(str(i) for i in saved_floating.get('envelope_extra_face_ids',())))
             self.floating_fields['panel_size'].setText(str(saved_floating.get('panel_size',0)))
+            self._direct_lid_profile=saved_floating.get('direct_lid_profile')
+            self._source_profile=saved_floating.get('source_profile')
+            if self._source_profile and self._source_profile.get('name') in ('faceted_hull_v1','faceted_quad_hull_v1'):
+                self.floating_fields['source_resolution'].setText('')
+                self.floating_fields['source_resolution'].setReadOnly(True)
+                self.floating_fields['source_resolution'].setPlaceholderText('Faceted hull — geometry panels')
+                self.floating_fields['source_resolution'].setToolTip('Faceted hull source retained from the saved case; subdivisions follow its geometry.')
+            elif self._source_profile:self.floating_fields['source_resolution'].setText(','.join(str(n) for n in self._source_profile['resolution']))
+            if self._direct_lid_profile is not None:
+                self.floating_fields['source_resolution'].setToolTip('Explicit saved mathematical internal-lid family; physical hull pressure only. Retained geometry is validated on Prepare and offline reopen.')
             self.floating_dev.setChecked(bool(saved_floating.get('allow_development')))
             self.body_mode.blockSignals(True);self.body_mode.setCurrentIndex(self.body_mode.findData('floating'));self.body_mode.blockSignals(False)
         self.hydrostatic_note=QLabel('Fixed admitted draft 1.5 m, rho 1025 kg/m3, g 9.81 m/s2. '
@@ -286,7 +311,10 @@ class WaveLoadDialog(QDialog):
                 self.follow.setChecked(bool(getattr(self,'_follow_before_floating',False)))
                 self._hydrostatic_before_floating=None
         self.follow.setEnabled(not floating);self.hydrostatic.setEnabled(not floating and not self.follow.isChecked())
-        self.prepare_button.setText('1. Prepare floating response' if floating else '1. Prepare load preview')
+        from anyloads.floating_history import FloatingCoupledLoadHistory
+        retained=floating and type(self._editing_history) is FloatingCoupledLoadHistory and bool(self._editing_history.payload)
+        self.prepare_button.setText('1. Revalidate saved response (no BEM)' if retained else
+                                   '1. Prepare floating response' if floating else '1. Prepare load preview')
         self.apply_button.setText('2. Apply selected interval')       # floating Apply creates the ONE project load
         self.invalidate_preview('body_mode')
         if floating:self.status.setText('Floating linear response: mean equilibrium from the assembled dry mass, then pressure, weight and '
@@ -300,6 +328,17 @@ class WaveLoadDialog(QDialog):
             stability_source=raw['stability_source'].text().strip(),envelope_extra_face_ids=faces,
             panel_size=float(raw['panel_size'].text() or 0),allow_development=self.floating_dev.isChecked(),
             allow_native_solve=self.floating_native.isChecked())
+        if getattr(self,'_direct_lid_profile',None) is not None:
+            floating['direct_lid_profile']=dict(self._direct_lid_profile)
+        resolution=raw['source_resolution'].text().replace(' ','')
+        saved=getattr(self,'_source_profile',None) or {}
+        if saved.get('name') in ('faceted_hull_v1','faceted_quad_hull_v1'):
+            floating['source_profile']=dict(saved)
+        elif resolution:     # explicit only; a saved limit is restored, never widened
+            from anymesher.floating_quad_source import PROFILE_NAME,FULL_PANEL_CEILING
+            saved=getattr(self,'_source_profile',None) or {}
+            floating['source_profile']=dict(name=PROFILE_NAME,resolution=[int(x) for x in resolution.split(',')],
+                full_panel_limit=saved.get('full_panel_limit',FULL_PANEL_CEILING))
         directory=getattr(self.app,'wave_solution_cache_directory',None)
         path=getattr(self.app,'path',None)
         if path is None:raise ValueError('Save the project first: the floating record is stored beside it')
@@ -447,12 +486,17 @@ class WaveLoadDialog(QDialog):
                 # Separate additive mode: the load owns static pressure, weight and rigid inertia; never combined with Follow.
                 if config.follow_surface:raise ValueError('Floating linear response cannot be combined with Follow surface')
                 kwargs={'_wave_stage':'floating','document':document,'mesh_data':mesh_data,**self.floating_kwargs(config)}
+                from anyloads.floating_history import FloatingCoupledLoadHistory
+                offline=not repair_cache and type(self._editing_history) is FloatingCoupledLoadHistory and bool(self._editing_history.payload)
+                if offline:
+                    kwargs.update(_wave_stage='floating_reopen',record_payload=self._editing_history.payload)
                 self.prepared=None;self.apply_button.setEnabled(False);self._enable_window(False)
                 self._bind_runner(WaveCalculation(kwargs,self),'floating')
                 for edit in (*self.inputs.values(),self.wave_type,self.convert,self.hydrostatic,self.follow,self.body_mode,
                         *self._floating_widgets):edit.setEnabled(False)
                 self.prepare_button.setEnabled(False);self.repair_button.setEnabled(False)
-                self.status.setText('Preparing floating response: mean equilibrium, wet source, retained families, coupled loads…')
+                self.status.setText('Revalidating embedded floating response (no BEM)…' if offline else
+                    'Preparing floating response: mean equilibrium, wet source, retained families, coupled loads…')
                 self.deadline.start(3600000);self.runner.start();return
             path=getattr(self.app,'path',None)
             cache=None if path is None else Path(path).parent/'prepared-source.npz'
@@ -522,7 +566,7 @@ class WaveLoadDialog(QDialog):
         self.prepared=result
         self.record_info.setText(
             f'Floating linear response: {result["components"]} component(s) · {result["nodes"]} nodes · mass {result["mass"]:.6g} kg · '
-            f'rotation envelope {result["rotation_envelope_deg"]:.3g}° · waterline envelope {result["waterline_envelope_m"]:.3g} m '
+            f'rotation envelope {result["rotation_envelope_deg"]:.3g}° · {_floating_waterline_text(result)} '
             f'(clearance {result["clearance_m"]:.3g} m) · source closure {result["source_closure_max"]:.2e} · '
             f'mapped wrench error {result["mapping_wrench_rel_max"]:.2e} · {result["source_panels"]} source panels. '
             'Moments are about the mean centre of gravity in mean body axes.')

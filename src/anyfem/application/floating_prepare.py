@@ -20,6 +20,8 @@ import hashlib
 import json
 import math
 from typing import Any, Optional
+from anyloads.floating_history import ADMITTED_INTERVAL_KEY
+from anyfesolver.floating_waterline import ADMISSION_SETTINGS_KEY, WaterlineCancelled, relative_waterline_history
 
 import numpy as np
 
@@ -70,9 +72,17 @@ class FloatingSettings:
     static_moment_Nm: float = 1.0
     allow_native_solve: bool = False
     wave_input: Optional[dict] = None     # the ORIGINAL dialog inputs (type, seed, spectrum, heading ...) saved with the record
+    source_profile: Optional[dict] = None # explicit refined direct quad source (anymesher.floating_quad_source); None: default route
+
+    direct_lid_profile: Optional[dict] = None # explicit ANYhydro neutral mathematical internal-lid profile
 
     def digest(self):
-        return hashlib.sha256(json.dumps(asdict(self), sort_keys=True, default=str).encode()).hexdigest()
+        fields = asdict(self)
+        if self.source_profile is None:   # identity of every default-route settings object is unchanged
+            del fields['source_profile']
+        if self.direct_lid_profile is None:
+            del fields['direct_lid_profile']
+        return hashlib.sha256(json.dumps(fields, sort_keys=True, default=str).encode()).hexdigest()
 
     def realization_digest(self):
         return hashlib.sha256(json.dumps([[asdict(c) for c in self.components], list(self.times), self.water_depth,
@@ -114,6 +124,26 @@ def _check_components(settings):
     if not 4 <= int(settings.max_panels) <= NATIVE_PANEL_LIMIT:
         raise FloatingPrepareError(f'max_panels={settings.max_panels} is outside 4..{NATIVE_PANEL_LIMIT} (the native BEM body limit); '
                                    'the source budget is never raised or silently coarsened', 'settings')
+    if settings.direct_lid_profile is not None:
+        try:
+            from anyhydro.direct_lid_profile import profile_from_dict
+            profile_from_dict(settings.direct_lid_profile)
+        except (ValueError, TypeError) as error:
+            raise FloatingPrepareError(str(error), 'settings') from error
+    if settings.source_profile is not None:
+        if not isinstance(settings.source_profile,dict):
+            raise FloatingPrepareError('source_profile must be a supported profile dictionary','settings')
+        from anymesher.floating_quad_source import QuadSourceError, normalise_profile
+        from anymesher.floating_panel_source import normalise_profile as normalise_faceted
+        from anymesher.floating_source_mesh import SourceMeshError
+        try:
+            if settings.source_profile.get('name') in ('faceted_hull_v1','faceted_quad_hull_v1'):normalise_faceted(settings.source_profile)
+            else:normalise_profile(settings.source_profile)
+        except (QuadSourceError,SourceMeshError) as error:
+            raise FloatingPrepareError(str(error), 'settings') from error
+        if float(settings.panel_size) != 0.0 or int(settings.max_panels) != NATIVE_PANEL_LIMIT:
+            raise FloatingPrepareError('the refined quad source is controlled by its profile: panel_size must stay 0 and max_panels '
+                                       f'the default {NATIVE_PANEL_LIMIT}', 'settings')
     if not settings.components or not settings.times:
         raise FloatingPrepareError('floating realization needs components and times', 'realization')
     for c in settings.components:
@@ -140,12 +170,23 @@ def _active(settings):
     return [k for k, c in enumerate(settings.components) if c.amplitude > 0.0]
 
 
+def _family_route(settings):
+    """The recipe follows the explicit source profile only; the default route keeps the default request."""
+    from anyhydro import floating_radiation_fields as ff
+    if settings.direct_lid_profile is not None:
+        return dict(recipe=ff.DIRECT_LID_RECIPE, direct_lid_profile=settings.direct_lid_profile,
+                    **({} if settings.source_profile is None else dict(source_capacity=settings.source_profile['name'])))
+    if settings.source_profile is None:
+        return {}
+    return dict(recipe=ff.DIRECT_RECIPE, source_capacity=settings.source_profile['name'])
+
+
 def family_requests(settings, source, pose):
     from anyhydro import floating_radiation_fields as ff
     Q0 = np.array(pose['rotation_body_to_world']); cg = pose['cg_world_m']
     return [ff.family_request(source.vertices, source.faces, source.surface_ids, heading=settings.components[k].heading,
                               water_depth=settings.water_depth, rho=settings.rho, gravity=settings.gravity, Q0=Q0,
-                              cg_world=cg) for k in _active(settings)]
+                              cg_world=cg, **_family_route(settings)) for k in _active(settings)]
 
 
 def missing_solve_count(cache_dir, settings, source, pose):
@@ -170,7 +211,8 @@ def collect_snapshots(cache_dir, settings, source, pose, *, cancel=None, progres
                                            'are missing; run explicit Prepare with native solves enabled', 'family') from None
             snap = ff.solve_family_snapshot(source.vertices, source.faces, source.surface_ids, c.omega, heading=c.heading,
                                             water_depth=settings.water_depth, rho=settings.rho, gravity=settings.gravity,
-                                            Q0=Q0, cg_world=cg, donor=ff.recover_radiation_donor(cache_dir, req, c.omega))
+                                            Q0=Q0, cg_world=cg, donor=ff.recover_radiation_donor(cache_dir, req, c.omega),
+                                            **_family_route(settings))
             ff.save_family_snapshot(cache_dir, snap)
             snaps.append(snap)
         if progress is not None:
@@ -192,21 +234,31 @@ def prepare_from_pose(project, mesh, settings, pose_record, *, cache_dir, built=
     from ..solve.build import build_fe_model
     _check_components(settings)
     if built is None:
-        built = build_fe_model(project, mesh, require_loads=False, require_supports=False)
+        built = build_fe_model(project, mesh, load_case=None, require_loads=False, require_supports=False)
     props = props or dry_mass_properties(built.fe_model)
     pose = _pose(pose_record)
     target = fsrc.prepare_target_cells(project, mesh, pose)
-    source = fsrc.prepare_source(project, mesh, pose, target, panel_size=settings.panel_size, max_panels=settings.max_panels)
+    source = fsrc.source_for_settings(project, mesh, pose, target, settings)
     snaps = collect_snapshots(cache_dir, settings, source, pose_record, cancel=cancel, progress=progress)
     return assemble_prepared(project, mesh, settings, pose_record, source, snaps, built=built, props=props, target=target,
-                             evaluator=evaluator)
+                             evaluator=evaluator, cancel=cancel)
 
 
-def assemble_prepared(project, mesh, settings, pose_record, source, snaps, *, built, props, target=None, evaluator=None):
+def assemble_prepared(project, mesh, settings, pose_record, source, snaps, *, built, props, target=None, evaluator=None, cancel=None):
     """Response + pressure work + history from a stored source and families (no cache access, no BEM)."""
     from anyfesolver import floating_response as fr
     from anyloads.floating_history import FloatingCoupledLoadHistory
     _check_components(settings)
+    expected = family_requests(settings, source, pose_record)
+    active = _active(settings)
+    if len(snaps) != len(expected):
+        raise FloatingPrepareError('retained families must correspond exactly to the nonzero-amplitude components', 'family')
+    for snap, request, k in zip(snaps, expected, active):
+        if snap.request != request or snap.omega != settings.components[k].omega:
+            raise FloatingPrepareError('retained family source/settings identity or frequency disagrees with the requested component',
+                                       'family')
+    from anyhydro.floating_radiation_fields import validate_family_coherence
+    validate_family_coherence(snaps)
     fe_model = built.fe_model
     dofmap = props.dofmap
     pose = _pose(pose_record)
@@ -266,7 +318,7 @@ def assemble_prepared(project, mesh, settings, pose_record, source, snaps, *, bu
                      target_static=static_report, active_components=[], source_provenance=source.provenance,
                      source_panels=len(source.triangles), target_cells=len(target.element_ids),
                      restoring_body=C_body.tolist(), rotation_envelope_rad=0.0, waterline_envelope_m=0.0,
-                     clearance_m=_vertical_clearance(project, pose), restoring_null_dimension=0,
+                     clearance_m=_clearance_for_settings(project, pose, settings), restoring_null_dimension=0,
                      asymmetry={}, condition=[], baseline=baseline, restoring_audit=audit, response_sensitivity=None)
         return _finish_prepared(project, mesh, settings, pose_record, source, [], props, target, static,
                                 np.zeros((nk, 6), dtype=np.complex128),
@@ -300,18 +352,33 @@ def assemble_prepared(project, mesh, settings, pose_record, source, snaps, *, bu
                                        f"at omega={w[k]:.6g}", 'closure')
         p_src.append(p); closure.append(rep); src_wrench.append(wb)
 
-    clearance = _vertical_clearance(project, pose)
+    clearance = _clearance_for_settings(project, pose, settings)
     eta = _waterline_eta(snaps, source, Hq, evaluator)
     try:
-        wl = fr.relative_waterline_envelope(eta['eta_total'], eta['points'], cg_w, Q0, Hq, amp, clearance=clearance)
+        waterline_history = relative_waterline_history(eta['eta_total'], eta['points'], cg_w, Q0, Hq, amp,
+            w, [settings.components[k].phase for k in act], settings.times, clearance=clearance, cancel=cancel)
+        wl = waterline_history['amplitude_sum_bound_m']  # compatibility diagnostic, never the admission criterion
+    except WaterlineCancelled as error:
+        raise FloatingPrepareError('cancelled during waterline evaluation', 'cancelled') from error
     except fr.FloatingResponseError as error:
         raise FloatingPrepareError(f'waterline excursion admission: {error}', 'response') from error
 
     length = hull_length
     errors = []
+    # The refined profile integrates each component through one exact linear build; legacy routes keep their exact arithmetic.
+    operator = hydrostatic_basis = None
+    if settings.source_profile is not None:
+        operator = fsrc.pressure_operator(fe_model, props.node_ids, target, omap, len(source.triangles), kernel_proof)
+        hydrostatic_basis = np.stack([fsrc.wet_region_nodal(fe_model, props.node_ids, target, pose,
+                                                            lambda xw, e=e: fr.hydrostatic_perturbation_pressure(xw, cg_w, Q0, e, rho=settings.rho,
+                                                                                                                 gravity=settings.gravity), kernel_proof)
+                                      for e in np.eye(6)])
 
     def hydro(k, h):
-        nodal = fsrc.map_pressure_nodal(fe_model, props.node_ids, target, omap, p_src[k], kernel_proof)
+        if operator is None:
+            nodal = fsrc.map_pressure_nodal(fe_model, props.node_ids, target, omap, p_src[k], kernel_proof)
+        else:
+            nodal = (operator @ p_src[k]).reshape(-1, 6)
         # independent spatial mapping error: mapped nodal wrench (about the CG, body axes) vs the source panel wrench
         wt = nodal_wrench(props.points, nodal, props.cg)
         ws = src_wrench[k]
@@ -335,6 +402,8 @@ def assemble_prepared(project, mesh, settings, pose_record, source, snaps, *, bu
         return nodal
 
     def hydrostatic(k, h):
+        if hydrostatic_basis is not None:
+            return np.tensordot(h, hydrostatic_basis, axes=(0, 0))
         return fsrc.wet_region_nodal(fe_model, props.node_ids, target, pose,
                                      lambda xw: fr.hydrostatic_perturbation_pressure(xw, cg_w, Q0, h, rho=settings.rho,
                                                                                      gravity=settings.gravity), kernel_proof)
@@ -347,7 +416,8 @@ def assemble_prepared(project, mesh, settings, pose_record, source, snaps, *, bu
     pad = lambda a: _expand(a, act, nk)
     diag = dict(source_closure=closure, mapped_closure=[{k: (v.tolist() if hasattr(v, 'tolist') else v) for k, v in r.items()}
                 for r in comp['closure']], mapping_error=errors, overlap_coverage=omap.coverage,
-                rotation_envelope_rad=env, waterline_envelope_m=wl, clearance_m=clearance, condition=resp.condition.tolist(),
+                rotation_envelope_rad=env, waterline_envelope_m=wl, waterline_history=waterline_history,
+                clearance_m=clearance, condition=resp.condition.tolist(),
                 restoring_null_dimension=resp.restoring_null_dimension, asymmetry=resp.asymmetry,
                 static_balance=dict(force_rel=rest['force_residual_rel'], arm=rest['moment_arm_horizontal']),
                 target_static=static_report, active_components=act, baseline=static_parts,
@@ -369,7 +439,7 @@ def physical_hull_length(source, pose) -> float:
     return length
 
 
-RESTORING_GATE_MARKER ='restoring-audit-1e-8+response-sensitivity-1pct-v1'   # records without it are re-gated offline (no BEM)
+RESTORING_GATE_MARKER =f'restoring-audit-1e-8+response-sensitivity-1pct+{ADMISSION_SETTINGS_KEY}+bounded-history-v1'
 
 
 def _expand(a, act, nk):
@@ -387,7 +457,8 @@ def _finish_prepared(project, mesh, settings, pose_record, source, snaps, props,
     mesh_id = _mesh_hash(mesh)
     keys = dict(mass=_hash(props.mass, props.cg.tolist(), props.inertia_cg.tolist()),
                 mass_numeric=dict(mass=float(props.mass), cg=props.cg.tolist(), inertia=props.inertia_cg.tolist()),
-                geometry=fsrc.hull_geometry_key(project, settings.envelope_extra_face_ids),
+                geometry=fsrc.hull_geometry_key(project, settings.envelope_extra_face_ids,
+                                                full_boundary=fsrc.reads_full_boundary(settings)),
                 equilibrium=_hash(pose_record), source=source.digest(), target=target.digest(),
                 families=[s.snapshot_id for s in snaps], realization=settings.realization_digest(), mesh=mesh_id,
                 restoring_gate=RESTORING_GATE_MARKER,
@@ -399,7 +470,8 @@ def _finish_prepared(project, mesh, settings, pose_record, source, snaps, props,
                    dofs='mean_body_6dof_translation_then_rotation',
                    axes='mean body axes through mean CG; Q0 body->world', units='SI N, N m, m, rad, s',
                    reference=cg_w.tolist(), phase='fixed world origin; exp(-i w t); loads per unit amplitude',
-                   realization=keys['realization'])
+                   realization=keys['realization'],
+                   **{ADMITTED_INTERVAL_KEY:[float(settings.times[0]),float(settings.times[-1])]})
     history = FloatingCoupledLoadHistory(w_all, amp_all, ph_all, loads, static, props.node_ids, mesh_id, binding)
     # Resultants about the mean CG in the FE (mean body) axes over the whole preview record: the dynamic pressure and the
     # assembled compound (which balances to the closure level before any residual relief).
@@ -418,7 +490,13 @@ def _finish_prepared(project, mesh, settings, pose_record, source, snaps, props,
                             tuple(snaps), asdict(settings), tuple(act))
 
 
-def _vertical_clearance(project, pose):
+def _clearance_for_settings(project,pose,settings):
+    if settings.source_profile is not None and settings.source_profile.get('name') in ('faceted_hull_v1','faceted_quad_hull_v1'):
+        return _vertical_clearance(project,pose,closing_face_ids=settings.envelope_extra_face_ids)
+    return _vertical_clearance(project,pose)
+
+
+def _vertical_clearance(project, pose, *, closing_face_ids=None):
     """CONSERVATIVE vertical clearance from the actual plate geometry (never from arbitrary mesh nodes).
 
     ADMITTED SCOPE: a flat-keel barge.  The keel faces are identified from the geometry-owner body positions: the wet faces whose plane
@@ -429,9 +507,11 @@ def _vertical_clearance(project, pose):
     that crosses the mean waterplane (low-side freeboard, not the global highest node).  The smaller of the two is returned; it can only
     understate the available clearance.  If no keel face or no crossing plate can be established the hull is unsupported and refused."""
     geom = project.geometry
+    from anygeometry.floating_envelope import planar_boundary_vertex_ids,build_envelope
     plates = []
     for surface in project.wet_surfaces:
-        body = np.array([geom.vertex_position(v) for v in geom.face_corner_vertices(surface.ref.id)], dtype=float)
+        body = np.array([geom.vertex_position(v) for v in fsrc.plate_vertex_ids(geom, surface.ref.id,
+                                                                               full_boundary=closing_face_ids is not None)], dtype=float)
         normal = 0.5 * np.cross(body, np.roll(body, -1, axis=0)).sum(axis=0)
         length = float(np.linalg.norm(normal))
         horizontal = length > 0.0 and abs(normal[2]) >= (1.0 - 1e-9) * length
@@ -448,6 +528,23 @@ def _vertical_clearance(project, pose):
         raise FloatingPrepareError('the flat keel emerges (or touches z = 0) at the mean pose; zero or negative keel draft is outside '
                                    'the admitted barge contract', 'response')
     keel = -float(keel_z.max())
+    if closing_face_ids is not None:
+        # Explicit general-faceted route: only the verified hull/main-deck boundary supplies freeboard. The deckhouse roof,
+        # intermediate waterline subdivisions and disconnected upper objects cannot inflate the bound.
+        from collections import Counter
+        wet=[int(s.ref.id) for s in project.wet_surfaces]
+        build_envelope(geom,wet+list(closing_face_ids))
+        def edges(fid):
+            ids=planar_boundary_vertex_ids(geom,fid)
+            return [tuple(sorted((a,b))) for a,b in zip(ids,ids[1:]+ids[:1])]
+        counts=Counter(e for fid in wet for e in edges(fid))
+        closing={e for fid in closing_face_ids for e in edges(fid)}
+        boundary=[e for e,n in counts.items() if n==1]
+        if not boundary or any(e not in closing for e in boundary):
+            raise FloatingPrepareError('faceted hull has no verified main-deck closing boundary','response')
+        rim=pose.world(np.array([geom.vertex_position(v) for v in sorted({v for e in boundary for v in e})]))[:,2]
+        if not np.all(rim>0):raise FloatingPrepareError('main-deck closing boundary reaches the mean waterline','response')
+        return min(keel,float(rim.min()))
     keel_ids = {id(z) for z in keel_faces}
     top = np.inf
     for body, z, horizontal in plates:
@@ -490,7 +587,7 @@ def prepare_floating(project, mesh, settings, cache_dir, *, cancel=None, progres
     """Production entry: dry mass -> isolated coupled equilibrium -> source/target/regions -> family -> response -> history."""
     from ..solve.build import build_fe_model
     _check_components(settings)
-    built = build_fe_model(project, mesh, require_loads=False, require_supports=False)
+    built = build_fe_model(project, mesh, load_case=None, require_loads=False, require_supports=False)
     props = dry_mass_properties(built.fe_model)
     pose = solve_equilibrium(project, settings, props, cancel=cancel)
     return prepare_from_pose(project, mesh, settings, pose, cache_dir=cache_dir, built=built, props=props, cancel=cancel,

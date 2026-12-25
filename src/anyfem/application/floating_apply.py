@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import io
 import json
+from functools import lru_cache
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterable, Optional
@@ -60,16 +61,34 @@ def prepared_to_bytes(prepared: FloatingPrepared) -> bytes:
     h = prepared.history; src = prepared.source
     if src is None or prepared.settings is None:
         raise FloatingPrepareError('a saved floating artifact must embed its source manifest and settings', 'record')
-    arrays, snap_meta = {}, []
+    _verify_lid_record(prepared.settings, src, prepared.pose, prepared.snapshots)
+    arrays, snap_meta, profiles = {}, [], {}
+    settings = _json_safe(prepared.settings)
+    if settings.get('direct_lid_profile') is not None:
+        from anyhydro.direct_lid_profile import profile_from_dict
+        profile = profile_from_dict(settings['direct_lid_profile'])
+        profiles[profile.content_hash()] = profile.to_dict()
+        settings['direct_lid_profile'] = dict(profile_ref=profile.content_hash())
     for i, s in enumerate(prepared.snapshots):
         meta, arr = ff.snapshot_to_payload(s)
-        snap_meta.append(meta)
+        item = json.loads(meta)
+        if 'direct_lid_profile' in item['request']:
+            record = item['request']['direct_lid_profile']
+            key = record['profile_hash']
+            data = {k: v for k, v in record.items() if k != 'profile_hash'}
+            if key in profiles and profiles[key] != data:
+                raise FloatingPrepareError('shared lid profile identity differs', 'record')
+            profiles[key] = data
+            item['request']['direct_lid_profile'] = dict(profile_ref=key)
+        snap_meta.append(json.dumps(item, sort_keys=True))
         arrays.update({f'snap{i}_{k}': v for k, v in arr.items()})
     meta = dict(version=VERSION, binding=h.binding, stage_keys=prepared.stage_keys, pose=prepared.pose,
                 diagnostics=_json_safe(prepared.diagnostics), mass=prepared.mass, cg_body=list(prepared.cg_body),
                 node_ids=list(h.node_ids), mesh_content_sha256=h.mesh_content_sha256, array_sha256=h.array_sha256,
-                snapshots=snap_meta, active=list(prepared.active), settings=_json_safe(prepared.settings),
+                snapshots=snap_meta, active=list(prepared.active), settings=settings,
                 source_labels=list(src.surface_ids), source_provenance=_json_safe(src.provenance))
+    if profiles:
+        meta.update(direct_lid_profile_storage='shared_v1', direct_lid_profiles=profiles)
     buffer = io.BytesIO()
     np.savez(buffer, meta=json.dumps(_json_safe(meta), sort_keys=True), omega=h.omega, amplitude=h.amplitude, phase=h.phase,
              pressure=h.loads['pressure'], weight=h.loads['weight'], inertia=h.loads['inertia'], static=h.static_load,
@@ -123,6 +142,7 @@ def recover_prepared(source) -> FloatingPrepared:
     history = FloatingCoupledLoadHistory.from_payload(payload)          # arrays + binding identity checked
     with np.load(io.BytesIO(payload), allow_pickle=False) as d:
         meta = json.loads(str(d['meta']))
+        meta = _expand_lid_profiles(meta)
         if meta.get('version') != VERSION:
             raise FloatingPrepareError('unsupported floating record version', 'record')
         Hq = np.array(d['Hq'])
@@ -139,13 +159,84 @@ def recover_prepared(source) -> FloatingPrepared:
             snaps.append(ff.snapshot_from_payload(text, {k[len(prefix):]: np.array(d[k]) for k in d.files if k.startswith(prefix)}))
         if [s.snapshot_id for s in snaps] != meta['stage_keys'].get('families'):
             raise FloatingPrepareError('embedded families do not match their recorded identities', 'record')
+    _verify_lid_record(meta['settings'], source_m, meta['pose'], snaps)
     return FloatingPrepared(history, Hq, meta['pose'], meta['stage_keys'], meta['diagnostics'], meta['mass'],
                             tuple(meta['cg_body']), source_m, tuple(snaps), meta['settings'], tuple(meta['active']))
 
 
+def _verify_lid_record(saved_settings, source, pose, snapshots):
+    """Bind the explicit saved lid selection before an unchanged offline reopen can return."""
+    from anyhydro import floating_radiation_fields as ff
+    ff.validate_family_coherence(snapshots)
+    selected = saved_settings.get('direct_lid_profile') is not None
+    retained = any(s.request.get('recipe') == ff.DIRECT_LID_RECIPE for s in snapshots)
+    if not selected and not retained:
+        return  # legacy record contract and identity are unchanged
+    from .floating_prepare import FloatingSettings, FloatingComponent, family_requests
+    try:
+        values = dict(saved_settings)
+        values['components'] = tuple(FloatingComponent(**c) for c in values['components'])
+        settings = FloatingSettings(**values)
+        requests = family_requests(settings, source, pose)
+        active = [c for c in settings.components if c.amplitude > 0]
+        if (not selected or len(requests) != len(snapshots)
+                or any(s.request != r or s.omega != c.omega for s, r, c in zip(snapshots, requests, active))):
+            raise ValueError('saved direct lid selection differs from retained families')
+    except (ValueError, TypeError, KeyError) as error:
+        raise FloatingPrepareError(str(error), 'record') from error
+
+
+def _expand_lid_profiles(meta):
+    """Read shared_v1 and historical fully expanded v3 without changing snapshot identities."""
+    storage = meta.get('direct_lid_profile_storage')
+    if storage is None:
+        return meta
+    if (storage != 'shared_v1' or not isinstance(meta.get('direct_lid_profiles'), dict)
+            or len(meta['direct_lid_profiles']) != 1):
+        raise FloatingPrepareError('unsupported shared lid profile storage', 'record')
+    from anyhydro.direct_lid_profile import profile_from_dict
+    profiles = {}
+    for key, value in meta['direct_lid_profiles'].items():
+        profile = profile_from_dict(value)
+        if key != profile.content_hash():
+            raise FloatingPrepareError('shared lid profile hash differs', 'record')
+        profiles[key] = profile.to_dict()
+    def expand(value, *, bound=False):
+        if value is None:
+            return None
+        if not isinstance(value, dict) or set(value) != {'profile_ref'} or value['profile_ref'] not in profiles:
+            raise FloatingPrepareError('missing or invalid shared lid profile reference', 'record')
+        key = value['profile_ref']
+        return dict(profiles[key], profile_hash=key) if bound else dict(profiles[key])
+    meta['settings']['direct_lid_profile'] = expand(meta['settings'].get('direct_lid_profile'))
+    expanded = []
+    for text in meta['snapshots']:
+        item = json.loads(text)
+        if 'direct_lid_profile' in item['request']:
+            item['request']['direct_lid_profile'] = expand(item['request']['direct_lid_profile'], bound=True)
+        expanded.append(json.dumps(item, sort_keys=True))
+    meta['snapshots'] = expanded
+    return meta
+
+
+@lru_cache(maxsize=4)
+def _validate_lid_payload(payload):
+    """Apply/Solve binding gate cached only by exact immutable payload bytes."""
+    from anyhydro.floating_radiation_fields import DIRECT_LID_RECIPE
+    with np.load(io.BytesIO(payload), allow_pickle=False) as data:
+        meta = json.loads(str(data['meta']))
+        lid = (meta.get('settings', {}).get('direct_lid_profile') is not None
+               or meta.get('direct_lid_profile_storage') is not None
+               or any(name.endswith('_full_rad_phi') for name in data.files)
+               or any(json.loads(text)['request'].get('recipe') == DIRECT_LID_RECIPE
+                      for text in meta.get('snapshots', [])))
+    if lid:
+        recover_prepared(payload)
+
+
 def stale_stage(prepared: FloatingPrepared, *, props, mesh_id: str, settings, project=None) -> Optional[str]:
     """First stage whose identity differs from the saved record (None = fully current)."""
-    from .floating_source import hull_geometry_key
+    from .floating_source import hull_geometry_key, reads_full_boundary
     k = prepared.stage_keys
     saved = k.get('mass_numeric', {})
     same_mass = (np.isclose(props.mass, saved.get('mass', np.nan), rtol=1e-9, atol=0.0)
@@ -161,7 +252,8 @@ def stale_stage(prepared: FloatingPrepared, *, props, mesh_id: str, settings, pr
                                          ('static_force_N', 'static_force_N'), ('static_moment_Nm', 'static_moment_Nm')))
     if not same_mass or (same_mesh and not same_inertia):
         return 'mass'
-    if project is not None and k.get('geometry') != hull_geometry_key(project, settings.envelope_extra_face_ids):
+    if project is not None and k.get('geometry') != hull_geometry_key(project, settings.envelope_extra_face_ids,
+                                                                       full_boundary=reads_full_boundary(prepared.settings or {})):
         return 'geometry'
     sv = prepared.settings or {}
     # Explicit physical comparison (not only a hash): the world datum/phase origin and fluid constants define the equilibrium.
@@ -176,6 +268,10 @@ def stale_stage(prepared: FloatingPrepared, *, props, mesh_id: str, settings, pr
         return 'realization'
     # A different BEM source request is a different source: it can never masquerade as the stored one.
     if float(sv.get('panel_size', np.nan)) != float(settings.panel_size) or int(sv.get('max_panels', -1)) != int(settings.max_panels):
+        return 'source'
+    if json.dumps(sv.get('source_profile'), sort_keys=True) != json.dumps(settings.source_profile, sort_keys=True):
+        return 'source'
+    if json.dumps(sv.get('direct_lid_profile'), sort_keys=True) != json.dumps(settings.direct_lid_profile, sort_keys=True):
         return 'source'
     if not same_mesh:
         return 'mesh'
@@ -194,7 +290,7 @@ def reopen_or_remap(project, mesh, settings, path_or_bytes, *, cache_dir=None, c
     if cancel is not None and cancel():
         raise FloatingPrepareError('cancelled', 'reopen')
     prepared = recover_prepared(path_or_bytes)
-    built = build_fe_model(project, mesh, require_loads=False, require_supports=False)
+    built = build_fe_model(project, mesh, load_case=None, require_loads=False, require_supports=False)
     props = dry_mass_properties(built.fe_model)
     stage = stale_stage(prepared, props=props, mesh_id=_mesh_hash(mesh), settings=settings, project=project)
     if stage is None:
@@ -204,7 +300,7 @@ def reopen_or_remap(project, mesh, settings, path_or_bytes, *, cache_dir=None, c
     if cancel is not None and cancel():
         raise FloatingPrepareError('cancelled', 'reopen')
     return assemble_prepared(project, mesh, settings, prepared.pose, prepared.source, prepared.snapshots, built=built,
-                             props=props, evaluator=evaluator)
+                             props=props, evaluator=evaluator, cancel=cancel)
 
 
 # ---------------------------------------------------------------- the ONE project load
@@ -226,6 +322,7 @@ class ApplyFloatingLoad(Command):
         if canonical_hash(project_to_dict(project)) != r['input_document_hash']:
             raise ValueError('project changed while preparing the floating response; nothing applied')
         payload = Path(r['record_path']).read_bytes()
+        _validate_lid_payload(payload)
         with np.load(io.BytesIO(payload), allow_pickle=False) as data:
             _require_gate_marker(json.loads(str(data['meta'])))
         history = FloatingCoupledLoadHistory.from_payload(payload, times=r['selected_times'], selected_window=r['window'])
@@ -296,9 +393,11 @@ def _payload_mass_record(history) -> dict:
 
 
 def _require_gate_marker(meta) -> None:
-    from .floating_prepare import RESTORING_GATE_MARKER
+    from .floating_prepare import RESTORING_GATE_MARKER, ADMITTED_INTERVAL_KEY
     keys = meta.get('stage_keys') if isinstance(meta, dict) else None
-    if not isinstance(keys, dict) or keys.get('restoring_gate') != RESTORING_GATE_MARKER:
+    binding = meta.get('binding',{}) if isinstance(meta,dict) else {}
+    if (not isinstance(keys, dict) or keys.get('restoring_gate') != RESTORING_GATE_MARKER
+            or ADMITTED_INTERVAL_KEY not in binding):
         raise FloatingStale('the floating load predates the current restoring/response gates; reopen and revalidate '
                             'the floating record before Apply or Solve (no BEM is needed)', 'gates')
 
@@ -306,15 +405,16 @@ def _require_gate_marker(meta) -> None:
 def require_current_binding(history, fe_model, project=None) -> None:
     """Scalar AND batch pre-solve guard: current dry mass/CG/inertia plus the physical hull binding (wet faces vs closing faces,
     fluid side, interior point, exact vertex positions) must equal what the compound was prepared with."""
+    _validate_lid_payload(bytes(history.payload))
     with np.load(io.BytesIO(history.payload), allow_pickle=False) as data:
         meta = json.loads(str(data['meta']))
     _require_gate_marker(meta)
     require_current_mass(history, fe_model)
     if project is not None:
-        from .floating_source import hull_geometry_key
+        from .floating_source import hull_geometry_key, reads_full_boundary
         saved = meta['stage_keys'].get('geometry')
         extra = tuple(int(i) for i in meta.get('settings', {}).get('envelope_extra_face_ids', ()))
-        if saved != hull_geometry_key(project, extra):
+        if saved != hull_geometry_key(project, extra, full_boundary=reads_full_boundary(meta.get('settings', {}))):
             raise FloatingStale('the hull geometry / wet-surface binding (faces, closing faces, fluid side, interior point) differs '
                                 'from the one the floating load was prepared with; prepare the floating load again', 'geometry')
 
@@ -373,6 +473,7 @@ def floating_relief_record(history, fe_model, nodal_load, time: float, relief: O
     and angular acceleration [rad/s^2].  The primary comes from the saved response (-w^2 Hq, phase/amplitude/absolute time),
     the correction is the owner's inertia-relief acceleration of the residual, total = primary + correction.  Wrenches: the
     ORIGINAL assembled load (pressure + weight + primary inertia) and the CORRECTED one (original - M delta_a, dry M only)."""
+    time = history.validate_time(time)
     Hq, cg = _payload_response(history)
     primary = np.zeros(6)
     for k in range(history.omega.size):
@@ -418,6 +519,11 @@ def restore_dialog_settings(history) -> dict:
         raise ValueError('the saved floating record has no original wave inputs')
     floating = {k: st[k] for k in ('equilibrium_python', 'owner_wheel', 'stability_source', 'envelope_extra_face_ids',
                                    'panel_size', 'allow_development') if k in st}
+    if st.get('source_profile') is not None:
+        floating['source_profile'] = st['source_profile']
+    if st.get('direct_lid_profile') is not None:
+        from anyhydro.direct_lid_profile import profile_from_dict
+        floating['direct_lid_profile'] = profile_from_dict(st['direct_lid_profile']).to_dict()
     return {'wave': dict(wave), 'floating': floating}
 
 
@@ -451,6 +557,7 @@ def primary_acceleration_at(prepared_or_payload, fe_model, time: float) -> np.nd
     from .floating_loads import primary_acceleration_nodal
     prepared = prepared_or_payload if isinstance(prepared_or_payload, FloatingPrepared) else recover_prepared(prepared_or_payload)
     h = prepared.history
+    time = h.validate_time(time)
     pts = np.array([fe_model.mesh.nodes[i].coords() for i in h.node_ids])
     cg = np.array(prepared.cg_body)
     acc = np.zeros((len(h.node_ids), 6))

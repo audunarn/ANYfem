@@ -970,7 +970,7 @@ def test_reusable_lane_retains_named_diagnostics():
 
 def test_shared_lane_keeps_exact_physical_solver_and_results_pins():
     text=(ROOT/'.github/workflows/application-lane.yml').read_text()
-    assert text.count('ref: fba54834bc70a0a4a9819e066d16777b18fb6b5b') == 2
+    assert text.count('ref: 2a1016f56ab13a1fa98ec9743671de2fa5a9713e') == 2
     assert 'ref: 23000b30a00083db4f6c6834db2e0f7b1ef7db75' in text
     assert 'python -m build' in text and 'check_release_artifacts.py dist' in text
 
