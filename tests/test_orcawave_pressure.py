@@ -202,6 +202,25 @@ def test_production_assembly_undo_reopen_and_remesh():
     assert remapped.evaluate(0.)[:,:3].sum(axis=0)==pytest.approx([0,0,-200],abs=1e-8)
 
 
+def test_a_pressure_series_may_be_named_default():
+    """The mapping builds the hull only; a series definition named 'default' must not stand in its way."""
+    project,mesh,h=fixture()
+    ApplyPrescribedPressure(h,'default',canonical_hash(project_to_dict(project))).do(project)
+    assert project.load_cases['default'].times==h.times
+    finer=project_from_dict(project_to_dict(project)).generate_mesh(.4)
+    again=effective_prescribed_history(project,finer,h)
+    assert again.mesh_content_sha256!=h.mesh_content_sha256
+    np.testing.assert_allclose(again.evaluate(0.)[:,:3].sum(axis=0),h.evaluate(0.)[:,:3].sum(axis=0),rtol=1e-9,atol=1e-9)
+    # the same surfaces and bank prepared from the start, with the series already in the project
+    kw={k:v for k,v in json.loads(h.binding_json).items() if k in ('surfaces','source_to_project','limits','force_relative_limit',
+        'moment_relative_limit','force_absolute_limit','moment_absolute_limit')}
+    from anyhydro.orcawave_pressure import ImportedPressureBank
+    from anyloads.sea_state import WaveRealization
+    fresh=prepare_prescribed_pressure(project,mesh,ImportedPressureBank.from_dict(json.loads(h.source_payload_json)),
+        WaveRealization.from_dict(json.loads(h.realization_json)),times=h.times,**kw)
+    np.testing.assert_array_equal(fresh.evaluate(0.),h.evaluate(0.))
+
+
 def test_stale_command_and_wrong_geometry_refused():
     project,mesh,h=fixture();command=ApplyPrescribedPressure(h,'Imported','invalid')
     with pytest.raises(ValueError,match='changed'):command.do(project)
