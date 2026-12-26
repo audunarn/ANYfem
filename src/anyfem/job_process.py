@@ -175,6 +175,7 @@ def dumps_spooled(value: Any, *, cancelled: Any = None) -> BoundedSpool:
     spool = BoundedSpool(_MAX_TRANSFER_BYTES, _SPOOL_MEMORY_BYTES, cancelled)
     try:
         _TransportPickler(spool, protocol=pickle.HIGHEST_PROTOCOL).dump(value)
+        spool.rewind()                          # a full disk shows here, before anything of the message is sent
     except BaseException:
         spool.close()
         raise

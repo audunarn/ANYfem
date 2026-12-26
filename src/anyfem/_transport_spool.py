@@ -79,7 +79,10 @@ class BoundedSpool:
 
     # -- reading ---------------------------------------------------------
     def rewind(self) -> None:
-        self._file.seek(0)
+        try:
+            self._file.seek(0)                  # writes out what is still buffered, so it can meet a full disk
+        except OSError as error:
+            raise TransportSpoolError(f"transfer spool write failed: {error}") from error
 
     def read(self, size: int = -1) -> bytes:
         try:

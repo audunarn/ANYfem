@@ -216,14 +216,15 @@ def test_a_cpu_bound_job_does_not_starve_the_main_thread_in_a_worker_process():
     assert thread > 2 * process, f"expected the thread job to be much worse (thread {thread:.2f} s, process {process:.2f} s)"
 
 
-def test_a_result_that_cannot_be_sent_with_its_cache_is_sent_without():
+@pytest.mark.parametrize("late", [False, True])
+def test_a_result_that_cannot_be_sent_with_its_cache_is_sent_without(late):
     from anyfem.plan_handover import PlanPacket
     from anyfem.mesh_jobs import _MeshTransport
     plan = PlanPacket("name", None, None, steps=bytes(9 << 20))
-    manager, record, _ = run(helpers.result_with_a_large_cache, kwargs={"plan": plan})
+    manager, record, _ = run(helpers.result_with_a_large_cache, kwargs={"plan": plan, "late": late})
     assert record.status == JobStatus.COMPLETED
     assert manager.result(record.id).lines == "the lines" and manager.result(record.id).plan is None
-    _, record, _ = run(helpers.result_with_a_large_cache, kwargs={"plan": plan, "keep": False})      # no cache, a loss
+    _, record, _ = run(helpers.result_with_a_large_cache, kwargs={"plan": plan, "keep": False, "late": late})      # no cache, a loss
     assert record.status == JobStatus.FAILED and record.diagnostics[-1]["type"] == "ResultTransferError"
     mesh = _MeshTransport({}, "hash", {}, {}, intersection_plan=plan)
     assert mesh.without_cache() == _MeshTransport({}, "hash", {}, {})

@@ -227,12 +227,16 @@ def _wait_for_cancel_watcher_to_block(timeout=10.0):
     raise RuntimeError("the cancellation watcher never blocked")
 
 
-def result_with_a_large_cache(*, plan, keep=True, **_):
-    """The Intersections view's result in a worker that has no temporary storage."""
+def result_with_a_large_cache(*, plan, keep=True, late=False, **_):
+    """The Intersections view's result in a worker that has no temporary storage (``late``: seen when it is flushed)."""
     import tempfile
     from anyfem.presentation.intersections import SharedIntersections
 
     def refused(self):
         raise OSError("no space left on the device")
-    tempfile.SpooledTemporaryFile.rollover = refused
+    if late:
+        seek = tempfile.SpooledTemporaryFile.seek
+        tempfile.SpooledTemporaryFile.seek = lambda self, *args: refused(self) if self._rolled else seek(self, *args)
+    else:
+        tempfile.SpooledTemporaryFile.rollover = refused
     return SharedIntersections("the lines", plan) if keep else {"view": "the lines", "plan": plan}

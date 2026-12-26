@@ -509,3 +509,21 @@ def test_a_plan_that_failed_while_the_mesh_was_cancelled_is_not_used_again(proje
     shelf = plan_shelf(app); request = shelf.request(project)
     WorkbenchWorkflow._poll_mesh_jobs(app)
     assert shelf.request(project).working_id != request.working_id
+
+
+def test_a_search_that_a_late_child_ends_leaves_no_count_of_an_earlier_one(project, monkeypatch):
+    shelf = PlanShelf(); shelf.offer(mesh(project, shelf.request(project)).intersection_plan)
+    handover = PlanHandover(replace(shelf.request(project), packet=None))
+    geometry_intersections(project, handover.plan); handover.searched()
+    assert "steps reused" in handover.outcome
+
+    class Ended(Exception):
+        pass
+
+    def ended(*args, **options):
+        raise Ended
+    monkeypatch.setattr(anygeometry, "plan_intersections", ended)
+    with pytest.raises(Ended):
+        handover.plan(None, (), None)
+    handover.searched()
+    assert handover.outcome == "calculated"

@@ -163,7 +163,7 @@ class PlanHandover:
                     self._store = reuse(max_bytes=STEPS_LIMIT)
                 except SETBACKS:
                     return anygeometry.plan_intersections(geometry, operands, policy=policy)
-        self._used, self._adopted = True, False
+        self._used, self._adopted, self._counted = True, False, None       # a late child's plan can end this search
         plan = anygeometry.plan_intersections(geometry, operands, policy=policy, reuse=self._store)
         report = self._store.report
         counts = [getattr(report, kind) for kind in ("face_pair", "axis_face", "axis_axis", "arrangement")]
