@@ -16,7 +16,7 @@ NOT_CALCULATED = "#c3c9cf"
 STATUSES = (("ready", "Ready for a check", "#8fc9a8"), ("refused", "Refused", "#e6a08a"), ("unclear", "Unclear", "#f2d16b"))
 #: Line type, its text, colour and width.  Of two that share a line the first is drawn.
 LINE_LOOKS = (("unclear", "Unclear line (small knuckle, or not known)", "#ef6c00", 4), ("free", "Free edge", "#c62828", 4),
-              ("plate", "Another plate", "#78909c", 2), ("equal", "Beams of similar depth: role unclear", "#ad1457", 3),
+              ("plate", "Another plate", "#78909c", 2), ("equal", "Beam with unclear role", "#ad1457", 3),
               ("girder", "Girder", "#7e57c2", 4), ("stiffener", "Stiffener", "#1565c0", 2),
               ("beam", "Beam that crosses no other", "#00838f", 2))
 ANGLE_STEP = np.pi / 18             # between display points round a curved plate
@@ -275,7 +275,7 @@ def panel_scene(scene, found, *, mesh=False):
             if plate not in whole:
                 unknown.add(plate)
         result.faces.append(replace(
-            patch, polygons=polygons, colors=colours, polygon_node_ids=None, outline_groups=groups, filled=ready,
+            patch, polygons=polygons, colors=colours, polygon_node_ids=None, outline_groups=groups, filled=True,
             polygon_owners=None if patch.polygon_owners is None else owners,
             polygon_visibility_owners=None if patch.polygon_visibility_owners is None else visible))
     entries = []
@@ -368,7 +368,7 @@ def panel_at(view, origin, direction, shown=lambda plate, point: True, scene=Non
 
 SIDE_NAMES = {"plate": "another plate", "beam": "beam", "free": "free edge", "knuckle": "small knuckle",
               "smooth": "smooth change to a curved plate", "unknown": "not known"}
-ROLE_NAMES = {"girder": "girder", "stiffener": "stiffener", "equal": "beam of similar depth as one it crosses"}
+ROLE_NAMES = {"girder": "girder", "stiffener": "stiffener", "equal": "beam with unclear role"}
 
 
 def describe_plate(view, plate) -> str:

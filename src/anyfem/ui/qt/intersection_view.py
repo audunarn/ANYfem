@@ -303,7 +303,11 @@ class InternalIntersections(QObject):
             self._report()
             return
         if isinstance(result, IntersectionSet):
-            self._failed = not result.complete and result.panels is None        # neither a plan nor a survey
+            nothing = not result.complete and result.panels is None             # neither a plan nor a survey
+            if nothing and self._done:
+                self._fail("the crossings could not be calculated")             # the lines that are known stay
+                return
+            self._failed = nothing
             self._finish(result)
         else:
             self._fail(result)

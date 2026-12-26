@@ -301,6 +301,20 @@ def test_depth_is_the_height_of_the_whole_profile():
         assert roles(found, low) == {"stiffener"} and roles(found, high) == {"girder"}
 
 
+@pytest.mark.parametrize("end, role", [((4, 1.8, 0), True), ((0, 1.2, 0), False)])
+def test_beams_that_leave_one_point_together_are_no_continuation(end, role):
+    p = model(); plate(p, DECK); start = (0, 1, 0) if role else (2, 1, 0)
+    high, low = beam(p, start, (4, 1, 0), "girder"), beam(p, start, end)
+    found = panels(p)
+    assert roles(found, high) == ({"girder"} if role else {""}) and roles(found, low) == ({"stiffener"} if role else {""})
+
+
+def test_an_unclear_role_is_not_said_to_be_similar_depth():
+    p = model(); plate(p, DECK); beam(p, (0, 1, 0), (4, 1, 0)); beam(p, (2, 0, 0), (2, 2, 0), "leaning")
+    text = describe_panel(panels(p).panels[0], p)
+    assert "beam with unclear role" in text and "similar" not in text
+
+
 def test_depth_is_that_of_the_part_at_the_crossing():
     p = model(); g = p.geometry; plate(p, DECK); low = beam(p, (0, 1, 0), (4, 1, 0))
     ends = points(p, ((2, 0, 0), (2, 2, 0), (2, 5, 0))); high, beyond = g.add_line(*ends[:2]), g.add_line(*ends[1:])

@@ -155,15 +155,29 @@ def test_the_button_tries_again_without_any_plan(window, qapp, held, monkeypatch
     from anygeometry import GeometryError
     from anyfem.plan_handover import PlanHandover
     def fail(*_args): raise GeometryError("no plan")
+    def broken(index):
+        with monkeypatch.context() as patch:
+            patch.setattr(PlanHandover, "plan", fail); patch.setattr(PlanHandover, "survey", lambda *_args: None)
+            deliver(window, held[index])
+        assert window._intersection_view.panels is None and shown(window) == {NOT_CALCULATED}
+        settle(qapp); assert len(held) == index + 1
     crossing(window); panel = window.panels["Visualization"]; panel.live_intersections.click()
     window.set_model_colour_mode("panels"); panel.calculate_intersections.click(); wait(qapp, lambda: held, 5)
-    with monkeypatch.context() as patch:
-        patch.setattr(PlanHandover, "plan", fail); patch.setattr(PlanHandover, "survey", lambda *_args: None)
-        deliver(window, held[0])
-    assert window._intersection_view.panels is None and shown(window) == {NOT_CALCULATED}
-    settle(qapp); assert len(held) == 1
+    broken(0)
     panel.calculate_intersections.click(); wait(qapp, lambda: len(held) == 2, 5); deliver(window, held[1])
     assert shown(window) == {COLOURS["refused"]}
+    lines = window._intersection_view._current.plate_lines; assert len(lines)
+    window.project.face_sections[1] = "Q"; window.show_geometry(); panel.calculate_intersections.click()
+    wait(qapp, lambda: len(held) == 3, 5); broken(2)
+    assert window._intersection_view._current.plate_lines is lines and "could not be found" in note(window)
+    panel.calculate_intersections.click(); wait(qapp, lambda: len(held) == 4, 5)
+    assert window._intersection_view._current.plate_lines is lines
+    deliver(window, held[3]); assert shown(window) == {COLOURS["refused"]}
+
+
+def test_plates_that_wait_are_filled_in_every_render_mode(window, qapp, held):
+    crossing(window); window.set_model_colour_mode("panels"); settle(qapp)
+    assert shown(window) == {NOT_CALCULATED} and all(patch.filled for patch in window.viewport._scene.faces)
 
 
 def test_a_failure_is_stated_and_not_retried(window, qapp, held):

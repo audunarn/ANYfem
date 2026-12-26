@@ -32,7 +32,7 @@ GIRDER_DEPTH_RATIO = 1.5
 SAME_DIRECTION = 1e-7
 BEAMS_ALIGNED = 1e-6                # sine of the angle
 SQUARE = math.cos(math.radians(5.))         # a web or flange within this of the plate's normal has a depth on it
-BEAMS_CONTINUE = .94                # cosine: of two beams that end in one point
+BEAMS_CONTINUE = .94                # cosine: of a beam that ends in a point and one that begins there
 CURVE_POINTS = 17
 _STATIONS = np.linspace(0., 1., CURVE_POINTS)
 
@@ -342,7 +342,7 @@ def _roles(beams, parts, surfaces):
             for (one, (first, on, mine)), (two, (second, further, others)) in combinations(members.items(), 2):
                 # Along one line, or one beam that ends where the next one, in nearly the same direction, begins.
                 if first and second and (_sine(first, second) <= BEAMS_ALIGNED
-                                         or not (on or further) and abs(_dot(first, second)) > BEAMS_CONTINUE):
+                                         or not (on or further) and _dot(first, second) < -BEAMS_CONTINUE):
                     continue
                 deep, shallow = (beams.depth(edges, surfaces[face].normal(positions[place])) for edges in (mine, others))
                 roles = "equal", "equal"
