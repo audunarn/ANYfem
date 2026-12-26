@@ -309,6 +309,16 @@ def test_depth_is_that_of_the_part_at_the_crossing():
     assert roles(found, low) == {"stiffener"} and roles(found, high) == {"girder"}
 
 
+@pytest.mark.parametrize("bent", [False, True])
+def test_depth_is_that_of_the_part_along_the_edge_of_the_plate(bent):
+    p = model(); g = p.geometry; plate(p, DECK); low = beam(p, (2, 0, 0), (2, 2, 0))
+    ends = points(p, ((-1, 0, 0), (5, 0, 0), (9, 3 if bent else 0, 0)))     # not the plate's own edge, but along it
+    along, beyond = g.add_line(*ends[:2]), g.add_line(*ends[1:])
+    g.add_member((along, beyond)); p.edge_sections[along], p.edge_sections[beyond] = "girder", "stiffener"
+    found = panels(p)
+    assert roles(found, low) == {"stiffener"} and roles(found, along) == {"girder"}
+
+
 def test_a_flange_without_thickness_has_no_height():
     from anyfem.plate_panels import _Beams
     p = model(); p.beam_sections["bare"] = BeamSection("bare", "T-bar", "S355", .14, .01, .5, 0., rotation_deg=4.)
@@ -449,6 +459,25 @@ def test_folds_that_add_up_are_unclear():
         (x, z), slope = ahead, slope + 8e-8
     panel, = of(panels(p), strips[0])
     assert len(panel.cells) == 4 and panel.unclear == ("plates that are not quite in one plane",)
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 0, 2), (2, 1, 0)])
+def test_the_order_of_the_plates_does_not_matter_for_a_fold(order):
+    p = model(); ring = ((-1, 8e-8), (0, 0), (1, 0), (2, 8e-8)); made = {}  # slopes of -8e-8, 0 and 8e-8
+    for index in order:
+        (x, z), (x2, z2) = ring[index], ring[index + 1]
+        made[index] = plate(p, ((x, 0, z), (x2, 0, z2), (x2, 2, z2), (x, 2, z)))
+    panel, = of(panels(p), made[1])
+    assert len(panel.cells) == 3 and panel.unclear == ("plates that are not quite in one plane",)
+
+
+def test_a_bowed_side_is_not_straight():
+    p = model(); y, slope, bowed = 0., 0., [(0., 0., 0.)]
+    for index in range(5):
+        y += 2 * slope; slope += 8e-8; bowed.append((2. * (index + 1), y, 0.))
+    outline = (*bowed, (10., 4., 0.), (0., 4., 0.)); face = plate(p, outline); supported(p, outline)
+    panel, = of(panels(p), face); assert len(panel.sides) == 4
+    assert panel.shape == "curved outline" and panel.refused and panel.length is None
 
 
 def test_a_plate_that_cannot_be_divided_is_named():

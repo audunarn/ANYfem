@@ -105,6 +105,14 @@ def _sine(a, b):
     return math.sqrt(sum(value * value for value in _cross(a, b)))
 
 
+def _one_direction(directions):
+    """Whether every two directions agree: small angles between neighbours may add up."""
+    different = np.array(sorted(set(directions)))
+    return not len(different) or all(
+        np.linalg.norm(np.cross(different[index], different[index + 1:]), axis=1).max(initial=0.) <= SAME_DIRECTION
+        for index in range(len(different) - 1))
+
+
 class _Surface:
     """Type, size and normal of a plate's surface; the normal of a kind that is not listed here is unknown."""
 
@@ -175,6 +183,28 @@ class _Beams:
 
     def sections(self, edges):
         return {self._project.beam_sections.get(self._project.edge_sections.get(edge)) for edge in edges}
+
+    def along(self, member, points, tolerance):
+        """The edges of a member that a path lies on; all of them when that cannot be told."""
+        edges = self.edges[member]
+        if len(edges) == 1:
+            return edges
+        if len(points) == 2:
+            stations = [tuple(a + part * (b - a) for a, b in zip(*points)) for part in (.01, .5, .99)]
+        else:
+            stations = [points[1], points[len(points) // 2], points[-2]]
+        return [edge for edge in edges if any(self._distance(edge, point) <= tolerance for point in stations)] or edges
+
+    def _distance(self, edge, point):
+        from anygeometry import Straight
+        geometry = self._project.geometry
+        item = geometry.edges[edge]
+        if type(item.curve) is not Straight:
+            return geometry.closest_edge_point(edge, point)[2]
+        start, end = (geometry.vertices[vertex].position for vertex in (item.start, item.end))
+        step, offset = (tuple(float(a - b) for a, b in zip(other, start)) for other in (end, point))
+        part = min(1., max(0., _dot(step, offset) / (_dot(step, step) or 1.)))
+        return math.dist(offset, tuple(part * value for value in step))
 
     def _near(self, point):
         """The plates whose box holds the point."""
@@ -269,7 +299,7 @@ def _paths(arrangement, own, faces_of, beams, surfaces, flat_relations):
         if kind is None:
             kind = "free" if edge in own else "helper" if path.decomposition else "unknown"
         lines = () if not members else (edge,) if edge in beams.on_edge else tuple(
-            sorted({item for member in members for item in beams.edges[member]}))
+            sorted({item for member in members for item in beams.along(member, points, 10 * arrangement.world_tolerance)}))
         line = PanelLine(kind, points, tuple(sorted(other for other, name in relations.items() if name != "seam")), lines, face)
         found.append(_Path(line, tuple(sorted(members)),
                            tuple(sorted(other for other, name in relations.items() if name == "seam"))))
@@ -379,12 +409,16 @@ def _sides(loop):
             groups[-1].append(line)
         else:
             groups.append([line])
+    def straight(group):
+        return len(group[0].points) == 2 and (len(group) == 1 or _one_direction(
+            _unit(tuple(b - a for a, b in zip(*line.points))) for line in group))
+
     union = lambda group, name: tuple(sorted({item for line in group for item in getattr(line, name)}))    # noqa: E731
     return tuple(PanelSide(
         tuple(sorted({line.kind for line in group})), union(group, "plates"), union(group, "beams"),
         tuple(sorted({line.role for line in group if line.role})),
         sum(math.dist(a, b) for line in group for a, b in zip(line.points, line.points[1:])),
-        len(group[0].points) == 2, group[0].points[0], group[-1].points[-1]) for group in groups)
+        straight(group), group[0].points[0], group[-1].points[-1]) for group in groups)
 
 
 def _shape(sides):
@@ -585,7 +619,7 @@ def _panel(project, cells, cell_paths, parts, joined, unmatched, surfaces, unkno
     faces = sorted({face for face, _number in cells})
     curved = not all(surfaces[face].flat for face in faces)
     refused, unclear = [], sorted({unknown[face] for face in faces if face in unknown})
-    if not curved and any(_sine(surfaces[faces[0]].normal(None), surfaces[face].normal(None)) > SAME_DIRECTION for face in faces[1:]):
+    if len(faces) > 1 and not curved and not _one_direction(surfaces[face].normal(None) for face in faces):
         unclear.append("plates that are not quite in one plane")
     if unmatched:
         unclear.append("a seam that differs between its two plates")

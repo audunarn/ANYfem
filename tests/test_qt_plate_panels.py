@@ -1,4 +1,5 @@
 """The Panels button: it shares the calculation, the switch and the button of the Intersections view."""
+from dataclasses import replace
 import os
 from types import SimpleNamespace
 
@@ -13,7 +14,8 @@ from anygeometry.entities import EntityRef
 from anyfem import commands as cmd, steel
 from anyfem.model.sections import PlateSection
 from anyfem.presentation.intersections import geometry_intersections
-from anyfem.presentation.panels import NOT_CALCULATED, STATUSES
+from anyfem.presentation.panels import NOT_CALCULATED, STATUSES, PanelView
+from anyfem.ui.qt.intersection_view import InternalIntersections
 
 COLOURS = {status: colour for status, _text, colour in STATUSES}
 
@@ -129,6 +131,39 @@ def test_the_button_calculates_the_panels_from_either_view(window, qapp, held):
     window.set_model_colour_mode("panels"); settle(qapp)
     assert len(held) == 2 and shown(window) == {COLOURS["refused"]}
     button.click(); settle(qapp); assert len(held) == 2                 # nothing has changed
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_the_button_works_in_the_lines_view_with_automatic_calculation(window, qapp, monkeypatch, broken):
+    started = []
+    def launch(view, worker):
+        if getattr(worker, "snapshot", None) is not None: started.append(worker)
+        return worker
+    monkeypatch.setattr(InternalIntersections, "_launch", launch); monkeypatch.setattr(InternalIntersections, "DELAY_MS", 0)
+    monkeypatch.setattr(InternalIntersections, "_prepare", lambda view: None)
+    crossing(window); window.set_model_colour_mode("intersections"); wait(qapp, lambda: started, 5)
+    result = geometry_intersections(window.project)
+    if broken: result = replace(result, panels=PanelView(error="no room"))
+    view = window._intersection_view; view._received(started[0], result); settle(qapp); assert len(started) == 1
+    if not broken: window.project.face_sections[1] = "Q"; window.show_geometry(); settle(qapp); assert len(started) == 1
+    window.panels["Visualization"].calculate_intersections.click(); wait(qapp, lambda: len(started) == 2, 5)
+    view._received(started[1], geometry_intersections(window.project)); settle(qapp)
+    window.set_model_colour_mode("panels"); settle(qapp); assert len(started) == 2 and view.panels is not None
+
+
+def test_the_button_tries_again_without_any_plan(window, qapp, held, monkeypatch):
+    from anygeometry import GeometryError
+    from anyfem.plan_handover import PlanHandover
+    def fail(*_args): raise GeometryError("no plan")
+    crossing(window); panel = window.panels["Visualization"]; panel.live_intersections.click()
+    window.set_model_colour_mode("panels"); panel.calculate_intersections.click(); wait(qapp, lambda: held, 5)
+    with monkeypatch.context() as patch:
+        patch.setattr(PlanHandover, "plan", fail); patch.setattr(PlanHandover, "survey", lambda *_args: None)
+        deliver(window, held[0])
+    assert window._intersection_view.panels is None and shown(window) == {NOT_CALCULATED}
+    settle(qapp); assert len(held) == 1
+    panel.calculate_intersections.click(); wait(qapp, lambda: len(held) == 2, 5); deliver(window, held[1])
+    assert shown(window) == {COLOURS["refused"]}
 
 
 def test_a_failure_is_stated_and_not_retried(window, qapp, held):
