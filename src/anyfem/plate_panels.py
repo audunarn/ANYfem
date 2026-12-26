@@ -306,7 +306,31 @@ def _paths(arrangement, own, faces_of, beams, surfaces, flat_relations):
 
 
 def place_tolerance(arrangements):
-    return max([1e-7, *(10 * float(item.world_tolerance) for item in arrangements.values())])
+    """Points of two plates within this are one place.  Lines on one plate that are closer give an unclear panel."""
+    return max((10 * float(item.world_tolerance) for item in arrangements.values()), default=1e-8)
+
+
+def _corners(geometry, arrangements, surfaces, tolerance):
+    """Corners of warped plates on flat ones, as contacts.
+
+    The plan has a warped plate with four straight sides only when it lies on one side of every flat plate.  Then it can
+    meet one along a side, which the plan gives, or in a corner, which it does not.
+    """
+    flat = [face for face in arrangements if surfaces[face].flat]
+    warped = [face for face in geometry.faces if face not in arrangements]
+    if not flat or not warped:
+        return []
+    normals = np.array([surfaces[face].normal(None) for face in flat])
+    offsets = np.einsum("ij,ij->i", normals, np.array([arrangements[face].support.origin for face in flat], dtype=float))
+    corners = {vertex for face in warped for use in geometry.faces[face].loop
+               for vertex in (geometry.edges[use.edge].start, geometry.edges[use.edge].end)}
+    found = []
+    for vertex in sorted(corners):
+        point = tuple(map(float, geometry.vertices[vertex].position))
+        near = np.flatnonzero(np.abs(normals @ point - offsets) <= tolerance)
+        if len(near):
+            found.append((point, tuple(flat[index] for index in near), ()))
+    return found
 
 
 def same_places(points, tolerance):
@@ -550,9 +574,11 @@ def find_panels(project, geometry, plan, divided=None) -> PanelSet:
     contacts = [(contact.position, (contact.face_id,), tuple(sorted({member for member, _ in contact.member_parameters})))
                 for contact in plan.contacts]
     contacts += [(contact.position, contact.face_ids, ()) for contact in plan.face_contacts]
+    tolerance = place_tolerance(arrangements)
+    contacts += _corners(geometry, arrangements, surfaces, tolerance)
     paths = [path for found in parts.values() for path in found]
     places = [point for path in paths for point in (path.line.points[0], path.line.points[-1], path.line.points[len(path.line.points) // 2])]
-    numbers = same_places(places + [contact[0] for contact in contacts], place_tolerance(arrangements))
+    numbers = same_places(places + [contact[0] for contact in contacts], tolerance)
     for index, path in enumerate(paths):
         path.ends = tuple(numbers[3 * index:3 * index + 2])
         path.middle = None if len(path.line.points) == 2 else numbers[3 * index + 2]

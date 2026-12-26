@@ -124,7 +124,10 @@ def _ring(lines):
 
 
 def _thinned(points):
-    """Every second, fourth ... point of a curve that hardly bends; the same ones from either end."""
+    """Every second, fourth ... point of a curve that hardly bends; the same ones from either end.
+
+    The polyline stays within some .2 % of its length from the curve.
+    """
     if len(points) != CURVE_POINTS:
         return points
     steps = [tuple(b - a for a, b in zip(*pair)) for pair in zip(points[:-4:4], points[4::4])]
@@ -133,7 +136,8 @@ def _thinned(points):
         return points
     for one, two, product in zip(steps, steps[1:], (a * b for a, b in zip(lengths, lengths[1:]))):
         bend += math.acos(max(-1., min(1., (one[0] * two[0] + one[1] * two[1] + one[2] * two[2]) / product)))
-    wanted = bend * 4 / 3 / ANGLE_STEP
+    bend *= 4 / 3
+    wanted = max(bend / ANGLE_STEP, math.sqrt(bend / (8 * .002)))
     return points[::next((every for every in (16, 8, 4, 2) if 16 / every >= wanted), 1)]
 
 

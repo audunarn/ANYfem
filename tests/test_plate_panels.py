@@ -339,11 +339,10 @@ def test_beams_that_run_together_may_cross_elsewhere():
     assert roles(found, one[1]) == {"girder"} and roles(found, two[1]) == {"stiffener"}
 
 
-def test_two_lines_close_to_each_other_are_both_drawn():
-    p = model(); plate(p, DECK)
-    for y in (1.00000003, 1.00000043):
-        beam(p, (0, y, 0), (4, y, 0))
-    found = panels(p); assert len(found.panels) == 3
+@pytest.mark.parametrize("apart", [4e-7, 6e-8])
+def test_two_lines_close_to_each_other_are_both_drawn(apart):
+    p = model(); plate(p, DECK); edges = [beam(p, (0, y, 0), (4, y, 0)) for y in (1., 1. + apart)]
+    found = panels(p); assert len(found.panels) == 3 and roles(found, edges[0]) == {""} == roles(found, edges[1])
     assert sum(kind == "beam" for kind in found.line_kinds) == 2
 
 
@@ -530,6 +529,28 @@ def test_a_bowed_side_is_not_straight():
     outline = (*bowed, (10., 4., 0.), (0., 4., 0.)); face = plate(p, outline); supported(p, outline)
     panel, = of(panels(p), face); assert len(panel.sides) == 4
     assert panel.shape == "curved outline" and panel.refused and panel.length is None
+
+
+@pytest.mark.parametrize("height, touches", [(0., True), (1e-3, False)])
+@pytest.mark.parametrize("survey", [False, True])
+def test_a_warped_plate_that_stands_on_one_corner(height, touches, survey):
+    p = model(); deck = plate(p, DECK); supported(p)
+    ring = points(p, [(x, y, z + height) for x, y, z in ((1, .5, 0), (3, .5, 1), (3, 1.5, 2), (1, 1.5, 1.5))])
+    p.geometry.add_face([p.geometry.add_line(ring[i], ring[(i + 1) % 4]) for i in range(4)])
+    if survey:                                                              # two plates that overlap have no plan
+        plate(p, tuple((x + 20, y, z) for x, y, z in DECK)); plate(p, tuple((x + 21, y, z) for x, y, z in DECK))
+    panel, = of(panels(p), deck)
+    assert panel.refused == (("a plate that touches it in a point",) if touches else ()) and not panel.unclear
+
+
+@pytest.mark.parametrize("bow", [.04, -.04, 1.])
+def test_a_curved_side_is_drawn_where_it_is(bow):
+    from anygeometry import Plane
+    p = model(); g = p.geometry; a, b, c, d, top = points(p, ((0, 0, 0), (4, 0, 0), (4, 2, 0), (0, 2, 0), (2, 2 + bow, 0)))
+    face = g.add_face([g.add_line(a, b), g.add_line(b, c), g.add_arc(c, top, d), g.add_line(d, a)],
+                      surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))); p.face_sections[face] = "P"
+    found = panels(p)
+    assert panel_at(found, (2, 2 + bow - .006, 5), (0, 0, -1)) and not panel_at(found, (2, 2 + bow + .006, 5), (0, 0, -1))
 
 
 def test_a_plate_that_cannot_be_divided_is_named():
