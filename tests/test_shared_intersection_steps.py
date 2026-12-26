@@ -300,9 +300,50 @@ def test_a_full_folder_drops_unfinished_files_too(tmp_path, monkeypatch):
     old, new = tmp_path / ("a" * 32 + ".part"), tmp_path / ("b" * 32 + ".part")
     old.write_bytes(b"x" * 20); plan_handover._keep(b"y" * 20, new); assert new.exists() and not old.exists()
     finished = new.with_suffix(".steps"); finished.write_bytes(b"z" * 20); new.unlink()
-    plan_handover._keep(b"y" * 20, new); assert finished.exists() and not new.exists()        # not at the cost of finished ones
+    plan_handover._keep(b"y" * 20, new, [finished]); assert finished.exists() and not new.exists()        # not at the cost of finished ones
     new.write_bytes(b"y" * 10); finished.unlink()
     plan_handover._keep(b"z" * 20, finished); assert finished.exists() and not new.exists()   # but the other way round
+
+
+def test_late_steps_push_out_neither_file_of_an_example(project, monkeypatch):
+    from anyfem import plan_handover
+    shelf = PlanShelf(); shelf.clear(example="tripod"); request = shelf.request(project); older, _ = opened(request)
+    view(project, shelf); kept = [files(replace(request, kept=(name,))) for name in request.kept]
+    assert len(kept) == 2 and all(finished.exists() for finished, _part in kept)
+    monkeypatch.setattr(plan_handover, "FOLDER_LIMIT", sum(finished.stat().st_size for finished, _part in kept))
+    older._interim(b"x" * 9); assert all(finished.exists() and not part.exists() for finished, part in kept)
+
+
+def test_files_that_cannot_be_looked_at_or_deleted_are_passed_over(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+    from anyfem import plan_handover
+    stat, unlink = Path.stat, Path.unlink; gone, busy = tmp_path / ("a" * 32 + ".steps"), tmp_path / ("b" * 32 + "-x.tmp")
+    for item in (gone, busy): item.write_bytes(b"x" * 10); os.utime(item, (1, 1))
+
+    def looked(self, **options):
+        if self == gone: raise PermissionError("no access")
+        return stat(self, **options)
+
+    def deleted(self, **options):
+        if self == busy: raise PermissionError("in use")
+        return unlink(self, **options)
+    monkeypatch.setattr(Path, "stat", looked); monkeypatch.setattr(Path, "unlink", deleted)
+    monkeypatch.setattr(plan_handover, "FOLDER_LIMIT", 20); monkeypatch.setattr(plan_handover, "FREE_SPACE", 0)
+    new = tmp_path / ("c" * 32 + ".steps")
+    assert not plan_handover._keep(b"y" * 11, new) and plan_handover._keep(b"y" * 10, new)              # the busy one counts
+
+
+def test_nothing_is_dropped_for_a_file_that_is_not_written(tmp_path, monkeypatch):
+    from anyfem import plan_handover
+    path = [tmp_path / (letter * 32 + ".steps") for letter in "abc"]
+    for item in path[:2]: item.write_bytes(b"x" * 10)
+    monkeypatch.setattr(plan_handover, "FOLDER_LIMIT", 20); monkeypatch.setattr(plan_handover, "FREE_SPACE", 1 << 62)
+    assert not plan_handover._keep(b"y" * 10, path[2]) and path[0].exists() and path[1].exists()          # the disk
+    monkeypatch.setattr(plan_handover, "FREE_SPACE", 0)
+    assert not plan_handover._keep(b"y" * 21, path[2]) and path[0].exists() and path[1].exists()          # the folder
+    assert not plan_handover._keep(b"y" * 11, path[2], path[:1]) and path[0].exists() and path[1].exists()
+    assert plan_handover._keep(b"y" * 10, path[2], path[:1]) and path[0].exists() and not path[1].exists()
 
 
 def test_unfinished_steps_stay_when_the_finished_ones_cannot_be_written(project, monkeypatch):

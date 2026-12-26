@@ -101,8 +101,9 @@ def _read(path) -> bytes:
 
 
 def _make_room(folder, needed, spare) -> bool:
-    """Whether ``needed`` more bytes fit into the folder, after dropping what is left over or was used longest ago."""
-    files = []
+    """Whether ``needed`` more bytes fit into the folder.  What is left over goes; what was used longest ago, only if they do
+    fit then, and never a file in ``spare``."""
+    total, others = needed, []
     for item in folder.iterdir():
         if _OURS.fullmatch(item.name) is None:
             continue
@@ -111,25 +112,34 @@ def _make_room(folder, needed, spare) -> bool:
         except OSError:                         # another worker was faster
             continue
         # A file that is written has this name for a moment only: after an hour its worker was ended.
-        left = item.suffix == ".tmp" and state.st_mtime < time.time() - 3600
-        files.append((not left, state.st_mtime, state.st_size, item))
-    total = needed + sum(size for _, _, size, _ in files)
-    for used, _when, size, item in sorted(files, key=lambda entry: entry[:2]):
-        if not used or (total > FOLDER_LIMIT and item.suffix != ".tmp"
-                        and item not in (spare, spare.with_suffix(".steps"))):
+        if item.suffix == ".tmp" and state.st_mtime < time.time() - 3600:
             try:
                 item.unlink()
-            except OSError:                     # in use: it still counts
                 continue
-            total -= size
-    return total <= FOLDER_LIMIT and shutil.disk_usage(folder).free - needed >= FREE_SPACE
+            except OSError:                     # in use: it still counts
+                pass
+        total += state.st_size
+        if item.suffix != ".tmp" and item not in spare:
+            others.append((state.st_mtime, state.st_size, item))
+    if needed and (total - sum(size for _, size, _ in others) > FOLDER_LIMIT
+                   or shutil.disk_usage(folder).free - needed < FREE_SPACE):
+        return False
+    for _when, size, item in sorted(others, key=lambda entry: entry[0]):
+        if total <= FOLDER_LIMIT:
+            break
+        try:
+            item.unlink()
+        except OSError:
+            continue
+        total -= size
+    return total <= FOLDER_LIMIT
 
 
-def _keep(data, path) -> bool:
-    """Replace the file as a whole, if there is room for it; whether there was."""
+def _keep(data, path, spare=()) -> bool:
+    """Replace the file as a whole, if there is room for it without those in ``spare``; whether there was."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    if len(data) > FILE_LIMIT or not _make_room(path.parent, len(data), path):
+    if len(data) > FILE_LIMIT or not _make_room(path.parent, len(data), {path, *map(Path, spare)}):
         return False
     handle, temporary = tempfile.mkstemp(prefix=path.stem + "-", suffix=".tmp", dir=path.parent)
     try:
@@ -375,7 +385,8 @@ class PlanHandover:
                     os.utime(path)              # used now: others are dropped first
                 except SETBACKS:
                     pass
-                _make_room(Path(path).parent, 0, Path(path))      # workers that write together can pass the limit
+                # Workers that write together can pass the limit.
+                _make_room(Path(path).parent, 0, {Path(path), *map(Path, self._files)})
             except SETBACKS:
                 pass
 
@@ -385,7 +396,7 @@ class PlanHandover:
         self._kept_at, self._new = time.monotonic(), False
         for name in self._files:
             try:
-                if _keep(steps, name if finished else _part(name)) and finished:
+                if _keep(steps, name if finished else _part(name), self._files) and finished:
                     Path(_part(name)).unlink(missing_ok=True)
             except SETBACKS:
                 pass
