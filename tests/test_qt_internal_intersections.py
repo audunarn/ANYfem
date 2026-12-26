@@ -619,23 +619,43 @@ def test_a_job_that_starts_just_before_the_calculation_ahead_goes_first(window, 
     ahead._start(); assert len(launched) == 1; ahead.worker = None
 
 
-def test_a_start_that_was_armed_in_the_view_waits_for_a_job_after_leaving_the_model(window, qapp, ahead, monkeypatch):
-    launched = []; monkeypatch.setattr(ahead, "_launch", lambda worker: launched.append(worker) or worker); ahead._watch.stop()
-    monkeypatch.setattr(InternalIntersections, "DELAY_MS", 10 ** 6); crossing(window); window.set_model_colour_mode("intersections")
+@pytest.mark.parametrize("live", [True, False])
+@pytest.mark.parametrize("left", ["mesh", "default"])
+def test_a_start_that_was_armed_in_the_view_is_given_up_when_it_is_left(window, qapp, ahead, monkeypatch, left, live):
+    """Then the rules of the other views count: a job goes first, the quiet time, a model with plates."""
+    now, launched = [100.], []; monkeypatch.setattr("anyfem.ui.qt.intersection_view.monotonic", lambda: now[0])
+    monkeypatch.setattr(ahead, "_launch", lambda worker: launched.append(worker) or worker); ahead._watch.stop()
+    monkeypatch.setattr(InternalIntersections, "DELAY_MS", 10 ** 6); monkeypatch.setattr(InternalIntersections, "QUIET_S", 2.)
+    button = window.panels["Visualization"].calculate_intersections
+    crossing(window)
+    if not live:
+        window.panels["Visualization"].live_intersections.click()
+    window.set_model_colour_mode("intersections")
+    if not live:
+        ahead._asked = True; ahead._timer.start(10 ** 6)                # asked for, and a mouse button is held
     assert ahead._timer.isActive() and not ahead._hidden
-    monkeypatch.setattr(window, "_view_mode", "mesh")                   # the colour mode of the model stays
+    if left == "mesh":
+        monkeypatch.setattr(window, "_view_mode", "mesh")               # the colour mode of the model stays
+    else:
+        window.set_model_colour_mode("default")
+    ahead._timer.stop(); ahead._start(); assert not launched and not ahead.running and not ahead._asked
+    assert live or button.isEnabled() and button.text() == "Calculate now"
     with monkeypatch.context() as patch:
         patch.setattr(type(window.job_manager), "active_job_id", property(lambda self: "job"))
-        ahead._timer.stop(); ahead._start(); assert not launched and not ahead.running
-    ahead._start(); assert len(launched) == 1; ahead.worker = None
+        for _ in range(4):
+            now[0] += 1; ahead._look()
+        assert not ahead.running
+    ahead._look(); now[0] += 1.9; ahead._look(); assert not ahead.running
+    now[0] += .2; ahead._look(); assert ahead.running == live
+    ahead._timer.stop(); ahead._start(); assert len(launched) == live; ahead.worker = None
 
 
-def test_no_waiting_worker_starts_beside_a_job_in_another_view(window, ahead, monkeypatch):
+def test_no_waiting_worker_starts_while_the_view_is_not_shown(window, ahead, monkeypatch):
+    from anyfem.presentation.intersections import IntersectionSet
     launched = []; monkeypatch.setattr(ahead, "_launch", lambda worker: launched.append(worker) or worker); ahead._watch.stop()
-    with monkeypatch.context() as patch:
-        patch.setattr(type(window.mesh_task_manager), "busy", property(lambda self: True))
-        ahead._prepare(); assert not launched and ahead._next is None
-    ahead._prepare(); assert len(launched) == 1; ahead._next = None
+    ahead._prepare(); assert not launched and ahead._next is None
+    ahead._key = ahead._model_key(); ahead._done = True; ahead._current = IntersectionSet()
+    window.set_model_colour_mode("intersections"); ahead._prepare(); assert len(launched) == 1; ahead._next = None
 
 
 def test_another_thickness_starts_the_quiet_time_again(window, qapp, ahead, monkeypatch):

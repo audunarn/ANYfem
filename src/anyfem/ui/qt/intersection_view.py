@@ -94,10 +94,13 @@ class InternalIntersections(QObject):
 
     With live calculation on, it also starts while another view is shown, some time after the last edit, so that the lines
     are there when they are wanted.  A mesh, solve or submodel job goes first: it stops such a calculation, whose steps are kept.
-    That is looked at every ``WATCH_MS``; a calculation that is done before that keeps its result.
+    That is looked at every ``WATCH_MS``: a job that is shorter is not seen, and a calculation that is done before keeps its
+    result.  The worker has a low priority in any case.
     Once the view is shown the calculation is its own, and goes on beside a job.
 
-    With live calculation on, one more worker process is started ahead for the next edit.  It holds no model, does one
+    Only ``_look`` starts one while neither view is shown: a start that the view has armed is given up when it is left before.
+
+    With live calculation on, one more worker process is started ahead for the next edit in the view.  It holds no model, does one
     calculation like any other, and is given up when the view has not calculated for a while.
 
     The lines of a finished calculation are saved beside the project.  An opened project shows them at once, until its own
@@ -306,8 +309,8 @@ class InternalIntersections(QObject):
     def _prepare(self):
         if self._next is not None or not self.live or getattr(self.app, "_closing", False):
             return
-        if self._job_running() and not self._shown():
-            return                              # the job goes first; the next calculation starts its own process
+        if not self._shown():
+            return                              # no edit waits for it; the next calculation starts its own process
         self._next = self._launch(IntersectionWorker())
         self._idle_timer.start(self.IDLE_MS)
 
@@ -341,11 +344,11 @@ class InternalIntersections(QObject):
         if self.worker is not None or done or not self._is_current() or not self._wanted():
             self._report()
             return
-        if getattr(self.app, "_model_colour_mode", None) not in PLAN_MODES and not self._hidden:
+        if not self._shown() and not self._hidden:
             self._asked = self._with_panels = False
-            self._report()                      # shown again, the view starts anew or waits for the button
+            self._report()                      # shown again, the view starts anew or waits for the button; else ``_look`` starts
             return
-        if not self._shown() and (self._job_running() or self._hidden and self._seen[1] is not self.app.session.revision):
+        if not self._shown() and (self._job_running() or self._seen[1] is not self.app.session.revision):
             self._report()                      # a job or an edit came first; ``_look`` starts again after it
             return
         if _mouse_buttons() != Qt.NoButton:
