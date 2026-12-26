@@ -167,6 +167,49 @@ def test_edit_during_a_real_calculation_retires_it_and_the_new_model_wins(window
     assert abs(length - 6.) < 1e-9 and not note(window)
 
 
+def add_wall(window, x):
+    window.run(cmd.AddPlate([window.run(cmd.AddPoint(*point)) for point in ((x, 1, 0), (x, 3, 0), (x, 3, 1), (x, 1, 1))]))
+
+
+@pytest.fixture
+def ready(window, qapp, monkeypatch):
+    """The view after its first calculation, with a worker process that waits for the next edit."""
+    monkeypatch.setattr(InternalIntersections, "PREPARE_MS", 0)
+    crossing(window); window.set_model_colour_mode("intersections"); view = window._intersection_view
+    wait(qapp, lambda: view._done and view._next is not None and view._next.tree is not None)
+    return view
+
+
+def test_the_next_edit_goes_to_the_worker_that_waits_and_that_one_is_replaced(window, qapp, ready):
+    waiting, process = ready._next, ready._next.process
+    add_wall(window, 1); wait(qapp, lambda: ready.worker is waiting)
+    wait(qapp, lambda: ready._done)
+    assert waiting.process is process and waiting.wait(20000) and waiting.retired        # one job, then it is gone
+    assert len(joints(window)) >= 2 and not note(window)
+    wait(qapp, lambda: ready._next is not None); assert ready._next is not waiting
+
+
+def test_a_worker_that_died_while_it_waited_costs_no_result(window, qapp, ready):
+    ready._next.process.terminate(); ready._next.process.join(20)
+    add_wall(window, 1); wait(qapp, lambda: ready._done)
+    assert len(joints(window)) >= 2 and not note(window)
+
+
+def test_no_worker_waits_when_it_is_not_wanted(window, qapp, ready):
+    box = window.panels["Visualization"].live_intersections
+    process = ready._next.process; box.click()                                          # manual calculation
+    assert ready._next is None; wait(qapp, lambda: not process.is_alive(), 20)
+    box.click(); settle(qapp); add_wall(window, 1); wait(qapp, lambda: ready._next is not None and ready._next.process)
+    process = ready._next.process; ready._idle_timer.start(0)                           # long unused
+    wait(qapp, lambda: ready._next is None); wait(qapp, lambda: not process.is_alive(), 20)
+
+
+def test_closing_the_window_ends_the_worker_that_waits(window, qapp, ready):
+    waiting = ready._next; window.session.mark_saved(); window.close()
+    assert ready._next is None and waiting.cancelled and waiting.wait(20000) and waiting.retired
+    ready._prepare(); assert ready._next is None
+
+
 class HeldWorker:
     """A worker that never finishes by itself."""
 
@@ -205,7 +248,7 @@ def test_nothing_heavy_starts_or_lands_while_a_mouse_button_is_held(window, qapp
     monkeypatch.setattr(module, "_mouse_buttons", lambda: buttons[0])
     monkeypatch.setattr(InternalIntersections, "DELAY_MS", 0)
     monkeypatch.setattr(InternalIntersections, "RETRY_MS", 5)
-    monkeypatch.setattr(module, "IntersectionWorker", lambda snapshot: started.append(1) or 1 / 0)
+    monkeypatch.setattr(module, "IntersectionWorker", lambda *_: started.append(1) or 1 / 0)
     crossing(window); window.set_model_colour_mode("intersections")
     def pause():
         end = time.monotonic() + .1

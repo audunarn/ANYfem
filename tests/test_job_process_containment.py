@@ -42,6 +42,7 @@ import multiprocessing
 import os
 import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -675,3 +676,171 @@ def test_parent_death_kills_the_owned_tree(tmp_path):
             helper_process.wait(timeout=10)
         stdout.close()
         stderr.close()
+
+
+# --- a worker started ahead of its work ----------------------------------------------------------------------
+class _Later:
+    """Work that comes when the test says so."""
+
+    def __init__(self):
+        self.given, self.asked = None, threading.Event()
+
+    def wait(self, seconds):
+        self.asked.set()
+        if self.given is None:
+            time.sleep(min(seconds, .01))
+        return self.given
+
+
+def _start_ahead(work, function, token=None):
+    """Run the job in a thread, as the application does: (thread, outcome, processes)."""
+    outcome, processes = [], []
+
+    def job():
+        try:
+            outcome.append(run_in_worker_process(
+                function=function, kwargs={}, snapshot=None, project_override=None, progress=lambda value: None,
+                token=token if token is not None else _cancellation_token(), containment=True, terminate_on_cancel=True,
+                on_tree=lambda process, tree: processes.append(process), work=work))
+        except WorkerProcessError as error:
+            outcome.append(error)
+    thread = threading.Thread(target=job)
+    thread.start()
+    assert work.asked.wait(60)
+    return thread, outcome, processes
+
+
+@requires_containment
+def test_a_worker_started_ahead_prepares_itself_and_does_the_work_given_later():
+    work = _Later()
+    thread, outcome, processes = _start_ahead(work, helpers.prepared)
+    assert thread.is_alive() and not outcome
+    work.given = {"a": 7}, _snapshot()
+    thread.join(60)
+    result, = outcome
+    assert result["a"] == 7 and result["project"].name == "containment"
+    assert result["prepared"] == [result["pid"]] == [processes[0].pid] and not _pid_alive(processes[0].pid)
+
+
+@requires_containment
+def test_a_waiting_worker_is_retired_on_cancellation():
+    work, token = _Later(), _cancellation_token()
+    thread, outcome, processes = _start_ahead(work, helpers.prepared, token)
+    token.cancel("not needed")
+    thread.join(30)
+    assert outcome[0].remote_type == "CancelledBeforeDispatch" and not _pid_alive(processes[0].pid)
+
+
+@requires_containment
+def test_a_worker_that_ends_before_its_work_is_reported_as_such():
+    thread, outcome, processes = _start_ahead(_Later(), helpers.prepared)
+    processes[0].terminate()
+    thread.join(30)
+    assert outcome[0].remote_type == "PreparedWorkerEnded" and not getattr(outcome[0], "cleanup_failures", ())
+
+
+class _Slow(_Later):
+    """Work that is there at once, for a worker that is played by the test at the other end of the pipe."""
+
+    def __init__(self):
+        super().__init__()
+        self.given = {"a": 1}, b"x" * 5_000_000
+
+
+def _send(work, control, token=None, results=None, tree=None):
+    outcome = []
+    results = results or multiprocessing.Pipe(duplex=False)
+
+    def send():
+        try:
+            outcome.append(job_process._send_work(work, control, results[0], tree, token or _cancellation_token()))
+        except WorkerProcessError as error:
+            outcome.append(error.remote_type)
+    thread = threading.Thread(target=send, daemon=True)
+    thread.start()
+    return thread, outcome
+
+
+def test_big_work_is_not_written_to_a_worker_that_still_prepares_itself():
+    control, worker = multiprocessing.Pipe()
+    token = _cancellation_token()
+    thread, outcome = _send(_Slow(), control, token)
+    time.sleep(.3)
+    assert thread.is_alive() and not worker.poll()
+    token.cancel("not needed")
+    thread.join(10)
+    assert outcome == ["CancelledBeforeDispatch"]
+
+
+@pytest.mark.parametrize("steps", [0, 1, 2])
+def test_a_worker_that_ends_before_it_says_that_it_has_its_work_never_had_it(steps):
+    control, worker = multiprocessing.Pipe()
+    work = _Slow()
+    if steps == 2:
+        work.given = {}, None                   # small enough to be sent although nobody reads it
+    thread, outcome = _send(work, control)
+    if steps:
+        worker.send("ready for work")
+        assert worker.poll(10)
+    worker.close()
+    thread.join(10)
+    assert outcome == ["PreparedWorkerEnded"]
+
+
+def test_a_worker_that_fails_before_it_has_its_work_is_not_waited_for():
+    control, worker = multiprocessing.Pipe()
+    results = multiprocessing.Pipe(duplex=False)
+    work = _Later()
+    thread, outcome = _send(work, control, results=results)
+    results[1].send(("error", "OSError", "no thread", ""))         # and it keeps its control pipe open, as on Linux
+    thread.join(10)
+    assert outcome == ["PreparedWorkerEnded"] and not worker.poll()
+
+
+def test_a_worker_that_works_already_is_not_taken_for_a_failed_one():
+    control, worker = multiprocessing.Pipe()
+    results = multiprocessing.Pipe(duplex=False)
+    work = _Later()
+    work.given = {}, None
+    worker.send("ready for work")
+    worker.send("has its work")
+    results[1].send(("progress", "a", None))
+    thread, outcome = _send(work, control, results=results)
+    thread.join(10)
+    assert outcome == [None] and worker.poll()
+
+
+def test_a_cancellation_while_the_work_is_packed_sends_nothing():
+    control, worker = multiprocessing.Pipe()
+    token = _cancellation_token()
+
+    class Cancels(_Slow):
+        def wait(self, seconds):
+            token.cancel("not needed")
+            return self.given
+    worker.send("ready for work")
+    thread, outcome = _send(Cancels(), control, token)
+    thread.join(10)
+    assert outcome == ["CancelledBeforeDispatch"] and not worker.poll()
+
+
+def test_a_cancellation_ends_the_writing_to_a_worker_that_does_not_read():
+    control, worker = multiprocessing.Pipe()
+    token = _cancellation_token()
+
+    class Tree:
+        terminate = staticmethod(worker.close)
+    worker.send("ready for work")
+    thread, outcome = _send(_Slow(), control, token, tree=Tree)
+    assert worker.poll(10)
+    time.sleep(.3)
+    assert thread.is_alive()                    # five megabytes, and nobody reads them
+    token.cancel("not needed")
+    thread.join(10)
+    assert outcome == ["CancelledBeforeDispatch"]
+
+
+def test_only_a_contained_worker_is_started_ahead():
+    with pytest.raises(ValueError, match="ahead of its work"):
+        run_in_worker_process(function=helpers.add, kwargs={}, snapshot=None, project_override=None,
+                              progress=lambda value: None, token=_cancellation_token(), work=_Later())

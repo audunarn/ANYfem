@@ -230,7 +230,7 @@ def test_an_evidence_run_after_an_edit_calculates_every_step(project, planned):
     assert "steps reused" in mesh(project, request).execution["intersections"]
 
 
-def test_a_refusal_in_the_view_reads_as_before():
+def test_a_refusal_in_the_view_reads_the_same_with_and_without_a_request():
     project = Project()
     for shift in (0, 1):                                          # two plates on top of each other
         plate(project, ((shift, 0, 0), (4 + shift, 0, 0), (4 + shift, 4, 0), (shift, 4, 0)))
@@ -298,7 +298,7 @@ def test_a_view_that_calculates_on_its_own_also_updates(project):
     assert found.data is None and found.steps
     shelf.offer(found); assert shelf.request(project).packet is None
     add_plate(project); handover = PlanHandover(shelf.request(project))
-    assert lines(geometry_intersections(project, handover.plan)) == lines(geometry_intersections(project))
+    assert lines(geometry_intersections(project, handover)) == lines(geometry_intersections(project))
     assert "steps reused" in handover.outcome
 
 
@@ -382,7 +382,7 @@ def test_a_view_that_does_not_take_the_plan_takes_its_steps(project):
     shelf = PlanShelf(); shelf.offer(mesh(project, shelf.request(project)).intersection_plan)
     request = shelf.request(project)
     handover = PlanHandover(request)
-    assert request.packet and lines(geometry_intersections(project, handover.plan)) == lines(geometry_intersections(project))
+    assert request.packet and lines(geometry_intersections(project, handover)) == lines(geometry_intersections(project))
     assert "steps reused" in handover.outcome
 
 
@@ -410,7 +410,7 @@ def test_a_first_mesh_never_mentions_steps(project):
         project.assign_beam(geometry.add_line(*geometry.add_points(((1, -3, 5), (1, -2, 5)))), "bar")
         project.assign_beam(geometry.add_line(*geometry.add_points(((.5, -2.5, 5), (1.5, -2.5, 5)))), "bar")
     handover = PlanHandover(PlanShelf().request(project))
-    geometry_intersections(project, handover.plan); handover.searched()
+    geometry_intersections(project, handover); handover.searched()
     report = handover._store.report
     assert sum(getattr(report, kind).reused for kind in ("face_pair", "axis_face", "axis_axis", "arrangement"))
     assert handover.outcome == "calculated"
@@ -452,7 +452,7 @@ def test_an_empty_store_of_an_earlier_calculation_is_no_earlier_step(project):
         project.assign_beam(geometry.add_line(*geometry.add_points(((1, -3, 5), (1, -2, 5)))), "bar")
         project.assign_beam(geometry.add_line(*geometry.add_points(((.5, -2.5, 5), (1.5, -2.5, 5)))), "bar")
     handover = PlanHandover(replace(PlanShelf().request(project), steps=IntersectionReuse().to_bytes()))
-    geometry_intersections(project, handover.plan); handover.searched()
+    geometry_intersections(project, handover); handover.searched()
     assert handover._store.report.axis_axis.reused and handover.outcome == "calculated"
 
 
@@ -476,7 +476,7 @@ def test_hits_within_one_calculation_are_not_called_an_update(project):
         project.assign_beam(geometry.add_line(*geometry.add_points(((1, -3, 5), (1, -2, 5)))), "bar")
         project.assign_beam(geometry.add_line(*geometry.add_points(((.5, -2.5, 5), (1.5, -2.5, 5)))), "bar")
     handover = PlanHandover(shelf.request(project))
-    geometry_intersections(project, handover.plan); handover.searched()
+    geometry_intersections(project, handover); handover.searched()
     assert re.fullmatch(r"calculated \(\d+ of \d+ steps reused\)", handover.outcome), handover.outcome
 
 
@@ -487,7 +487,7 @@ def test_a_second_search_in_one_job_replaces_the_count_of_the_first(project):
     project.assign_plate(project.geometry.add_plate(crossing), "plate")
     handover = PlanHandover(replace(shelf.request(project), packet=None))
     for _ in range(2):
-        geometry_intersections(project, handover.plan); handover.searched()
+        geometry_intersections(project, handover); handover.searched()
         assert re.fullmatch(r"calculated \(\d+ of \d+ steps reused\)", handover.outcome), handover.outcome
 
 
@@ -514,7 +514,7 @@ def test_a_plan_that_failed_while_the_mesh_was_cancelled_is_not_used_again(proje
 def test_a_search_that_a_late_child_ends_leaves_no_count_of_an_earlier_one(project, monkeypatch):
     shelf = PlanShelf(); shelf.offer(mesh(project, shelf.request(project)).intersection_plan)
     handover = PlanHandover(replace(shelf.request(project), packet=None))
-    geometry_intersections(project, handover.plan); handover.searched()
+    geometry_intersections(project, handover); handover.searched()
     assert "steps reused" in handover.outcome
 
     class Ended(Exception):
@@ -527,3 +527,47 @@ def test_a_search_that_a_late_child_ends_leaves_no_count_of_an_earlier_one(proje
         handover.plan(None, (), None)
     handover.searched()
     assert handover.outcome == "calculated"
+
+
+def stopped(project, request, after=1):
+    """A calculation of the view that is stopped when it has sent its steps ``after`` times; what it had sent."""
+    sent = []
+    def progress(value):
+        if not isinstance(value, str):
+            sent.append(value)
+            if len(sent) == after:
+                raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        intersect_snapshot_project(project=project, plan_request=request, progress=progress)
+    return sent
+
+
+def test_a_stopped_calculation_leaves_its_steps(project, monkeypatch):
+    monkeypatch.setattr("anyfem.plan_handover.INTERIM_SECONDS", 0.)
+    for x in (.5, 1.5, 2.5, 3.5):
+        plate(project, ((0, x, -1), (4, x, -1), (4, x, 1), (0, x, 1)))
+    shelf = PlanShelf(); sent = stopped(project, shelf.request(project), 6)
+    assert all(packet.data is None and packet.steps for packet in sent)
+    assert len(sent[-1].steps) > len(sent[0].steps)
+    for packet in sent: shelf.interim(packet)
+    add_plate(project); request = shelf.request(project)
+    assert request.steps == sent[-1].steps and request.packet is None
+    handover = PlanHandover(request); assert lines(shared_intersections(project, handover)) == lines(geometry_intersections(project))
+    assert int(re.search(r"(\d+) of \d+ steps reused", handover.outcome)[1]) >= 5
+
+
+def test_steps_on_the_way_never_replace_more_steps_or_reach_another_project(project):
+    shelf = PlanShelf(); request = shelf.request(project)
+    shelf.offer(intersect_snapshot_project(project=project, plan_request=request).plan); whole = shelf._steps
+    shelf.interim(replace(shelf.request(project).packet, data=None, steps=whole[:-1])); assert shelf._steps == whole
+    late = replace(shelf.request(project).packet, data=None, steps=whole + b"x")
+    shelf.interim(late); assert shelf._steps == late.steps and shelf.request(project).packet.data      # the plan stays
+    shelf.clear(); shelf.interim(late); assert shelf._steps is None
+
+
+def test_an_anygeometry_that_keeps_its_steps_until_the_end_still_calculates(project, monkeypatch):
+    monkeypatch.setattr("anyfem.plan_handover.INTERIM_SECONDS", 0.)
+    monkeypatch.delattr(anygeometry.IntersectionReuse, "send_interim")
+    sent = []
+    found = intersect_snapshot_project(project=project, plan_request=PlanShelf().request(project), progress=sent.append)
+    assert found.lines.complete and found.plan.steps and all(isinstance(value, str) for value in sent)

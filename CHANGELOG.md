@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Pin ANYmesher e779d9f (ANYmesher #49-#59). Quad-first and triangle meshes are made faster; nodes, elements and reports are unchanged.
-- Pin ANYgeometry 31c5b24 (ANYgeometry #137-#145). The material area of uncut pipe and cone faces is found faster. Some answers change:
+- Pin ANYgeometry 6f15f3f (ANYgeometry #137-#146). The material area of uncut pipe and cone faces is found faster. Some answers change:
   a curve that ends on or within tolerance of a side of a flat plate, and a spline that ends on, touches or follows a pipe, now has its
   contact found where it was missed before; a curve too close to the tolerance to decide is refused. Faces with a loop across the seam
   of a full-turn pipe and faces with a very narrow part are answered instead of refused.
@@ -23,6 +23,14 @@
   instead of 9.4 s. Lines and meshes are those of a full calculation. A mesh record then says
   `calculated (n of m steps reused)`. The first calculation after opening a project is a full one, and after deleting a plate made early
   in the model nearly everything is calculated once more.
+- Intersections view: one plate that cannot be calculated no longer hides all other crossings. The view shows every crossing that can
+  be found, outlines the plates concerned in orange and names them, for example two plates that overlap in one plane. Meshing refuses such
+  a model as before.
+- The crossings appear sooner after an edit: a worker process waits ready for the next one (about 250 MB; given up after ten minutes, and
+  not used with manual calculation), and a calculation that an edit stops hands on what it had found. On the large barge the lines follow
+  an edit after about 1.6 s instead of 4.6 s.
+- Editing is faster while the Drawings panel is out of sight: its thickness sides are resolved when the panel is shown, not at every edit.
+  One edit of the large barge takes about 0.9 s instead of 3.5 s.
 - Geometry cleaner: when the model changes during a diagnosis, the message about it is no longer overwritten by the running clock.
 - Modal analysis and attaching imported results work when a load series is named `default`. Before, they were refused with
   "'default' is a load series definition". Neither uses the loads. Projects with an ordinary `default` case are unaffected.

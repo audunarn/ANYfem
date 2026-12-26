@@ -146,11 +146,68 @@ def test_query_leaves_the_project_unchanged():
     assert to_dict(p.geometry) == before and len(p.geometry.members) == members
 
 
-def test_refusal_keeps_shared_edges_and_states_the_reason():
+def test_overlapping_plates_are_named_and_hide_no_other_crossing():
+    p = Project("overlap")
+    deck = plate(p, [(0, 0, 0), (6, 0, 0), (6, 4, 0), (0, 4, 0)])
+    plate(p, [(2, 1, -1), (2, 3, -1), (2, 3, 1), (2, 1, 1)])
+    p.geometry.add_line(*p.geometry.add_points(((1, 1, 0), (1, 3, 0))))
+    before = geometry_intersections(p)
+    lying = plate(p, [(4, 1, 0), (5, 1, 0), (5, 3, 0), (4, 3, 0)])
+    result = geometry_intersections(p)
+    assert before.complete and not before.unknown_edges and not result.complete
+    assert spans(result, "plate_lines") == spans(before, "plate_lines") == {((2, 1, 0), (2, 3, 0))}
+    assert result.note == f"Crossings not calculated: face {deck} with face {lying} (they overlap in one plane)"
+    assert len(result.unknown_edges) == 8                       # the outlines of both
+
+
+def test_a_model_refused_for_meshing_only_shows_every_crossing():
+    p = Project("warped")
+    plate(p, [(0, 0, 0), (6, 0, 0), (6, 4, 0), (0, 4, 0)])
+    plate(p, [(2, 1, -1), (2, 3, -1), (2, 3, 1), (2, 1, 1)])
+    p.edge_sections[p.geometry.add_line(*p.geometry.add_points(((40, 0, 0), (41, 0, 0))))] = "far away"
+    before = geometry_intersections(p)
+    ring = p.geometry.add_points(((20, 0, 4), (22, 0, 5), (22, 2, 4), (20, 2, 5)))         # warped, and nothing meets it
+    p.geometry.add_face([p.geometry.add_line(ring[i - 1], ring[i]) for i in range(4)])
+    result = geometry_intersections(p)
+    assert spans(result, "plate_lines") == spans(before, "plate_lines") == {((2, 1, 0), (2, 3, 0))}
+    assert result.complete and not result.note and not result.unknown_edges
+
+
+def test_a_surface_that_cannot_be_calculated_hides_only_its_own_crossings():
+    p = Project("turned")
+    g = p.geometry
+    plate(p, [(-3, -3, 0), (3, -3, 0), (3, 3, 0), (-3, 3, 0)])
+    plate(p, [(-1, 0, -1), (1, 0, -1), (1, 0, 1), (-1, 0, 1)])
+    faces = [face for start in ((2, 0, -1), (-2, 0, -1), (0, 2, -1), (0, -2, -1))
+             for face in g.revolve([g.add_line(*g.add_points((start, tuple(.8 * v for v in start[:2]) + (1,))))],
+                                   (0, 0, 0), (0, 0, 1), .5, 1)]
+    result = geometry_intersections(p)
+    assert spans(result, "plate_lines") == {((-1, 0, 0), (1, 0, 0))} and not result.complete
+    assert result.note.count("face ") >= 3 and "and 1 more" in result.note and len(faces) == 4
+
+
+def test_plates_with_unknown_crossings_are_outlined_in_the_view():
+    from anyfem.presentation.colour_modes import UNKNOWN_CROSSINGS, colour_scene
+    from anyfem.ui.scene import build_geometry_scene
+    p, _edge = shared_seam(third=True)
+    scene = build_geometry_scene(p)
+    def view():
+        return colour_scene(scene, p, "intersections", intersections=geometry_intersections(p))
+    assert UNKNOWN_CROSSINGS not in {line.color for line in view().lines} | {colour for _, colour in view().legend["entries"]}
+    plate(p, [(3, 1, 0), (3.5, 1, 0), (3.5, 3, 0), (3, 3, 0)])
+    result = view()
+    assert sum(line.color == UNKNOWN_CROSSINGS for line in result.lines) == 8
+    assert ("Plates not fully calculated", UNKNOWN_CROSSINGS) in result.legend["entries"]
+    assert "overlap in one plane" in result.legend["note"]
+
+
+def test_an_anygeometry_without_a_survey_keeps_the_shared_edges(monkeypatch):
+    import anygeometry
+    monkeypatch.delattr(anygeometry, "survey_intersections")
     p, _edge = shared_seam(third=True)
     plate(p, [(1, 1, 0), (3, 1, 0), (3, 3, 0), (1, 3, 0)])     # overlaps the deck over an area
     result = geometry_intersections(p)
-    assert not result.complete and result.note
+    assert not result.complete and result.note.startswith("Only shared edges are shown")
     assert spans(result, "plate_lines") == {((2, 0, 0), (2, 4, 0))}
 
 

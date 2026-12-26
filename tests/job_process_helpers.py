@@ -240,3 +240,12 @@ def result_with_a_large_cache(*, plan, keep=True, late=False, **_):
     else:
         tempfile.SpooledTemporaryFile.rollover = refused
     return SharedIntersections("the lines", plan) if keep else {"view": "the lines", "plan": plan}
+
+
+def prepared(*, project, progress, cancellation_token=None, a=0):
+    """Knows whether its module was prepared before it had its work."""
+    return {"a": a, "prepared": PREPARED[:], "pid": os.getpid(), "project": project}
+
+
+PREPARED = []
+prepared.prepare_worker = lambda: PREPARED.append(os.getpid()) or 1 / 0       # a failure there is no failure of the job

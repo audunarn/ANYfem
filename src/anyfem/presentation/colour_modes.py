@@ -8,6 +8,7 @@ from ..model.regions import EntityRef
 from ..selection import MeshEntityRef
 
 UNASSIGNED = '#9b9fa5'
+UNKNOWN_CROSSINGS = '#ef8c00'
 MODES = {'default', 'thickness', 'section', 'density', 'intersections'}
 
 
@@ -73,6 +74,11 @@ def _intersection_scene(scene, found, style, parts):
                         and part.get(seam[0], -1) == part.get(seam[1], -2))]
         draw('plate_edge', [found.plate_edges[index] for index in kept],
              [found.edge_ids[index] for index in kept] if found.edge_ids else None)
+        width = look['plate_edge'][1] + 2
+        result.lines += [Polyline(None, points, color=UNKNOWN_CROSSINGS, width=width, draw_overlay=True, annotation=True,
+                                  role='unknown') for points in found.unknown_edges]
+        if found.unknown_edges:
+            entries.append(('Plates not fully calculated', UNKNOWN_CROSSINGS))
         inside = [('plate_intersection', found.plate_lines), ('beam_intersection', found.beam_lines)]
         for name, lines in sorted(inside, key=lambda item: -look[item[0]][1]):  # thinner on top: both stay visible
             draw(name, lines)

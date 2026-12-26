@@ -44,6 +44,20 @@ def test_late_empty_group_scan_cannot_confirm_retirement(monkeypatch, platform):
     assert scans == [42], "the patched scan must be the one the platform actually calls"
 
 
+@pytest.mark.parametrize("collected", [False, True])
+def test_the_group_of_a_collected_linux_worker_is_never_signalled(monkeypatch, collected):
+    signalled = []
+    monkeypatch.setattr(worker.sys, "platform", "linux")
+    monkeypatch.setattr(worker.signal, "SIGKILL", 9, raising=False)
+    monkeypatch.setattr(worker, "os", SimpleNamespace(name="posix", killpg=lambda *what: signalled.append(what)))
+    monkeypatch.setattr(worker, "_linux_group_survivor", lambda group, deadline: None)
+    process = SimpleNamespace(pid=42, _popen=SimpleNamespace(returncode=-9 if collected else None))
+    tree = worker.WorkerTree(process, group=42)
+    tree.terminate()
+    assert signalled == ([] if collected else [(42, 9)])             # its number may belong to another process by now
+    assert tree.terminated and tree.confirm_retirement(time.monotonic() + 5) is None
+
+
 @pytest.mark.skipif(worker.sys.platform != "linux", reason="Linux proc metadata")
 def test_group_scan_tolerates_a_non_utf8_process_name():
     libc = ctypes.CDLL(None, use_errno=True)
