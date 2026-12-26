@@ -3899,9 +3899,20 @@ class WorkbenchWorkflow:
         self.session.read_only = False
         self.path = saved_path
         self.session.mark_saved(self.path)
+        self._save_intersection_lines(self.path)
         self._remember_recent(self.path)
         self._update_window_title()
         self.set_status(f"saved {self.path.name}")
+
+
+    def _save_intersection_lines(self, path: Path) -> None:
+        """Only for display after opening: the project is saved, whatever happens here."""
+        view = getattr(self, "_intersection_view", None)
+        if view is not None:
+            try:
+                view.save(path)
+            except Exception:
+                pass
 
 
     def _save_project_contents(self, destination: Path) -> None:
@@ -4204,6 +4215,7 @@ class WorkbenchWorkflow:
             read_only=read_only,
         )
         plan_shelf(self).clear()
+        self._saved_lines_path = path
         self.__dict__.setdefault("_mesh_submissions", {}).clear()       # their manager is gone, no event comes for them
         self._active_loading_hash = _loading_hash(project)
         self._inspection_mesh = None

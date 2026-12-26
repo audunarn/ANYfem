@@ -433,3 +433,58 @@ def test_a_mesh_record_deleted_while_it_runs_keeps_no_submission(window, qapp):
         window.project.mesh_records.pop(record.id)
     wait(qapp, lambda: record.id not in window._mesh_submissions)
     assert record.id not in window.project.mesh_records
+
+
+def saved_crossing(window, held, qapp, path):
+    """A project saved with its lines, and opened again."""
+    from anyfem.presentation.intersections import geometry_intersections
+    crossing(window); window._intersection_controller().calculate(); window.set_model_colour_mode("intersections")
+    wait(qapp, lambda: held, 5)
+    window._intersection_view._received(held[0], geometry_intersections(window.project)); assert len(joints(window)) == 1
+    window.save_project(path=str(path)); window.new_project(); assert not joints(window)
+    held.clear(); window.open_project(str(path))
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_an_opened_project_shows_its_saved_lines_at_once(window, qapp, held, tmp_path, live):
+    from anyfem.presentation.intersections import geometry_intersections
+    if not live:
+        window.panels["Visualization"].live_intersections.click()
+    saved_crossing(window, held, qapp, tmp_path / "a.anyfem")
+    window.set_model_colour_mode("intersections"); qapp.processEvents()
+    assert window.viewport.visualization.live_intersections == live
+    assert len(joints(window)) == 1 and "saved with the project" in note(window)
+    assert ("Calculate now" in note(window)) == (not live) and not window.session.dirty
+    window.save_project(path=str(tmp_path / "b.anyfem"))                # not calculated yet: the lines go along
+    assert list(tmp_path.glob("b*/intersections.npz"))
+    if live:
+        wait(qapp, lambda: held, 5)
+    else:
+        for _ in range(20):
+            qapp.processEvents(); time.sleep(.01)
+        assert not held
+        window.panels["Visualization"].calculate_intersections.click(); wait(qapp, lambda: held, 5)
+    assert len(joints(window)) == 1
+    window._intersection_view._received(held[0], geometry_intersections(window.project))
+    assert len(joints(window)) == 1 and not note(window)
+
+
+def test_saved_lines_do_not_survive_an_edit_and_a_failure_keeps_them(window, qapp, held, tmp_path):
+    saved_crossing(window, held, qapp, tmp_path / "a.anyfem")
+    window.set_model_colour_mode("intersections"); wait(qapp, lambda: held, 5)
+    window._intersection_view._received(held[0], "out of memory")
+    assert len(joints(window)) == 1 and "saved with the project" in note(window) and "out of memory" in note(window)
+    window.save_project(path=str(tmp_path / "c.anyfem")); window.new_project(); held.clear()
+    window.open_project(str(tmp_path / "c.anyfem")); window.set_model_colour_mode("intersections")
+    assert len(joints(window)) == 1 and "out of memory" not in note(window)
+    window.run(cmd.AddPoint(9, 9, 9)); window.show_geometry()
+    assert not joints(window) and "saved" not in note(window)
+
+
+def test_lines_of_an_older_state_are_not_shown_and_saving_never_fails_over_them(window, qapp, held, tmp_path, monkeypatch):
+    path = tmp_path / "a.anyfem"; saved_crossing(window, held, qapp, path)
+    window.run(cmd.AddPoint(9, 9, 9))                                   # edited in another view, saved without a calculation
+    window.save_project(); window.new_project(); window.open_project(str(path)); window.set_model_colour_mode("intersections")
+    assert not joints(window) and "saved" not in note(window)
+    monkeypatch.setattr(type(window._intersection_view), "save", lambda *args: 1 / 0)
+    window.save_project(); assert not window.session.dirty

@@ -93,6 +93,9 @@ class InternalIntersections(QObject):
     With live calculation on, one more worker process is started ahead for the next edit.  It holds no model, does one
     calculation like any other, and is given up when the view has not calculated for a while.
 
+    The lines of a finished calculation are saved beside the project.  An opened project shows them at once, until its own
+    calculation is done; with live calculation off they stay.
+
     The Panels view shows the same result.  Its panels also depend on the plate and beam sections, the lines do not:
     after a change of these the lines stay, and the worker finds the panels again with the plan that is kept.
     """
@@ -102,6 +105,8 @@ class InternalIntersections(QObject):
     WAITING = {"intersections": "Only shared edges are shown. "
                                 "Press Calculate now in Visualization > Intersections view for the other crossings",
                "panels": "Press Calculate now in Visualization > Intersections view for the panels"}
+    SAVED = {True: "Lines saved with the project; they are being calculated again",
+             False: "Lines saved with the project. Press Calculate now in Visualization > Intersections view to calculate them again"}
 
     RETRY_MS = 100          # copying the model or redrawing must not interrupt a rotation or a slider
     DELAY_MS = 300          # a burst of edits starts one calculation, not one per edit
@@ -114,6 +119,7 @@ class InternalIntersections(QObject):
         self.worker = None
         self._key = None
         self._current = None
+        self._saved = None          # the lines on display that came with the project, until the calculation is done
         self._done = False
         self._asked = False         # the button started it; with live calculation on every start is automatic
         self._with_panels = False   # the button asked: also the panels, whichever view is shown
@@ -167,14 +173,36 @@ class InternalIntersections(QObject):
         if not self._is_current():
             self.cancel()
             self._key = self._model_key()
-            self._current = topology_intersections(self.app.project)
+            shared = topology_intersections(self.app.project)
+            self._saved = self._take_saved(shared)
+            self._current = self._saved or shared
         self.follow_setting()
         if self._settled():
             return self._current
         if self._wanted() and not self.running:
             self._timer.start(0 if self._asked else self.DELAY_MS)
             self._report()
-        return replace(self._current, panels=None, note=(self.CALCULATING if self.running else self.WAITING)[self.mode])
+        if self._saved is not None and not self._done and self.mode == "intersections":
+            note = ". ".join(filter(None, (self.SAVED[self.running], self._saved.note)))
+        else:
+            note = (self.CALCULATING if self.running else self.WAITING)[self.mode]
+        return replace(self._current, panels=None, note=note)
+
+    def _take_saved(self, shared):
+        """The lines saved with the project that was opened, for its first model state only: a later one is an edited one."""
+        path, self.app._saved_lines_path = getattr(self.app, "_saved_lines_path", None), None
+        if path is None:
+            return None
+        from ...io.intersection_lines import load_lines
+        return load_lines(path, self.app.session.revision.model_hash, shared)
+
+    def save(self, path):
+        """Put the lines beside the saved project, if they are those of the present model."""
+        found = self._current if self._done and not self._failed else self._saved
+        if found is None or not self._is_current():
+            return
+        from ...io.intersection_lines import save_lines
+        save_lines(path, self.app.session.revision.model_hash, found)
 
     @property
     def live(self):
@@ -209,7 +237,7 @@ class InternalIntersections(QObject):
             self.lines()                        # first the present model, which drops an earlier request
             if self._done and self._failed:
                 self._done = self._failed = False           # try again
-                self._current = topology_intersections(self.app.project)
+                self._current = self._saved or topology_intersections(self.app.project)
             elif self._done and getattr(self._current.panels, "error", ""):
                 self._sections = None                       # the panels again; the lines stay
             self._asked = self._with_panels = not self._panels_done()
@@ -250,7 +278,7 @@ class InternalIntersections(QObject):
         self._stop()
         if getattr(self.app, "_closing", False):
             self._retire_next()
-        self._key = self._current = None
+        self._key = self._current = self._saved = None
         self._done = self._asked = self._failed = False
         if not getattr(self.app, "_closing", False):
             self._report()
@@ -304,7 +332,7 @@ class InternalIntersections(QObject):
             return
         if isinstance(result, IntersectionSet):
             nothing = not result.complete and result.panels is None             # neither a plan nor a survey
-            if nothing and self._done:
+            if nothing and (self._done or self._saved is not None):
                 self._fail("the crossings could not be calculated")             # the lines that are known stay
                 return
             if self._done and (self._current.complete or not result.complete):
@@ -320,8 +348,9 @@ class InternalIntersections(QObject):
             self._finish(replace(self._current, panels=panels))
             return
         self._failed = True
-        self._finish(replace(self._current, complete=False, panels=panels,
-                             note=f"Only shared edges are shown. The other crossings could not be calculated: {message}"))
+        note = ("Only shared edges are shown. The other crossings could not be calculated" if self._saved is None else
+                "Lines saved with the project. They could not be calculated again")
+        self._finish(replace(self._current, complete=False, panels=panels, note=f"{note}: {message}"))
 
     def _finish(self, result):
         self._current, self._done, self._asked, self._with_panels = result, True, False, False
