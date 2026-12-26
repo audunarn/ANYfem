@@ -564,15 +564,17 @@ def test_saved_lines_go_along_to_a_new_name_before_they_were_looked_at(window, q
 
 
 def test_saved_lines_stay_when_a_section_gets_another_thickness(window, qapp, held, tmp_path):
+    from anyfem.model.materials import steel
     from anyfem.model.sections import PlateSection
     from anyfem.presentation.intersections import geometry_intersections
     def section(thickness):
         with window.session.transaction("thickness"):
-            window.project.plate_sections["P"] = PlateSection("P", thickness, "steel")
+            window.project.plate_sections["P"] = PlateSection("P", thickness, "S355")
             for face in window.project.geometry.faces:
                 if window.project.face_sections.get(face) != "P":
                     window.project.face_sections[face] = "P"
-    window.panels["Visualization"].live_intersections.click(); crossing(window); section(.01)
+    window.panels["Visualization"].live_intersections.click(); crossing(window); window.run(cmd.AddMaterial(steel("S355", .01)))
+    section(.01)
     window._intersection_view.calculate(); window.set_model_colour_mode("intersections"); wait(qapp, lambda: held, 5)
     window._intersection_view._received(held[0], geometry_intersections(window.project)); window.save_project(path=str(tmp_path / "a.anyfem"))
     window.new_project(); window.open_project(str(tmp_path / "a.anyfem")); window.set_model_colour_mode("intersections")
