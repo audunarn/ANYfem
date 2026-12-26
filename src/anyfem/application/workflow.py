@@ -4199,6 +4199,8 @@ class WorkbenchWorkflow:
             imported=imported,
             read_only=read_only,
         )
+        plan_shelf(self).clear()
+        self.__dict__.setdefault("_mesh_submissions", {}).clear()       # their manager is gone, no event comes for them
         self._active_loading_hash = _loading_hash(project)
         self._inspection_mesh = None
         self._geometry_scene_cache = None

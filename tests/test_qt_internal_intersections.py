@@ -365,3 +365,18 @@ def test_a_mesh_made_after_the_view_reuses_its_plan_and_after_an_edit_its_steps(
     wait(qapp, lambda: window.project.mesh_records[record.id].status not in ("running", "queued"))
     used.append(window.project.mesh_records[record.id].summary["execution"]["intersections"])
     assert used[:2] == ["reused", "reused"] and used[2].startswith("updated (")
+
+
+def test_opening_a_project_forgets_the_steps_and_the_abandoned_jobs(window, qapp):
+    """Also the same project again: its document id is the same."""
+    from anyfem.plan_handover import PlanPacket, plan_shelf
+    crossing(window)
+    shelf = plan_shelf(window); request = shelf.request(window.project)
+    late = PlanPacket(request.working_id, None, None, steps=b"steps")
+    shelf.offer(late); assert shelf.request(window.project).steps == b"steps"
+    window._mesh_submissions["abandoned"] = request
+    window._set_project(window.project)
+    assert not window._mesh_submissions
+    shelf.offer(late)                                    # a worker that was still running
+    after = plan_shelf(window).request(window.project)
+    assert after.steps is None and after.working_id != request.working_id

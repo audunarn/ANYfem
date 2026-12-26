@@ -49,9 +49,14 @@ class PlanShelf:
     """The application's side: at most one plan, for one state of one model, and the steps of the last calculation.
 
     The steps outlive an edit, an undo and a job that fails or is stopped: each is used for its own complete input only,
-    and a user who corrects a mesh setting should not wait for all of them again.  They do not outlive the project."""
+    and a user who corrects a mesh setting should not wait for all of them again.  They do not outlive the project:
+    the application calls ``clear`` when it opens one, also the same one again."""
 
     def __init__(self):
+        self.clear()
+
+    def clear(self) -> None:
+        """Forget everything; what a running job sends later is dropped."""
         self._geometry = lambda: None
         self._document = self._state = self._working_id = self._packet = self._steps = None
         self._given = deque(maxlen=NAMES_KEPT)  # the last names given out for this project
@@ -61,8 +66,8 @@ class PlanShelf:
         geometry = project.geometry
         state = (int(geometry.revision), frozenset(project.edge_sections), seam_policy_of(project.native_mesh_settings))
         if self._document != project.document_id:
-            self._document, self._state, self._steps = project.document_id, None, None
-            self._given.clear()
+            self.clear()
+            self._document = project.document_id
         if self._geometry() is not geometry or self._state != state:
             self._geometry, self._state = weakref.ref(geometry), state
             self._working_id, self._packet = str(uuid4()), None

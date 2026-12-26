@@ -1237,6 +1237,10 @@ class _MeshTransport:
     mesh_input_hash: str = ""
     intersection_plan: PlanPacket | None = None
 
+    def without_cache(self):
+        """For :mod:`anyfem.job_process`, when the complete result cannot be sent."""
+        return replace(self, intersection_plan=None)
+
 
 def mesh_job_entry(*, project, progress, cancellation_token, settings, model_hash):
     """The worker-process entry point: mesh, then hand the result over as codec data."""

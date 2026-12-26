@@ -350,6 +350,10 @@ class SharedIntersections:
     lines: IntersectionSet
     plan: object = None                         # a PlanPacket made on the way, for the next mesh
 
+    def without_cache(self):
+        """For :mod:`anyfem.job_process`, when the complete result cannot be sent."""
+        return SharedIntersections(self.lines)
+
 
 def intersect_snapshot_project(*, project, plan_request=None, progress=None, cancellation_token=None):
     """Importable entry point for the application worker process."""
