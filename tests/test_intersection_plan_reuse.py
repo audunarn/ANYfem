@@ -684,9 +684,7 @@ def test_a_file_that_is_read_at_that_moment_is_emptied(project, monkeypatch):
     monkeypatch.setattr(os, "unlink", refused)
     with open(request.kept[0], "rb"):
         PlanHandover(request).forget()
-    with pytest.raises(OSError, match="not a file with steps"):
-        _read(request.kept[0])
-    assert view(project, PlanShelf())[1] == "calculated"
+    assert _read(request.kept[0]) == b"" and view(project, PlanShelf())[1] == "calculated"
 
 
 def test_what_a_link_names_is_not_emptied(project, monkeypatch, tmp_path):
@@ -723,13 +721,13 @@ def test_a_long_calculation_keeps_its_steps_on_the_way(project, monkeypatch, tmp
 
 @pytest.fixture
 def folder(monkeypatch):
-    """A folder with room for 35 bytes: three files of 10 with their mark, the first one used last, two unfinished ones and others' files."""
+    """A folder with room for 35 bytes: three files of 10, the first one used last, two unfinished ones and others' files."""
     import os
     from anyfem import plan_handover
     monkeypatch.setattr(plan_handover, "FOLDER_LIMIT", 35)
     folder = plan_handover.steps_folder()
     for number, used in ((0, 5000), (1, 1001), (2, 1002)):
-        plan_handover._keep(b"x" * 9, folder / f"{number:032x}.steps"); os.utime(folder / f"{number:032x}.steps", (used, used))
+        plan_handover._keep(b"x" * 10, folder / f"{number:032x}.steps"); os.utime(folder / f"{number:032x}.steps", (used, used))
     for name in (*OTHERS, f"{9:032x}-left.tmp", f"{9:032x}-busy.tmp"):
         (folder / name).write_bytes(b"x")
         if "busy" not in name:
@@ -749,9 +747,9 @@ def names(folder):
 def test_the_folder_stays_within_its_limit_and_drops_what_was_not_used(folder):
     from anyfem.plan_handover import _keep
     assert names(folder) == {0, 1, 2, "left.tmp", "busy.tmp"}
-    _keep(b"y" * 9, folder / f"{3:032x}.steps"); assert names(folder) == {0, 2, 3, "busy.tmp"}
-    _keep(b"y" * 10, folder / f"{2:032x}.steps"); assert names(folder) == {2, 3, "busy.tmp"}         # both versions had to fit
-    assert (folder / f"{2:032x}.steps").read_bytes()[1:] == b"y" * 10
+    _keep(b"y" * 10, folder / f"{3:032x}.steps"); assert names(folder) == {0, 2, 3, "busy.tmp"}
+    _keep(b"y" * 11, folder / f"{2:032x}.steps"); assert names(folder) == {2, 3, "busy.tmp"}         # both versions had to fit
+    assert (folder / f"{2:032x}.steps").read_bytes() == b"y" * 11
     _keep(b"z" * 50, folder / f"{4:032x}.steps"); assert 4 not in names(folder)
 
 
@@ -765,7 +763,7 @@ def test_a_file_that_cannot_be_dropped_still_counts(folder, monkeypatch):
             raise PermissionError("in use")
         return unlink(self, *args, **options)
     monkeypatch.setattr(Path, "unlink", busy)
-    _keep(b"y" * 9, folder / f"{3:032x}.steps")
+    _keep(b"y" * 10, folder / f"{3:032x}.steps")
     assert names(folder) == {0, 1, 2, "busy.tmp"}            # room was made as far as possible, and nothing written
 
 
@@ -774,8 +772,8 @@ def test_nothing_is_written_to_a_disk_that_is_nearly_full(project, folder, monke
     from types import SimpleNamespace
     from anyfem import plan_handover
     monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(free=plan_handover.FREE_SPACE + 9))
-    plan_handover._keep(b"y" * 9, folder / f"{3:032x}.steps"); assert 3 not in names(folder)
-    plan_handover._keep(b"y" * 8, folder / f"{3:032x}.steps"); assert 3 in names(folder)
+    plan_handover._keep(b"y" * 10, folder / f"{3:032x}.steps"); assert 3 not in names(folder)
+    plan_handover._keep(b"y" * 9, folder / f"{3:032x}.steps"); assert 3 in names(folder)
     monkeypatch.setattr(plan_handover, "FOLDER_LIMIT", 10**9); before = names(folder)
     assert mesh(project, PlanShelf().request(project)).execution["intersections"] == "calculated" and names(folder) == before
 

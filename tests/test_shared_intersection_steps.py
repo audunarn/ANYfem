@@ -236,43 +236,69 @@ def test_helpers_are_for_calculations_without_finished_steps(helped, project, mo
     add_plate(project); view(project, shelf); assert len(helped) == 1                   # an edit
     view(project, PlanShelf()); assert len(helped) == 1                                 # opened again: the kept file
     request = replace(PlanShelf().request(project), kept=()); monkeypatch.setattr("anyfem.plan_handover.INTERIM_SECONDS", 0.)
-    steps = stopped(project, request, 2)[-1]; assert not steps.finished
+    steps = stopped(project, request, 2)[-1]
     shelf = PlanShelf(); shelf.request(project); shelf._given.append(steps.working_id); shelf.interim(steps)
     teams = len(helped); request = replace(shelf.request(project), kept=()); assert not request.finished
     handover = PlanHandover(request); geometry_intersections(project, handover); assert len(helped) == teams + 1
 
 
-def test_an_unfinished_file_is_known_as_one(project, monkeypatch):
-    from anyfem.plan_handover import _read
+def files(request):
+    """The project's own file with finished steps, and the one with unfinished steps."""
+    from pathlib import Path
+    from anyfem.plan_handover import _part
+    return Path(request.kept[0]), Path(_part(request.kept[0]))
+
+
+def opened(request):
+    """A job that starts from this request, and whether helpers may be of use to it."""
+    handover = PlanHandover(request, send=lambda _packet: None); handover._kept_at = -1e6
+    return handover, handover._open()
+
+
+def test_unfinished_steps_have_a_file_of_their_own_until_a_calculation_finishes(project, monkeypatch):
     monkeypatch.setattr("anyfem.plan_handover.INTERIM_SECONDS", 0.); monkeypatch.setattr("anyfem.plan_handover.KEEP_SECONDS", 0.)
-    request = PlanShelf().request(project); stopped(project, request, 2); assert _read(request.kept[0])[1] is False
-    view(project, PlanShelf()); assert _read(request.kept[0])[1] is True
+    request = PlanShelf().request(project); finished, part = files(request)
+    stopped(project, request, 2); assert part.exists() and not finished.exists()
+    handover, helped = opened(request); assert helped and len(handover._store)                 # used, and known as unfinished
+    assert "steps reused" in view(project, PlanShelf())[1] and finished.exists() and not part.exists()
+    assert opened(request)[1] is False
 
 
 def test_steps_that_were_finished_stay_so(project):
-    from anyfem.plan_handover import PlanPacket, _read
-    shelf = PlanShelf(); view(project, shelf); request = shelf.request(project); assert request.finished
-    shelf.interim(PlanPacket(request.working_id, None, None, request.steps, finished=False)); assert shelf.request(project).finished
-    from anyfem.plan_handover import _keep
-    _keep(request.steps, request.kept[0], False); assert view(project, PlanShelf())[1].startswith("calculated (")
-    assert _read(request.kept[0])[1] is True                            # all steps were known; now the file says so
+    from anyfem.plan_handover import PlanPacket
+    shelf = PlanShelf(); older = shelf.request(project); view(project, shelf); request = shelf.request(project); assert request.finished
+    for steps in (request.steps, request.steps + b"more"):              # an older calculation reports late
+        shelf.interim(PlanPacket(older.working_id, None, None, steps))
+        assert shelf.request(project).finished and shelf.request(project).steps == steps
 
 
-def test_late_steps_of_an_older_calculation_leave_finished_ones_finished(project):
-    from anyfem.plan_handover import PlanHandover, PlanPacket, _keep, _read
-    shelf = PlanShelf(); older = shelf.request(project)
-    late = PlanHandover(older, send=lambda _packet: None); assert late._open()       # nobody has finished anything yet
-    view(project, shelf)
-    steps = shelf.request(project).steps
-    shelf.interim(PlanPacket(older.working_id, None, None, steps + b"more", finished=False))
-    assert shelf.request(project).finished and shelf.request(project).steps == steps + b"more"
+def test_all_steps_were_known_from_an_unfinished_file(project):
+    shelf = PlanShelf(); view(project, shelf); finished, part = files(shelf.request(project)); finished.rename(part)
+    view(project, PlanShelf()); assert finished.exists() and not part.exists()
 
-    late._kept_at -= 1e6; late._interim(b"unfinished"); assert _read(older.kept[0]) == (steps, True)
-    _keep(b"unfinished", older.kept[0], False)
-    late._kept_at -= 1e6; late._interim(b"further"); assert _read(older.kept[0]) == (b"further", False)
 
-    edited = PlanHandover(replace(shelf.request(project), steps=steps), send=lambda _packet: None); assert not edited._open()
-    edited._kept_at -= 1e6; edited._interim(b"all and more"); assert _read(older.kept[0]) == (b"all and more", True)
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_calculation_that_writes_late_replaces_no_finished_file(project, damaged):
+    shelf = PlanShelf(); request = shelf.request(project); older, helped = opened(request); assert helped
+    view(project, shelf); steps = shelf.request(project).steps; finished, part = files(request)
+    older._interim(steps); assert finished.read_bytes() == steps == part.read_bytes()         # in any order
+    assert opened(request)[1] is False
+    if damaged:                                                         # then the unfinished ones are what is left
+        finished.write_bytes(b"damaged"); handover, helped = opened(request); assert helped and len(handover._store)
+    later, _ = opened(replace(shelf.request(project))); later._interim(b"all and more")
+    assert finished.read_bytes() == b"all and more"                     # it adds to the finished ones
+
+
+def test_both_files_go_after_a_failed_proof(project):
+    shelf = PlanShelf(); view(project, shelf); request = shelf.request(project); finished, part = files(request)
+    part.write_bytes(finished.read_bytes()); PlanHandover(request).forget(); assert not finished.exists() and not part.exists()
+
+
+def test_a_full_folder_drops_unfinished_files_too(tmp_path, monkeypatch):
+    from anyfem import plan_handover
+    monkeypatch.setattr(plan_handover, "FOLDER_LIMIT", 25); monkeypatch.setattr(plan_handover, "FREE_SPACE", 0)
+    old, new = tmp_path / ("a" * 32 + ".part"), tmp_path / ("b" * 32 + ".part")
+    old.write_bytes(b"x" * 20); plan_handover._keep(b"y" * 20, new); assert new.exists() and not old.exists()
 
 
 def shared_job(*, project, progress, cancellation_token=None):

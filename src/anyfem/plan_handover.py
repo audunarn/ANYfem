@@ -41,7 +41,6 @@ class PlanPacket:
     source_checksum: str | None
     data: bytes | None                          # the plan of this very state
     steps: bytes | None = None                  # the steps behind it, for later states
-    finished: bool = True                       # False: the steps of a calculation that was still running
 
 
 @dataclass(frozen=True)
@@ -65,7 +64,7 @@ FILE_LIMIT = 2 * STEPS_LIMIT                    # one file, with room for what t
 # Nothing is kept on a disk with less left.  The result of the same job needs up to twice its size there on its way to the
 # application: this leaves room for one of more than 2 GB, far beyond our largest mesh.
 FREE_SPACE = 5 * 1024 * 1024 * 1024
-_OURS = re.compile(r"[0-9a-f]{32}(\.steps|-\w+\.tmp)")         # the only names that are ever deleted
+_OURS = re.compile(r"[0-9a-f]{32}(\.steps|\.part|-\w+\.tmp)")         # the only names that are ever deleted
 # What may go wrong with a plan or steps without failing the job: they only save time.  Once a plan is applied there is
 # no sound way back: the job fails, and the next one calculates (PROOF_FAILED).  Memory can run out in any line of a job,
 # so that part is best effort.  Sending plan and steps back can still fail in an application whose temporary storage is
@@ -88,27 +87,17 @@ def _steps_file(name) -> str:
     return str(steps_folder() / (hashlib.sha256(str(name).encode("utf-8", "replace")).hexdigest()[:32] + ".steps"))
 
 
-def _read(path) -> tuple[bytes, bool]:
-    """The steps in a file, and whether they are those of a finished calculation."""
+def _part(name) -> str:
+    """The file beside it for the steps of a calculation that nobody has finished; it goes when one has."""
+    return name.removesuffix(".steps") + ".part"
+
+
+def _read(path) -> bytes:
     with open(path, "rb") as stream:
         size = os.fstat(stream.fileno()).st_size
         if size > FILE_LIMIT:
             raise OSError("too large for a file with steps")
-        mark, steps = stream.read(1), stream.read(size)
-    if mark not in _MARKS:
-        raise OSError("not a file with steps")
-    return steps, mark == _MARKS[True]
-
-
-_MARKS = (b"\0", b"\1")                         # the first byte of a file: unfinished, finished
-
-
-def _is_finished(path) -> bool:
-    try:
-        with open(path, "rb") as stream:
-            return stream.read(1) == _MARKS[True]
-    except OSError:
-        return False
+        return stream.read(size)
 
 
 def _make_room(folder, needed, spare) -> bool:
@@ -126,7 +115,7 @@ def _make_room(folder, needed, spare) -> bool:
         files.append((not left, state.st_mtime, state.st_size, item))
     total = needed + sum(size for _, _, size, _ in files)
     for used, _when, size, item in sorted(files, key=lambda entry: entry[:2]):
-        if not used or (total > FOLDER_LIMIT and item.suffix == ".steps" and item != spare):
+        if not used or (total > FOLDER_LIMIT and item.suffix != ".tmp" and item != spare):
             try:
                 item.unlink()
             except OSError:                     # in use: it still counts
@@ -135,9 +124,8 @@ def _make_room(folder, needed, spare) -> bool:
     return total <= FOLDER_LIMIT and shutil.disk_usage(folder).free - needed >= FREE_SPACE
 
 
-def _keep(data, path, finished=True) -> None:
+def _keep(data, path) -> None:
     """Replace the file as a whole, if there is room for it."""
-    data = _MARKS[finished] + data
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if len(data) > FILE_LIMIT or not _make_room(path.parent, len(data), path):
@@ -330,19 +318,21 @@ class PlanHandover:
         finished = True
         if reuse is not None and self._store is None:
             kept = self.request.kept
-            for source in (None, *(kept if self.request.trust_kept else ())):
+            files = [(name, path) for name in kept for path in (name, _part(name))] if self.request.trust_kept else []
+            for source, path in ((None, None), *files):
                 try:
-                    steps, finished = (self.request.steps, self.request.finished) if source is None else _read(source)
+                    steps = self.request.steps if path is None else _read(path)
+                    finished = self.request.finished if path is None else path == source
                     self._store = None if steps is None else reuse.from_bytes(steps)
                 except SETBACKS:                # no such file, another installation, damaged, or no room for it
                     continue
                 if self._store is not None:
-                    self._found(source)
+                    self._found(source, path)
                     break
             else:                               # nothing found; steps that are not trusted may be of a changed example
                 self._files, finished = (kept if self.request.trust_kept else kept[:1]), False
             self._began_finished = finished
-            self._new = self._new or not finished                   # the file may lack them, or their mark
+            self._new = self._new or not finished                   # there may be no file with them as finished ones
             self._earlier = bool(self._store)   # not None and not empty
             if self._store is None:
                 try:
@@ -366,35 +356,36 @@ class PlanHandover:
         self._counted = f"{same} of {same + new} steps reused" if same and self._earlier else None
 
     def _interim(self, steps):
-        self._send(PlanPacket(self.request.working_id, None, None, steps, finished=False))
+        self._send(PlanPacket(self.request.working_id, None, None, steps))
         if time.monotonic() - self._kept_at >= KEEP_SECONDS:
             self._write(steps, finished=self._began_finished)
 
-    def _found(self, source):
-        """The steps came from this file, or from the application (None).  The file of an example is written only by jobs
-        that started from it or from nothing, so it does not follow the changes a user makes to the example."""
+    def _found(self, source, path):
+        """The steps came from ``path``, a file of this name, or from the application (None).  The file of an example is
+        written only by jobs that started from it or from nothing, so it does not follow the changes a user makes to the
+        example."""
         own = self.request.kept[:1]
         self._files = own if source in (None, *own) else (*own, source)
         self._new = source not in (None, *own)
         if source is not None:
             try:
                 try:
-                    os.utime(source)            # used now: others are dropped first
+                    os.utime(path)              # used now: others are dropped first
                 except SETBACKS:
                     pass
-                _make_room(Path(source).parent, 0, Path(source))      # workers that write together can pass the limit
+                _make_room(Path(path).parent, 0, Path(path))      # workers that write together can pass the limit
             except SETBACKS:
                 pass
 
     def _write(self, steps, finished=True):
-        """Keep the steps for the next time the project is opened; the job does not depend on it.  Unfinished ones do not
-        replace those that another job has finished in the meantime."""
+        """Keep the steps for the next time the project is opened; the job does not depend on it.  Unfinished ones have
+        a file of their own, so they never replace those that another job has finished in the meantime."""
         self._kept_at, self._new = time.monotonic(), False
         for name in self._files:
             try:
-                if not finished and _is_finished(name):
-                    continue
-                _keep(steps, name, finished)
+                _keep(steps, name if finished else _part(name))
+                if finished:
+                    Path(_part(name)).unlink(missing_ok=True)
             except SETBACKS:
                 pass
 
@@ -402,7 +393,7 @@ class PlanHandover:
         """Delete the files of a model whose plan failed its proof, so that another application does not start from them.
 
         Best effort: a calculation that has read them already keeps its steps.  This application trusts none of them any more."""
-        for name in self.request.kept:
+        for name in (path for name in self.request.kept for path in (name, _part(name))):
             try:
                 try:
                     os.unlink(name)
