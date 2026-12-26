@@ -675,6 +675,7 @@ def test_the_worker_deletes_the_files_behind_a_failed_proof(project, monkeypatch
     assert not any(file.exists() for file in files)          # so another ANYfem does not use them either
 
 
+@pytest.mark.skipif("os.name != 'nt'", reason="elsewhere a file in use can be deleted")
 def test_a_file_that_is_read_at_that_moment_is_emptied(project, monkeypatch):
     import os
     from anyfem.plan_handover import _read

@@ -349,7 +349,8 @@ class PlanHandover:
                 try:
                     os.unlink(name)
                 except PermissionError:         # Windows: somebody reads it.  Emptying it is allowed then.
-                    if not os.path.islink(name):            # what a link names is not ours
+                    # What a link names is not ours; and elsewhere a file in use can be deleted.
+                    if os.name == "nt" and not os.path.islink(name):
                         os.truncate(name, 0)
             except SETBACKS:
                 pass
