@@ -91,7 +91,8 @@ class PlanShelf:
     def job_failed(self, message) -> None:
         """Do not hand out again a plan that failed after it was applied; the next job calculates."""
         if PROOF_FAILED in str(message):
-            self._packet = self._steps = None
+            self._state = self._packet = self._steps = None
+            self._given.clear()                 # a view that was started before cannot bring the same plan back
 
 
 def plan_shelf(app) -> PlanShelf:
@@ -116,7 +117,7 @@ class PlanHandover:
         self.request = request
         self._plan = None
         self._store = self._used = self._earlier = None
-        self.outcome = "not needed"             # then "calculated" (and why a given plan was refused), "updated" or "reused"
+        self.outcome = "not needed"             # then "reused" (a whole plan) or "calculated", with the steps reused
 
     @property
     def closure_options(self) -> dict:
@@ -158,9 +159,9 @@ class PlanHandover:
         report = self._store.report
         counts = [getattr(report, kind) for kind in ("face_pair", "axis_face", "axis_axis", "arrangement")]
         same, new = sum(count.reused for count in counts), sum(count.calculated for count in counts)
-        if same and self._earlier:              # one calculation can also use a step of its own twice
+        if same and self._earlier:              # including steps of this calculation used twice; they are not told apart
             refused = self.outcome.partition(" (")[2] if self.outcome.startswith("calculated (") else ""
-            self.outcome = f"updated ({same} of {same + new} steps reused{'; ' + refused if refused else ')'}"
+            self.outcome = f"calculated ({same} of {same + new} steps reused{'; ' + refused if refused else ')'}"
         return plan
 
     def adopt(self, geometry, operands, policy):

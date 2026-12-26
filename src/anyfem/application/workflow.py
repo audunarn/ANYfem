@@ -1184,7 +1184,9 @@ class WorkbenchWorkflow:
             if event.kind == "failed":
                 plan_shelf(self).job_failed(event.message)
             record = self.project.mesh_records.get(event.job_id)
-            if record is None:
+            if record is None:                  # deleted while it ran
+                if event.kind not in ("started", "progress", "cancelling"):
+                    self._mesh_submissions.pop(event.job_id, None)
                 continue
             submission = self._mesh_submissions.get(record.id)
             review_pending = event.kind == "completed" and submission is not None and submission.candidate_review is not None

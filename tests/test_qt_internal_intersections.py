@@ -364,7 +364,7 @@ def test_a_mesh_made_after_the_view_reuses_its_plan_and_after_an_edit_its_steps(
     record = window.generate_mesh_async(1.)
     wait(qapp, lambda: window.project.mesh_records[record.id].status not in ("running", "queued"))
     used.append(window.project.mesh_records[record.id].summary["execution"]["intersections"])
-    assert used[:2] == ["reused", "reused"] and used[2].startswith("updated (")
+    assert used[:2] == ["reused", "reused"] and used[2].startswith("calculated (")
 
 
 def test_opening_a_project_forgets_the_steps_and_the_abandoned_jobs(window, qapp):
@@ -380,3 +380,13 @@ def test_opening_a_project_forgets_the_steps_and_the_abandoned_jobs(window, qapp
     shelf.offer(late)                                    # a worker that was still running
     after = plan_shelf(window).request(window.project)
     assert after.steps is None and after.working_id != request.working_id
+
+
+def test_a_mesh_record_deleted_while_it_runs_keeps_no_submission(window, qapp):
+    crossing(window)
+    record = window.generate_mesh_async(1.)
+    assert record.id in window._mesh_submissions
+    with window.session.transaction("delete mesh", solver_affecting=False):
+        window.project.mesh_records.pop(record.id)
+    wait(qapp, lambda: record.id not in window._mesh_submissions)
+    assert record.id not in window.project.mesh_records

@@ -269,7 +269,7 @@ def test_a_threaded_plan_that_ends_a_planner_with_steps_keeps_its_finished_steps
     limit[0] = None
     after = PlanHandover(PlanRequest(name, steps=relieved.produced.steps))
     assert prepared(after) == expected
-    assert after.outcome.startswith("updated") and after.produced.data == full.produced.data
+    assert "steps reused" in after.outcome and after.produced.data == full.produced.data
 
 
 def test_background_work_is_not_starved_by_the_busy_planner(monkeypatch, host):
