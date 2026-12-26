@@ -363,6 +363,7 @@ def _adopted_state(geometry, operands, handover, cancellation_check, seam_policy
     except SETBACKS as error:                   # said as a failed proof, so that the next job calculates
         problem = f"not checked: {type(error).__name__}"
     if problem:     # the owner's own apply just ran, so this should never happen, and there is no sound way back
+        handover.forget()
         raise thread_route.AdoptedPreparationFailed(f"{PROOF_FAILED}: {problem}")
     return state
 

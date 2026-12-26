@@ -13,13 +13,23 @@ its calculation (``anygeometry.IntersectionReuse``), and the next calculation ge
 ANYgeometry uses a step again only when its complete input is the same, so the plan is that of a full calculation.
 A long calculation also sends its steps on the way (``INTERIM_SECONDS``): the next edit stops it, and what it had found
 is not lost.
+
+The worker also keeps the steps in a file on this computer (``PlanRequest.kept``), so a project that is opened again does
+not start from nothing.  Only workers read and write these files, never the application's own process.
 """
 from __future__ import annotations
 
+import hashlib
 import inspect
+import os
+import re
+import shutil
+import tempfile
+import time
 import weakref
 from collections import deque
 from dataclasses import dataclass, replace
+from pathlib import Path
 from uuid import uuid4
 
 from anygeometry.errors import GeometryError
@@ -40,17 +50,91 @@ class PlanRequest:
     working_id: str
     packet: PlanPacket | None = None
     steps: bytes | None = None
+    kept: tuple[str, ...] = ()                  # files with earlier steps: the project's own, then that of its example
+    trust_kept: bool = True                     # False: only write them
 
 
 NAMES_KEPT = 64                                 # model states of which a late calculation may still give its steps
 STEPS_LIMIT = 32 * 1024 * 1024                  # they travel with every calculation after an edit
 INTERIM_SECONDS = 3.                            # about so much of a calculation is lost when an edit stops it
+KEEP_SECONDS = 30.                              # and about so much when the application is closed
+FOLDER_LIMIT = 300 * 1024 * 1024                # all files together; those not used for longest go first
+FILE_LIMIT = 2 * STEPS_LIMIT                    # one file, with room for what the packet adds to its steps
+# Nothing is kept on a disk with less left.  The result of the same job needs up to twice its size there on its way to the
+# application: this leaves room for one of more than 2 GB, far beyond our largest mesh.
+FREE_SPACE = 5 * 1024 * 1024 * 1024
+_OURS = re.compile(r"[0-9a-f]{32}(\.steps|-\w+\.tmp)")         # the only names that are ever deleted
 # What may go wrong with a plan or steps without failing the job: they only save time.  Once a plan is applied there is
 # no sound way back: the job fails, and the next one calculates (PROOF_FAILED).  Memory can run out in any line of a job,
 # so that part is best effort.  Sending plan and steps back can still fail in an application whose temporary storage is
 # nearly full, as any larger result does there.
 SETBACKS = (GeometryError, OSError, MemoryError)
 PROOF_FAILED = "reused intersection plan failed the owner proof check"
+
+
+def steps_folder() -> Path:
+    """Where this computer keeps the steps; ``ANYFEM_CACHE_DIR`` names another place.  Deleting it is always safe."""
+    chosen = os.environ.get("ANYFEM_CACHE_DIR")
+    if not chosen:
+        from platformdirs import user_cache_path
+        chosen = user_cache_path("ANYfem", appauthor=False)
+    return Path(chosen) / "intersections"
+
+
+def _steps_file(name) -> str:
+    # The name comes from a project file: only its digest becomes part of a path.
+    return str(steps_folder() / (hashlib.sha256(str(name).encode("utf-8", "replace")).hexdigest()[:32] + ".steps"))
+
+
+def _read(path) -> bytes:
+    with open(path, "rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        if size > FILE_LIMIT:
+            raise OSError("too large for a file with steps")
+        return stream.read(size)
+
+
+def _make_room(folder, needed, spare) -> bool:
+    """Whether ``needed`` more bytes fit into the folder, after dropping what is left over or was used longest ago."""
+    files = []
+    for item in folder.iterdir():
+        if _OURS.fullmatch(item.name) is None:
+            continue
+        try:
+            state = item.stat()
+        except OSError:                         # another worker was faster
+            continue
+        # A file that is written has this name for a moment only: after an hour its worker was ended.
+        left = item.suffix == ".tmp" and state.st_mtime < time.time() - 3600
+        files.append((not left, state.st_mtime, state.st_size, item))
+    total = needed + sum(size for _, _, size, _ in files)
+    for used, _when, size, item in sorted(files, key=lambda entry: entry[:2]):
+        if not used or (total > FOLDER_LIMIT and item.suffix == ".steps" and item != spare):
+            try:
+                item.unlink()
+            except OSError:                     # in use: it still counts
+                continue
+            total -= size
+    return total <= FOLDER_LIMIT and shutil.disk_usage(folder).free - needed >= FREE_SPACE
+
+
+def _keep(data, path) -> None:
+    """Replace the file as a whole, if there is room for it."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if len(data) > FILE_LIMIT or not _make_room(path.parent, len(data), path):
+        return
+    handle, temporary = tempfile.mkstemp(prefix=path.stem + "-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
 
 
 class PlanShelf:
@@ -61,10 +145,14 @@ class PlanShelf:
     the application calls ``clear`` when it opens one, also the same one again."""
 
     def __init__(self):
+        self._distrusted = set()                # files behind a failed proof, until the application ends
         self.clear()
 
-    def clear(self) -> None:
-        """Forget everything; what a running job sends later is dropped."""
+    def clear(self, example=None) -> None:
+        """Forget everything; what a running job sends later is dropped.
+
+        ``example`` names the built-in example that is opened: each opening makes a new document, the steps are the same."""
+        self._example = example
         self._geometry = lambda: None
         self._document = self._state = self._working_id = self._packet = self._steps = None
         self._given = deque(maxlen=NAMES_KEPT)  # the last names given out for this project
@@ -74,13 +162,21 @@ class PlanShelf:
         geometry = project.geometry
         state = (int(geometry.revision), frozenset(project.edge_sections), seam_policy_of(project.native_mesh_settings))
         if self._document != project.document_id:
-            self.clear()
+            self.clear(self._example if self._document is None else None)      # the first request after opening an example
             self._document = project.document_id
         if self._geometry() is not geometry or self._state != state:
             self._geometry, self._state = weakref.ref(geometry), state
             self._working_id, self._packet = str(uuid4()), None
             self._given.append(self._working_id)
-        return PlanRequest(self._working_id, self._packet, self._steps)      # the steps in case the plan does not fit
+        # The steps go along in case the plan does not fit.
+        kept = self._files()
+        return PlanRequest(self._working_id, self._packet, self._steps, kept, self._distrusted.isdisjoint(kept))
+
+    def _files(self) -> tuple[str, ...]:
+        if self._document is None:
+            return ()
+        names = [f"project {self._document}"] + ([] if self._example is None else [f"example {self._example}"])
+        return tuple(map(_steps_file, names))
 
     def offer(self, packet: PlanPacket | None) -> None:
         """Keep a worker's plan; one for an earlier model state has another name and is dropped, but not its steps."""
@@ -103,6 +199,7 @@ class PlanShelf:
         """Do not hand out again a plan that failed after it was applied; the next job calculates."""
         if PROOF_FAILED in str(message):
             self._state = self._packet = self._steps = None
+            self._distrusted.update(self._files())      # they have the same steps; the next calculation replaces them
             self._given.clear()                 # a view that was started before cannot bring the same plan back
 
 
@@ -132,6 +229,9 @@ class PlanHandover:
         self._store = self._used = self._earlier = None
         self._refused = self._counted = None    # notes on the last search; a job can prepare its model more than once
         self._searched = self._adopted = False
+        self._files = ()                        # where steps of this job are to be kept
+        self._new = False                       # whether there are steps that the project's own file may lack
+        self._kept_at = time.monotonic()
 
     @property
     def outcome(self) -> str:
@@ -154,6 +254,9 @@ class PlanHandover:
                 steps = self._store.to_bytes()
             except SETBACKS:                    # it reads the package files; the finished job must not fail
                 pass
+            else:
+                if self._new:
+                    self._write(steps)
         if self._plan is None and steps is None:
             return None
         checksum, data = self._plan or (None, None)
@@ -177,10 +280,18 @@ class PlanHandover:
         if reuse is None:
             return anygeometry.plan_intersections(geometry, operands, policy=policy)
         if self._store is None:
-            try:
-                self._store = None if self.request.steps is None else reuse.from_bytes(self.request.steps)
-            except SETBACKS:                    # another installation, damaged, or no room for it
-                pass
+            kept = self.request.kept
+            for source in (None, *(kept if self.request.trust_kept else ())):
+                try:
+                    steps = self.request.steps if source is None else _read(source)
+                    self._store = None if steps is None else reuse.from_bytes(steps)
+                except SETBACKS:                # no such file, another installation, damaged, or no room for it
+                    continue
+                if self._store is not None:
+                    self._found(source)
+                    break
+            else:                               # nothing found; steps that are not trusted may be of a changed example
+                self._files = kept if self.request.trust_kept else kept[:1]
             self._earlier = bool(self._store)   # not None and not empty
             if self._store is None:
                 try:
@@ -188,16 +299,61 @@ class PlanHandover:
                 except SETBACKS:
                     return anygeometry.plan_intersections(geometry, operands, policy=policy)
             if self._send is not None and hasattr(self._store, "send_interim"):
-                self._store.send_interim(lambda steps: self._send(
-                    PlanPacket(self.request.working_id, None, None, steps)), INTERIM_SECONDS)
+                self._store.send_interim(self._interim, INTERIM_SECONDS)
         self._used, self._adopted, self._counted = True, False, None       # a late child's plan can end this search
         plan = anygeometry.plan_intersections(geometry, operands, policy=policy, reuse=self._store)
         report = self._store.report
         counts = [getattr(report, kind) for kind in ("face_pair", "axis_face", "axis_axis", "arrangement")]
         same, new = sum(count.reused for count in counts), sum(count.calculated for count in counts)
+        self._new = self._new or bool(new)
         # including steps of this calculation used twice; they are not told apart
         self._counted = f"{same} of {same + new} steps reused" if same and self._earlier else None
         return plan
+
+    def _interim(self, steps):
+        self._send(PlanPacket(self.request.working_id, None, None, steps))
+        if time.monotonic() - self._kept_at >= KEEP_SECONDS:
+            self._write(steps)
+
+    def _found(self, source):
+        """The steps came from this file, or from the application (None).  The file of an example is written only by jobs
+        that started from it or from nothing, so it does not follow the changes a user makes to the example."""
+        own = self.request.kept[:1]
+        self._files = own if source in (None, *own) else (*own, source)
+        self._new = source not in (None, *own)
+        if source is not None:
+            try:
+                try:
+                    os.utime(source)            # used now: others are dropped first
+                except SETBACKS:
+                    pass
+                _make_room(Path(source).parent, 0, Path(source))      # workers that write together can pass the limit
+            except SETBACKS:
+                pass
+
+    def _write(self, steps):
+        """Keep the steps for the next time the project is opened; the job does not depend on it."""
+        self._kept_at, self._new = time.monotonic(), False
+        for name in self._files:
+            try:
+                _keep(steps, name)
+            except SETBACKS:
+                pass
+
+    def forget(self):
+        """Delete the files of a model whose plan failed its proof, so that another application does not start from them.
+
+        Best effort: a calculation that has read them already keeps its steps.  This application trusts none of them any more."""
+        for name in self.request.kept:
+            try:
+                try:
+                    os.unlink(name)
+                except PermissionError:         # Windows: somebody reads it.  Emptying it is allowed then.
+                    # What a link names is not ours; and elsewhere a file in use can be deleted.
+                    if os.name == "nt" and not os.path.islink(name):
+                        os.truncate(name, 0)
+            except SETBACKS:
+                pass
 
     def adopt(self, geometry, operands, policy):
         """The given plan, checked by its owner against this process's model, or None."""
