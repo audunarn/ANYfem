@@ -414,3 +414,43 @@ def test_a_first_mesh_never_says_that_it_was_updated(project):
     report = handover._store.report
     assert sum(getattr(report, kind).reused for kind in ("face_pair", "axis_face", "axis_axis", "arrangement"))
     assert handover.outcome == "calculated"
+
+
+def test_no_room_for_a_store_does_not_fail_a_first_mesh(project, monkeypatch):
+    import anygeometry
+
+    class Full(anygeometry.IntersectionReuse):
+        def __init__(self, *args, **options):
+            raise MemoryError
+    expected = mesh(project, None)
+    monkeypatch.setattr(anygeometry, "IntersectionReuse", Full)
+    result = mesh(project, PlanShelf().request(project))
+    assert result.execution["intersections"] == "calculated" and result.intersection_plan.steps is None
+    same_mesh(result, expected)
+
+
+def test_after_a_failure_while_an_applied_plan_is_checked_the_next_mesh_calculates(project, monkeypatch):
+    from anyfem import thread_route
+    shelf = PlanShelf(); shelf.offer(mesh(project, shelf.request(project)).intersection_plan)
+
+    def broken(geometry):
+        raise MemoryError
+    with monkeypatch.context() as patched:
+        patched.setattr(thread_route, "_genuine_proof", broken)
+        with pytest.raises(Exception, match="not checked: MemoryError") as failure:
+            mesh(project, shelf.request(project))
+    shelf.job_failed(failure.value)
+    result = mesh(project, shelf.request(project))
+    assert result.execution["intersections"] == "calculated"
+    same_mesh(result, mesh(project, None))
+
+
+def test_an_empty_store_of_an_earlier_calculation_is_no_earlier_step(project):
+    from anygeometry import IntersectionReuse
+    geometry = project.geometry
+    for _ in range(2):
+        project.assign_beam(geometry.add_line(*geometry.add_points(((1, -3, 5), (1, -2, 5)))), "bar")
+        project.assign_beam(geometry.add_line(*geometry.add_points(((.5, -2.5, 5), (1.5, -2.5, 5)))), "bar")
+    handover = PlanHandover(replace(PlanShelf().request(project), steps=IntersectionReuse().to_bytes()))
+    geometry_intersections(project, handover.plan); handover.searched()
+    assert handover._store.report.axis_axis.reused and handover.outcome == "calculated"

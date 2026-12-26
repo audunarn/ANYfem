@@ -345,7 +345,7 @@ def _adopted_state(geometry, operands, handover, cancellation_check, seam_policy
         return None                             # an evidence run looks at the plan of its own process
     from . import thread_route
     from ._batch_prepare import plan_apply_phase
-    from .plan_handover import PROOF_FAILED
+    from .plan_handover import PROOF_FAILED, SETBACKS
 
     def source(policy):
         plan = handover.adopt(geometry, operands, policy)
@@ -358,7 +358,10 @@ def _adopted_state(geometry, operands, handover, cancellation_check, seam_policy
                                  record_plan=_record_preparation_plan, plan_source=source, seam_policy=seam_policy)
     except _NotAdopted:
         return None
-    problem = thread_route._genuine_proof(geometry)
+    try:
+        problem = thread_route._genuine_proof(geometry)
+    except SETBACKS as error:                   # said as a failed proof, so that the next job calculates
+        problem = f"not checked: {type(error).__name__}"
     if problem:     # the owner's own apply just ran, so this should never happen, and there is no sound way back
         raise thread_route.AdoptedPreparationFailed(f"{PROOF_FAILED}: {problem}")
     return state

@@ -42,8 +42,10 @@ class PlanRequest:
 
 NAMES_KEPT = 64                                 # model states of which a late calculation may still give its steps
 STEPS_LIMIT = 32 * 1024 * 1024                  # they travel with every calculation after an edit
-# What may go wrong with a plan or steps without failing the job: they only save time.  Sending them back can still
-# fail in an application whose temporary storage is nearly full, as any larger result does there.
+# What may go wrong with a plan or steps without failing the job: they only save time.  Once a plan is applied there is
+# no sound way back: the job fails, and the next one calculates (PROOF_FAILED).  Memory can run out in any line of a job,
+# so that part is best effort.  Sending plan and steps back can still fail in an application whose temporary storage is
+# nearly full, as any larger result does there.
 SETBACKS = (GeometryError, OSError, MemoryError)
 PROOF_FAILED = "reused intersection plan failed the owner proof check"
 
@@ -145,9 +147,12 @@ class PlanHandover:
                 self._store = None if self.request.steps is None else reuse.from_bytes(self.request.steps)
             except SETBACKS:                    # another installation, damaged, or no room for it
                 pass
-            self._earlier = self._store is not None
+            self._earlier = bool(self._store)   # not None and not empty
             if self._store is None:
-                self._store = reuse(max_bytes=STEPS_LIMIT)
+                try:
+                    self._store = reuse(max_bytes=STEPS_LIMIT)
+                except SETBACKS:
+                    return anygeometry.plan_intersections(geometry, operands, policy=policy)
         self._used = True
         plan = anygeometry.plan_intersections(geometry, operands, policy=policy, reuse=self._store)
         report = self._store.report
