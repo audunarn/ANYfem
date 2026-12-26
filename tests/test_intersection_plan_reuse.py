@@ -860,6 +860,12 @@ def test_a_crossing_with_a_nurbs_plate_is_never_missing_without_a_word(more):
     assert geometry_intersections(far).complete
 
 
+def test_without_the_survey_a_nurbs_plate_is_never_called_complete(monkeypatch):
+    made = Project("bulge"); sagging(made.geometry); plate(made, ((-.9, -.9, 0), (.9, -.9, 0), (.9, .9, 0), (-.9, .9, 0)))
+    monkeypatch.setattr(anygeometry, "survey_intersections", lambda *_a, **_o: (_ for _ in ()).throw(anygeometry.GeometryError("mode")))
+    found = geometry_intersections(made); assert not found.complete and "NURBS" in found.note
+
+
 def test_the_steps_of_a_refused_model_are_kept_too(project, tmp_path):
     plate(project, ((3, 3, 0), (3.5, 3, 0), (3.5, 3.5, 0), (3, 3.5, 0)))
     outcomes = []

@@ -64,12 +64,25 @@ def helped(monkeypatch):
     yield teams
     for team in teams:
         assert not any(process.is_alive() for process in team._helpers.values())
+        assert team._listener is None or not team._listener.is_alive()
 
 
-def slowly(monkeypatch, seconds=.05):
-    """This process takes its time, so that the helpers get their share."""
-    begin = TEAM._merge
-    monkeypatch.setattr(TEAM, "_merge", lambda team: (time.sleep(seconds), begin(team)))
+def slowly(monkeypatch):
+    """This process waits for the first steps that a helper takes, and takes its time, so that the helpers get their share."""
+    merge, answer, taken = TEAM._merge, TEAM._answer, threading.Event()
+
+    def answered(team, connection, question):
+        found = answer(team, connection, question)
+        if question[0] == "keys" and found:
+            taken.set()
+        return found
+
+    def merged(team):
+        assert taken.wait(60)
+        time.sleep(.02)
+        merge(team)
+    monkeypatch.setattr(TEAM, "_answer", answered)
+    monkeypatch.setattr(TEAM, "_merge", merged)
 
 
 def received(monkeypatch):
@@ -94,7 +107,7 @@ def test_the_plan_is_that_of_one_process(helped, monkeypatch):
 
 @pytest.mark.parametrize("moment", ["work", "keys", "done"])
 def test_a_helper_that_ends_costs_only_time(helped, monkeypatch, moment):
-    slowly(monkeypatch, .02); answer, killed = TEAM._answer, []
+    slowly(monkeypatch); answer, killed = TEAM._answer, []
     serve = TEAM._serve
 
     def kill(team, connection):
@@ -106,7 +119,7 @@ def test_a_helper_that_ends_costs_only_time(helped, monkeypatch, moment):
     def answered(team, connection, question):
         if question[0] == moment:
             kill(team, connection)
-        answer(team, connection, question)
+        return answer(team, connection, question)
     monkeypatch.setattr(TEAM, "_answer", answered)
     if moment == "work":
         monkeypatch.setattr(TEAM, "_serve",
@@ -116,11 +129,60 @@ def test_a_helper_that_ends_costs_only_time(helped, monkeypatch, moment):
     assert killed and planned(model, store) == planned(model)
 
 
-def test_helpers_that_never_ask_are_not_waited_for(helped, monkeypatch):
-    monkeypatch.setattr(shared_steps, "_help", time.sleep)               # fails at once: a connection is no number
+def fails(_connection):
+    raise ValueError("a helper that cannot do anything")
+
+
+def is_silent(_connection):
+    time.sleep(600)
+
+
+def does_not_read(connection):
+    connection.send(("work", 0, None))
+    time.sleep(600)
+
+
+def keeps_its_steps(connection):
+    connection.send(("work", 0, None))
+    connection.recv()
+    connection.send(("keys", 0, None))
+    connection.recv()
+    time.sleep(600)
+
+
+@pytest.mark.parametrize("helper", [fails, is_silent, does_not_read, keeps_its_steps])
+def test_a_helper_that_hangs_holds_nothing_up(helped, monkeypatch, helper):
+    monkeypatch.setattr(shared_steps, "_help", helper); monkeypatch.setattr(shared_steps, "PATIENCE", .5)
+    if helper is keeps_its_steps:
+        slowly(monkeypatch)
+    model, store = grid(), IntersectionReuse()
+    begin = time.monotonic(); filled(model, store)
+    assert time.monotonic() - begin < 60 and planned(model, store) == planned(model)
+
+
+def test_a_calculation_that_waits_for_a_helper_can_be_cancelled(helped, monkeypatch):
+    monkeypatch.setattr(shared_steps, "_help", keeps_its_steps); slowly(monkeypatch); waiting = []
+
+    def cancelled():
+        team = helped[0] if helped else None
+        if team and team._stage == 0 and not team._left and team._owing:
+            waiting.append(1)
+        return len(waiting) > 3
+    begin = time.monotonic(); filled(grid(), IntersectionReuse(), cancellation_check=cancelled)
+    assert waiting and time.monotonic() - begin < 60                    # PATIENCE is two minutes
+
+
+def test_helpers_that_are_ended_while_they_start_leave_no_thread(helped, monkeypatch):
+    start = TEAM._start
+
+    def started(team, count):
+        start(team, count)
+        for process in team._helpers.values():
+            process.kill()
+    monkeypatch.setattr(TEAM, "_start", started)
     model, store = grid(2), IntersectionReuse()
     filled(model, store)
-    assert planned(model, store) == planned(model)
+    assert planned(model, store) == planned(model)                      # the fixture looks at the threads
 
 
 def test_no_process_can_be_started(helped, monkeypatch):
@@ -158,7 +220,7 @@ def test_how_many_helpers(monkeypatch):
     monkeypatch.setattr(shared_steps.os, "cpu_count", lambda: 16)
     assert [shared_steps.helpers_for({b"": seconds}) for seconds in (0., 4.9, 5., 999.)] == [0, 0, 3, 3]
     assert shared_steps.helpers_for({}) == 0
-    for cores, most in ((None, 0), (2, 0), (4, 1), (8, 2), (64, 3)):
+    for cores, most in ((None, 0), (2, 0), (4, 0), (8, 1), (12, 2), (64, 3)):
         monkeypatch.setattr(shared_steps.os, "cpu_count", lambda: cores)
         assert shared_steps.helpers_for({b"": 100.}) == most
 
@@ -187,6 +249,15 @@ def test_an_unfinished_file_is_known_as_one(project, monkeypatch):
     view(project, PlanShelf()); assert _read(request.kept[0])[1] is True
 
 
+def test_steps_that_were_finished_stay_so(project):
+    from anyfem.plan_handover import PlanPacket, _read
+    shelf = PlanShelf(); view(project, shelf); request = shelf.request(project); assert request.finished
+    shelf.interim(PlanPacket(request.working_id, None, None, request.steps, finished=False)); assert shelf.request(project).finished
+    from anyfem.plan_handover import _keep
+    _keep(request.steps, request.kept[0], False); assert view(project, PlanShelf())[1].startswith("calculated (")
+    assert _read(request.kept[0])[1] is True                            # all steps were known; now the file says so
+
+
 def shared_job(*, project, progress, cancellation_token=None):
     """In a worker process: the calculation with helpers, whose process numbers are told."""
     shared_steps.WORTH_SECONDS, shared_steps.HELPERS, shared_steps.os.cpu_count = 0., 2, lambda: 16
@@ -213,7 +284,7 @@ def test_in_a_real_worker_the_helpers_end_with_it(stop):
             token.cancel("test")
             threading.Thread(target=trees[0].terminate).start()
     call = dict(function=shared_job, kwargs={}, snapshot=None, project_override={"stop": 1} if stop else {}, progress=progress,
-                token=token, containment=True, on_tree=lambda tree, _process: trees.append(tree), terminate_on_cancel=True)
+                token=token, containment=True, on_tree=lambda _process, tree: trees.append(tree), terminate_on_cancel=True)
     if stop:
         with pytest.raises(Exception):
             run_in_worker_process(**call)

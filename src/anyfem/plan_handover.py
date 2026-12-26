@@ -204,7 +204,8 @@ class PlanShelf:
         adds to them, so fewer bytes mean that another job has brought more in the meantime.  One of the two is kept; at
         worst the next calculation repeats the steps of the other.  (The same goes for a full store of ANYgeometry, which
         drops old steps, far beyond the 5 MB of our largest model.)"""
-        if packet.working_id in self._given and len(packet.steps) >= len(self._steps or b""):
+        more = len(packet.steps) - len(self._steps or b"")
+        if packet.working_id in self._given and (more > 0 or more == 0 and not self._finished):
             self._steps, self._finished = packet.steps, False
 
     def job_failed(self, message) -> None:
@@ -330,6 +331,7 @@ class PlanHandover:
                     break
             else:                               # nothing found; steps that are not trusted may be of a changed example
                 self._files, finished = (kept if self.request.trust_kept else kept[:1]), False
+            self._new = self._new or not finished                   # the file may lack them, or their mark
             self._earlier = bool(self._store)   # not None and not empty
             if self._store is None:
                 try:

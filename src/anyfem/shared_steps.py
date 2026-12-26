@@ -6,7 +6,8 @@ itself; then the ordinary plan runs and finds them in its store.  A helper that 
 what is missing is calculated by the plan.
 
 Helpers are children of a worker whose whole process tree the application owns (``in_contained_worker``); they end with it.
-Only one thread of the worker writes to a helper, and only as the answer to its question.
+Only the listening thread of the worker writes to a helper, only as the answer to its question, and never while it holds the
+lock: a helper that hangs keeps that thread, not the calculation.
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from anygeometry.errors import GeometryError
 
 WORTH_SECONDS = 5.                              # of the first stage, as estimated; the flat plates of a 60 m barge take 2.4
 HELPERS = 3
+PATIENCE = 120.                                 # for the last batch of a helper; then the plan calculates it itself
 BATCH_SECONDS = .1                              # so much work is handed out at a time
 SEND_SECONDS = 1.                               # and so often a helper gives its results
 STAGES = ("crossings", "arrangements")
@@ -30,7 +32,9 @@ _TROUBLE = (GeometryError, OSError, EOFError, MemoryError, ValueError)
 
 def helpers_for(costs) -> int:
     """How many helpers these steps are worth on this computer; most of it is left to the user."""
-    return min(HELPERS, (os.cpu_count() or 1) // 4) if sum(costs.values()) >= WORTH_SECONDS else 0
+    if sum(costs.values()) < WORTH_SECONDS:
+        return 0
+    return max(0, min(HELPERS, (os.cpu_count() or 1) // 4 - 1))         # and this process
 
 
 def calculate_steps(geometry, operands, policy, store) -> int:
@@ -66,10 +70,11 @@ class _Team:
         self._stage = -1
         self._left = deque()                    # (key, seconds), the longest first
         self._helpers = {}                      # connection -> process
-        self._owing = set()                     # connections with steps whose results have not come
-        self._early = []                        # questions about a stage that has not begun
+        self._owing = {}                        # connection with steps whose results have not come -> since when
+        self._over = False
         self._results = deque()
         self._steps = b""                       # the store at the beginning of the second stage
+        self._listener = None
         self.started = False
 
     def share(self, costs):
@@ -85,7 +90,7 @@ class _Team:
             yield key
         while not self._cancelled():
             with self._lock:
-                waiting = bool(self._owing)
+                waiting = any(time.monotonic() - since < PATIENCE for since in self._owing.values())
             self._merge()
             if not waiting:
                 return
@@ -101,12 +106,6 @@ class _Team:
             self._stage += 1
             self._steps = steps
             self._left = deque(sorted(costs.items(), key=lambda item: -item[1]))
-            early, self._early = self._early, []
-            for connection, question in early:
-                try:
-                    self._answer(connection, question)
-                except OSError:                 # it ended while it waited; the listening thread notices that too
-                    pass
         return True
 
     def _start(self, count):
@@ -124,46 +123,49 @@ class _Team:
             process.start()
             there.close()
             self._helpers[here] = process
-        threading.Thread(target=self._serve, args=(work, dict(self._helpers)), daemon=True,
-                         name="anyfem-intersection-helpers").start()
+        self._listener = threading.Thread(target=self._serve, args=(work, dict(self._helpers)), daemon=True,
+                                          name="anyfem-intersection-helpers")
+        self._listener.start()
 
     def _serve(self, work, helpers):
-        """The thread that listens to the helpers until all are gone."""
+        """The thread that listens to the helpers until all are gone, or until ``close``."""
         open_ones = set(helpers)
-        while open_ones:
-            for connection in wait(list(open_ones)):
+        while open_ones and not self._over:     # Windows: a helper that was ended while it started closes no pipe
+            for connection in wait(list(open_ones), .2):
                 try:
                     question = connection.recv()
-                    with self._lock:
-                        if question[0] == "work":
-                            connection.send(work)
-                        else:
-                            self._answer(connection, question)
+                    answer = work if question[0] == "work" else self._answer(connection, question)
+                    if question[0] != "done":
+                        connection.send(answer)
                 except Exception:               # it ended, or was ended; its steps are left to the plan
                     with self._lock:
-                        self._owing.discard(connection)
+                        self._owing.pop(connection, None)
                     open_ones.discard(connection)
                     connection.close()
+        for connection in open_ones:
+            connection.close()
 
     def _answer(self, connection, question):
+        """What a helper gets; None when its stage has not begun: it asks again."""
         kind, stage, results = question
-        if results is not None:
-            self._results.append(results)
-        if kind == "done":
-            self._owing.discard(connection)
-        elif stage > self._stage:
-            self._early.append((connection, question[:2] + (None,)))
-        elif kind == "steps":
-            connection.send(self._steps)
-        else:
+        with self._lock:
+            if results is not None:
+                self._results.append(results)
+            if kind == "done":
+                self._owing.pop(connection, None)
+                return None
+            if stage > self._stage:
+                return None
+            if kind == "steps":
+                return self._steps
             keys, seconds = [], 0.
             while stage == self._stage and self._left and seconds < BATCH_SECONDS:
                 key, cost = self._left.popleft()
                 keys.append(key)
                 seconds += cost
             if keys:
-                self._owing.add(connection)
-            connection.send(keys)
+                self._owing[connection] = time.monotonic()
+            return keys
 
     def _merge(self):
         while self._results:
@@ -174,10 +176,13 @@ class _Team:
 
     def close(self):
         """End the helpers; they have nothing that is still needed."""
+        self._over = True
         for process in self._helpers.values():
             process.kill()
         for process in self._helpers.values():
             process.join(10.)
+        if self._listener is not None:
+            self._listener.join(10.)
 
 
 def _help(connection):
@@ -195,8 +200,13 @@ def _calculate(connection):
     from anygeometry.model_transport import restore_model_transfer
 
     def ask(*question):
-        connection.send(question)
-        return connection.recv()
+        while True:
+            connection.send(question)
+            answer = connection.recv()
+            if answer is not None:
+                return answer
+            time.sleep(.05)                     # its stage has not begun
+            question = (*question[:2], None)
 
     work = ask("work", 0, None)
     geometry, store = restore_model_transfer(work["model"]), IntersectionReuse.from_bytes(work["steps"])

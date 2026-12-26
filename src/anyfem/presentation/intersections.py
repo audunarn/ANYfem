@@ -188,8 +188,8 @@ def geometry_intersections(project, handover=None) -> IntersectionSet:
     operands += [geometry.handle("member", member) for member in sorted(geometry.members)]
     if not geometry.faces:
         return IntersectionSet()
-    policy = IntersectionBatchPolicy(ConnectionIntent.CONNECT)
-    if _has_nurbs_face(geometry):
+    policy, curved = IntersectionBatchPolicy(ConnectionIntent.CONNECT), _has_nurbs_face(geometry)
+    if curved:
         found = handover.survey(geometry, operands, policy)
         if found is not None:
             return _with_refusals(geometry, _from_plan(geometry, found, topology_intersections(project)), found.refused)
@@ -202,7 +202,11 @@ def geometry_intersections(project, handover=None) -> IntersectionSet:
         # Without a refused crossing the reason concerns meshing only, such as a warped plate that nothing meets.
         found = _from_plan(geometry, plan, shared)
         return _with_refusals(geometry, found, plan.refused)
-    return _from_plan(geometry, plan, topology_intersections(project))
+    found = _from_plan(geometry, plan, topology_intersections(project))
+    if curved:                                  # a planning mode without the survey
+        found = replace(found, complete=False, note=". ".join(filter(None, (
+            "Crossings with NURBS plates may be missing", found.note))))
+    return found
 
 
 def _has_nurbs_face(geometry):
