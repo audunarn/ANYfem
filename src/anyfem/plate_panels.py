@@ -158,7 +158,7 @@ class _Outline:
     paths: tuple
     cells: tuple
     support: object
-    world_tolerance: float = 1e-9
+    world_tolerance: float
 
 
 class _Path:
@@ -552,7 +552,9 @@ def divided_plates(geometry, plan) -> dict:
             loops.append(tuple((len(paths) + index, True) for index in range(len(loop))))
             paths += loop
         if loops:
-            found[face] = _Outline(face, tuple(paths), (ArrangementCell(loops[0], tuple(loops[1:])),), domain.support)
+            ends = np.array([point for path in paths for point in curve_points(path.curve)], dtype=float)
+            tolerance = geometry.tolerance.effective_length(float(np.linalg.norm(np.ptp(ends, axis=0))))     # as the plan
+            found[face] = _Outline(face, tuple(paths), (ArrangementCell(loops[0], tuple(loops[1:])),), domain.support, tolerance)
     return found
 
 

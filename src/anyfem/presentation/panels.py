@@ -126,7 +126,8 @@ def _ring(lines):
 def _thinned(points):
     """Every second, fourth ... point of a curve that hardly bends; the same ones from either end.
 
-    The polyline stays within some .2 % of its length from the curve.
+    No point that is left out is further than .2 % of the length of the curve from the polyline: over ``n`` steps a chord
+    is at most ``n * n / 8`` times the largest second difference away.
     """
     if len(points) != CURVE_POINTS:
         return points
@@ -136,9 +137,11 @@ def _thinned(points):
         return points
     for one, two, product in zip(steps, steps[1:], (a * b for a, b in zip(lengths, lengths[1:]))):
         bend += math.acos(max(-1., min(1., (one[0] * two[0] + one[1] * two[1] + one[2] * two[2]) / product)))
-    bend *= 4 / 3
-    wanted = max(bend / ANGLE_STEP, math.sqrt(bend / (8 * .002)))
-    return points[::next((every for every in (16, 8, 4, 2) if 16 / every >= wanted), 1)]
+    wanted = bend * 4 / 3 / ANGLE_STEP
+    turn = max((a[0] - 2 * b[0] + c[0]) ** 2 + (a[1] - 2 * b[1] + c[1]) ** 2 + (a[2] - 2 * b[2] + c[2]) ** 2
+               for a, b, c in zip(points, points[1:], points[2:]))
+    allowed = (8 * .002 * sum(lengths)) ** 2
+    return points[::next((every for every in (16, 8, 4, 2) if 16 / every >= wanted and every ** 4 * turn <= allowed), 1)]
 
 
 def _chart_polygons(support, rings):

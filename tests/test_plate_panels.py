@@ -1,6 +1,8 @@
 """Plate panels from the intersection plan: every case is a small model with a known answer."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -551,6 +553,33 @@ def test_a_curved_side_is_drawn_where_it_is(bow):
                       surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))); p.face_sections[face] = "P"
     found = panels(p)
     assert panel_at(found, (2, 2 + bow - .006, 5), (0, 0, -1)) and not panel_at(found, (2, 2 + bow + .006, 5), (0, 0, -1))
+
+
+@pytest.mark.parametrize("pulls", [(.2, .2), (.12, 0.), (0., .3), (.2, -.2), (.03, .5)])
+def test_a_shallow_spline_is_drawn_where_it_is(pulls):
+    from anygeometry import Plane
+    p = model(); g = p.geometry; a, b, c, d = points(p, ((0, 0, 0), (4, 0, 0), (4, 2, 0), (0, 2, 0)))
+    one, two = points(p, ((3.9, 2 + pulls[0], 0), (3.2, 2 + pulls[1], 0)))
+    side = g.add_spline(c, (one, two), d)
+    face = g.add_face([g.add_line(a, b), g.add_line(b, c), side, g.add_line(d, a)], surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)))
+    p.face_sections[face] = "P"; found = panels(p)
+    drawn = next(line for line in found.lines() if len(line) > 2)
+    for place in g.sample_edge(side, np.linspace(0, 1, 201)):
+        steps = np.diff(drawn, axis=0); part = np.clip(((place - drawn[:-1]) * steps).sum(1) / (steps ** 2).sum(1), 0, 1)
+        assert np.linalg.norm(drawn[:-1] + part[:, None] * steps - place, axis=1).min() < .0095
+
+
+def test_a_far_plate_does_not_loosen_the_tolerance():
+    from anygeometry import GeometryModel
+    p = model(); p.geometry = GeometryModel(tolerance=replace(p.geometry.tolerance, length=1e-11, relative_length=1e-13))
+    deck = plate(p, DECK); supported(p); near = 5e-9
+    ring = points(p, ((near, near, 0), (2, .5, 1), (2, 1.5, 2), (.5, 1.5, 1.5)))
+    p.geometry.add_face([p.geometry.add_line(ring[i], ring[(i + 1) % 4]) for i in range(4)])
+    for far in (False, True):
+        if far:
+            plate(p, tuple((x + 20, y, z) for x, y, z in DECK))
+        panel, = of(panels(p), deck)
+        assert panel.refused == ("a plate that touches it in a point",)
 
 
 def test_a_plate_that_cannot_be_divided_is_named():
