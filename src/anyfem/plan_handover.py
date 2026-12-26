@@ -22,6 +22,8 @@ from __future__ import annotations
 import hashlib
 import inspect
 import os
+import re
+import shutil
 import tempfile
 import time
 import weakref
@@ -57,6 +59,9 @@ STEPS_LIMIT = 32 * 1024 * 1024                  # they travel with every calcula
 INTERIM_SECONDS = 3.                            # about so much of a calculation is lost when an edit stops it
 KEEP_SECONDS = 30.                              # and about so much when the application is closed
 FOLDER_LIMIT = 300 * 1024 * 1024                # all files together; those not used for longest go first
+FILE_LIMIT = 2 * STEPS_LIMIT                    # one file, with room for what the packet adds to its steps
+FREE_SPACE = 1024 * 1024 * 1024                 # nothing is kept on a disk with less: results need it more
+_OURS = re.compile(r"[0-9a-f]{32}(\.steps|-\w+\.tmp)")         # the only names that are ever deleted
 # What may go wrong with a plan or steps without failing the job: they only save time.  Once a plan is applied there is
 # no sound way back: the job fails, and the next one calculates (PROOF_FAILED).  Memory can run out in any line of a job,
 # so that part is best effort.  Sending plan and steps back can still fail in an application whose temporary storage is
@@ -79,11 +84,45 @@ def _steps_file(name) -> str:
     return str(steps_folder() / (hashlib.sha256(str(name).encode("utf-8", "replace")).hexdigest()[:32] + ".steps"))
 
 
+def _read(path) -> bytes:
+    with open(path, "rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        if size > FILE_LIMIT:
+            raise OSError("too large for a file with steps")
+        return stream.read(size)
+
+
+def _make_room(folder, needed, spare) -> bool:
+    """Whether ``needed`` more bytes fit into the folder, after dropping what is left over or was used longest ago."""
+    files = []
+    for item in folder.iterdir():
+        if _OURS.fullmatch(item.name) is None:
+            continue
+        try:
+            state = item.stat()
+        except OSError:                         # another worker was faster
+            continue
+        # A file that is written has this name for a moment only: after an hour its worker was ended.
+        left = item.suffix == ".tmp" and state.st_mtime < time.time() - 3600
+        files.append((not left, state.st_mtime, state.st_size, item))
+    total = needed + sum(size for _, _, size, _ in files)
+    for used, _when, size, item in sorted(files, key=lambda entry: entry[:2]):
+        if not used or (total > FOLDER_LIMIT and item.suffix == ".steps" and item != spare):
+            try:
+                item.unlink()
+            except OSError:                     # in use: it still counts
+                continue
+            total -= size
+    return total <= FOLDER_LIMIT and shutil.disk_usage(folder).free - needed >= FREE_SPACE
+
+
 def _keep(data, path) -> None:
-    """Replace the file as a whole, then drop the files used longest ago."""
+    """Replace the file as a whole, if there is room for it."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    handle, temporary = tempfile.mkstemp(prefix=path.stem, suffix=".tmp", dir=path.parent)
+    if len(data) > FILE_LIMIT or not _make_room(path.parent, len(data), path):
+        return
+    handle, temporary = tempfile.mkstemp(prefix=path.stem + "-", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(handle, "wb") as stream:
             stream.write(data)
@@ -94,24 +133,6 @@ def _keep(data, path) -> None:
         except OSError:
             pass
         raise
-    files = []
-    for item in path.parent.iterdir():
-        if item.suffix not in (".steps", ".tmp") or item == path:
-            continue
-        try:
-            state = item.stat()
-        except OSError:                         # another worker was faster
-            continue
-        # Nobody writes for a day: a worker was ended while it wrote.
-        files.append((state.st_mtime, state.st_size, item, item.suffix == ".tmp" and state.st_mtime < time.time() - 86400))
-    total = len(data)
-    for _used, size, item, left in sorted(files, key=lambda entry: entry[0], reverse=True):
-        total += size
-        if left or (total > FOLDER_LIMIT and item.suffix == ".steps"):
-            try:
-                item.unlink()
-            except OSError:
-                pass
 
 
 class PlanShelf:
@@ -122,6 +143,7 @@ class PlanShelf:
     the application calls ``clear`` when it opens one, also the same one again."""
 
     def __init__(self):
+        self._distrusted = set()                # files behind a failed proof, until the application ends
         self.clear()
 
     def clear(self, example=None) -> None:
@@ -129,7 +151,6 @@ class PlanShelf:
 
         ``example`` names the built-in example that is opened: each opening makes a new document, the steps are the same."""
         self._example = example
-        self._trust_kept = True
         self._geometry = lambda: None
         self._document = self._state = self._working_id = self._packet = self._steps = None
         self._given = deque(maxlen=NAMES_KEPT)  # the last names given out for this project
@@ -145,11 +166,15 @@ class PlanShelf:
             self._geometry, self._state = weakref.ref(geometry), state
             self._working_id, self._packet = str(uuid4()), None
             self._given.append(self._working_id)
-        kept = [_steps_file(project.document_id)]
-        if self._example is not None:
-            kept.append(_steps_file(f"example {self._example}"))
         # The steps go along in case the plan does not fit.
-        return PlanRequest(self._working_id, self._packet, self._steps, tuple(kept), self._trust_kept)
+        kept = self._files()
+        return PlanRequest(self._working_id, self._packet, self._steps, kept, self._distrusted.isdisjoint(kept))
+
+    def _files(self) -> tuple[str, ...]:
+        if self._document is None:
+            return ()
+        names = [f"project {self._document}"] + ([] if self._example is None else [f"example {self._example}"])
+        return tuple(map(_steps_file, names))
 
     def offer(self, packet: PlanPacket | None) -> None:
         """Keep a worker's plan; one for an earlier model state has another name and is dropped, but not its steps."""
@@ -172,7 +197,7 @@ class PlanShelf:
         """Do not hand out again a plan that failed after it was applied; the next job calculates."""
         if PROOF_FAILED in str(message):
             self._state = self._packet = self._steps = None
-            self._trust_kept = False            # the files have the same steps; the next calculation replaces them
+            self._distrusted.update(self._files())      # they have the same steps; the next calculation replaces them
             self._given.clear()                 # a view that was started before cannot bring the same plan back
 
 
@@ -256,7 +281,7 @@ class PlanHandover:
             kept = self.request.kept
             for source in (None, *(kept if self.request.trust_kept else ())):
                 try:
-                    steps = self.request.steps if source is None else Path(source).read_bytes()
+                    steps = self.request.steps if source is None else _read(source)
                     self._store = None if steps is None else reuse.from_bytes(steps)
                 except SETBACKS:                # no such file, another installation, damaged, or no room for it
                     continue
@@ -297,7 +322,7 @@ class PlanHandover:
         if source is not None:
             try:
                 os.utime(source)                # used now: others are dropped first
-            except OSError:
+            except SETBACKS:
                 pass
 
     def _write(self, steps):
@@ -307,6 +332,14 @@ class PlanHandover:
             try:
                 _keep(steps, name)
             except SETBACKS:
+                pass
+
+    def forget(self):
+        """Delete the files of a model whose plan failed its proof, so that no other application trusts them either."""
+        for name in self.request.kept:
+            try:
+                os.unlink(name)
+            except SETBACKS:                    # the application does not trust them any more, whatever happens here
                 pass
 
     def adopt(self, geometry, operands, policy):

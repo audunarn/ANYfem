@@ -53,9 +53,11 @@ if importlib.util.find_spec("PySide6") is not None:
 
 
 @pytest.fixture(autouse=True)
-def _no_steps_of_other_runs(tmp_path_factory, monkeypatch):
+def _no_steps_of_other_runs(tmp_path_factory):
     """Intersection steps are kept in the user's cache folder: tests neither read nor write that."""
-    monkeypatch.setenv("ANYFEM_CACHE_DIR", str(tmp_path_factory.getbasetemp() / "cache" / uuid4().hex))
+    with pytest.MonkeyPatch.context() as own:                # not the fixture, which a test may undo
+        own.setenv("ANYFEM_CACHE_DIR", str(tmp_path_factory.getbasetemp() / "cache" / uuid4().hex))
+        yield
 
 
 def pytest_unconfigure(config):

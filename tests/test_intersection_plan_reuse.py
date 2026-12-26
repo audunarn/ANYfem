@@ -655,10 +655,24 @@ def test_a_place_that_cannot_be_written_does_not_fail_a_job(project, tmp_path, m
 def test_after_a_failed_proof_the_kept_steps_are_replaced_and_not_used(project):
     from pathlib import Path
     from anyfem.plan_handover import PROOF_FAILED
-    shelf = PlanShelf(); view(project, shelf); file = Path(shelf.request(project).kept[0]); file.write_bytes(good := file.read_bytes())
-    shelf.job_failed(f"{PROOF_FAILED}: injected"); before = file.stat().st_mtime_ns
+    shelf = PlanShelf(); view(project, shelf); file = Path(shelf.request(project).kept[0]); good = file.read_bytes()
+    shelf.job_failed(f"{PROOF_FAILED}: injected"); shelf.clear()             # opened again before the next calculation
+    assert not shelf.request(project).trust_kept and PlanShelf().request(project).trust_kept
+    file.write_bytes(good); before = file.stat().st_mtime_ns
     assert mesh(project, shelf.request(project)).execution["intersections"] == "calculated"
     assert file.stat().st_mtime_ns > before and len(file.read_bytes()) == len(good)
+
+
+def test_the_worker_deletes_the_files_behind_a_failed_proof(project, monkeypatch):
+    from pathlib import Path
+    from anyfem import thread_route
+    shelf = PlanShelf(); shelf.clear(example="cross"); shelf.offer(mesh(project, shelf.request(project)).intersection_plan)
+    files = [Path(name) for name in shelf.request(project).kept]; assert len(files) == 2 and all(file.exists() for file in files)
+    with monkeypatch.context() as patched:
+        patched.setattr(thread_route, "_genuine_proof", lambda geometry: "no proof")
+        with pytest.raises(Exception, match="reused intersection plan failed"):
+            mesh(project, shelf.request(project))
+    assert not any(file.exists() for file in files)          # so another ANYfem does not use them either
 
 
 def test_a_long_calculation_keeps_its_steps_on_the_way(project, monkeypatch, tmp_path):
@@ -667,21 +681,96 @@ def test_a_long_calculation_keeps_its_steps_on_the_way(project, monkeypatch, tmp
     again, shelf = reopened(project, tmp_path); same, both = steps_reused(view(again, shelf)[1]); assert 0 < same < both
 
 
-def test_the_folder_stays_within_its_limit_and_drops_what_was_not_used(monkeypatch):
+@pytest.fixture
+def folder(monkeypatch):
+    """A folder with room for 35 bytes: three files of 10, the first one used last, two unfinished ones and others' files."""
     import os
     from anyfem import plan_handover
-    from anyfem.plan_handover import _keep, steps_folder
     monkeypatch.setattr(plan_handover, "FOLDER_LIMIT", 35)
-    folder = steps_folder()
-    for number in range(3):
-        _keep(b"x" * 10, folder / f"{number}.steps"); os.utime(folder / f"{number}.steps", (1000 + number, 1000 + number))
-    (folder / "left.tmp").write_bytes(b"x"); os.utime(folder / "left.tmp", (1, 1)); (folder / "busy.tmp").write_bytes(b"x")
-    (folder / "note.txt").write_bytes(b"x" * 99)             # not ours
-    os.utime(folder / "0.steps", (5000, 5000))
-    _keep(b"y" * 10, folder / "new.steps")
-    assert {item.name for item in folder.iterdir()} == {"0.steps", "2.steps", "new.steps", "busy.tmp", "note.txt"}
-    _keep(b"z" * 50, folder / "large.steps")                 # one that is larger than all of it stays alone
-    assert {item.name for item in folder.iterdir()} == {"large.steps", "busy.tmp", "note.txt"}
+    folder = plan_handover.steps_folder()
+    for number, used in ((0, 5000), (1, 1001), (2, 1002)):
+        plan_handover._keep(b"x" * 10, folder / f"{number:032x}.steps"); os.utime(folder / f"{number:032x}.steps", (used, used))
+    for name in (*OTHERS, f"{9:032x}-left.tmp", f"{9:032x}-busy.tmp"):
+        (folder / name).write_bytes(b"x")
+        if "busy" not in name:
+            os.utime(folder / name, (1, 1))
+    return folder
+
+
+OTHERS = {"left.tmp", "notes.tmp", "other.steps", "note.txt"}
+
+
+def names(folder):
+    """The numbers of the kept files and the unfinished ones; nothing else was touched."""
+    found = {item.name for item in folder.iterdir()}; assert OTHERS <= found
+    return {int(name[:32], 16) if name.endswith(".steps") else name[33:] for name in found - OTHERS}
+
+
+def test_the_folder_stays_within_its_limit_and_drops_what_was_not_used(folder):
+    from anyfem.plan_handover import _keep
+    assert names(folder) == {0, 1, 2, "left.tmp", "busy.tmp"}
+    _keep(b"y" * 10, folder / f"{3:032x}.steps"); assert names(folder) == {0, 2, 3, "busy.tmp"}
+    _keep(b"y" * 11, folder / f"{2:032x}.steps"); assert names(folder) == {2, 3, "busy.tmp"}         # both versions had to fit
+    assert (folder / f"{2:032x}.steps").read_bytes() == b"y" * 11
+    _keep(b"z" * 50, folder / f"{4:032x}.steps"); assert 4 not in names(folder)
+
+
+def test_a_file_that_cannot_be_dropped_still_counts(folder, monkeypatch):
+    from pathlib import Path
+    from anyfem.plan_handover import _keep
+    unlink = Path.unlink
+
+    def busy(self, *args, **options):
+        if self.suffix == ".steps":
+            raise PermissionError("in use")
+        return unlink(self, *args, **options)
+    monkeypatch.setattr(Path, "unlink", busy)
+    _keep(b"y" * 10, folder / f"{3:032x}.steps")
+    assert names(folder) == {0, 1, 2, "busy.tmp"}            # room was made as far as possible, and nothing written
+
+
+def test_nothing_is_written_to_a_disk_that_is_nearly_full(project, folder, monkeypatch):
+    import shutil
+    from types import SimpleNamespace
+    from anyfem import plan_handover
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(free=plan_handover.FREE_SPACE + 9))
+    plan_handover._keep(b"y" * 10, folder / f"{3:032x}.steps"); assert 3 not in names(folder)
+    plan_handover._keep(b"y" * 9, folder / f"{3:032x}.steps"); assert 3 in names(folder)
+    monkeypatch.setattr(plan_handover, "FOLDER_LIMIT", 10**9); before = names(folder)
+    assert mesh(project, PlanShelf().request(project)).execution["intersections"] == "calculated" and names(folder) == before
+
+
+def test_a_file_that_is_too_large_is_not_read(project, tmp_path):
+    from pathlib import Path
+    from anyfem import plan_handover
+    shelf = PlanShelf(); view(project, shelf); file = Path(shelf.request(project).kept[0])
+    with open(file, "r+b") as stream:
+        stream.truncate(plan_handover.FILE_LIMIT + 1)
+    with pytest.raises(OSError, match="too large"):
+        plan_handover._read(file)
+    again, shelf = reopened(project, tmp_path); assert view(again, shelf)[1] == "calculated"
+
+
+def test_running_out_of_memory_beside_a_kept_file_costs_nothing(project, tmp_path, monkeypatch):
+    import os
+    view(project, PlanShelf()); again, shelf = reopened(project, tmp_path)
+
+    def full(*_args, **_options):
+        raise MemoryError
+    monkeypatch.setattr(os, "utime", full)
+    same, both = steps_reused(view(again, shelf)[1]); assert same == both
+
+
+def test_a_project_cannot_name_itself_like_an_example(project):
+    shelf = PlanShelf(); shelf.clear(example="tripod"); example = shelf.request(project).kept[1]
+    project.document_id = "example tripod"; assert example not in PlanShelf().request(project).kept
+
+
+def test_a_mesh_job_in_the_applications_process_leaves_the_files_alone(project):
+    from anyfem import plan_handover
+    settings = replace(MeshSettings.create(1., element_order="linear"), intersection_plan=PlanShelf().request(project))
+    event = final(run(MeshTaskManager(executor="thread"), project, settings))
+    assert event.kind == "completed" and not plan_handover.steps_folder().exists()
 
 
 def test_only_the_worker_touches_the_kept_files(project, monkeypatch):
