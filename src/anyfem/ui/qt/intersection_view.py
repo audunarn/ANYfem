@@ -201,7 +201,7 @@ class InternalIntersections(QObject):
             self._seen = None, None, 0.
             return
         if self._is_current():
-            if self._done or self.running:
+            if self._panels_done() or self.running:         # another thickness needs new panels, although no line moves
                 return
         elif self._key is not None:
             self.cancel()                       # for a model that is no more
@@ -212,6 +212,7 @@ class InternalIntersections(QObject):
             if not self._is_current():
                 self._key = self._model_key()   # what the view shows until the lines are there is built when it is opened
             self._hidden = True
+            self._with_panels = self._done
             self._timer.start(self.DELAY_MS)
             self._report()
 
@@ -425,18 +426,20 @@ class InternalIntersections(QObject):
             nothing = not result.complete and result.panels is None             # neither a plan nor a survey
             if nothing and self._current is None:
                 self._shared = result                       # it says why, should the lines beside the project be of no use
-            if nothing and (self._done or self._has_saved()):
+            known = self._done and not self._failed
+            if nothing and (known or self._has_saved()):
                 self._fail("the crossings could not be calculated")             # the lines that are known stay
                 return
-            if self._done and (self._current.complete or not result.complete):
+            if known and (self._current.complete or not result.complete):
                 result = replace(self._current, panels=result.panels)           # asked for the panels only
-            self._failed = nothing
+            self._failed, self._failure = nothing, None
             self._finish(result)
         else:
+            self._shared = None
             self._fail(result)
 
     def _fail(self, message):
-        if self._done:                      # the lines are known; only the panels were asked for
+        if self._done and not self._failed:                      # the lines are known; only the panels were asked for
             self._finish(replace(self._current, panels=PanelView(error=str(message))))
             return
         self._failed, self._failure = True, str(message)

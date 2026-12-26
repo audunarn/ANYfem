@@ -739,3 +739,63 @@ def test_a_result_for_a_closed_window_waits_for_no_mouse_button(window, qapp, ah
     window.set_model_colour_mode("intersections"); ahead._show(); idle(qapp, .1); assert len(asked) > 2
     monkeypatch.setattr(window, "_closing", True); idle(qapp, .05); del asked[:]
     idle(qapp, .1); assert not asked
+
+
+def sections_in_use(window):
+    from anyfem.model.sections import PlateSection
+    material = next(iter(window.project.materials))
+    for name in "PQ":
+        window.run(cmd.AddPlateSection(PlateSection(name, .01, material)))
+    faces = list(window.project.geometry.faces)
+    for face in faces:
+        window.run(cmd.AssignPlate(face, "P"))
+    return faces, lambda section, value: window.run(cmd.AddPlateSection(PlateSection(section, value, material)))
+
+
+def test_the_panels_are_calculated_ahead_again_after_another_thickness(window, qapp, ahead, held):
+    from dataclasses import replace
+    from anyfem.presentation.intersections import geometry_intersections
+    from anyfem.presentation.panels import PanelView
+    crossing(window); faces, thickness = sections_in_use(window); wait(qapp, lambda: held, 5); del held[:-1]
+    lines, first, second = geometry_intersections(window.project), PanelView(), PanelView()
+    ahead._received(held[0], replace(lines, panels=first)); idle(qapp); assert len(held) == 1 and ahead.panels is first
+    thickness("Q", .02); idle(qapp); assert len(held) == 1                       # a section that is not in use
+    thickness("P", .02); wait(qapp, lambda: len(held) == 2, 5)
+    ahead._received(held[1], replace(lines, panels=second)); idle(qapp); assert len(held) == 2
+    window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1 and ahead.panels is second
+    window.set_model_colour_mode("default"); thickness("P", .03); wait(qapp, lambda: len(held) == 3, 5)
+    ahead._received(held[2], "it broke"); idle(qapp); assert len(held) == 3       # once; the lines stay
+    window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1 and not note(window)
+
+
+@pytest.mark.parametrize("looked", [False, True])
+@pytest.mark.parametrize("then", ["survey", "nothing", "error"])
+def test_a_later_result_replaces_a_failed_calculation_and_its_message(window, qapp, ahead, held, tmp_path, then, looked):
+    from dataclasses import replace
+    from anyfem.presentation.intersections import geometry_intersections, topology_intersections
+    from anyfem.presentation.panels import PanelView
+    crossing(window); faces, thickness = sections_in_use(window); wait(qapp, lambda: held, 5)
+    look = lambda: (window.set_model_colour_mode("intersections"), window.set_model_colour_mode("default"))
+    ahead._received(held[-1], "it broke")
+    if looked: look()
+    count = len(held); thickness("P", .02); wait(qapp, lambda: len(held) > count, 5)
+    ahead._received(held[-1], {"survey": replace(geometry_intersections(window.project), complete=False, note="two plates overlap", panels=PanelView()),
+                               "nothing": replace(topology_intersections(window.project), complete=False, note="another reason"), "error": "another reason"}[then])
+    window.set_model_colour_mode("intersections")
+    assert len(joints(window)) == (then == "survey") and "it broke" not in note(window)
+    assert ("two plates overlap" if then == "survey" else "another reason") in note(window) and ahead._failed == (then != "survey")
+
+
+def test_a_survey_replaces_saved_lines_after_a_failed_calculation(window, qapp, ahead, held, tmp_path):
+    from dataclasses import replace
+    from anyfem.presentation.intersections import geometry_intersections
+    from anyfem.presentation.panels import PanelView
+    crossing(window); faces, thickness = sections_in_use(window)
+    wait(qapp, lambda: held, 5); ahead._received(held[-1], geometry_intersections(window.project))
+    path = tmp_path / "a.anyfem"; window.save_project(path=str(path)); window.new_project(); del held[:]; window.open_project(str(path))
+    wait(qapp, lambda: held, 5); ahead = window._intersection_view; ahead._received(held[-1], "it broke")
+    window.set_model_colour_mode("intersections"); assert "could not be calculated again" in note(window); window.set_model_colour_mode("default")
+    count = len(held); thickness("P", .02); wait(qapp, lambda: len(held) > count, 5)
+    ahead._received(held[-1], replace(geometry_intersections(window.project), complete=False, note="two plates overlap", panels=PanelView()))
+    window.set_model_colour_mode("intersections"); assert note(window) == "two plates overlap" and not ahead._failed
+    window.save_project(); [file] = tmp_path.glob("a*/intersections.lines"); assert b"it broke" not in file.read_bytes() and b"two plates overlap" in file.read_bytes()
