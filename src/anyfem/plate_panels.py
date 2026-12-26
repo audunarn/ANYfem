@@ -310,7 +310,7 @@ def place_tolerance(arrangements):
     return max((10 * float(item.world_tolerance) for item in arrangements.values()), default=1e-8)
 
 
-def _corners(geometry, arrangements, surfaces, tolerance):
+def _corners(geometry, arrangements, surfaces, tolerances):
     """Corners of warped plates on flat ones, as contacts.
 
     The plan has a warped plate with four straight sides only when it lies on one side of every flat plate.  Then it can
@@ -322,25 +322,33 @@ def _corners(geometry, arrangements, surfaces, tolerance):
         return []
     normals = np.array([surfaces[face].normal(None) for face in flat])
     offsets = np.einsum("ij,ij->i", normals, np.array([arrangements[face].support.origin for face in flat], dtype=float))
-    corners = {vertex for face in warped for use in geometry.faces[face].loop
-               for vertex in (geometry.edges[use.edge].start, geometry.edges[use.edge].end)}
+    near_flat, corners = np.array([tolerances[face] for face in flat]), {}
+    for face in warped:                             # corner -> tolerance of the largest warped plate there
+        ring = {vertex for use in geometry.faces[face].loop for vertex in (geometry.edges[use.edge].start, geometry.edges[use.edge].end)}
+        size = np.ptp([geometry.vertices[vertex].position for vertex in ring], axis=0)
+        near = 10 * geometry.tolerance.effective_length(float(np.linalg.norm(size)))
+        corners.update({vertex: max(near, corners.get(vertex, 0.)) for vertex in ring})
     found = []
     for vertex in sorted(corners):
         point = tuple(map(float, geometry.vertices[vertex].position))
-        near = np.flatnonzero(np.abs(normals @ point - offsets) <= tolerance)
+        near = np.flatnonzero(np.abs(normals @ point - offsets) <= np.maximum(near_flat, corners[vertex]))
         if len(near):
             found.append((point, tuple(flat[index] for index in near), ()))
     return found
 
 
-def same_places(points, tolerance):
-    """Numbers for points, equal only for points within ``tolerance`` of one of them in every coordinate."""
+def same_places(points, tolerance, groups=None):
+    """Numbers for points, equal only for points within ``tolerance`` of one of them in every coordinate.
+
+    Points of different ``groups`` are different places; ``tolerance`` may then be a list, with one value per group.
+    """
     points = np.asarray(points, dtype=float).reshape(-1, 3)
-    numbers, count = np.zeros(len(points), dtype=np.int64), 0
+    tolerance = np.broadcast_to(np.asarray(tolerance, dtype=float), len(points))
+    numbers, count = np.zeros(len(points), dtype=np.int64) if groups is None else np.asarray(groups, dtype=np.int64), 0
     while len(points):
         for axis in range(3):                   # again until nothing changes: only points of one place may link two others
             order = np.lexsort((points[:, axis], numbers))
-            steps = ((np.diff(points[order, axis], prepend=points[order[:1], axis]) > tolerance)
+            steps = ((np.diff(points[order, axis], prepend=points[order[:1], axis]) > tolerance[order])
                      | (np.diff(numbers[order], prepend=numbers[order[:1]]) > 0))
             numbers[order] = np.cumsum(steps)
         found = int(numbers.max()) + 1
@@ -352,11 +360,12 @@ def same_places(points, tolerance):
     starts = np.flatnonzero(np.diff(numbers[order], prepend=-1))
     long = np.zeros(len(starts), dtype=bool)
     if len(starts):
-        long = np.any(np.maximum.reduceat(points[order], starts) - np.minimum.reduceat(points[order], starts) > tolerance, axis=1)
+        long = np.any(np.maximum.reduceat(points[order], starts) - np.minimum.reduceat(points[order], starts)
+                      > tolerance[order[starts], None], axis=1)
     for group in np.flatnonzero(long).tolist():
         left = np.flatnonzero(numbers == group)
         while len(left):
-            near = np.all(np.abs(points[left] - points[left[0]]) <= tolerance, axis=1)
+            near = np.all(np.abs(points[left] - points[left[0]]) <= tolerance[left[0]], axis=1)
             numbers[left[near]] = count
             left, count = left[~near], count + 1
     return numbers.tolist()
@@ -564,6 +573,22 @@ def divided_plates(geometry, plan) -> dict:
     return found
 
 
+def _connected(parts):
+    """A number per plate, the same for plates that continue each other in one surface."""
+    parent = {face: face for face in parts}
+
+    def root(face):
+        while parent[face] != face:
+            parent[face] = parent[parent[face]]
+            face = parent[face]
+        return face
+
+    for face, paths in parts.items():
+        for other in {other for path in paths for other in path.seam_to if other in parent}:
+            parent[root(face)] = root(other)
+    return {face: root(face) for face in parts}
+
+
 def find_panels(project, geometry, plan, divided=None) -> PanelSet:
     """The panels of every plate of ``geometry``, a copy of the project's own model, from its plan or survey."""
     own = {number: {use.edge for loop in (face.loop, *face.holes) for use in loop} for number, face in geometry.faces.items()}
@@ -578,19 +603,24 @@ def find_panels(project, geometry, plan, divided=None) -> PanelSet:
     flat_relations = {}
     parts = {face: _paths(item, own[face], faces_of, beams, surfaces, flat_relations) for face, item in arrangements.items()}
 
-    # One number per place, also for the same place on another plate.
+    # One number per place, also for the same place on a plate that continues this one.
     contacts = [(contact.position, (contact.face_id,), tuple(sorted({member for member, _ in contact.member_parameters})))
                 for contact in plan.contacts]
     contacts += [(contact.position, contact.face_ids, ()) for contact in plan.face_contacts]
-    tolerance = place_tolerance(arrangements)
-    contacts += _corners(geometry, arrangements, surfaces, tolerance)
+    # Each plate has its own tolerance, so that a large plate somewhere in the model changes nothing on a small one.
+    tolerances = {face: 10 * float(item.world_tolerance) for face, item in arrangements.items()}
+    contacts += _corners(geometry, arrangements, surfaces, tolerances)
     paths = [path for found in parts.values() for path in found]
+    group = _connected(parts)
+    wide = defaultdict(float)
+    for face, number in group.items():
+        wide[number] = max(wide[number], tolerances[face])
+    groups = [group[face] for face, found in parts.items() for _path in found for _ in range(3)]
     places = [point for path in paths for point in (path.line.points[0], path.line.points[-1], path.line.points[len(path.line.points) // 2])]
-    numbers = same_places(places + [contact[0] for contact in contacts], tolerance)
+    numbers = same_places(places, [wide[number] for number in groups], groups)
     for index, path in enumerate(paths):
         path.ends = tuple(numbers[3 * index:3 * index + 2])
         path.middle = None if len(path.line.points) == 2 else numbers[3 * index + 2]
-    contact_places = numbers[3 * len(paths):]
     roles = _roles(beams, parts, surfaces)
     for face, found in parts.items():
         for path in found:
@@ -638,13 +668,17 @@ def find_panels(project, geometry, plan, divided=None) -> PanelSet:
 
     # The planner ties a point inside a plate to the outline with helper cuts; these, and seams that were joined,
     # are not lines of the panel.
-    reached = {face: {end for index, path in enumerate(found)
-                      if path.line.kind != "helper" and (face, index) not in joined for end in path.ends}
-               for face, found in parts.items()}
+    reached = {}
     touched = defaultdict(list)                     # plate -> points inside it that no line reaches
-    for place, (position, faces, members) in zip(contact_places, contacts):
+    for position, faces, members in contacts:
         for face in faces:
-            if face in parts and place not in reached[face]:
+            if face not in parts:
+                continue
+            if face not in reached:
+                reached[face] = np.array([path.line.points[end] for index, path in enumerate(parts[face])
+                                          if path.line.kind != "helper" and (face, index) not in joined for end in (0, -1)],
+                                         dtype=float).reshape(-1, 3)
+            if not np.any(np.all(np.abs(reached[face] - np.asarray(position, dtype=float)) <= tolerances[face], axis=1)):
                 touched[face].append((position, bool(members)))
     unknown = _unknown_plates(geometry, plan, parts, surfaces, bool(beams.edges))
     cell_paths = {}

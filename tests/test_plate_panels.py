@@ -569,6 +569,24 @@ def test_a_shallow_spline_is_drawn_where_it_is(pulls):
         assert np.linalg.norm(drawn[:-1] + part[:, None] * steps - place, axis=1).min() < .0095
 
 
+@pytest.mark.parametrize("size, offset, relative", [(75., 3e-6, 1e-8), (10000., 5e-8, None)])
+@pytest.mark.parametrize("beside", [False, True])
+def test_a_large_plate_does_not_hide_a_contact_on_a_small_one(size, offset, relative, beside):
+    from anygeometry import GeometryModel
+    p = model()
+    if relative:
+        p.geometry = GeometryModel(tolerance=replace(p.geometry.tolerance, relative_length=relative))
+    deck = plate(p, DECK); supported(p); s = offset                     # a warped plate stands on the deck beside its corner
+    ring = points(p, ((s, s, 0), (2, .5, 1), (2, 1.5, 2), (.5, 1.5, 1.5)))
+    p.geometry.add_face([p.geometry.add_line(ring[i], ring[(i + 1) % 4]) for i in range(4)])
+    assert {panel.status for panel in of(geometry_intersections(p).panels, deck)} == {"refused"}
+    if beside:                                                              # in the plane of the deck, at its short side
+        plate(p, ((4, 0, 0), (4 + size, 0, 0), (4 + size, 2, 0), (4, 2, 0)))
+    else:
+        plate(p, ((0, 0, -50), (size, 0, -50), (size, size, -50), (0, size, -50)))
+    assert {panel.status for panel in of(geometry_intersections(p).panels, deck)} == {"refused"}
+
+
 def test_a_far_plate_does_not_loosen_the_tolerance():
     from anygeometry import GeometryModel
     p = model(); p.geometry = GeometryModel(tolerance=replace(p.geometry.tolerance, length=1e-11, relative_length=1e-13))
