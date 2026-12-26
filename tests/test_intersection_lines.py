@@ -160,3 +160,14 @@ def test_lines_with_more_points_than_a_window_can_draw_at_once_are_not_kept(tmp_
         patch.setattr("anyfem.io.intersection_lines.POINTS_LIMIT", 10 ** 6); assert save_lines(path, "hash", found)
     assert load_lines(path, "hash", shared) is None
     assert save_lines(path, "hash", replace(shared, plate_lines=(np.zeros((POINTS_LIMIT, 3)),))) and load_lines(path, "hash", shared)
+
+
+def test_a_result_that_is_too_large_is_refused_before_it_is_copied(tmp_path):
+    class Line:
+        def __len__(self):
+            return 2
+
+        def __array__(self, *given, **named):
+            pytest.fail("copied")
+    for name in ("plate_lines", "beam_lines", "unknown_edges"):
+        assert not save_lines(tmp_path / "m.anyfem", "hash", replace(IntersectionSet(), **{name: (Line(),) * (LINES_LIMIT + 1)}))

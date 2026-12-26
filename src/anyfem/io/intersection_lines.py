@@ -40,12 +40,38 @@ def same_lines(key, other) -> bool:
     return key is not None and other is not None and key[0] is other[0] and key[1:] == other[1:]
 
 
+class SavedLines:
+    """The lines beside the open project: where they are, and for which states of the model they are right."""
+
+    def __init__(self, path, model_hash, project):
+        self.path, self.model_hash = path, model_hash
+        self.key, self.states = lines_key(project), {model_hash}
+
+    def follow(self, project, model_hash) -> bool:
+        """Whether the lines are those of this state, asked after each edit: nothing was edited that moves a line, or it was undone."""
+        key = lines_key(project)
+        if same_lines(self.key, key):
+            self.states.add(model_hash)
+        elif model_hash in self.states:
+            self.key = key
+        else:
+            return False
+        return True
+
+    def load(self, project, model_hash, shared):
+        return load_lines(self.path, self.model_hash, shared) if self.follow(project, model_hash) else None
+
+
 def lines_file(project_path) -> Path:
     return ArtifactStore(project_path).root / "intersections.lines"
 
 
 def save_lines(project_path, model_hash: str, found) -> bool:
     """Write the finished lines of this model state; False when that was not possible."""
+    lines = [line for name in _LINES for line in getattr(found, name)]
+    single = sum(len(getattr(found, name)) for name in _POINTS)
+    if len(lines) + single > LINES_LIMIT or sum(map(len, lines)) + single > POINTS_LIMIT:
+        return False
     sizes, points, counts = [], [], {}
     for name in _LINES + _POINTS:
         lines = getattr(found, name) if name in _LINES else [getattr(found, name)]
@@ -57,8 +83,7 @@ def save_lines(project_path, model_hash: str, found) -> bool:
                          **{name: counts[name] for name in _LINES}}).encode("utf-8")
     rest = b"".join((len(header).to_bytes(8, "little"), header, np.array(sizes, dtype="<i8").tobytes(),
                      *(line.tobytes() for line in points)))
-    drawn = sum(counts[name] for name in _LINES) + sum(sizes[-len(_POINTS):])
-    if len(header) > HEADER_LIMIT or _START + len(rest) > SIZE_LIMIT or drawn > LINES_LIMIT or sum(sizes) > POINTS_LIMIT:
+    if len(header) > HEADER_LIMIT or _START + len(rest) > SIZE_LIMIT:
         return False
     destination = lines_file(project_path)
     try:

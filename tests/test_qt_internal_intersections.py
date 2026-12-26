@@ -337,12 +337,12 @@ def test_live_calculation_takes_over_a_requested_one(window, qapp, held):
 
 def test_leaving_the_view_before_the_start_leaves_a_usable_button(window, qapp, monkeypatch):
     from anyfem.ui.qt import intersection_view as module
-    monkeypatch.setattr(InternalIntersections, "DELAY_MS", 30)
-    monkeypatch.setattr(module, "IntersectionWorker", lambda snapshot: pytest.fail("started outside the view"))
+    started = []; monkeypatch.setattr(InternalIntersections, "DELAY_MS", 30)
+    monkeypatch.setattr(module, "IntersectionWorker", lambda *given: started.append(given))
     crossing(window); button = window.panels["Visualization"].calculate_intersections
     window.set_model_colour_mode("intersections"); assert not button.isEnabled()
     window.set_model_colour_mode("default"); settle(qapp)
-    assert button.isEnabled() and window._intersection_view.worker is None
+    assert button.isEnabled() and window._intersection_view.worker is None and not started
 
 
 def test_an_edit_in_another_view_retires_the_request_and_frees_the_button(window, qapp, held):
@@ -568,8 +568,13 @@ def test_saved_lines_go_along_to_a_new_name_before_they_were_looked_at(window, q
 
 
 @pytest.mark.parametrize("look", [False, True])
-def test_saved_lines_are_there_again_after_an_undo(window, qapp, held, tmp_path, look):
+@pytest.mark.parametrize("section", [False, True])
+def test_saved_lines_are_there_again_after_an_undo(window, qapp, held, tmp_path, look, section):
+    from anyfem.model.sections import PlateSection
     window.panels["Visualization"].live_intersections.click(); saved_crossing(window, held, qapp, tmp_path / "a.anyfem")
+    if section:                                                         # it moves no line, and stays
+        with window.session.transaction("section"):
+            window.project.plate_sections["P"] = PlateSection("P", .01, next(iter(window.project.materials)))
     window.run(cmd.AddPoint(9, 9, 9))
     if look:
         window.set_model_colour_mode("intersections"); assert not joints(window); window.set_model_colour_mode("default")
@@ -610,6 +615,17 @@ def test_a_job_that_starts_just_before_the_calculation_ahead_goes_first(window, 
     ahead._watch.stop()
     with monkeypatch.context() as patch:
         patch.setattr(type(window.mesh_task_manager), "busy", property(lambda self: True))
+        ahead._timer.stop(); ahead._start(); assert not launched and not ahead.running
+    ahead._start(); assert len(launched) == 1; ahead.worker = None
+
+
+def test_a_start_that_was_armed_in_the_view_waits_for_a_job_after_leaving_the_model(window, qapp, ahead, monkeypatch):
+    launched = []; monkeypatch.setattr(ahead, "_launch", lambda worker: launched.append(worker) or worker); ahead._watch.stop()
+    monkeypatch.setattr(InternalIntersections, "DELAY_MS", 10 ** 6); crossing(window); window.set_model_colour_mode("intersections")
+    assert ahead._timer.isActive() and not ahead._hidden
+    monkeypatch.setattr(window, "_view_mode", "mesh")                   # the colour mode of the model stays
+    with monkeypatch.context() as patch:
+        patch.setattr(type(window.job_manager), "active_job_id", property(lambda self: "job"))
         ahead._timer.stop(); ahead._start(); assert not launched and not ahead.running
     ahead._start(); assert len(launched) == 1; ahead.worker = None
 

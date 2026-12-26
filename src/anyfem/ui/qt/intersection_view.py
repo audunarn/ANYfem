@@ -11,7 +11,7 @@ from PySide6.QtGui import QGuiApplication
 from ...presentation.colour_modes import PLAN_MODES
 from ...presentation.intersections import IntersectionSet, SharedIntersections, topology_intersections
 from ...presentation.panels import PanelView
-from ...io.intersection_lines import lines_key, load_lines, same_lines, save_lines
+from ...io.intersection_lines import SavedLines, lines_key, same_lines, save_lines
 from ...plan_handover import PlanPacket, plan_shelf
 from ...structural_preparation import StructuralPreparationError
 from .geometry_cleaner import DiagnosisWorker, _retain_worker, connect_worker_shutdown
@@ -241,12 +241,9 @@ class InternalIntersections(QObject):
         return replace(self._current, panels=None, note=note)
 
     def _beside_project(self, shared):
-        """The lines saved with the project, if they are those of the present model: nothing was edited that moves a line, or it was
-        undone."""
-        path, model, key = getattr(self.app, "_saved_lines", None) or (None,) * 3
-        if not self._matches(key) and model != self.app.session.revision.model_hash:
-            return None
-        return load_lines(path, model, shared)
+        """The lines saved with the project, if they are those of the present model."""
+        saved = getattr(self.app, "_saved_lines", None)
+        return None if saved is None else saved.load(self.app.project, self.app.session.revision.model_hash, shared)
 
     def save(self, path):
         """Put the lines beside the saved project, if they are those of the present model."""
@@ -256,7 +253,7 @@ class InternalIntersections(QObject):
         else:                                   # not looked at since the project was opened
             found = self._beside_project(IntersectionSet())
         if found is not None and save_lines(path, model, found):
-            self.app._saved_lines = path, model, self._model_key()          # another place, or another thickness
+            self.app._saved_lines = SavedLines(path, model, self.app.project)                   # another place or state
 
     @property
     def live(self):
@@ -348,7 +345,7 @@ class InternalIntersections(QObject):
             self._asked = self._with_panels = False
             self._report()                      # shown again, the view starts anew or waits for the button
             return
-        if self._hidden and not self._shown() and (self._job_running() or self._seen[1] is not self.app.session.revision):
+        if not self._shown() and (self._job_running() or self._hidden and self._seen[1] is not self.app.session.revision):
             self._report()                      # a job or an edit came first; ``_look`` starts again after it
             return
         if _mouse_buttons() != Qt.NoButton:
