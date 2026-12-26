@@ -196,7 +196,7 @@ def test_no_process_can_be_started(helped, monkeypatch):
 def test_a_cancelled_calculation_ends_its_helpers(helped, monkeypatch):
     slowly(monkeypatch); asked = []
     answer = TEAM._answer
-    monkeypatch.setattr(TEAM, "_answer", lambda *args: (asked.append(1), answer(*args)))
+    monkeypatch.setattr(TEAM, "_answer", lambda *args: asked.append(1) or answer(*args))
     model, store = grid(), IntersectionReuse()
     filled(model, store, cancellation_check=lambda: bool(asked))
     assert asked and helped[0].started                                  # the fixture looks at the processes
@@ -256,6 +256,23 @@ def test_steps_that_were_finished_stay_so(project):
     from anyfem.plan_handover import _keep
     _keep(request.steps, request.kept[0], False); assert view(project, PlanShelf())[1].startswith("calculated (")
     assert _read(request.kept[0])[1] is True                            # all steps were known; now the file says so
+
+
+def test_late_steps_of_an_older_calculation_leave_finished_ones_finished(project):
+    from anyfem.plan_handover import PlanHandover, PlanPacket, _keep, _read
+    shelf = PlanShelf(); older = shelf.request(project)
+    late = PlanHandover(older, send=lambda _packet: None); assert late._open()       # nobody has finished anything yet
+    view(project, shelf)
+    steps = shelf.request(project).steps
+    shelf.interim(PlanPacket(older.working_id, None, None, steps + b"more", finished=False))
+    assert shelf.request(project).finished and shelf.request(project).steps == steps + b"more"
+
+    late._kept_at -= 1e6; late._interim(b"unfinished"); assert _read(older.kept[0]) == (steps, True)
+    _keep(b"unfinished", older.kept[0], False)
+    late._kept_at -= 1e6; late._interim(b"further"); assert _read(older.kept[0]) == (b"further", False)
+
+    edited = PlanHandover(replace(shelf.request(project), steps=steps), send=lambda _packet: None); assert not edited._open()
+    edited._kept_at -= 1e6; edited._interim(b"all and more"); assert _read(older.kept[0]) == (b"all and more", True)
 
 
 def shared_job(*, project, progress, cancellation_token=None):

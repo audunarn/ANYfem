@@ -103,6 +103,14 @@ def _read(path) -> tuple[bytes, bool]:
 _MARKS = (b"\0", b"\1")                         # the first byte of a file: unfinished, finished
 
 
+def _is_finished(path) -> bool:
+    try:
+        with open(path, "rb") as stream:
+            return stream.read(1) == _MARKS[True]
+    except OSError:
+        return False
+
+
 def _make_room(folder, needed, spare) -> bool:
     """Whether ``needed`` more bytes fit into the folder, after dropping what is left over or was used longest ago."""
     files = []
@@ -206,7 +214,8 @@ class PlanShelf:
         drops old steps, far beyond the 5 MB of our largest model.)"""
         more = len(packet.steps) - len(self._steps or b"")
         if packet.working_id in self._given and (more > 0 or more == 0 and not self._finished):
-            self._steps, self._finished = packet.steps, False
+            self._finished = self._finished and self._steps is not None        # one calculation has finished since
+            self._steps = packet.steps
 
     def job_failed(self, message) -> None:
         """Do not hand out again a plan that failed after it was applied; the next job calculates."""
@@ -244,6 +253,7 @@ class PlanHandover:
         self._searched = self._adopted = False
         self._files = ()                        # where steps of this job are to be kept
         self._new = False                       # whether there are steps that the project's own file may lack
+        self._began_finished = False            # whether this job adds to the steps of a finished calculation
         self._kept_at = time.monotonic()
 
     @property
@@ -331,6 +341,7 @@ class PlanHandover:
                     break
             else:                               # nothing found; steps that are not trusted may be of a changed example
                 self._files, finished = (kept if self.request.trust_kept else kept[:1]), False
+            self._began_finished = finished
             self._new = self._new or not finished                   # the file may lack them, or their mark
             self._earlier = bool(self._store)   # not None and not empty
             if self._store is None:
@@ -357,7 +368,7 @@ class PlanHandover:
     def _interim(self, steps):
         self._send(PlanPacket(self.request.working_id, None, None, steps, finished=False))
         if time.monotonic() - self._kept_at >= KEEP_SECONDS:
-            self._write(steps, finished=False)
+            self._write(steps, finished=self._began_finished)
 
     def _found(self, source):
         """The steps came from this file, or from the application (None).  The file of an example is written only by jobs
@@ -376,10 +387,13 @@ class PlanHandover:
                 pass
 
     def _write(self, steps, finished=True):
-        """Keep the steps for the next time the project is opened; the job does not depend on it."""
+        """Keep the steps for the next time the project is opened; the job does not depend on it.  Unfinished ones do not
+        replace those that another job has finished in the meantime."""
         self._kept_at, self._new = time.monotonic(), False
         for name in self._files:
             try:
+                if not finished and _is_finished(name):
+                    continue
                 _keep(steps, name, finished)
             except SETBACKS:
                 pass

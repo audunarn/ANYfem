@@ -130,7 +130,8 @@ class _Team:
     def _serve(self, work, helpers):
         """The thread that listens to the helpers until all are gone, or until ``close``."""
         open_ones = set(helpers)
-        while open_ones and not self._over:     # Windows: a helper that was ended while it started closes no pipe
+        while open_ones and not self._over:     # Windows: a helper that was ended while it started closes no pipe,
+                                                # and its end stays open until this process, with its one job, ends
             for connection in wait(list(open_ones), .2):
                 try:
                     question = connection.recv()
