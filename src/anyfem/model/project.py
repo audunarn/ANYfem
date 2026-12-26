@@ -1481,12 +1481,15 @@ class Project:
     def beam_edges(self) -> List[int]:
         return sorted(self.edge_sections)
 
-    def _beam_attached_face_ids(self, edge_id: int, samples: Any) -> tuple[int, ...]:
+    def _beam_attached_face_ids(
+        self, edge_id: int, samples: Any, near: Any = None
+    ) -> tuple[int, ...]:
         """Faces that define a beam's section frame (first one wins).
 
         Faces that use the line come first (sorted); a line that is not part
         of any face topology takes the faces its midpoint lies on within the
-        geometry's surface tolerance.
+        geometry's surface tolerance. ``near`` may give the faces to look at
+        for a point: all that can hold it, so that the answer is the same.
         """
 
         import numpy as np
@@ -1495,7 +1498,7 @@ class Project:
         if not face_ids:
             midpoint = 0.5 * (samples[0] + samples[-1])
             attached: list[int] = []
-            for face_id in sorted(self.geometry.faces):
+            for face_id in sorted(self.geometry.faces if near is None else near(midpoint)):
                 _point, _uv, distance = self.geometry.project_to_face(
                     face_id, midpoint
                 )
@@ -1517,7 +1520,7 @@ class Project:
             face_ids = tuple(attached)
         return face_ids
 
-    def beam_section_frame(self, edge_id: int) -> tuple[Any, Any, Any]:
+    def beam_section_frame(self, edge_id: int, *, near: Any = None) -> tuple[Any, Any, Any]:
         """Return unit beam-axis, local-y and local-z vectors for one line.
 
         Local z is the web direction. By default it follows the first attached
@@ -1527,12 +1530,12 @@ class Project:
         """
 
         axis, local_y, local_z, _side, _faces = self._beam_section_frame_parts(
-            int(edge_id)
+            int(edge_id), near
         )
         return axis, local_y, local_z
 
     def _beam_section_frame_parts(
-        self, edge_id: int
+        self, edge_id: int, near: Any = None
     ) -> tuple[Any, Any, Any, Any, tuple[int, ...] | None]:
         """Frame plus the unrotated stiffener side and the attached faces.
 
@@ -1558,7 +1561,7 @@ class Project:
         if section.web_direction is not None:
             local_z = np.asarray(section.web_direction, dtype=float)
         else:
-            face_ids = self._beam_attached_face_ids(int(edge_id), samples)
+            face_ids = self._beam_attached_face_ids(int(edge_id), samples, near)
             if face_ids:
                 local_z = np.asarray(
                     self.geometry.face_normal(face_ids[0], 0.5, 0.5), dtype=float

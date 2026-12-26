@@ -45,9 +45,9 @@ Shows the plate panels of the model before it is meshed: the fields between the 
 
 No buckling is calculated, and nothing is stored in the project. Click a panel for its size, thickness, sides and all its reasons. A plate for which the panels could not be found is grey.
 
-Two plates in one plane that share an edge form one panel when no beam or other plate lies on that edge. The seams of a pipe do not divide it either. A beam that ends inside a panel does not divide it.
+Two plates in one plane that share an edge form one panel when no beam or other plate lies on that edge. An angle below 0.0000001 radians (0.1 mm on 1 km) counts as one plane. The seams of a pipe do not divide it either. A beam that ends inside a panel does not divide it.
 
-Sides along a beam are coloured by role. Where two beams meet on a plate, one with a profile at least 1.5 times as deep is the **girder** and the other the **stiffener**. A beam that carries one beam and is carried by a deeper one is shown as a girder. With less difference, without a section, or with a profile that is turned to neither 0 nor 90 degrees, the role is unclear. This does not change the status of the panel. A beam that meets no other beam on the plate has its own colour.
+Sides along a beam are coloured by role. Where two beams meet on a plate, one with a profile at least 1.5 times as deep is the **girder** and the other the **stiffener**. A beam that carries one beam and is carried by a deeper one is shown as a girder. Depth is measured square to the plate, with the web direction that the model gives the beam. With less difference, without a section, or with a web that leans more than 5 degrees, the role is unclear. This does not change the status of the panel. A beam that meets no other beam on the plate has its own colour.
 
 Panels on a freely curved plate are always refused. If the model has beams, they are unclear as well, since a crossing with the part that bulges past the outline can be missed. Panels in an unknown state are never shown as ready.
 

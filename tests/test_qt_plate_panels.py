@@ -101,6 +101,20 @@ def test_manual_calculation_follows_the_same_switch_and_button(window, qapp, hel
     assert len(held) == 1 and not note(window)                          # the lines came with the panels
 
 
+def test_an_edit_undone_while_it_was_calculated_keeps_the_panels(window, qapp, held):
+    crossing(window); faces = sorted(window.project.geometry.faces)
+    window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    view, before = window._intersection_view, window._intersection_view.panels
+    for late in (geometry_intersections(window.project), "worker stopped"):
+        window.project.face_sections[faces[0]] = "Q"; count = len(held)
+        window.show_geometry(); wait(qapp, lambda: len(held) == count + 1, 5)
+        view._started_sections = view._section_state()                      # what the worker was given
+        del window.project.face_sections[faces[0]]; window.show_geometry()
+        assert view.panels is before
+        view._received(held[-1], late)
+        assert view.panels is before and shown(window) == {COLOURS["refused"]} and view.worker is None
+
+
 def test_a_failure_is_stated_and_not_retried(window, qapp, held):
     crossing(window); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5)
     deliver(window, held[0], "worker stopped")

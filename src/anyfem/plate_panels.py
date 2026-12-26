@@ -27,8 +27,11 @@ __all__ = ["GIRDER_DEPTH_RATIO", "KNUCKLE_COSINE", "Panel", "PanelLine", "PanelS
 KNUCKLE_COSINE = math.cos(math.radians(20.))
 #: Where two beams cross on a plate, one that is this much deeper carries the other.
 GIRDER_DEPTH_RATIO = 1.5
-SAME_DIRECTION = 1e-7               # sine of the angle
-BEAMS_ALIGNED = 1e-3                # sine of the angle
+#: Plates that share an edge lie in one plane up to this angle (its sine): .1 mm on 1 km, far below any built plate, and
+#: above the rounding of coordinates in a file.
+SAME_DIRECTION = 1e-7
+BEAMS_ALIGNED = 1e-6                # sine of the angle
+SQUARE = math.cos(math.radians(5.))         # a web or flange within this of the plate's normal has a depth on it
 BEAMS_CONTINUE = .94                # cosine: of two beams that end in one point
 CURVE_POINTS = 17
 _STATIONS = np.linspace(0., 1., CURVE_POINTS)
@@ -41,6 +44,7 @@ class PanelLine:
     points: tuple                   # two for a straight line
     plates: tuple = ()              # the other plates that meet here at an angle
     beams: tuple = ()               # geometry edges of the beams
+    plate: int = 0                  # the plate that it lies on
     role: str = ""                  # of the beams on this plate: girder | stiffener | equal, "" when they cross no other
 
 
@@ -132,7 +136,7 @@ class _Surface:
             return "unknown"
         cosine = _dot(one, two)
         if _sine(one, two) > SAME_DIRECTION:
-            return "knuckle" if abs(cosine) >= KNUCKLE_COSINE else "plate"
+            return "knuckle" if abs(cosine) > KNUCKLE_COSINE + 1e-12 else "plate"
         if self.flat and other.flat:
             return "seam"
         same = (self.kind is other.kind and cosine > 0 and _sine(self.axis, other.axis) <= SAME_DIRECTION
@@ -167,26 +171,53 @@ class _Beams:
         for use in geometry.member_edge_uses.values():
             self.edges[use.member_id].append(use.edge_id)
             self.on_edge[use.edge_id].append(use.member_id)
-        self._project, self._depths = project, {}
+        self._project, self._frames, self._depths, self._boxes = project, {}, {}, None
 
     def sections(self, edges):
         return {self._project.beam_sections.get(self._project.edge_sections.get(edge)) for edge in edges}
 
-    def depth(self, member):
-        """Height of the profile over the plate; None without a section, with more than one height, or when it leans."""
-        if member not in self._depths:
-            depths = {None if section is None else _height(section) for section in self.sections(self.edges[member])}
-            self._depths[member] = depths.pop() if len(depths) == 1 else None
-        return self._depths[member] or None
+    def _near(self, point):
+        """The plates whose box holds the point."""
+        geometry = self._project.geometry
+        if self._boxes is None:
+            faces = sorted(geometry.faces)
+            boxes = [geometry.conservative_face_bounds(face) for face in faces]
+            boxes = np.array([(-np.inf,) * 3 + (np.inf,) * 3 if box is None else box for box in boxes], dtype=float).reshape(-1, 6)
+            sizes = np.linalg.norm(np.where(np.isfinite(boxes[:, 3:]), boxes[:, 3:] - boxes[:, :3], 0.), axis=1)
+            wide = np.array([2 * geometry.tolerance.effective_surface_residual(max(1., size)) for size in sizes])[:, None]
+            self._boxes = np.array(faces), boxes[:, :3] - wide, boxes[:, 3:] + wide
+        faces, low, high = self._boxes
+        return faces[np.all((low <= point) & (point <= high), axis=1)].tolist()
 
+    def frame(self, edge):
+        """Directions of the flange and the web, as everywhere in the program; None without a section or direction."""
+        if edge not in self._frames:
+            try:
+                axes = self._project.beam_section_frame(edge, near=self._near)[1:]
+            except (ValueError, KeyError, ArithmeticError):
+                axes = None
+            self._frames[edge] = axes
+        return self._frames[edge]
 
-def _height(section):
-    turned = section.rotation_deg % 180.
-    if turned not in (0., 90.):
+    def depth(self, member, normal):
+        """Height of the profile over a plate; None without a section, with more than one height, or when it leans."""
+        if normal is None:
+            return None
+        key = member, normal
+        if key not in self._depths:
+            depths = {self._depth(edge, normal) for edge in self.edges[member]}
+            self._depths[key] = depths.pop() if len(depths) == 1 else None
+        return self._depths[key] or None
+
+    def _depth(self, edge, normal):
+        section = self._project.beam_sections.get(self._project.edge_sections.get(edge))
+        frame = None if section is None else self.frame(edge)
+        for axis, direction in enumerate(frame or ()):          # flange, web
+            if abs(_dot(direction.tolist(), normal)) >= SQUARE:
+                parts = section.profile_rectangles()
+                return (max(part[axis] + part[axis + 2] / 2 for part in parts)
+                        - min(part[axis] - part[axis + 2] / 2 for part in parts))
         return None
-    middle, size = (1, 3) if turned == 0. else (0, 2)
-    parts = section.profile_rectangles()
-    return max(part[middle] + part[size] / 2 for part in parts) - min(part[middle] - part[size] / 2 for part in parts)
 
 
 def curve_points(curve):
@@ -232,7 +263,7 @@ def _paths(arrangement, own, faces_of, beams, surfaces, flat_relations):
             kind = "free" if edge in own else "helper" if path.decomposition else "unknown"
         lines = () if not members else (edge,) if edge in beams.on_edge else tuple(
             sorted({item for member in members for item in beams.edges[member]}))
-        line = PanelLine(kind, points, tuple(sorted(other for other, name in relations.items() if name != "seam")), lines)
+        line = PanelLine(kind, points, tuple(sorted(other for other, name in relations.items() if name != "seam")), lines, face)
         found.append(_Path(line, tuple(sorted(members)),
                            tuple(sorted(other for other, name in relations.items() if name == "seam"))))
     return found
@@ -249,7 +280,7 @@ def _same_places(points, tolerance):
     return np.unique(numbers, axis=0, return_inverse=True)[1].reshape(-1).tolist()
 
 
-def _roles(beams, parts):
+def _roles(beams, parts, surfaces):
     """Role of each member on each plate, from the places on the plate where its line meets that of another member.
 
     The plan's contacts would not do: beams that share a point of the model are none.  One role for the whole beam on
@@ -257,22 +288,24 @@ def _roles(beams, parts):
     """
     found = defaultdict(set)
     for face, paths in parts.items():
+        positions = {}
         meeting = defaultdict(dict)                 # place -> member -> direction there, and whether it goes on
         for path in paths:
             if path.members:
                 points = path.line.points
                 for place, one, two in ((path.ends[0], points[0], points[1]), (path.ends[1], points[-1], points[-2])):
                     direction = _unit(tuple(b - a for a, b in zip(one, two)))
+                    positions[place] = one
                     for member in path.members:
                         known = meeting[place].get(member)
                         meeting[place][member] = (direction, False) if known is None else (known[0], True)
-        for members in meeting.values():
+        for place, members in meeting.items():
             for (one, (first, on)), (two, (second, further)) in combinations(members.items(), 2):
                 # Along one line, or one beam that ends where the next one, in nearly the same direction, begins.
                 if first and second and (_sine(first, second) <= BEAMS_ALIGNED
                                          or not (on or further) and abs(_dot(first, second)) > BEAMS_CONTINUE):
                     continue
-                deep, shallow = beams.depth(one), beams.depth(two)
+                deep, shallow = (beams.depth(member, surfaces[face].normal(positions[place])) for member in (one, two))
                 roles = "equal", "equal"
                 if deep is not None and shallow is not None:
                     if deep >= GIRDER_DEPTH_RATIO * shallow:
@@ -309,7 +342,7 @@ def _loops(paths):
 
 
 def _oriented(line, forward):
-    return line if forward else PanelLine(line.kind, line.points[::-1], line.plates, line.beams, line.role)
+    return line if forward else PanelLine(line.kind, line.points[::-1], line.plates, line.beams, line.plate, line.role)
 
 
 def _size(loop):
@@ -459,14 +492,14 @@ def find_panels(project, geometry, plan, divided=None) -> PanelSet:
         path.ends = tuple(numbers[3 * index:3 * index + 2])
         path.middle = None if len(path.line.points) == 2 else numbers[3 * index + 2]
     contact_places = numbers[3 * len(paths):]
-    roles = _roles(beams, parts)
+    roles = _roles(beams, parts, surfaces)
     for face, found in parts.items():
         for path in found:
             if path.line.kind == "beam":
                 given = {roles.get((face, member), "") for member in path.members}
                 role = next((name for name in ("equal", "girder", "stiffener") if name in given), "")
                 if role:
-                    path.line = PanelLine("beam", path.line.points, path.line.plates, path.line.beams, role)
+                    path.line = PanelLine("beam", path.line.points, path.line.plates, path.line.beams, face, role)
 
     # Join the cells on both sides of a helper cut, and of a seam where one surface continues in the next plate.
     parent = {}
@@ -535,7 +568,10 @@ def _panel(project, cells, cell_paths, parts, joined, unmatched, surfaces, unkno
                 counts[(frozenset(path.ends), path.middle) if path.seam_to else key].append(path)
     border, inside = [], []
     for found in counts.values():
-        (inside if len(found) > 1 else border).append(found[0])
+        if len(found) > 1:
+            inside += found
+        else:
+            border += found
     faces = sorted({face for face, _number in cells})
     curved = not all(surfaces[face].flat for face in faces)
     refused, unclear = [], sorted({unknown[face] for face in faces if face in unknown})

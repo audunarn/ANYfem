@@ -35,7 +35,7 @@ class PanelView:
     line_points: np.ndarray | None = None
     line_sizes: np.ndarray | None = None
     line_kinds: tuple = ()
-    line_plates: tuple = ()                     # the plates of the panels on both sides
+    line_plates: tuple = ()                     # the plates that it lies on
     error: str = ""
 
     def fills(self):
@@ -75,7 +75,7 @@ def _pack(found: PanelSet, arrangements) -> PanelView:
             known = lines.get(key)
             if known is None or rank[kind] < rank[known[0]]:
                 lines[key] = kind, _thinned(points), known[2] if known else set()
-            lines[key][2].update(face for face, _number in panel.cells)
+            lines[key][2].add(line.plate)
         for plate, made in _fill(panel, arrangements):
             if made is None:
                 whole.setdefault(plate, []).append(index)

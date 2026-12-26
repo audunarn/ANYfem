@@ -272,6 +272,48 @@ def test_a_shallow_crossing_is_a_crossing_and_a_small_bend_is_none():
     assert roles(found, one_edge) == {""} == roles(found, two_edge)         # one follows the other
 
 
+@pytest.mark.parametrize("on_an_edge", [False, True])
+def test_the_depth_is_measured_square_to_the_plate(on_an_edge):
+    p = model()                                                             # a girder that lies down is .1 m high
+    p.beam_sections["lying"] = BeamSection("lying", "T-bar", "S355", .6, .01, .1, .01, web_direction=(1., 0., 0.))
+    plate(p, DECK)
+    if on_an_edge:
+        plate(p, ((2, 0, 0), (2, 2, 0), (2, 2, -1), (2, 0, -1)))
+    low, lying = beam(p, (0, 1, 0), (4, 1, 0)), beam(p, (2, 0, 0), (2, 2, 0), "lying")
+    if on_an_edge:                                                          # the line of the wall: a plate and a beam
+        low = beam(p, (0, .5, 0), (4, .5, 0))
+    found = panels(p)
+    assert roles(found, low) == {"girder"}
+    if not on_an_edge:
+        assert roles(found, lying) == {"stiffener"}
+    p.beam_sections["lying"] = BeamSection("lying", "T-bar", "S355", .6, .01, .1, .01, web_direction=(0., 1., 0.))
+    assert roles(panels(p), low) == {"equal"}                               # no web direction along the beam: not known
+
+
+def test_the_web_direction_of_a_beam_is_that_of_the_model():
+    p = grid(); beam(p, (5.5, 0, 0), (5.5, 2, 0), "girder")
+    plate(p, ((1, 1.2, 0), (2, 1.2, 0), (2, 1.2, 1), (1, 1.2, 1)))
+    from anyfem.plate_panels import _Beams
+    beams = _Beams(p, p.geometry)
+    for edge in p.edge_sections:
+        for one, two in zip(beams.frame(edge), p.beam_section_frame(edge)[1:]):
+            assert np.array_equal(one, two)
+
+
+def test_a_very_shallow_crossing_that_the_plan_resolves():
+    p = model(); plate(p, DECK); low, high = beam(p, (0, .9986, 0), (4, 1.0014, 0)), beam(p, (0, 1, 0), (4, 1, 0), "girder")
+    found = panels(p)
+    assert len(found.panels) == 4 and roles(found, low) == {"stiffener"} and roles(found, high) == {"girder"}
+
+
+@pytest.mark.parametrize("degrees, kind", [(19.99, "knuckle"), (20., "plate"), (160., "plate"), (160.01, "knuckle")])
+def test_twenty_degrees_is_no_small_knuckle(degrees, kind):
+    p = model(); face = plate(p, DECK); x, z = 4 + 3 * np.cos(np.radians(degrees)), 3 * np.sin(np.radians(degrees))
+    plate(p, ((4, 0, 0), (x, 0, z), (x, 2, z), (4, 2, 0)))
+    panel, = of(panels(p), face)
+    assert {side.kinds for side in panel.sides} == {("free",), (kind,)}
+
+
 def test_a_beam_that_carries_one_and_is_carried_by_another_is_a_girder():
     p = model(); p.beam_sections["deep"] = BeamSection("deep", "T-bar", "S355", 1.2, .01, .1, .01)
     plate(p, DECK); middle = beam(p, (0, 1, 0), (4, 1, 0), "girder")
@@ -449,6 +491,15 @@ def test_new_sections_change_the_panels_of_a_plan_that_is_kept():
 
 
 # ---------------------------------------------------------------------- the drawing
+def test_a_line_belongs_to_the_plates_that_it_lies_on():
+    p = model(); left, right = plate(p, DECK), plate(p, NEXT); found = panels(p); one(found)
+    for points, faces in zip(found.lines(), found.line_plates):
+        x = points[:, 0].mean()
+        assert faces == ((left,) if x < 4 else (right,))
+    beam(p, (4, 0, 0), (4, 1, 0)); found = panels(p)
+    assert (left, right) in found.line_plates                               # the beam on the seam
+
+
 def test_every_polygon_lies_the_same_way_round():
     found = panels(grid())
     for polygon, face in zip(found.fills(), found.fill_plates):

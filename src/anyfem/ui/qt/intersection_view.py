@@ -290,6 +290,10 @@ class InternalIntersections(QObject):
         if not self._is_current():
             self._report()
             return                      # the redraw after the edit starts the next calculation
+        if self._done and self._sections == self._section_state() != self._started_sections:
+            self._asked = False             # sections that were changed back meanwhile: the panels on display are right
+            self._report()
+            return
         if isinstance(result, IntersectionSet):
             self._failed = False
             self._finish(result)
