@@ -35,6 +35,7 @@ class PanelView:
     line_points: np.ndarray | None = None
     line_sizes: np.ndarray | None = None
     line_kinds: tuple = ()
+    line_plates: tuple = ()                     # the plates of the panels on both sides
     error: str = ""
 
     def fills(self):
@@ -71,8 +72,10 @@ def _pack(found: PanelSet, arrangements) -> PanelView:
             middle = points[len(points) // 2] if len(points) > 2 else ()
             key = (*sorted(tuple(round(value, 6) + 0. for value in end) for end in (points[0], points[-1])),
                    tuple(round(value, 5) + 0. for value in middle))
-            if key not in lines or rank[kind] < rank[lines[key][0]]:
-                lines[key] = kind, _thinned(points)
+            known = lines.get(key)
+            if known is None or rank[kind] < rank[known[0]]:
+                lines[key] = kind, _thinned(points), known[2] if known else set()
+            lines[key][2].update(face for face, _number in panel.cells)
         for plate, made in _fill(panel, arrangements):
             if made is None:
                 whole.setdefault(plate, []).append(index)
@@ -80,14 +83,15 @@ def _pack(found: PanelSet, arrangements) -> PanelView:
             polygons += made
             owners += [index] * len(made)
             plates += [plate] * len(made)
-    drawn = [points for _kind, points in lines.values()]
+    drawn = [points for _kind, points, _plates in lines.values()]
     return PanelView(
         tuple(replace(panel, loops=(), inside=()) for panel in found.panels), found.undivided,
         np.concatenate(polygons) if polygons else np.empty((0, 3)), np.array([len(item) for item in polygons], dtype=np.int64),
         np.array(owners, dtype=np.int64), np.array(plates, dtype=np.int64),
         tuple((plate, tuple(items)) for plate, items in sorted(whole.items())),
         np.array([point for points in drawn for point in points], dtype=float).reshape(-1, 3),
-        np.array([len(points) for points in drawn], dtype=np.int64), tuple(kind for kind, _points in lines.values()))
+        np.array([len(points) for points in drawn], dtype=np.int64), tuple(kind for kind, _points, _plates in lines.values()),
+        tuple(tuple(sorted(faces)) for _kind, _points, faces in lines.values()))
 
 
 def _fill(panel: Panel, arrangements):
@@ -230,6 +234,7 @@ def panel_scene(scene, found, *, mesh=False):
     ``found`` is the present :class:`~anyfem.presentation.intersections.IntersectionSet`.  Without panels every plate is
     grey and the note says why.  A click selects the plate, as in the ordinary view.
     """
+    from anygeometry.entities import EntityRef
     from ..ui.scene import Polyline
     result = scene.copy()
     if mesh:
@@ -276,9 +281,11 @@ def panel_scene(scene, found, *, mesh=False):
     entries = []
     if ready:
         looks = {kind: (text, value, width) for kind, text, value, width in LINE_LOOKS}
-        for points, kind in zip(view.lines(), view.line_kinds):
+        plates = {number: EntityRef("face", number) for faces in view.line_plates for number in faces}
+        for points, kind, faces in zip(view.lines(), view.line_kinds, view.line_plates):
             _text, value, width = looks[kind]
-            result.lines.append(Polyline(None, points, color=value, width=width, annotation=True))
+            result.lines.append(Polyline(None, points, color=value, width=width, annotation=True,
+                                         hidden_with=tuple(plates[number] for number in faces)))
         counts, kinds = Counter(panel.status for panel in view.panels), set(view.line_kinds)
         entries = [(f"{text}: {counts[status]}", value) for status, text, value in STATUSES if counts[status]]
         entries += [(text, value) for kind, text, value, _width in LINE_LOOKS if kind in kinds]

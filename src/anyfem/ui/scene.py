@@ -241,6 +241,8 @@ class Polyline:
     # Line type of the Intersections view; its thickness can change without a redraw.
     role: str = ""
     point_node_ids: Optional[tuple[int, ...]] = None
+    # Not shown while all of these are hidden. They are not picked by the line.
+    hidden_with: tuple[SceneOwner, ...] = ()
 
     @property
     def tag(self) -> str:

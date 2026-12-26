@@ -937,14 +937,13 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         self._model_colour_actions["default"].setChecked(True)
 
     def set_model_colour_mode(self,mode):
-        self.viewport.hide_location()
         super().set_model_colour_mode(mode)
         if mode in PLAN_MODES:self.panels["Visualization"].line_section.set_expanded(True)
 
     def show_clicked_panel(self,event):
         """Panels view: the sides and the reasons of the panel under a click, beside it."""
         if getattr(self,"_model_colour_mode",None)!="panels" or self._view_mode!="geometry":return
-        self.viewport.hide_location()
+        self._drop_panel_text(always=True)
         view=self._intersection_controller().panels
         if view is None:return
         from anygeometry.entities import EntityRef              # geometry.entity_ref would name the plate: a change
@@ -965,6 +964,16 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
             if plate is None:return
             place=geometry.sample_edge(geometry.faces[plate].loop[0].edge,[.5])[0]
         viewport.location_callout.locate(EntityRef("face",plate),place,text)
+        self._panel_text=view,text
+
+    def _drop_panel_text(self,always=False):
+        """The text about a clicked panel goes with the result that it describes."""
+        view,text=getattr(self,"_panel_text",None) or (None,None)
+        if view is None:return
+        if (not always and getattr(self,"_model_colour_mode",None)=="panels" and self._view_mode=="geometry"
+                and self._intersection_controller().panels is view):return
+        self._panel_text=None
+        if self.viewport.location_callout.text==text:self.viewport.hide_location()
 
     def _line_style_changed(self):
         view=getattr(self,"_intersection_view",None)

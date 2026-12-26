@@ -145,6 +145,46 @@ def test_a_click_tells_about_the_panel_under_it(window, qapp, held):
     click(window, 1, 2, 0); assert not callout(window)
 
 
+def test_the_text_of_a_panel_goes_with_its_result(window, qapp, held):
+    crossing(window); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    window.viewport.set_view("top"); settle(qapp)
+    click(window, 1, 2, 0); assert "thickness not known" in callout(window)
+    window.show_geometry(); assert callout(window)                      # the same result, drawn again
+    window.run(cmd.AddMaterial(steel("S355", .012))); window.run(cmd.AddPlateSection(PlateSection("P", .012, "S355")))
+    window.project.face_sections[1] = "P"; window.show_geometry()
+    assert not callout(window)
+    wait(qapp, lambda: len(held) == 2, 5); deliver(window, held[1]); assert not callout(window)
+    window.viewport.location_callout.locate(EntityRef("face", 1), (1, 2, 0), "from the tree")
+    window.set_model_colour_mode("default"); assert callout(window) == "from the tree"
+
+
+def test_panels_that_could_not_be_found_can_be_asked_for_again(window, qapp, held):
+    from dataclasses import replace
+    from anyfem.presentation.panels import PanelView
+    crossing(window); window.panels["Visualization"].live_intersections.click()
+    button = window.panels["Visualization"].calculate_intersections
+    window.set_model_colour_mode("panels"); button.click(); wait(qapp, lambda: held, 5)
+    deliver(window, held[0], replace(geometry_intersections(window.project), panels=PanelView(error="ValueError: bad")))
+    assert "ValueError: bad" in note(window) and shown(window) == {NOT_CALCULATED}
+    click(window, 1, 2, 0); assert not callout(window)
+    window.show_geometry(); settle(qapp); assert len(held) == 1         # not by itself
+    window.set_model_colour_mode("intersections"); assert not note(window)
+    window.set_model_colour_mode("panels"); button.click(); wait(qapp, lambda: len(held) == 2, 5)
+    assert window._intersection_view._current.plate_lines               # the lines stay
+    deliver(window, held[1], "worker stopped"); assert "worker stopped" in note(window)
+    button.click(); wait(qapp, lambda: len(held) == 3, 5); deliver(window, held[2])
+    assert shown(window) == {COLOURS["refused"]}
+
+
+def test_lines_go_with_the_plates_they_belong_to(window, qapp, held):
+    crossing(window); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    every = len(window.viewport._visibility_scene.lines)
+    hidden = window.viewport.visibility
+    count = lambda: len(hidden.filter_scene(window.viewport._visibility_scene).lines)
+    hidden.set_hidden([EntityRef("face", 1)]); assert 0 < count() < every
+    hidden.set_hidden([EntityRef("face", 2)]); assert count() == 0
+
+
 def test_the_panels_have_their_own_icon_and_name(window, qapp):
     action = window._model_colour_actions["panels"]
     assert not action.icon().isNull() and action.toolTip()

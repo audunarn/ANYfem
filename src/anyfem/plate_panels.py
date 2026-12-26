@@ -28,7 +28,8 @@ KNUCKLE_COSINE = math.cos(math.radians(20.))
 #: Where two beams cross on a plate, one that is this much deeper carries the other.
 GIRDER_DEPTH_RATIO = 1.5
 SAME_DIRECTION = 1e-7               # sine of the angle
-BEAMS_CROSS = .94                   # beams closer to parallel (cosine) continue each other
+BEAMS_ALIGNED = 1e-3                # sine of the angle
+BEAMS_CONTINUE = .94                # cosine: of two beams that end in one point
 CURVE_POINTS = 17
 _STATIONS = np.linspace(0., 1., CURVE_POINTS)
 
@@ -251,21 +252,25 @@ def _same_places(points, tolerance):
 def _roles(beams, parts):
     """Role of each member on each plate, from the places on the plate where its line meets that of another member.
 
-    The plan's contacts would not do: beams that share a point of the model are none.
+    The plan's contacts would not do: beams that share a point of the model are none.  One role for the whole beam on
+    the plate: what carries another beam is a girder, also where a deeper one carries it in turn.
     """
     found = defaultdict(set)
     for face, paths in parts.items():
-        meeting = defaultdict(dict)                 # place -> member -> direction there
+        meeting = defaultdict(dict)                 # place -> member -> direction there, and whether it goes on
         for path in paths:
             if path.members:
                 points = path.line.points
                 for place, one, two in ((path.ends[0], points[0], points[1]), (path.ends[1], points[-1], points[-2])):
                     direction = _unit(tuple(b - a for a, b in zip(one, two)))
                     for member in path.members:
-                        meeting[place].setdefault(member, direction)
+                        known = meeting[place].get(member)
+                        meeting[place][member] = (direction, False) if known is None else (known[0], True)
         for members in meeting.values():
-            for (one, first), (two, second) in combinations(members.items(), 2):
-                if first and second and abs(_dot(first, second)) > BEAMS_CROSS:
+            for (one, (first, on)), (two, (second, further)) in combinations(members.items(), 2):
+                # Along one line, or one beam that ends where the next one, in nearly the same direction, begins.
+                if first and second and (_sine(first, second) <= BEAMS_ALIGNED
+                                         or not (on or further) and abs(_dot(first, second)) > BEAMS_CONTINUE):
                     continue
                 deep, shallow = beams.depth(one), beams.depth(two)
                 roles = "equal", "equal"
@@ -370,14 +375,16 @@ def _contact_faces(contact):
 
 def _unknown_plates(geometry, plan, parts, surfaces, has_beams):
     """Reason per plate of which some crossing is not known."""
-    reasons = {}
+    reasons, divided = {}, {face for face, _paths in getattr(plan, "loose", ())}
     for item in getattr(plan, "refused", ()):
-        faces = {number for kind, number in item.operands if kind == "face"}
-        members = {number for kind, number in item.operands if kind != "face"}
-        if not faces:                               # two beams: every plate that one of them lies on
-            faces = {face for face, paths in parts.items() if any(members & set(path.members) for path in paths)}
+        faces = [number for kind, number in item.operands if kind == "face"]
         for face in faces:
             reasons.setdefault(face, "crossings of this plate that could not be calculated")
+        # A beam or a plate that is refused by itself was compared with no plate: it may cross any of them.  Only a
+        # plate in ``loose`` was, as it was refused afterwards.
+        if len(item.operands) < 2 and not divided.intersection(faces):
+            for face in parts:
+                reasons.setdefault(face, "a beam or plate of which no crossing could be calculated")
     for name in ("interior_contacts", "cone_interior_contacts", "coincident_contacts", "skew_contacts"):
         for contact in getattr(plan, name, ()):
             for face in _contact_faces(contact) or parts:
@@ -519,14 +526,16 @@ def find_panels(project, geometry, plan, divided=None) -> PanelSet:
 
 
 def _panel(project, cells, cell_paths, parts, joined, unmatched, surfaces, unknown, touched, beams):
-    counts = defaultdict(int)
+    counts = defaultdict(list)
     for cell in cells:
         for key in cell_paths.get(cell, ()):
-            counts[key] += 1
+            if key not in joined:
+                path = parts[key[0]][key[1]]
+                # Each of two plates in one plane has its own copy of a line on their seam.
+                counts[(frozenset(path.ends), path.middle) if path.seam_to else key].append(path)
     border, inside = [], []
-    for key, count in counts.items():
-        if key not in joined:
-            (inside if count > 1 else border).append(parts[key[0]][key[1]])
+    for found in counts.values():
+        (inside if len(found) > 1 else border).append(found[0])
     faces = sorted({face for face, _number in cells})
     curved = not all(surfaces[face].flat for face in faces)
     refused, unclear = [], sorted({unknown[face] for face in faces if face in unknown})

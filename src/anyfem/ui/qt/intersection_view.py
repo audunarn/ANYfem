@@ -152,7 +152,8 @@ class InternalIntersections(QObject):
     @property
     def panels(self):
         """The panels on display (:class:`anyfem.presentation.panels.PanelView`), or None."""
-        return self._current.panels if self._is_current() and self._settled() else None
+        found = self._current.panels if self._is_current() and self._settled() else None
+        return None if found is None or found.error else found
 
     def _is_current(self):
         key = self._model_key()
@@ -205,6 +206,8 @@ class InternalIntersections(QObject):
             if self._done and self._failed:
                 self._done = self._failed = False           # try again
                 self._current = topology_intersections(self.app.project)
+            elif self._done and self.mode == "panels" and getattr(self._current.panels, "error", ""):
+                self._sections = None                       # the panels again; the lines stay
             self._asked = not self._settled()
         self.app.set_model_colour_mode(self.mode)
 
@@ -288,15 +291,19 @@ class InternalIntersections(QObject):
             self._report()
             return                      # the redraw after the edit starts the next calculation
         if isinstance(result, IntersectionSet):
+            self._failed = False
             self._finish(result)
         else:
             self._fail(result)
 
     def _fail(self, message):
-        self._failed, panels = True, PanelView(error=str(message))
-        self._finish(replace(self._current, panels=panels) if self._done else replace(
-            self._current, complete=False, panels=panels,
-            note=f"Only shared edges are shown. The other crossings could not be calculated: {message}"))
+        panels = PanelView(error=str(message))
+        if self._done:                      # the lines are known; only the panels were asked for
+            self._finish(replace(self._current, panels=panels))
+            return
+        self._failed = True
+        self._finish(replace(self._current, complete=False, panels=panels,
+                             note=f"Only shared edges are shown. The other crossings could not be calculated: {message}"))
 
     def _finish(self, result):
         self._current, self._done, self._asked = result, True, False

@@ -58,5 +58,6 @@ class SelectionVisibility:
                 outline_groups=None if patch.outline_groups is None else [patch.outline_groups[i] for i in keep]))
         for name in ('lines', 'points'):
             setattr(result, name, [item for item in getattr(scene, name)
-                if not self.is_hidden(item.ref) and not any(map(self.is_hidden, item.owners))])
+                if not self.is_hidden(item.ref) and not any(map(self.is_hidden, item.owners))
+                and not (getattr(item, 'hidden_with', ()) and all(map(self.is_hidden, item.hidden_with)))])
         return result

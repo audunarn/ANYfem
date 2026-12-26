@@ -277,6 +277,8 @@ class QtViewport(SceneViewport):
 
     def show(self, scene, *, interaction_scene=None, reset_view=False):
         from ...presentation.interaction_scene import camera_scene
+        drop=getattr(self._window,"_drop_panel_text",None)
+        if drop is not None:drop()
         systems=getattr(getattr(self._window,"project",None),"coordinate_systems",{})
         self._reference_plane_ids=tuple(identifier for identifier,system in systems.items()
                                         if identifier!="global" and system.kind=="cartesian")

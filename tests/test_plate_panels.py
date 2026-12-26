@@ -121,6 +121,14 @@ def test_a_beam_that_ends_inside_leaves_one_panel(start, end):
     assert (panel.length, panel.width) == (4., 2.) and panel.refused == ("a beam that ends inside",) and len(panel.cells) > 1
 
 
+def test_a_beam_on_a_part_of_a_seam_ends_inside_the_joined_panel():
+    p = model(); face = plate(p, DECK); plate(p, NEXT); supported(p, ((0, 0, 0), (7, 0, 0), (7, 2, 0), (0, 2, 0)))
+    beam(p, (4, 0, 0), (4, 1.2, 0))
+    panel, = of(panels(p), face)
+    assert (panel.status, panel.shape, panel.refused) == ("refused", "rectangle", ("a beam that ends inside",))
+    assert (panel.length, panel.width) == pytest.approx((7., 2.))
+
+
 def test_a_plate_that_ends_inside_leaves_one_panel():
     p = model(); face = plate(p, DECK); supported(p); plate(p, ((2, 0, -1), (2, 1.2, -1), (2, 1.2, 0), (2, 0, 0)))
     panel, = of(panels(p), face)
@@ -255,6 +263,23 @@ def test_beams_that_meet_beside_a_plate_say_nothing_about_it():
     assert "girder" not in roles(panels(p), a) | roles(panels(p), b)
 
 
+def test_a_shallow_crossing_is_a_crossing_and_a_small_bend_is_none():
+    p = model(); plate(p, DECK); low, high = beam(p, (0, .5, 0), (4, 1.5, 0)), beam(p, (0, 1, 0), (4, 1, 0), "girder")   # 14 degrees
+    found = panels(p)
+    assert roles(found, low) == {"stiffener"} and roles(found, high) == {"girder"}
+    p = model(); plate(p, DECK); one_edge, two_edge = beam(p, (0, 1, 0), (2, 1, 0)), beam(p, (2, 1, 0), (4, 1.4, 0), "girder")
+    found = panels(p)
+    assert roles(found, one_edge) == {""} == roles(found, two_edge)         # one follows the other
+
+
+def test_a_beam_that_carries_one_and_is_carried_by_another_is_a_girder():
+    p = model(); p.beam_sections["deep"] = BeamSection("deep", "T-bar", "S355", 1.2, .01, .1, .01)
+    plate(p, DECK); middle = beam(p, (0, 1, 0), (4, 1, 0), "girder")
+    small, deep = beam(p, (1, 0, 0), (1, 2, 0)), beam(p, (3, 0, 0), (3, 2, 0), "deep")
+    found = panels(p)
+    assert (roles(found, small), roles(found, middle), roles(found, deep)) == ({"stiffener"}, {"girder"}, {"girder"})
+
+
 def test_a_beam_without_a_section_is_unclear():
     p = model(); face = plate(p, DECK); supported(p); beam(p, (0, 1, 0), (4, 1, 0), None)
     found = geometry_intersections(p).panels                                # the mesh route leaves this beam out
@@ -272,6 +297,62 @@ def test_panels_of_a_plate_with_unknown_crossings_are_unclear():
         assert (panel.status == "unclear") == bool(concerned)
     assert of(found, apart)[0].status == "ready"
     assert {first, lying} <= set(found.undivided) | {face for panel in found.panels for face, _cell in panel.cells}
+
+
+def refuse_calls(monkeypatch, module, name, wanted):
+    """Let ANYgeometry refuse one operand by itself, before any crossing with it is looked for."""
+    from anygeometry import GeometryError
+    original = getattr(module, name)
+
+    def replaced(model, number, *args, **options):
+        if number == wanted:
+            raise GeometryError("not qualified")
+        return original(model, number, *args, **options)
+    monkeypatch.setattr(module, name, replaced)
+
+
+def refused_first(monkeypatch):
+    from anygeometry import GeometryError, batch_intersections
+    import anygeometry
+    def refuse(*_args, **_options):
+        raise GeometryError("no plan")
+    for module in (anygeometry, batch_intersections):
+        monkeypatch.setattr(module, "plan_intersections", refuse, raising=False)
+
+
+def test_a_beam_refused_by_itself_may_cross_any_plate(monkeypatch):
+    from anygeometry import arrangement_geometry
+    p = model(); face = plate(p, DECK); supported(p); edge = beam(p, (2, 1, -1), (2, 1, 1))
+    refused_first(monkeypatch)
+    assert of(geometry_intersections(p).panels, face)[0].refused == ("a beam that meets it in a point",)
+    refuse_calls(monkeypatch, arrangement_geometry, "freeze_edge", edge)
+    found = geometry_intersections(p)
+    assert "not qualified" in found.note and found.panels.panels
+    assert all(panel.status == "unclear" for panel in found.panels.panels)
+
+
+def test_a_plate_refused_by_itself_may_cross_any_other(monkeypatch):
+    from anygeometry import intersection_survey
+    from anygeometry.material_arrangement import MaterialDomain
+    from anygeometry import GeometryError
+    p = model(); face = plate(p, DECK); supported(p); wall = plate(p, ((2, 0, -1), (2, 2, -1), (2, 2, 1), (2, 0, 1)))
+    refused_first(monkeypatch)
+    assert len(of(geometry_intersections(p).panels, face)) == 2
+    original = MaterialDomain.from_model.__func__
+
+    def from_model(cls, geometry, number):
+        if number == wall:
+            raise GeometryError("not qualified")
+        return original(cls, geometry, number)
+    monkeypatch.setattr(MaterialDomain, "from_model", classmethod(from_model))
+
+    def bilinear(geometry, number):
+        raise GeometryError("not qualified")
+    from anygeometry import boundary_contacts
+    monkeypatch.setattr(boundary_contacts, "bilinear_boundary", bilinear)
+    found = geometry_intersections(p)
+    assert "not qualified" in found.note and found.panels.undivided == (wall,) and of(found.panels, face)
+    assert all(panel.status == "unclear" for panel in found.panels.panels)
 
 
 def test_a_plate_that_cannot_be_divided_is_named():
