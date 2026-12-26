@@ -323,7 +323,10 @@ class PlanHandover:
         self._new = source not in (None, *own)
         if source is not None:
             try:
-                os.utime(source)                # used now: others are dropped first
+                try:
+                    os.utime(source)            # used now: others are dropped first
+                except SETBACKS:
+                    pass
                 _make_room(Path(source).parent, 0, Path(source))      # workers that write together can pass the limit
             except SETBACKS:
                 pass
@@ -346,7 +349,8 @@ class PlanHandover:
                 try:
                     os.unlink(name)
                 except PermissionError:         # Windows: somebody reads it.  Emptying it is allowed then.
-                    os.truncate(name, 0)
+                    if not os.path.islink(name):            # what a link names is not ours
+                        os.truncate(name, 0)
             except SETBACKS:
                 pass
 

@@ -686,6 +686,14 @@ def test_a_file_that_is_read_at_that_moment_is_emptied(project, monkeypatch):
     assert _read(request.kept[0]) == b"" and view(project, PlanShelf())[1] == "calculated"
 
 
+def test_what_a_link_names_is_not_emptied(project, monkeypatch, tmp_path):
+    import os
+    other = tmp_path / "other"; other.write_bytes(b"not ours"); request = replace(PlanShelf().request(project), kept=(str(other),))
+    def refused(_path): raise PermissionError("denied")
+    monkeypatch.setattr(os, "unlink", refused); monkeypatch.setattr(os.path, "islink", lambda _path: True)
+    PlanHandover(request).forget(); assert other.read_bytes() == b"not ours"
+
+
 def test_a_changed_example_does_not_get_into_the_examples_file_after_a_failed_proof(project):
     from pathlib import Path
     from anyfem.plan_handover import PROOF_FAILED
@@ -698,7 +706,9 @@ def test_a_changed_example_does_not_get_into_the_examples_file_after_a_failed_pr
 def test_the_limit_is_restored_when_a_file_is_used(project, folder, tmp_path, monkeypatch):
     from anyfem import plan_handover
     monkeypatch.setattr(plan_handover, "FOLDER_LIMIT", 10**9); view(project, PlanShelf()); again, shelf = reopened(project, tmp_path)
-    monkeypatch.setattr(plan_handover, "FOLDER_LIMIT", 1); same, both = steps_reused(view(again, shelf)[1]); assert same == both
+    import os
+    def refused(*_args, **_options): raise PermissionError("denied")
+    monkeypatch.setattr(os, "utime", refused); monkeypatch.setattr(plan_handover, "FOLDER_LIMIT", 1); same, both = steps_reused(view(again, shelf)[1]); assert same == both
     assert len(names(folder)) == 2                           # its own file and the one that somebody writes
 
 
