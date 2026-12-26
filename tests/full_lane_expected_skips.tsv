@@ -30,6 +30,7 @@ tests/test_ci_smoke_guard.py::test_the_opt_in_is_part_of_the_cache_key	the threa
 tests/test_definition_ui.py::test_definitions_details_creates_and_replays_named_region	real Tk GUI test is opt-in; set ANYFEM_RUN_GUI_TESTS=1
 tests/test_floating_profile.py::test_profile_native_inclined_prepare	profile needs the reused equilibrium record + evidence directory + native runtime
 tests/test_geometry_schema6_consumer.py	Skipped: set ANYFEM_SCHEMA6_FIXTURES for exact owner-candidate checks
+tests/test_intersection_plan_reuse.py::test_a_file_that_is_read_at_that_moment_is_emptied	elsewhere a file in use can be deleted
 tests/test_job_process_containment.py::test_an_assignment_failure_stops_the_owned_worker_promptly	the job-object assignment is the Windows predispatch refusal
 tests/test_job_process_containment.py::test_terminate_records_a_failed_native_stop	the job object is the Windows containment mechanism
 tests/test_job_process_containment.py::test_unsupported_posix_containment_safely_declines	only a POSIX system other than Linux and macOS reaches the safe-decline branch
