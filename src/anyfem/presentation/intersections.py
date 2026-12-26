@@ -193,9 +193,11 @@ def geometry_intersections(project, handover=None) -> IntersectionSet:
         plan = handover.plan(geometry, operands, policy)
     except GeometryError as error:
         shared, plan = topology_intersections(project), handover.survey(geometry, operands, policy)
-        if plan is None or not plan.refused:                # refused as a whole, so there is nothing to name
+        if plan is None:
             return replace(shared, note=f"Only shared edges are shown. The other crossings could not be calculated: {error}")
-        return _with_refusals(geometry, _from_plan(geometry, plan, shared), plan.refused)
+        # Without a refused crossing the reason concerns meshing only, such as a warped plate that nothing meets.
+        found = _from_plan(geometry, plan, shared)
+        return _with_refusals(geometry, found, plan.refused) if plan.refused else found
     return _from_plan(geometry, plan, topology_intersections(project))
 
 

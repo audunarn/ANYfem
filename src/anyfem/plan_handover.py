@@ -93,8 +93,9 @@ class PlanShelf:
 
     def interim(self, packet) -> None:
         """Steps of a calculation that still runs, or was stopped since.  It started from the steps kept here and only
-        adds to them, so fewer bytes mean that another job has brought more in the meantime.  (Or that ANYgeometry's store
-        is full and drops old steps, far beyond the 5 MB of our largest model; then the older steps stay here.)"""
+        adds to them, so fewer bytes mean that another job has brought more in the meantime.  One of the two is kept; at
+        worst the next calculation repeats the steps of the other.  (The same goes for a full store of ANYgeometry, which
+        drops old steps, far beyond the 5 MB of our largest model.)"""
         if packet.working_id in self._given and len(packet.steps) >= len(self._steps or b""):
             self._steps = packet.steps
 

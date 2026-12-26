@@ -709,6 +709,13 @@ class WorkerTree:
                         self._proven_group = target
                         self._terminated = True
                         return
+                    if sys.platform != "darwin" and _is_reaped(self._process):
+                        # The same rule on Linux, without reaping it here: once it is reaped (by a poll of ours, or by the
+                        # start of another process), only its number is left. The guardian kills the group; the inspection
+                        # proves it.
+                        self._proven_group = target
+                        self._terminated = True
+                        return
                     try:
                         os.killpg(target, signal.SIGKILL)
                     except ProcessLookupError:
@@ -1470,22 +1477,38 @@ def _await_startup(control: Any, token: Any) -> tuple:
             )
 
 
-def _send_work(work: Any, control: Any, token: Any) -> None:
+def _is_reaped(process: Any) -> bool:
+    """Whether the exit status of ``process`` was collected, so that its pid may belong to another process."""
+    return getattr(getattr(process, "_popen", None), "returncode", None) is not None
+
+
+def _send_work(work: Any, control: Any, receiver: Any, token: Any) -> None:
     """Wait, in the job thread, for the work of a worker that was started ahead, and send it.
 
     The worker says when it is ready to read, so that a big model is not written to a worker that still loads its
-    modules, where nobody would look at a cancellation; and it says when it has the work.  Its end is seen as the end of
+    modules, where nobody would look at a cancellation; and it says when it has the work.  Whatever it reports on the
+    result pipe before that is a failure of its start.  Its end is seen as the end of
     the control pipe, never by ``is_alive``: on POSIX that would reap it, and its process group is still to be stopped.
     """
 
-    def heard(seconds: float) -> bool:
+    def not_cancelled() -> None:
         if _is_cancelled(token):
             raise WorkerProcessError("the job was cancelled before it had any work", remote_type="CancelledBeforeDispatch")
+
+    def heard(seconds: float) -> bool:
+        not_cancelled()
         try:
-            return control.poll(seconds) and bool(control.recv())
+            if control.poll(seconds):
+                return bool(control.recv())
+            if not receiver.poll(0):
+                return False
+            if control.poll(0):                 # it spoke here first and is at work already
+                return bool(control.recv())
         except (EOFError, OSError) as error:
             raise WorkerProcessError("the prepared worker process ended before it had its work",
                                      remote_type="PreparedWorkerEnded") from error
+        raise WorkerProcessError("the prepared worker process failed before it had its work",
+                                 remote_type="PreparedWorkerEnded")
 
     given, ready = None, False
     while given is None or not ready:
@@ -1500,6 +1523,7 @@ def _send_work(work: Any, control: Any, token: Any) -> None:
             f"this job cannot run in a worker process: {type(error).__name__}: {error}",
             remote_type="JobNotTransferable",
         ) from error
+    not_cancelled()                             # packing a big model takes a while
     try:
         control.send_bytes(payload)
     except OSError as error:
@@ -1967,7 +1991,7 @@ def run_in_worker_process(
             on_process(process)
 
         if work is not None:
-            _send_work(work, control_parent, token)
+            _send_work(work, control_parent, receiver, token)
 
         outcome: tuple | None = None
         connection_error = None

@@ -160,6 +160,19 @@ def test_overlapping_plates_are_named_and_hide_no_other_crossing():
     assert len(result.unknown_edges) == 8                       # the outlines of both
 
 
+def test_a_model_refused_for_meshing_only_shows_every_crossing():
+    p = Project("warped")
+    plate(p, [(0, 0, 0), (6, 0, 0), (6, 4, 0), (0, 4, 0)])
+    plate(p, [(2, 1, -1), (2, 3, -1), (2, 3, 1), (2, 1, 1)])
+    p.edge_sections[p.geometry.add_line(*p.geometry.add_points(((40, 0, 0), (41, 0, 0))))] = "far away"
+    before = geometry_intersections(p)
+    ring = p.geometry.add_points(((20, 0, 4), (22, 0, 5), (22, 2, 4), (20, 2, 5)))         # warped, and nothing meets it
+    p.geometry.add_face([p.geometry.add_line(ring[i - 1], ring[i]) for i in range(4)])
+    result = geometry_intersections(p)
+    assert spans(result, "plate_lines") == spans(before, "plate_lines") == {((2, 1, 0), (2, 3, 0))}
+    assert result.complete and not result.note and not result.unknown_edges
+
+
 def test_a_surface_that_cannot_be_calculated_hides_only_its_own_crossings():
     p = Project("turned")
     g = p.geometry

@@ -747,12 +747,13 @@ class _Slow(_Later):
         self.given = {"a": 1}, b"x" * 5_000_000
 
 
-def _send(work, control, token=None):
+def _send(work, control, token=None, results=None):
     outcome = []
+    results = results or multiprocessing.Pipe(duplex=False)
 
     def send():
         try:
-            outcome.append(job_process._send_work(work, control, token or _cancellation_token()))
+            outcome.append(job_process._send_work(work, control, results[0], token or _cancellation_token()))
         except WorkerProcessError as error:
             outcome.append(error.remote_type)
     thread = threading.Thread(target=send, daemon=True)
@@ -784,6 +785,43 @@ def test_a_worker_that_ends_before_it_says_that_it_has_its_work_never_had_it(ste
     worker.close()
     thread.join(10)
     assert outcome == ["PreparedWorkerEnded"]
+
+
+def test_a_worker_that_fails_before_it_has_its_work_is_not_waited_for():
+    control, worker = multiprocessing.Pipe()
+    results = multiprocessing.Pipe(duplex=False)
+    work = _Later()
+    thread, outcome = _send(work, control, results=results)
+    results[1].send(("error", "OSError", "no thread", ""))         # and it keeps its control pipe open, as on Linux
+    thread.join(10)
+    assert outcome == ["PreparedWorkerEnded"] and not worker.poll()
+
+
+def test_a_worker_that_works_already_is_not_taken_for_a_failed_one():
+    control, worker = multiprocessing.Pipe()
+    results = multiprocessing.Pipe(duplex=False)
+    work = _Later()
+    work.given = {}, None
+    worker.send("ready for work")
+    worker.send("has its work")
+    results[1].send(("progress", "a", None))
+    thread, outcome = _send(work, control, results=results)
+    thread.join(10)
+    assert outcome == [None] and worker.poll()
+
+
+def test_a_cancellation_while_the_work_is_packed_sends_nothing():
+    control, worker = multiprocessing.Pipe()
+    token = _cancellation_token()
+
+    class Cancels(_Slow):
+        def wait(self, seconds):
+            token.cancel("not needed")
+            return self.given
+    worker.send("ready for work")
+    thread, outcome = _send(Cancels(), control, token)
+    thread.join(10)
+    assert outcome == ["CancelledBeforeDispatch"] and not worker.poll()
 
 
 def test_only_a_contained_worker_is_started_ahead():
