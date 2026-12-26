@@ -3,12 +3,15 @@
 ## Unreleased
 
 - Pin ANYmesher e779d9f (ANYmesher #49-#59). Quad-first and triangle meshes are made faster; nodes, elements and reports are unchanged.
-- Pin ANYgeometry 683e6e5 (ANYgeometry #137-#142). The material area of uncut pipe and cone faces is found faster. Some answers change:
+- Pin ANYgeometry 31c5b24 (ANYgeometry #137-#145). The material area of uncut pipe and cone faces is found faster. Some answers change:
   a curve that ends on or within tolerance of a side of a flat plate, and a spline that ends on, touches or follows a pipe, now has its
   contact found where it was missed before; a curve too close to the tolerance to decide is refused. Faces with a loop across the seam
   of a full-turn pipe and faces with a very narrow part are answered instead of refused.
   A contact beside a flat plate now gives its distance to the plate's material, not to its plane. Connecting a plate to a member that
   meets it only within tolerance no longer stops with a `ValueError`, and a loose attachment of a member is no longer hidden.
+  A flat plate now ends at its round sides for a beam or edge that meets it, not at 16 chords per side: a member that ends or passes
+  just inside a round hole (up to 0.5 % of the radius) is no longer found to touch the plate, and one as close to a round outer side
+  is now found. Meshing pipes that are cut by plates is faster.
 - The plate and beam crossings of a model are found once and shared by its meshes and the Intersections view, until the geometry
   changes. A second mesh of the floating tripod is prepared in 14 s instead of 245 s (CPU), a second mesh job of the large barge takes
   11 s instead of 15 s; meshes are unchanged. ANYgeometry checks a saved result before it is used, and otherwise the crossings are
