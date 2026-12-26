@@ -576,6 +576,23 @@ def test_a_calculation_that_was_asked_for_goes_on_beside_a_job(window, qapp, hel
     assert ahead.worker is held[0] and not held[0].cancelled and len(held) == 1
 
 
+@pytest.mark.parametrize("live", [True, False])
+def test_a_closed_project_does_not_stay_in_memory(window, qapp, ahead, held, tmp_path, live):
+    import gc, weakref
+    empty = tmp_path / "b.anyfem"; switch = window.panels["Visualization"].live_intersections
+    if not live:
+        switch.click()
+    window.save_project(path=str(empty)); window.new_project()
+    if switch.isChecked() != True:
+        switch.click()
+    crossing(window); wait(qapp, lambda: ahead._seen[0] is not None, 5); old = weakref.ref(window.project.geometry)
+    if not live:
+        switch.click()
+    window.new_project(); window.open_project(str(empty)); assert window.viewport.visualization.live_intersections == live
+    window.show_geometry(); idle(qapp, .2); del held[:]; gc.collect(); assert ahead._seen[0] is None or ahead._seen[0][0] is window.project.geometry
+    assert old() is None
+
+
 def test_a_real_calculation_ahead_leaves_no_waiting_worker(window, qapp, ahead):
     crossing(window); wait(qapp, lambda: ahead._done)
     assert not ahead._failed and ahead._next is None and not ahead._prepare_timer.isActive()

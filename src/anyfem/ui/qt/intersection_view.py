@@ -193,6 +193,8 @@ class InternalIntersections(QObject):
         if getattr(app, "_closing", False):
             self._watch.stop()
             return
+        if not self.live or self._shown():
+            self._seen = None, None, 0.             # it holds the geometry, perhaps of a project that is closed
         if not self.live:
             return
         if self._shown():

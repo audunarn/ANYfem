@@ -143,6 +143,24 @@ def test_only_an_ordinary_file_is_read_and_opening_it_never_waits(tmp_path, monk
     assert load_lines(path, "hash", IntersectionSet()) is None and looked
 
 
+@pytest.mark.parametrize("broken", ["fstat", "S_ISREG", "fdopen"])
+def test_no_file_stays_open_after_a_failed_reading(tmp_path, monkeypatch, broken):
+    import os
+    from anyfem.io import intersection_lines as module
+    path = tmp_path / "m.anyfem"; assert save_lines(path, "hash", IntersectionSet())
+    opened, open_file = [], os.open
+    monkeypatch.setattr(os, "open", lambda *given: opened.append(open_file(*given)) or opened[-1])
+    def fail(*given, **named):
+        raise OSError("the network is gone")
+    with monkeypatch.context() as patch:
+        patch.setattr(module if broken == "S_ISREG" else os, broken, (lambda mode: False) if broken == "S_ISREG" else fail)
+        assert load_lines(path, "hash", IntersectionSet()) is None
+    [file] = opened
+    with pytest.raises(OSError):
+        os.fstat(file)
+    assert load_lines(path, "hash", IntersectionSet()) is not None
+
+
 @pytest.mark.skipif(not hasattr(__import__("os"), "mkfifo"), reason="no named pipes")
 def test_a_pipe_in_place_of_the_file_does_not_stop_opening(tmp_path):
     import os

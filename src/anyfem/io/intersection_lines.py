@@ -103,11 +103,13 @@ def load_lines(project_path, model_hash: str, shared):
     try:
         # Opening a pipe would wait for its other end; what is looked at is the file that is open, not its name.
         file = os.open(lines_file(project_path), os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0))
-        if not S_ISREG(os.fstat(file).st_mode):
+        try:
+            if not S_ISREG(os.fstat(file).st_mode):
+                return None
+            with os.fdopen(file, "rb", closefd=False) as stream:
+                data = stream.read(SIZE_LIMIT + 1)
+        finally:
             os.close(file)
-            return None
-        with os.fdopen(file, "rb") as stream:
-            data = stream.read(SIZE_LIMIT + 1)
         values = None if len(data) > SIZE_LIMIT else _read(data, model_hash)
     except (OSError, ValueError, KeyError, TypeError, RecursionError, MemoryError):
         return None
