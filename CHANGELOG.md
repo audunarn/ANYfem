@@ -15,10 +15,10 @@
   calculated as before. The Intersections view can calculate automatically (as before) or only when asked: see Calculate automatically
   and Calculate now in Visualization > Intersections view. A line setting changed before a colour mode was chosen is now saved. A
   mesh record says in its execution summary whether they were `calculated` or `reused`.
-- After an edit, the Intersections view and the next mesh calculate only the crossings that the edit can change. After adding one
+- After an edit, the Intersections view and the next mesh calculate little more than the crossings that the edit can change. After adding one
   small plate, finding the crossings of the floating tripod takes 5 s instead of 230 s (CPU), and the view of the 60 m barge 2.6 s
   instead of 9.4 s. Lines and meshes are those of a full calculation. A mesh record then says
-  `updated (n of m steps unchanged)`. The first calculation after opening a project is a full one, and after deleting a plate made early
+  `updated (n of m steps reused)`. The first calculation after opening a project is a full one, and after deleting a plate made early
   in the model nearly everything is calculated once more.
 - Geometry cleaner: when the model changes during a diagnosis, the message about it is no longer overwritten by the running clock.
 - Modal analysis and attaching imported results work when a load series is named `default`. Before, they were refused with

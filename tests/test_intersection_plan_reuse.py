@@ -196,7 +196,7 @@ def test_an_unexpected_owner_error_is_a_refusal(project, planned, monkeypatch):
     monkeypatch.setattr(plan_adoption, "adopt_intersection_plan", broken)
     result = mesh(project, shelf.request(project))
     text = result.execution["intersections"]
-    assert len(planned) == 1 and re.fullmatch(r"updated \((\d+) of \1 steps unchanged; saved result refused: error\)", text), text
+    assert len(planned) == 1 and re.fullmatch(r"updated \((\d+) of \1 steps reused; saved result refused: error\)", text), text
     planned.clear(); result = mesh(project, replace(shelf.request(project), steps=None))
     assert len(planned) == 1 and result.execution["intersections"] == "calculated (saved result refused: error)"
 
@@ -273,7 +273,7 @@ def test_a_mesh_after_an_edit_calculates_only_the_changed_steps(project, planned
     add_plate(project); request = shelf.request(project)
     assert request.packet is None and request.steps
     planned.clear(); result = mesh(project, request)
-    same, total = map(int, re.fullmatch(r"updated \((\d+) of (\d+) steps unchanged\)", result.execution["intersections"]).groups())
+    same, total = map(int, re.fullmatch(r"updated \((\d+) of (\d+) steps reused\)", result.execution["intersections"]).groups())
     assert len(planned) == 1 and 0 < same < total
     same_mesh(result, mesh(project, None))
     shelf.offer(result.intersection_plan)
@@ -374,7 +374,7 @@ def test_a_plan_that_does_not_fit_leaves_the_steps_and_the_record_says_both(proj
     planned.clear()
     result = mesh(project, replace(request, packet=replace(request.packet, data=request.packet.data[:-9])))
     assert len(planned) == 1
-    assert re.fullmatch(r"updated \((\d+) of \1 steps unchanged; saved result refused: \w+\)", result.execution["intersections"])
+    assert re.fullmatch(r"updated \((\d+) of \1 steps reused; saved result refused: \w+\)", result.execution["intersections"])
     same_mesh(result, mesh(project, None))
 
 
@@ -384,3 +384,33 @@ def test_a_view_that_does_not_take_the_plan_takes_its_steps(project):
     handover = PlanHandover(request)
     assert request.packet and lines(geometry_intersections(project, handover.plan)) == lines(geometry_intersections(project))
     assert handover.outcome.startswith("updated")
+
+
+@pytest.mark.parametrize("name", ["encode_intersection_plan", "adopt_intersection_plan"])
+def test_no_room_for_a_plan_does_not_fail_a_job(project, monkeypatch, name):
+    from anygeometry import plan_adoption
+    shelf = PlanShelf(); shelf.offer(mesh(project, shelf.request(project)).intersection_plan)
+    request, expected = shelf.request(project), mesh(project, None)
+    def broken(*args, **options):
+        raise MemoryError
+    monkeypatch.setattr(plan_adoption, name, broken)
+    if name == "encode_intersection_plan":
+        request = replace(request, packet=None)
+    result = mesh(project, request)
+    assert result.execution["intersections"].startswith("updated")
+    same_mesh(result, expected)
+    view = intersect_snapshot_project(project=project, plan_request=request)
+    assert lines(view.lines) == lines(geometry_intersections(project))
+
+
+def test_a_first_mesh_never_says_that_it_was_updated(project):
+    """One calculation can use a step twice, here for two beams on the same line."""
+    geometry = project.geometry
+    for _ in range(2):
+        project.assign_beam(geometry.add_line(*geometry.add_points(((1, -3, 5), (1, -2, 5)))), "bar")
+        project.assign_beam(geometry.add_line(*geometry.add_points(((.5, -2.5, 5), (1.5, -2.5, 5)))), "bar")
+    handover = PlanHandover(PlanShelf().request(project))
+    geometry_intersections(project, handover.plan); handover.searched()
+    report = handover._store.report
+    assert sum(getattr(report, kind).reused for kind in ("face_pair", "axis_face", "axis_axis", "arrangement"))
+    assert handover.outcome == "calculated"

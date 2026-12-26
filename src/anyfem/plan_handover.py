@@ -42,6 +42,9 @@ class PlanRequest:
 
 NAMES_KEPT = 64                                 # model states of which a late calculation may still give its steps
 STEPS_LIMIT = 32 * 1024 * 1024                  # they travel with every calculation after an edit
+# What may go wrong with a plan or steps without failing the job: they only save time.  Sending them back can still
+# fail in an application whose temporary storage is nearly full, as any larger result does there.
+SETBACKS = (GeometryError, OSError, MemoryError)
 PROOF_FAILED = "reused intersection plan failed the owner proof check"
 
 
@@ -110,7 +113,7 @@ class PlanHandover:
         self._owner = _owner()
         self.request = request
         self._plan = None
-        self._store = self._used = None
+        self._store = self._used = self._earlier = None
         self.outcome = "not needed"             # then "calculated" (and why a given plan was refused), "updated" or "reused"
 
     @property
@@ -124,7 +127,7 @@ class PlanHandover:
         if self._used:
             try:
                 steps = self._store.to_bytes()
-            except (GeometryError, OSError, MemoryError):   # it reads the package files; the finished job must not fail
+            except SETBACKS:                    # it reads the package files; the finished job must not fail
                 pass
         if self._plan is None and steps is None:
             return None
@@ -140,8 +143,9 @@ class PlanHandover:
         if self._store is None:
             try:
                 self._store = None if self.request.steps is None else reuse.from_bytes(self.request.steps)
-            except (GeometryError, OSError, MemoryError):       # another installation, damaged, or no room for it
+            except SETBACKS:                    # another installation, damaged, or no room for it
                 pass
+            self._earlier = self._store is not None
             if self._store is None:
                 self._store = reuse(max_bytes=STEPS_LIMIT)
         self._used = True
@@ -149,9 +153,9 @@ class PlanHandover:
         report = self._store.report
         counts = [getattr(report, kind) for kind in ("face_pair", "axis_face", "axis_axis", "arrangement")]
         same, new = sum(count.reused for count in counts), sum(count.calculated for count in counts)
-        if same:
+        if same and self._earlier:              # one calculation can also use a step of its own twice
             refused = self.outcome.partition(" (")[2] if self.outcome.startswith("calculated (") else ""
-            self.outcome = f"updated ({same} of {same + new} steps unchanged{'; ' + refused if refused else ')'}"
+            self.outcome = f"updated ({same} of {same + new} steps reused{'; ' + refused if refused else ')'}"
         return plan
 
     def adopt(self, geometry, operands, policy):
@@ -163,7 +167,7 @@ class PlanHandover:
             plan = self._owner.adopt_intersection_plan(
                 geometry, packet.data, policy=policy, operands=operands, job_id=packet.working_id,
                 expected_source_checksum=packet.source_checksum)
-        except GeometryError as refusal:         # PlanAdoptionRefused is one
+        except SETBACKS as refusal:              # PlanAdoptionRefused is a GeometryError
             self.outcome = f"calculated (saved result refused: {getattr(refusal, 'reason', 'error')})"
             return None
         self.outcome = "reused"
@@ -181,7 +185,7 @@ class PlanHandover:
             return
         try:
             data = self._owner.encode_intersection_plan(plan, job_id=self.request.working_id)
-        except self._owner.PlanAdoptionRefused:
+        except SETBACKS:
             return
         self._plan = plan.source_checksum, data
 
@@ -194,6 +198,6 @@ class PlanHandover:
                                                 expected_source_checksum="0" * 64)
         except self._owner.PlanAdoptionRefused as refusal:
             return refusal.reason not in ("journaled_model", "epoch_model", "registry_route")
-        except GeometryError:
+        except SETBACKS:
             pass
         return False
