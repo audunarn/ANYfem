@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Panels view in Model, before meshing: the plate panels between the lines where plates and beams meet a plate, coloured by whether a
+  check of a simple rectangular panel could use them (ready, refused or unclear). Click a panel for its size, sides and reasons. The
+  panels come from the calculation of the Intersections view and follow its switch and button. No buckling is calculated.
 - Pin ANYmesher e779d9f (ANYmesher #49-#59). Quad-first and triangle meshes are made faster; nodes, elements and reports are unchanged.
 - Pin ANYgeometry 81512e2 (ANYgeometry #137-#149). The material area of uncut pipe and cone faces is found faster. Some answers change:
   a curve that ends on or within tolerance of a side of a flat plate, and a spline that ends on, touches or follows a pipe, now has its

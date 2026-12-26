@@ -1359,6 +1359,8 @@ class SceneViewport:
         outline = patch.outline
         opacity = style.surface_opacity
         lit = style.lighting!='Flat'
+        if getattr(patch, "filled", False):
+            return "", opacity, lit
         if style.render_mode == "Shaded":
             outline = ""
         elif style.render_mode == "Shaded with edges":

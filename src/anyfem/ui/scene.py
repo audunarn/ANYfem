@@ -194,6 +194,8 @@ class FacePatch:
     polygon_node_ids: Optional[List[tuple[int, ...]]] = None
     # Draw nothing but keep the surface selectable, whatever the render mode.
     wireframe: bool = False
+    # Fill without outlines, whatever the render mode.
+    filled: bool = False
 
     def __post_init__(self) -> None:
         if self.polygon_node_ids is not None and (len(self.polygon_node_ids)!=len(self.polygons) or any(len(ids)!=len(polygon) for ids,polygon in zip(self.polygon_node_ids,self.polygons))):
@@ -239,6 +241,8 @@ class Polyline:
     # Line type of the Intersections view; its thickness can change without a redraw.
     role: str = ""
     point_node_ids: Optional[tuple[int, ...]] = None
+    # Not shown while all of these are hidden. They are not picked by the line.
+    hidden_with: tuple[SceneOwner, ...] = ()
 
     @property
     def tag(self) -> str:

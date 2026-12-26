@@ -39,6 +39,7 @@ class IntersectionSet:
     faces of an edge where one surface simply continues, and None for every other edge.
     ``points`` are beams that end in or pass through a plate, ``plate_points`` plates that only touch.
     ``unknown_edges`` outline the plates of which some crossings could not be calculated.
+    ``panels`` is the same plan for the Panels view (:class:`anyfem.presentation.panels.PanelView`), None without a plan.
     """
 
     plate_lines: tuple = ()
@@ -51,6 +52,7 @@ class IntersectionSet:
     edge_ids: tuple = ()
     edge_seams: tuple = ()
     unknown_edges: tuple = ()
+    panels: object = None
 
 
 def _face_edges(geometry):
@@ -192,7 +194,7 @@ def geometry_intersections(project, handover=None) -> IntersectionSet:
     if curved:
         found = handover.survey(geometry, operands, policy)
         if found is not None:
-            return _with_refusals(geometry, _from_plan(geometry, found, topology_intersections(project)), found)
+            return _with_refusals(geometry, _from_plan(project, geometry, found, topology_intersections(project)), found)
     try:
         plan = handover.plan(geometry, operands, policy)
     except GeometryError as error:
@@ -200,9 +202,9 @@ def geometry_intersections(project, handover=None) -> IntersectionSet:
         if plan is None:
             return replace(shared, note=f"Only shared edges are shown. The other crossings could not be calculated: {error}")
         # Without a refused crossing the reason concerns meshing only, such as a warped plate that nothing meets.
-        found = _from_plan(geometry, plan, shared)
+        found = _from_plan(project, geometry, plan, shared)
         return _with_refusals(geometry, found, plan)
-    found = _from_plan(geometry, plan, topology_intersections(project))
+    found = _from_plan(project, geometry, plan, topology_intersections(project))
     if curved:                                  # a planning mode without the survey
         found = replace(found, complete=False, note=". ".join(filter(None, (
             "Crossings with NURBS plates may be missing", found.note))))
@@ -251,7 +253,8 @@ def _with_refusals(geometry, found, survey):
         np.asarray(geometry.sample_edge(edge, np.linspace(0., 1., CURVE_SAMPLES)), dtype=float) for edge in edges))
 
 
-def _from_plan(geometry, plan, shared):
+def _from_plan(project, geometry, plan, shared):
+    from .panels import prepare_panel_view
     # The plan does not repeat a beam that already uses a plate's own edge, so shared edges come first.
     boundary = _face_edges(geometry)
     plates, traces = _Lines(), _Lines()
@@ -293,7 +296,8 @@ def _from_plan(geometry, plan, shared):
     return IntersectionSet(plates.result(), traces.result(),
                            *(np.array(list(found.values()), dtype=float).reshape(-1, 3)
                              for found in (beam_points, plate_points)), complete=not special, note=note,
-                           plate_edges=shared.plate_edges, edge_ids=shared.edge_ids, edge_seams=shared.edge_seams)
+                           plate_edges=shared.plate_edges, edge_ids=shared.edge_ids, edge_seams=shared.edge_seams,
+                           panels=prepare_panel_view(project, geometry, plan))
 
 
 def mesh_intersections(mesh) -> IntersectionSet:
@@ -400,7 +404,7 @@ def shared_intersections(project, handover) -> IntersectionSet | None:
             handover.record(plan)
     except anygeometry.GeometryError:
         return None                             # the authored model gives the refusal its own numbers
-    return _from_plan(working, plan, topology_intersections(project))
+    return _from_plan(project, working, plan, topology_intersections(project))
 
 
 @dataclass(frozen=True)
@@ -430,6 +434,7 @@ def intersect_snapshot_project(*, project, plan_request=None, progress=None, can
 def _prepare_worker():
     """What a worker that waits for its model can do already: load the planner, and read what a store is bound to."""
     import anygeometry
+    from . import panels                                             # noqa: F401
     from .. import _batch_prepare, structural_preparation            # noqa: F401
     geometry = anygeometry.GeometryModel()
     for ring in (((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)), ((.5, 0, -1), (.5, 1, -1), (.5, 1, 1), (.5, 0, 1))):

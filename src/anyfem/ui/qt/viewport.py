@@ -277,6 +277,8 @@ class QtViewport(SceneViewport):
 
     def show(self, scene, *, interaction_scene=None, reset_view=False):
         from ...presentation.interaction_scene import camera_scene
+        drop=getattr(self._window,"_drop_panel_text",None)
+        if drop is not None:drop()
         systems=getattr(getattr(self._window,"project",None),"coordinate_systems",{})
         self._reference_plane_ids=tuple(identifier for identifier,system in systems.items()
                                         if identifier!="global" and system.kind=="cartesian")
@@ -366,7 +368,11 @@ class QtViewport(SceneViewport):
 
     def _handle_selection_event(self,event):
         self.dismiss_feature_highlight()
+        constructing=self.construction_active
         super()._handle_selection_event(event)
+        if not constructing and self._enum_value(getattr(event,"gesture","click"))=="click":
+            show=getattr(self._window,"show_clicked_panel",None)
+            if show is not None:show(event)
 
     def context_menu_at(self, surface, position, *, preserve_selection=False):
         if self._closed or surface is not self.canvas.event_widget or self.construction_active:

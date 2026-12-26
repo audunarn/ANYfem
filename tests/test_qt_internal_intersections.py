@@ -220,7 +220,7 @@ def held(monkeypatch):
     def start(view):
         worker = HeldWorker(); worker.cancelled = False
         worker.cancel = lambda: setattr(worker, "cancelled", True)
-        view.worker = worker; started.append(worker)
+        view.worker = worker; started.append(worker); view._started_sections = view._section_state()
     monkeypatch.setattr(InternalIntersections, "_start", start)
     monkeypatch.setattr(InternalIntersections, "DELAY_MS", 0)
     return started

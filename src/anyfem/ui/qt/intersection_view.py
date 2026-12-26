@@ -1,4 +1,4 @@
-"""Background calculation behind the Intersections view of the geometry model."""
+"""Background calculation behind the Intersections and Panels views of the geometry model."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -7,7 +7,9 @@ from threading import Event
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 
+from ...presentation.colour_modes import PLAN_MODES
 from ...presentation.intersections import IntersectionSet, SharedIntersections, topology_intersections
+from ...presentation.panels import PanelView
 from ...plan_handover import PlanPacket, plan_shelf
 from ...structural_preparation import StructuralPreparationError
 from .geometry_cleaner import DiagnosisWorker, _retain_worker, connect_worker_shutdown
@@ -90,10 +92,16 @@ class InternalIntersections(QObject):
 
     With live calculation on, one more worker process is started ahead for the next edit.  It holds no model, does one
     calculation like any other, and is given up when the view has not calculated for a while.
+
+    The Panels view shows the same result.  Its panels also depend on the plate and beam sections, the lines do not:
+    after a change of these the lines stay, and the worker finds the panels again with the plan that is kept.
     """
 
-    CALCULATING = "Calculating the other crossings; only shared edges are shown"
-    WAITING = "Only shared edges are shown. Press Calculate now in Visualization > Intersections view for the other crossings"
+    CALCULATING = {"intersections": "Calculating the other crossings; only shared edges are shown",
+                   "panels": "Calculating the panels"}
+    WAITING = {"intersections": "Only shared edges are shown. "
+                                "Press Calculate now in Visualization > Intersections view for the other crossings",
+               "panels": "Press Calculate now in Visualization > Intersections view for the panels"}
 
     RETRY_MS = 100          # copying the model or redrawing must not interrupt a rotation or a slider
     DELAY_MS = 300          # a burst of edits starts one calculation, not one per edit
@@ -108,7 +116,9 @@ class InternalIntersections(QObject):
         self._current = None
         self._done = False
         self._asked = False         # the button started it; with live calculation on every start is automatic
+        self._with_panels = False   # the button asked: also the panels, whichever view is shown
         self._failed = False
+        self._sections = self._started_sections = None      # what the panels were, or are being, found with
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._start)
@@ -123,6 +133,32 @@ class InternalIntersections(QObject):
         # The geometry object itself is kept, so its identity cannot be reused.
         return project.geometry, int(project.geometry.revision), frozenset(project.edge_sections)
 
+    def _section_state(self):
+        """The sections in use, and which of their materials exist."""
+        project = self.app.project
+        plates = {face: project.plate_sections.get(name) for face, name in project.face_sections.items()}
+        return (plates, {edge: project.beam_sections.get(name) for edge, name in project.edge_sections.items()},
+                {section.material for section in plates.values() if section is not None} & set(project.materials))
+
+    @property
+    def mode(self):
+        """The view that is shown; the Intersections view while neither is."""
+        mode = getattr(self.app, "_model_colour_mode", None)
+        return mode if mode in PLAN_MODES else "intersections"
+
+    def _panels_done(self):
+        return self._done and self._sections == self._section_state()
+
+    def _settled(self):
+        """Whether the view has all there is for the present model."""
+        return self._done and (self.mode != "panels" or self._panels_done())
+
+    @property
+    def panels(self):
+        """The panels on display (:class:`anyfem.presentation.panels.PanelView`), or None."""
+        found = self._current.panels if self._is_current() and self._settled() else None
+        return None if found is None or found.error else found
+
     def _is_current(self):
         key = self._model_key()
         return self._key is not None and self._key[0] is key[0] and self._key[1:] == key[1:]
@@ -133,12 +169,12 @@ class InternalIntersections(QObject):
             self._key = self._model_key()
             self._current = topology_intersections(self.app.project)
         self.follow_setting()
-        if self._done:
+        if self._settled():
             return self._current
         if self._wanted() and not self.running:
             self._timer.start(0 if self._asked else self.DELAY_MS)
             self._report()
-        return replace(self._current, note=self.CALCULATING if self.running else self.WAITING)
+        return replace(self._current, panels=None, note=(self.CALCULATING if self.running else self.WAITING)[self.mode])
 
     @property
     def live(self):
@@ -174,11 +210,16 @@ class InternalIntersections(QObject):
             if self._done and self._failed:
                 self._done = self._failed = False           # try again
                 self._current = topology_intersections(self.app.project)
-            self._asked = True
-        self.app.set_model_colour_mode("intersections")
+            elif self._done and getattr(self._current.panels, "error", ""):
+                self._sections = None                       # the panels again; the lines stay
+            self._asked = self._with_panels = not self._panels_done()
+            if self._asked and not self.running:
+                self._timer.start(0)
+        self.app.set_model_colour_mode(self.mode)
 
     def _stop(self):
         self._timer.stop()
+        self._with_panels = False
         worker, self.worker = self.worker, None
         if worker is not None:
             worker.cancel()
@@ -215,11 +256,12 @@ class InternalIntersections(QObject):
             self._report()
 
     def _start(self):
-        if self.worker is not None or self._done or not self._is_current() or not self._wanted():
+        done = self._panels_done() if self._with_panels else self._settled()
+        if self.worker is not None or done or not self._is_current() or not self._wanted():
             self._report()
             return
-        if getattr(self.app, "_model_colour_mode", None) != "intersections":
-            self._asked = False
+        if getattr(self.app, "_model_colour_mode", None) not in PLAN_MODES:
+            self._asked = self._with_panels = False
             self._report()                      # shown again, the view starts anew or waits for the button
             return
         if _mouse_buttons() != Qt.NoButton:
@@ -227,6 +269,7 @@ class InternalIntersections(QObject):
             return
         try:
             from ...geometry_diagnosis_worker import snapshot_project_for_diagnosis
+            self._started_sections = self._section_state()
             snapshot, request = snapshot_project_for_diagnosis(self.app.project), None
             try:
                 request = plan_shelf(self.app).request(self.app.project)
@@ -255,18 +298,34 @@ class InternalIntersections(QObject):
         if not self._is_current():
             self._report()
             return                      # the redraw after the edit starts the next calculation
+        if self._done and self._sections == self._section_state() != self._started_sections:
+            self._asked = self._with_panels = False         # sections that were changed back meanwhile: the panels on display are right
+            self._report()
+            return
         if isinstance(result, IntersectionSet):
+            nothing = not result.complete and result.panels is None             # neither a plan nor a survey
+            if nothing and self._done:
+                self._fail("the crossings could not be calculated")             # the lines that are known stay
+                return
+            if self._done and (self._current.complete or not result.complete):
+                result = replace(self._current, panels=result.panels)           # asked for the panels only
+            self._failed = nothing
             self._finish(result)
         else:
             self._fail(result)
 
     def _fail(self, message):
+        panels = PanelView(error=str(message))
+        if self._done:                      # the lines are known; only the panels were asked for
+            self._finish(replace(self._current, panels=panels))
+            return
         self._failed = True
-        self._finish(replace(self._current, complete=False,
+        self._finish(replace(self._current, complete=False, panels=panels,
                              note=f"Only shared edges are shown. The other crossings could not be calculated: {message}"))
 
     def _finish(self, result):
-        self._current, self._done, self._asked = result, True, False
+        self._current, self._done, self._asked, self._with_panels = result, True, False, False
+        self._sections = self._started_sections
         self._report()
         self._show()
 
@@ -275,5 +334,5 @@ class InternalIntersections(QObject):
         if _mouse_buttons() != Qt.NoButton:
             QTimer.singleShot(self.RETRY_MS, self, self._show)
             return
-        if app._model_colour_mode == "intersections" and app._view_mode == "geometry" and not app._closing:
+        if app._model_colour_mode in PLAN_MODES and app._view_mode == "geometry" and not app._closing:
             app.guarded(lambda: app.show_geometry())()
