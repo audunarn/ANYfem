@@ -238,6 +238,17 @@ def test_a_refusal_in_the_view_reads_the_same_with_and_without_a_request():
     assert found.plan.data is None and found.lines.note == geometry_intersections(project).note
 
 
+def test_a_result_without_plan_and_survey_gives_the_reason_alone_too(monkeypatch):
+    from anyfem.plan_handover import PlanHandover
+    project = Project()
+    for shift in (0, 1):
+        plate(project, ((shift, 0, 0), (4 + shift, 0, 0), (4 + shift, 4, 0), (shift, 4, 0)))
+    assert not geometry_intersections(project).refusal                  # the survey shows what there is
+    monkeypatch.setattr(PlanHandover, "survey", lambda *given: None)
+    found = geometry_intersections(project)
+    assert found.refusal and found.note.endswith(f"could not be calculated: {found.refusal}") and found.panels is None and not found.complete
+
+
 def test_an_older_anygeometry_meshes_without_handing_over(project, monkeypatch):
     monkeypatch.setattr("anyfem.plan_handover._owner", lambda: None)
     result = mesh(project, PlanShelf().request(project))

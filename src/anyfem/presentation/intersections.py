@@ -40,6 +40,7 @@ class IntersectionSet:
     ``points`` are beams that end in or pass through a plate, ``plate_points`` plates that only touch.
     ``unknown_edges`` outline the plates of which some crossings could not be calculated.
     ``panels`` is the same plan for the Panels view (:class:`anyfem.presentation.panels.PanelView`), None without a plan.
+    ``refusal`` is the reason alone when there are only shared edges because the crossings could not be calculated.
     """
 
     plate_lines: tuple = ()
@@ -53,6 +54,7 @@ class IntersectionSet:
     edge_seams: tuple = ()
     unknown_edges: tuple = ()
     panels: object = None
+    refusal: str = ""
 
 
 def _face_edges(geometry):
@@ -200,7 +202,8 @@ def geometry_intersections(project, handover=None) -> IntersectionSet:
     except GeometryError as error:
         shared, plan = topology_intersections(project), handover.survey(geometry, operands, policy)
         if plan is None:
-            return replace(shared, note=f"Only shared edges are shown. The other crossings could not be calculated: {error}")
+            return replace(shared, refusal=str(error),
+                           note=f"Only shared edges are shown. The other crossings could not be calculated: {error}")
         # Without a refused crossing the reason concerns meshing only, such as a warped plate that nothing meets.
         found = _from_plan(project, geometry, plan, shared)
         return _with_refusals(geometry, found, plan)

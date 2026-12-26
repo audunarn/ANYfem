@@ -24,6 +24,7 @@ from ..mesh_jobs import (
     mesh_semantic_hash,
 )
 from ..io.decks import export_calculix_deck
+from ..io.intersection_lines import SavedLines
 from ..io.project_file import load_project, project_from_dict, save_project
 from ..io.recovery import (
     ProjectLock, discover_recoveries, load_recovery, write_autosave,
@@ -354,6 +355,9 @@ class WorkbenchWorkflow:
         """Invalidate derived data and expose dirty/stale state immediately."""
         model_changed = revision.model_hash != self._active_model_hash
         self._active_model_hash = revision.model_hash
+        saved_lines = getattr(self, "_saved_lines", None)
+        if saved_lines is not None:
+            saved_lines.follow(self.project, revision.model_hash)
         loading_hash = _loading_hash(self.project)
         loading_changed = loading_hash != getattr(self, "_active_loading_hash", loading_hash)
         self._active_loading_hash = loading_hash
@@ -3899,9 +3903,20 @@ class WorkbenchWorkflow:
         self.session.read_only = False
         self.path = saved_path
         self.session.mark_saved(self.path)
+        self._save_intersection_lines(self.path)
         self._remember_recent(self.path)
         self._update_window_title()
         self.set_status(f"saved {self.path.name}")
+
+
+    def _save_intersection_lines(self, path: Path) -> None:
+        """Only for display after opening: the project is saved, whatever happens here."""
+        view = getattr(self, "_intersection_view", None)
+        if view is not None:
+            try:
+                view.save(path)
+            except Exception:
+                pass
 
 
     def _save_project_contents(self, destination: Path) -> None:
@@ -4204,6 +4219,8 @@ class WorkbenchWorkflow:
             read_only=read_only,
         )
         plan_shelf(self).clear()
+        # The lines of the Intersections view, if there are any beside the project.
+        self._saved_lines = None if path is None else SavedLines(path, self.session.revision.model_hash, project)
         self.__dict__.setdefault("_mesh_submissions", {}).clear()       # their manager is gone, no event comes for them
         self._active_loading_hash = _loading_hash(project)
         self._inspection_mesh = None

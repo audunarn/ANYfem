@@ -184,6 +184,18 @@ def _collect_tk_objects_on_the_main_thread():
 
 
 @pytest.fixture(autouse=True)
+def _no_calculation_ahead():
+    """The window calculates intersections while nothing happens: a test that wants that starts the timer itself."""
+    if os.environ.get("ANYFEM_RUN_QT_TESTS") != "1":
+        yield
+        return
+    from anyfem.ui.qt.intersection_view import InternalIntersections
+    with pytest.MonkeyPatch.context() as own:
+        own.setattr(InternalIntersections, "WATCH_MS", 0)
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _isolate_qt_state(monkeypatch):
     """Defined after the collector so windows are destroyed before it runs.
 

@@ -556,6 +556,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         from .button_help import ButtonHelp
         self.button_help=ButtonHelp(self)
         self.panels["Visualization"].presentation_controls.reset_project()
+        self._intersection_controller()     # it calculates ahead, whatever view is shown
         if viewer_backend=='auto':
             label='WebGPU' if self.viewport.canvas.backend_name=='webgpu' else self.viewport.active_backend
             details='; '.join(self.viewport.backend_diagnostics)

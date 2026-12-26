@@ -337,12 +337,12 @@ def test_live_calculation_takes_over_a_requested_one(window, qapp, held):
 
 def test_leaving_the_view_before_the_start_leaves_a_usable_button(window, qapp, monkeypatch):
     from anyfem.ui.qt import intersection_view as module
-    monkeypatch.setattr(InternalIntersections, "DELAY_MS", 30)
-    monkeypatch.setattr(module, "IntersectionWorker", lambda snapshot: pytest.fail("started outside the view"))
+    started = []; monkeypatch.setattr(InternalIntersections, "DELAY_MS", 30)
+    monkeypatch.setattr(module, "IntersectionWorker", lambda *given: started.append(given))
     crossing(window); button = window.panels["Visualization"].calculate_intersections
     window.set_model_colour_mode("intersections"); assert not button.isEnabled()
     window.set_model_colour_mode("default"); settle(qapp)
-    assert button.isEnabled() and window._intersection_view.worker is None
+    assert button.isEnabled() and window._intersection_view.worker is None and not started
 
 
 def test_an_edit_in_another_view_retires_the_request_and_frees_the_button(window, qapp, held):
@@ -433,3 +433,425 @@ def test_a_mesh_record_deleted_while_it_runs_keeps_no_submission(window, qapp):
         window.project.mesh_records.pop(record.id)
     wait(qapp, lambda: record.id not in window._mesh_submissions)
     assert record.id not in window.project.mesh_records
+
+
+def saved_crossing(window, held, qapp, path):
+    """A project saved with its lines, and opened again."""
+    from anyfem.presentation.intersections import geometry_intersections
+    crossing(window); window._intersection_controller().calculate(); window.set_model_colour_mode("intersections")
+    wait(qapp, lambda: held, 5)
+    window._intersection_view._received(held[0], geometry_intersections(window.project)); assert len(joints(window)) == 1
+    window.save_project(path=str(path)); window.set_model_colour_mode("default"); window.new_project(); assert not joints(window)
+    held.clear(); window.open_project(str(path))
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_an_opened_project_shows_its_saved_lines_at_once(window, qapp, held, tmp_path, live):
+    from anyfem.presentation.intersections import geometry_intersections
+    if not live:
+        window.panels["Visualization"].live_intersections.click()
+    saved_crossing(window, held, qapp, tmp_path / "a.anyfem")
+    window.set_model_colour_mode("intersections"); qapp.processEvents()
+    assert window.viewport.visualization.live_intersections == live
+    assert len(joints(window)) == 1 and "saved with the project" in note(window)
+    assert ("Calculate now" in note(window)) == (not live) and not window.session.dirty
+    window.save_project(path=str(tmp_path / "b.anyfem"))                # not calculated yet: the lines go along
+    assert list(tmp_path.glob("b*/intersections.lines"))
+    if live:
+        wait(qapp, lambda: held, 5)
+    else:
+        for _ in range(20):
+            qapp.processEvents(); time.sleep(.01)
+        assert not held
+        window.panels["Visualization"].calculate_intersections.click(); wait(qapp, lambda: held, 5)
+    assert len(joints(window)) == 1
+    window._intersection_view._received(held[0], geometry_intersections(window.project))
+    assert len(joints(window)) == 1 and not note(window)
+
+
+def test_saved_lines_do_not_survive_an_edit_and_a_failure_keeps_them(window, qapp, held, tmp_path):
+    saved_crossing(window, held, qapp, tmp_path / "a.anyfem")
+    window.set_model_colour_mode("intersections"); wait(qapp, lambda: held, 5)
+    window._intersection_view._received(held[0], "out of memory")
+    assert len(joints(window)) == 1 and "saved with the project" in note(window) and "out of memory" in note(window)
+    window.save_project(path=str(tmp_path / "c.anyfem")); window.new_project(); held.clear()
+    window.open_project(str(tmp_path / "c.anyfem")); window.set_model_colour_mode("intersections")
+    assert len(joints(window)) == 1 and "out of memory" not in note(window)
+    window.run(cmd.AddPoint(9, 9, 9)); window.show_geometry()
+    assert not joints(window) and "saved" not in note(window)
+
+
+def test_lines_of_an_older_state_are_not_shown_and_saving_never_fails_over_them(window, qapp, held, tmp_path, monkeypatch):
+    path = tmp_path / "a.anyfem"; saved_crossing(window, held, qapp, path)
+    window.run(cmd.AddPoint(9, 9, 9))                                   # edited in another view, saved without a calculation
+    window.save_project(); window.new_project(); window.open_project(str(path)); window.set_model_colour_mode("intersections")
+    assert not joints(window) and "saved" not in note(window)
+    monkeypatch.setattr(type(window._intersection_view), "save", lambda *args: 1 / 0)
+    window.save_project(); assert not window.session.dirty
+
+
+@pytest.fixture
+def ahead(window, monkeypatch):
+    """The calculation in the other views, without the long waits."""
+    monkeypatch.setattr(InternalIntersections, "QUIET_S", .1)
+    view = window._intersection_view; view._watch.start(10)
+    return view
+
+
+def idle(qapp, seconds=.4):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        qapp.processEvents(); time.sleep(.005)
+
+
+def test_the_lines_are_calculated_ahead_in_another_view(window, qapp, held, ahead):
+    from anyfem.presentation.intersections import geometry_intersections
+    idle(qapp); assert not held                                         # nothing to calculate
+    crossing(window); wait(qapp, lambda: held, 5); assert getattr(window, "_model_colour_mode", "default") == "default"
+    ahead._received(held[0], geometry_intersections(window.project)); idle(qapp)
+    assert len(held) == 1 and not joints(window)                        # once, and this view does not change
+    window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1 and not note(window)
+    idle(qapp); assert len(held) == 1
+
+
+def test_an_edit_in_another_view_stops_the_calculation_and_a_burst_starts_one(window, qapp, held, ahead):
+    crossing(window); wait(qapp, lambda: held, 5)
+    for x in range(8):
+        window.run(cmd.AddPoint(9, x, 9)); idle(qapp, .04)
+    assert held[0].cancelled and len(held) == 1
+    wait(qapp, lambda: len(held) == 2, 5); idle(qapp); assert len(held) == 2 and not held[1].cancelled
+
+
+def test_nothing_is_calculated_ahead_with_live_calculation_off_or_a_mouse_button(window, qapp, held, ahead, monkeypatch):
+    from PySide6.QtCore import Qt
+    from anyfem.ui.qt import intersection_view
+    crossing(window); live = window.panels["Visualization"].live_intersections
+    live.click(); idle(qapp); assert not held
+    monkeypatch.setattr(intersection_view, "_mouse_buttons", lambda: Qt.LeftButton)
+    live.click(); idle(qapp); assert not held
+    monkeypatch.setattr(intersection_view, "_mouse_buttons", lambda: Qt.NoButton)
+    wait(qapp, lambda: held, 5); live.click(); assert held[0].cancelled
+    idle(qapp); assert len(held) == 1
+
+
+@pytest.mark.parametrize("job", ["mesh", "solve", "submodel"])
+def test_a_job_goes_before_the_calculation_ahead(window, qapp, held, ahead, monkeypatch, job):
+    crossing(window); wait(qapp, lambda: held, 5)
+    from anyfem.ui.qt.submodel_task import submodel_task
+    manager, name = {"mesh": (window.mesh_task_manager, "busy"), "solve": (window.job_manager, "active_job_id"),
+                     "submodel": (submodel_task(window), "busy")}[job]
+    ahead._next = waiting = HeldWorker(); waiting.cancelled = False; waiting.cancel = lambda: setattr(waiting, "cancelled", True)
+    with monkeypatch.context() as patch:
+        patch.setattr(type(manager), name, property(lambda self: "job"))
+        wait(qapp, lambda: held[0].cancelled, 5); idle(qapp); assert len(held) == 1
+        assert waiting.cancelled and ahead._next is None                # its memory is for the job
+    wait(qapp, lambda: len(held) == 2, 5)
+
+
+@pytest.mark.parametrize("mode", ["intersections", "panels"])
+@pytest.mark.parametrize("waits", [True, False])
+def test_no_worker_waits_beside_a_job_in_the_views_either(window, qapp, held, ahead, monkeypatch, mode, waits):
+    """The calculation of a view that is shown goes on beside a job; the worker for the edit after it waits for the end of the job."""
+    launched = []
+    def launch(worker):
+        launched.append(worker); worker.cancelled = False; worker.cancel = lambda: setattr(worker, "cancelled", True)
+        return worker
+    monkeypatch.setattr(ahead, "_launch", launch); monkeypatch.setattr(InternalIntersections, "PREPARE_MS", 10)
+    crossing(window); window.set_model_colour_mode(mode); wait(qapp, lambda: held, 5)
+    if waits:
+        ahead._prepare(); assert ahead._next is launched[0]
+    with monkeypatch.context() as patch:
+        patch.setattr(type(window.mesh_task_manager), "busy", property(lambda self: True))
+        ahead._prepare_timer.start(1); idle(qapp)
+        assert ahead._next is None and len(launched) == waits and all(worker.cancelled for worker in launched)
+        assert ahead.worker is held[0] and not held[0].cancelled
+    wait(qapp, lambda: ahead._next is not None, 5); idle(qapp, .1)
+    assert len(launched) == waits + 1 and not launched[-1].cancelled and not ahead._prepare_timer.isActive()
+
+
+def test_a_calculation_that_was_asked_for_goes_on_beside_a_job(window, qapp, held, ahead, monkeypatch):
+    crossing(window); window.panels["Visualization"].live_intersections.click(); window.set_model_colour_mode("intersections")
+    window.panels["Visualization"].calculate_intersections.click(); wait(qapp, lambda: held, 5); window.set_model_colour_mode("default")
+    monkeypatch.setattr(type(window.mesh_task_manager), "busy", property(lambda self: True)); idle(qapp)
+    assert ahead.worker is held[0] and not held[0].cancelled and len(held) == 1
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_a_closed_project_does_not_stay_in_memory(window, qapp, ahead, held, tmp_path, live):
+    import gc, weakref
+    empty = tmp_path / "b.anyfem"; switch = window.panels["Visualization"].live_intersections
+    if not live:
+        switch.click()
+    window.save_project(path=str(empty)); window.new_project()
+    if switch.isChecked() != True:
+        switch.click()
+    crossing(window); wait(qapp, lambda: ahead._seen[0] is not None, 5); old = weakref.ref(window.project.geometry)
+    if not live:
+        switch.click()
+    window.new_project(); window.open_project(str(empty)); assert window.viewport.visualization.live_intersections == live
+    window.show_geometry(); idle(qapp, .2); del held[:]; gc.collect(); assert ahead._seen[0] is None or ahead._seen[0][0] is window.project.geometry
+    assert old() is None
+
+
+def test_a_real_calculation_ahead_leaves_no_waiting_worker(window, qapp, ahead):
+    crossing(window); wait(qapp, lambda: ahead._done)
+    assert not ahead._failed and ahead._next is None and not ahead._prepare_timer.isActive()
+    window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1 and ahead.worker is None
+
+
+def test_saved_lines_go_along_to_a_new_name_before_they_were_looked_at(window, qapp, held, tmp_path):
+    saved_crossing(window, held, qapp, tmp_path / "a.anyfem")
+    assert window._intersection_view._key is None
+    window.save_project(path=str(tmp_path / "b.anyfem"))
+    for file in tmp_path.glob("a*/intersections.lines"):
+        file.unlink()                                                   # this window looks beside the new name now
+    window.save_project(path=str(tmp_path / "c.anyfem")); assert window._intersection_view._key is None
+    window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1
+    for name in "bc":
+        window.set_model_colour_mode("default"); window.new_project(); window.open_project(str(tmp_path / f"{name}.anyfem"))
+        window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1
+
+
+@pytest.mark.parametrize("look", [False, True])
+@pytest.mark.parametrize("section", [False, True])
+def test_saved_lines_are_there_again_after_an_undo(window, qapp, held, tmp_path, look, section):
+    from anyfem.model.sections import PlateSection
+    window.panels["Visualization"].live_intersections.click(); saved_crossing(window, held, qapp, tmp_path / "a.anyfem")
+    if section:                                                         # it moves no line, and stays
+        with window.session.transaction("section"):
+            window.project.plate_sections["P"] = PlateSection("P", .01, next(iter(window.project.materials)))
+    window.run(cmd.AddPoint(9, 9, 9))
+    if look:
+        window.set_model_colour_mode("intersections"); assert not joints(window); window.set_model_colour_mode("default")
+    window.undo(); window.set_model_colour_mode("intersections")
+    assert len(joints(window)) == 1 and "saved with the project" in note(window)
+
+
+@pytest.mark.parametrize("seen", ["before", "after", "after saving"])
+def test_saved_lines_stay_when_a_section_gets_another_thickness(window, qapp, held, tmp_path, seen):
+    from anyfem.model.materials import steel
+    from anyfem.model.sections import PlateSection
+    from anyfem.presentation.intersections import geometry_intersections
+    def section(thickness):
+        with window.session.transaction("thickness"):
+            window.project.plate_sections["P"] = PlateSection("P", thickness, "S355")
+            for face in window.project.geometry.faces:
+                if window.project.face_sections.get(face) != "P":
+                    window.project.face_sections[face] = "P"
+    window.panels["Visualization"].live_intersections.click(); crossing(window); window.run(cmd.AddMaterial(steel("S355", .01)))
+    section(.01)
+    window._intersection_view.calculate(); window.set_model_colour_mode("intersections"); wait(qapp, lambda: held, 5)
+    window._intersection_view._received(held[0], geometry_intersections(window.project)); window.save_project(path=str(tmp_path / "a.anyfem"))
+    window.set_model_colour_mode("default"); window.new_project(); window.open_project(str(tmp_path / "a.anyfem"))
+    if seen == "before":
+        window.set_model_colour_mode("intersections")
+    before = window.session.revision.model_hash; section(.02); assert window.session.revision.model_hash != before
+    if seen == "after saving":
+        window.save_project(); section(.03)
+    window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1 and "saved with the project" in note(window)
+    window.save_project(); window.set_model_colour_mode("default"); window.new_project(); window.open_project(str(tmp_path / "a.anyfem"))
+    window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1
+
+
+def test_a_job_that_starts_just_before_the_calculation_ahead_goes_first(window, qapp, ahead, monkeypatch):
+    launched = []; monkeypatch.setattr(ahead, "_launch", lambda worker: launched.append(worker) or worker)
+    monkeypatch.setattr(InternalIntersections, "DELAY_MS", 10 ** 6)
+    crossing(window); wait(qapp, lambda: ahead._timer.isActive(), 5); assert ahead._hidden and not launched
+    ahead._watch.stop()
+    with monkeypatch.context() as patch:
+        patch.setattr(type(window.mesh_task_manager), "busy", property(lambda self: True))
+        ahead._timer.stop(); ahead._start(); assert not launched and not ahead.running
+    ahead._start(); assert len(launched) == 1; ahead.worker = None
+
+
+@pytest.mark.parametrize("live", [True, False])
+@pytest.mark.parametrize("left", ["mesh", "default"])
+def test_a_start_that_was_armed_in_the_view_is_given_up_when_it_is_left(window, qapp, ahead, monkeypatch, left, live):
+    """Then the rules of the other views count: a job goes first, the quiet time, a model with plates."""
+    now, launched = [100.], []; monkeypatch.setattr("anyfem.ui.qt.intersection_view.monotonic", lambda: now[0])
+    monkeypatch.setattr(ahead, "_launch", lambda worker: launched.append(worker) or worker); ahead._watch.stop()
+    monkeypatch.setattr(InternalIntersections, "DELAY_MS", 10 ** 6); monkeypatch.setattr(InternalIntersections, "QUIET_S", 2.)
+    button = window.panels["Visualization"].calculate_intersections
+    crossing(window)
+    if not live:
+        window.panels["Visualization"].live_intersections.click()
+    window.set_model_colour_mode("intersections")
+    if not live:
+        ahead._asked = True; ahead._timer.start(10 ** 6)                # asked for, and a mouse button is held
+    assert ahead._timer.isActive() and not ahead._hidden
+    if left == "mesh":
+        monkeypatch.setattr(window, "_view_mode", "mesh")               # the colour mode of the model stays
+    else:
+        window.set_model_colour_mode("default")
+    ahead._timer.stop(); ahead._start(); assert not launched and not ahead.running and not ahead._asked
+    assert live or button.isEnabled() and button.text() == "Calculate now"
+    with monkeypatch.context() as patch:
+        patch.setattr(type(window.job_manager), "active_job_id", property(lambda self: "job"))
+        for _ in range(4):
+            now[0] += 1; ahead._look()
+        assert not ahead.running
+    ahead._look(); now[0] += 1.9; ahead._look(); assert not ahead.running
+    now[0] += .2; ahead._look(); assert ahead.running == live
+    ahead._timer.stop(); ahead._start(); assert len(launched) == live; ahead.worker = None
+
+
+def test_no_waiting_worker_starts_while_the_view_is_not_shown(window, ahead, monkeypatch):
+    from anyfem.presentation.intersections import IntersectionSet
+    launched = []; monkeypatch.setattr(ahead, "_launch", lambda worker: launched.append(worker) or worker); ahead._watch.stop()
+    ahead._prepare(); assert not launched and ahead._next is None
+    ahead._key = ahead._model_key(); ahead._done = True; ahead._current = IntersectionSet()
+    window.set_model_colour_mode("intersections"); ahead._prepare(); assert len(launched) == 1; ahead._next = None
+
+
+def test_another_thickness_starts_the_quiet_time_again(window, qapp, ahead, monkeypatch):
+    from anyfem.model.sections import PlateSection
+    held = []; monkeypatch.setattr(ahead, "_launch", lambda worker: held.append(worker) or worker)
+    monkeypatch.setattr(InternalIntersections, "DELAY_MS", 10 ** 6)
+    now = [100.]; monkeypatch.setattr("anyfem.ui.qt.intersection_view.monotonic", lambda: now[0])
+    monkeypatch.setattr(InternalIntersections, "QUIET_S", 2.); ahead._watch.stop(); crossing(window)
+    ahead._look(); now[0] += 1.9; ahead._look()
+    window.run(cmd.AddPlateSection(PlateSection("P", .01, next(iter(window.project.materials)))))
+    now[0] += .2; ahead._look(); assert ahead._key is None
+    now[0] += 1.9; ahead._look(); assert ahead._key is None
+    now[0] += .2; ahead._look(); assert ahead._hidden and ahead.running
+    ahead._timer.stop(); window.run(cmd.AddPlateSection(PlateSection("Q", .01, next(iter(window.project.materials)))))
+    ahead._start(); assert not held and not ahead.running               # an edit just before it starts
+    ahead._look(); now[0] += 1.9; ahead._look(); assert not ahead.running
+    now[0] += .2; ahead._look(); assert ahead.running; ahead._timer.stop(); ahead._start(); assert len(held) == 1; ahead.worker = None
+
+
+@pytest.mark.parametrize("ends", ["result", "nothing", "error", "looked at", "saved"])
+def test_the_start_in_another_view_builds_nothing_for_display(window, qapp, ahead, monkeypatch, tmp_path, ends):
+    from dataclasses import replace
+    from anyfem.presentation.intersections import geometry_intersections
+    from anyfem.ui.qt import intersection_view as module
+    built, build = [], module.topology_intersections
+    monkeypatch.setattr(module, "topology_intersections", lambda project: built.append(1) or build(project))
+    held = []; monkeypatch.setattr(ahead, "_launch", lambda worker: held.append(worker) or worker)
+    crossing(window); wait(qapp, lambda: held, 5); assert not built and ahead._hidden
+    if ends == "result":
+        ahead._received(held[0], geometry_intersections(window.project)); assert not built
+        window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1 and not built and not note(window)
+    elif ends in ("nothing", "error"):
+        ahead._received(held[0], replace(build(window.project), complete=False) if ends == "nothing" else "it broke")
+        assert not built and ahead._done and ahead.panels is None                           # also not while the model is being turned
+        window.set_model_colour_mode("intersections")
+        assert ends == "nothing" or "it broke" in note(window)
+        assert not joints(window) and len(built) == (ends == "error") and {line.role for line in window.viewport._scene.lines} == {"plate_edge"}
+    elif ends == "looked at":
+        window.set_model_colour_mode("intersections"); assert len(built) == 1 and not joints(window) and "Calculating" in note(window)
+        window.show_geometry(); assert len(built) == 1 and len(held) == 1; ahead.worker = None
+    else:
+        window.save_project(path=str(tmp_path / "a.anyfem")); assert not built and not list(tmp_path.glob("*/intersections.lines")); ahead.worker = None
+
+
+@pytest.mark.parametrize("ends", ["nothing", "error"])
+def test_a_calculation_ahead_that_fails_leaves_the_saved_lines(window, qapp, ahead, held, monkeypatch, tmp_path, ends):
+    from dataclasses import replace
+    from anyfem.presentation.intersections import topology_intersections
+    from anyfem.ui.qt import intersection_view as module
+    ahead._watch.stop(); saved_crossing(window, held, qapp, tmp_path / "a.anyfem"); del held[:]
+    read, load = [], module.SavedLines.load; monkeypatch.setattr(module.SavedLines, "load", lambda *given: read.append(1) or load(*given))
+    ahead._watch.start(10); wait(qapp, lambda: held, 5)
+    ahead._received(held[0], replace(topology_intersections(window.project), complete=False, refusal="it broke") if ends == "nothing" else "it broke")
+    assert ahead._done and not read
+    window.save_project(path=str(tmp_path / "b.anyfem")); assert list(tmp_path.glob("b*/intersections.lines"))
+    window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1 and "could not be calculated again: it broke" in note(window)
+    idle(qapp); assert len(held) == 1
+
+
+@pytest.mark.parametrize("file_is", ["damaged", "locked"])
+@pytest.mark.parametrize("ends", ["looked at", "not looked at"])
+def test_an_unreadable_file_of_lines_does_not_hide_why_nothing_was_calculated(window, qapp, ahead, held, monkeypatch, tmp_path, ends, file_is):
+    import os
+    from dataclasses import replace
+    from anyfem.presentation.intersections import topology_intersections
+    ahead._watch.stop(); path = tmp_path / "a.anyfem"; saved_crossing(window, held, qapp, path); del held[:]
+    [file] = tmp_path.glob("a*/intersections.lines"); refused, opened = [], os.open
+    if file_is == "damaged":
+        file.write_bytes(b"something else")
+    else:
+        def locked(name, *given, **named):
+            if str(name) == str(file):
+                refused.append(name); raise PermissionError(13, "in use by another program", str(name))
+            return opened(name, *given, **named)
+        monkeypatch.setattr(os, "open", locked)
+    ahead._watch.start(10); wait(qapp, lambda: held, 5)
+    if ends == "looked at":
+        window.set_model_colour_mode("intersections"); window.show_geometry()
+    ahead._received(held[0], replace(topology_intersections(window.project), complete=False, note="Only shared edges are shown: the reason"))
+    window.set_model_colour_mode("intersections"); assert not joints(window) and "the reason" in note(window)
+    assert bool(refused) == (file_is == "locked")
+
+
+def test_a_result_for_a_closed_window_waits_for_no_mouse_button(window, qapp, ahead, held, monkeypatch):
+    from PySide6.QtCore import Qt
+    from anyfem.presentation.intersections import geometry_intersections
+    from anyfem.ui.qt import intersection_view as module
+    crossing(window); wait(qapp, lambda: held, 5); ahead._watch.stop()
+    asked = []; monkeypatch.setattr(module, "_mouse_buttons", lambda: asked.append(1) or Qt.LeftButton)
+    monkeypatch.setattr(InternalIntersections, "RETRY_MS", 5)
+    ahead._received(held[0], geometry_intersections(window.project)); idle(qapp, .1); assert not asked      # nothing to draw in this view
+    window.set_model_colour_mode("intersections"); ahead._show(); idle(qapp, .1); assert len(asked) > 2
+    monkeypatch.setattr(window, "_closing", True); idle(qapp, .05); del asked[:]
+    idle(qapp, .1); assert not asked
+
+
+def sections_in_use(window):
+    from anyfem.model.sections import PlateSection
+    material = next(iter(window.project.materials))
+    for name in "PQ":
+        window.run(cmd.AddPlateSection(PlateSection(name, .01, material)))
+    faces = list(window.project.geometry.faces)
+    for face in faces:
+        window.run(cmd.AssignPlate(face, "P"))
+    return faces, lambda section, value: window.run(cmd.AddPlateSection(PlateSection(section, value, material)))
+
+
+def test_the_panels_are_calculated_ahead_again_after_another_thickness(window, qapp, ahead, held):
+    from dataclasses import replace
+    from anyfem.presentation.intersections import geometry_intersections
+    from anyfem.presentation.panels import PanelView
+    crossing(window); faces, thickness = sections_in_use(window); wait(qapp, lambda: held, 5); del held[:-1]
+    lines, first, second = geometry_intersections(window.project), PanelView(), PanelView()
+    ahead._received(held[0], replace(lines, panels=first)); idle(qapp); assert len(held) == 1 and ahead.panels is first
+    thickness("Q", .02); idle(qapp); assert len(held) == 1                       # a section that is not in use
+    thickness("P", .02); wait(qapp, lambda: len(held) == 2, 5)
+    ahead._received(held[1], replace(lines, panels=second)); idle(qapp); assert len(held) == 2
+    window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1 and ahead.panels is second
+    window.set_model_colour_mode("default"); thickness("P", .03); wait(qapp, lambda: len(held) == 3, 5)
+    ahead._received(held[2], "it broke"); idle(qapp); assert len(held) == 3       # once; the lines stay
+    window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1 and not note(window)
+
+
+@pytest.mark.parametrize("looked", [False, True])
+@pytest.mark.parametrize("then", ["survey", "nothing", "error"])
+def test_a_later_result_replaces_a_failed_calculation_and_its_message(window, qapp, ahead, held, tmp_path, then, looked):
+    from dataclasses import replace
+    from anyfem.presentation.intersections import geometry_intersections, topology_intersections
+    from anyfem.presentation.panels import PanelView
+    crossing(window); faces, thickness = sections_in_use(window); wait(qapp, lambda: held, 5)
+    look = lambda: (window.set_model_colour_mode("intersections"), window.set_model_colour_mode("default"))
+    ahead._received(held[-1], "it broke")
+    if looked: look()
+    count = len(held); thickness("P", .02); wait(qapp, lambda: len(held) > count, 5)
+    ahead._received(held[-1], {"survey": replace(geometry_intersections(window.project), complete=False, note="two plates overlap", panels=PanelView()),
+                               "nothing": replace(topology_intersections(window.project), complete=False, note="another reason"), "error": "another reason"}[then])
+    window.set_model_colour_mode("intersections")
+    assert len(joints(window)) == (then == "survey") and "it broke" not in note(window)
+    assert ("two plates overlap" if then == "survey" else "another reason") in note(window) and ahead._failed == (then != "survey")
+
+
+def test_a_survey_replaces_saved_lines_after_a_failed_calculation(window, qapp, ahead, held, tmp_path):
+    from dataclasses import replace
+    from anyfem.presentation.intersections import geometry_intersections
+    from anyfem.presentation.panels import PanelView
+    crossing(window); faces, thickness = sections_in_use(window)
+    wait(qapp, lambda: held, 5); ahead._received(held[-1], geometry_intersections(window.project))
+    path = tmp_path / "a.anyfem"; window.save_project(path=str(path)); window.new_project(); del held[:]; window.open_project(str(path))
+    wait(qapp, lambda: held, 5); ahead = window._intersection_view; ahead._received(held[-1], "it broke")
+    window.set_model_colour_mode("intersections"); assert "could not be calculated again" in note(window); window.set_model_colour_mode("default")
+    count = len(held); thickness("P", .02); wait(qapp, lambda: len(held) > count, 5)
+    ahead._received(held[-1], replace(geometry_intersections(window.project), complete=False, note="two plates overlap", panels=PanelView()))
+    window.set_model_colour_mode("intersections"); assert note(window) == "two plates overlap" and not ahead._failed
+    window.save_project(); [file] = tmp_path.glob("a*/intersections.lines"); assert b"it broke" not in file.read_bytes() and b"two plates overlap" in file.read_bytes()
