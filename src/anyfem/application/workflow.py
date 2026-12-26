@@ -1181,8 +1181,8 @@ class WorkbenchWorkflow:
 
     def _poll_mesh_jobs(self) -> None:
         for event in self.mesh_task_manager.poll():
-            if event.kind == "failed":
-                plan_shelf(self).job_failed(event.message)
+            if event.kind in ("failed", "cancelled"):
+                plan_shelf(self).job_failed(event.message if event.kind == "failed" else event.payload)
             record = self.project.mesh_records.get(event.job_id)
             if record is None:                  # deleted while it ran
                 if event.kind not in ("started", "progress", "cancelling"):

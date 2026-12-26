@@ -117,7 +117,16 @@ class PlanHandover:
         self.request = request
         self._plan = None
         self._store = self._used = self._earlier = None
-        self.outcome = "not needed"             # then "reused" (a whole plan) or "calculated", with the steps reused
+        self._refused = self._counted = None    # notes on the last search; a job can prepare its model more than once
+        self._searched = self._adopted = False
+
+    @property
+    def outcome(self) -> str:
+        """For the record: "reused" (a whole plan), or "calculated" and what is to be said about that."""
+        if self._adopted:
+            return "reused"
+        notes = "; ".join(filter(None, (self._counted, self._refused)))
+        return f"calculated ({notes})" if notes else "calculated" if self._searched else "not needed"
 
     @property
     def closure_options(self) -> dict:
@@ -154,14 +163,13 @@ class PlanHandover:
                     self._store = reuse(max_bytes=STEPS_LIMIT)
                 except SETBACKS:
                     return anygeometry.plan_intersections(geometry, operands, policy=policy)
-        self._used = True
+        self._used, self._adopted = True, False
         plan = anygeometry.plan_intersections(geometry, operands, policy=policy, reuse=self._store)
         report = self._store.report
         counts = [getattr(report, kind) for kind in ("face_pair", "axis_face", "axis_axis", "arrangement")]
         same, new = sum(count.reused for count in counts), sum(count.calculated for count in counts)
-        if same and self._earlier:              # including steps of this calculation used twice; they are not told apart
-            refused = self.outcome.partition(" (")[2] if self.outcome.startswith("calculated (") else ""
-            self.outcome = f"calculated ({same} of {same + new} steps reused{'; ' + refused if refused else ')'}"
+        # including steps of this calculation used twice; they are not told apart
+        self._counted = f"{same} of {same + new} steps reused" if same and self._earlier else None
         return plan
 
     def adopt(self, geometry, operands, policy):
@@ -174,15 +182,14 @@ class PlanHandover:
                 geometry, packet.data, policy=policy, operands=operands, job_id=packet.working_id,
                 expected_source_checksum=packet.source_checksum)
         except SETBACKS as refusal:              # PlanAdoptionRefused is a GeometryError
-            self.outcome = f"calculated (saved result refused: {getattr(refusal, 'reason', 'error')})"
+            self._refused, self._adopted = f"saved result refused: {getattr(refusal, 'reason', 'error')}", False
             return None
-        self.outcome = "reused"
+        self._adopted = True
         return plan
 
     def searched(self) -> None:
         """The crossings are known now; unless a plan was reused or refused, they were searched for."""
-        if self.outcome == "not needed":
-            self.outcome = "calculated"
+        self._searched = True
 
     def record(self, plan) -> None:
         """Pack a plan made here.  Owner-issued and very large plans cannot travel and are not kept."""

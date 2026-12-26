@@ -478,3 +478,34 @@ def test_hits_within_one_calculation_are_not_called_an_update(project):
     handover = PlanHandover(shelf.request(project))
     geometry_intersections(project, handover.plan); handover.searched()
     assert re.fullmatch(r"calculated \(\d+ of \d+ steps reused\)", handover.outcome), handover.outcome
+
+
+def test_a_second_search_in_one_job_replaces_the_count_of_the_first(project):
+    """Automatic prepares the model again when it falls back to quad-first."""
+    shelf = PlanShelf(); shelf.offer(mesh(project, shelf.request(project)).intersection_plan)
+    crossing = [project.geometry.add_point(*point) for point in ((3, -1, -1), (3, 5, -1), (3, 5, 1), (3, -1, 1))]
+    project.assign_plate(project.geometry.add_plate(crossing), "plate")
+    handover = PlanHandover(replace(shelf.request(project), packet=None))
+    for _ in range(2):
+        geometry_intersections(project, handover.plan); handover.searched()
+        assert re.fullmatch(r"calculated \(\d+ of \d+ steps reused\)", handover.outcome), handover.outcome
+
+
+def test_a_plan_that_failed_while_the_mesh_was_cancelled_is_not_used_again(project, monkeypatch):
+    from types import SimpleNamespace
+    from anyfem import mesh_jobs
+    from anyfem.application.workflow import WorkbenchWorkflow
+    from anyfem.plan_handover import PROOF_FAILED, plan_shelf
+    manager = MeshTaskManager(executor="thread")
+
+    def failing(*_):
+        manager.cancel()
+        raise RuntimeError(f"{PROOF_FAILED}: injected")
+    monkeypatch.setattr(mesh_jobs, "run_mesh_job", failing)
+    events = run(manager, project, MeshSettings.create(1., element_order="linear"))
+    assert final(events).kind == "cancelled" and final(events).message == "mesh generation cancelled"
+    app = SimpleNamespace(mesh_task_manager=SimpleNamespace(poll=lambda: events), _mesh_submissions={},
+                          project=SimpleNamespace(mesh_records={}))
+    shelf = plan_shelf(app); request = shelf.request(project)
+    WorkbenchWorkflow._poll_mesh_jobs(app)
+    assert shelf.request(project).working_id != request.working_id
