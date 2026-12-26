@@ -299,6 +299,17 @@ def test_a_full_folder_drops_unfinished_files_too(tmp_path, monkeypatch):
     monkeypatch.setattr(plan_handover, "FOLDER_LIMIT", 25); monkeypatch.setattr(plan_handover, "FREE_SPACE", 0)
     old, new = tmp_path / ("a" * 32 + ".part"), tmp_path / ("b" * 32 + ".part")
     old.write_bytes(b"x" * 20); plan_handover._keep(b"y" * 20, new); assert new.exists() and not old.exists()
+    finished = new.with_suffix(".steps"); finished.write_bytes(b"z" * 20); new.unlink()
+    plan_handover._keep(b"y" * 20, new); assert finished.exists() and not new.exists()        # not at the cost of finished ones
+    new.write_bytes(b"y" * 10); finished.unlink()
+    plan_handover._keep(b"z" * 20, finished); assert finished.exists() and not new.exists()   # but the other way round
+
+
+def test_unfinished_steps_stay_when_the_finished_ones_cannot_be_written(project, monkeypatch):
+    from anyfem import plan_handover
+    shelf = PlanShelf(); view(project, shelf); request = shelf.request(project); finished, part = files(request); finished.rename(part)
+    monkeypatch.setattr(plan_handover, "FREE_SPACE", 1 << 62)
+    view(project, PlanShelf()); assert part.exists() and not finished.exists()
 
 
 def shared_job(*, project, progress, cancellation_token=None):

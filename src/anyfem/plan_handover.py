@@ -115,7 +115,8 @@ def _make_room(folder, needed, spare) -> bool:
         files.append((not left, state.st_mtime, state.st_size, item))
     total = needed + sum(size for _, _, size, _ in files)
     for used, _when, size, item in sorted(files, key=lambda entry: entry[:2]):
-        if not used or (total > FOLDER_LIMIT and item.suffix != ".tmp" and item != spare):
+        if not used or (total > FOLDER_LIMIT and item.suffix != ".tmp"
+                        and item not in (spare, spare.with_suffix(".steps"))):
             try:
                 item.unlink()
             except OSError:                     # in use: it still counts
@@ -124,17 +125,18 @@ def _make_room(folder, needed, spare) -> bool:
     return total <= FOLDER_LIMIT and shutil.disk_usage(folder).free - needed >= FREE_SPACE
 
 
-def _keep(data, path) -> None:
-    """Replace the file as a whole, if there is room for it."""
+def _keep(data, path) -> bool:
+    """Replace the file as a whole, if there is room for it; whether there was."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if len(data) > FILE_LIMIT or not _make_room(path.parent, len(data), path):
-        return
+        return False
     handle, temporary = tempfile.mkstemp(prefix=path.stem + "-", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(handle, "wb") as stream:
             stream.write(data)
         os.replace(temporary, path)
+        return True
     except BaseException:
         try:
             os.unlink(temporary)
@@ -383,8 +385,7 @@ class PlanHandover:
         self._kept_at, self._new = time.monotonic(), False
         for name in self._files:
             try:
-                _keep(steps, name if finished else _part(name))
-                if finished:
+                if _keep(steps, name if finished else _part(name)) and finished:
                     Path(_part(name)).unlink(missing_ok=True)
             except SETBACKS:
                 pass
