@@ -673,3 +673,25 @@ def test_another_thickness_starts_the_quiet_time_again(window, qapp, ahead, monk
     ahead._start(); assert not held and not ahead.running               # an edit just before it starts
     ahead._look(); now[0] += 1.9; ahead._look(); assert not ahead.running
     now[0] += .2; ahead._look(); assert ahead.running; ahead._timer.stop(); ahead._start(); assert len(held) == 1; ahead.worker = None
+
+
+@pytest.mark.parametrize("ends", ["result", "nothing", "error", "looked at", "saved"])
+def test_the_start_in_another_view_builds_nothing_for_display(window, qapp, held, ahead, monkeypatch, tmp_path, ends):
+    from dataclasses import replace
+    from anyfem.presentation.intersections import geometry_intersections
+    from anyfem.ui.qt import intersection_view as module
+    built, build = [], module.topology_intersections
+    monkeypatch.setattr(module, "topology_intersections", lambda project: built.append(1) or build(project))
+    crossing(window); wait(qapp, lambda: held, 5); assert not built
+    if ends == "result":
+        ahead._received(held[0], geometry_intersections(window.project)); assert not built
+        window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1 and not built and not note(window)
+    elif ends in ("nothing", "error"):
+        ahead._received(held[0], replace(build(window.project), complete=False) if ends == "nothing" else "it broke")
+        window.set_model_colour_mode("intersections")
+        assert not joints(window) and len(built) == 1 and {line.role for line in window.viewport._scene.lines} == {"plate_edge"}
+    elif ends == "looked at":
+        window.set_model_colour_mode("intersections"); assert len(built) == 1 and not joints(window) and "Calculating" in note(window)
+        window.show_geometry(); assert len(built) == 1 and len(held) == 1
+    else:
+        window.save_project(path=str(tmp_path / "a.anyfem")); assert not built and not list(tmp_path.glob("*/intersections.lines"))
