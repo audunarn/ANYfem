@@ -146,8 +146,11 @@ def test_only_an_ordinary_file_is_read_and_opening_it_never_waits(tmp_path, monk
 @pytest.mark.skipif(not hasattr(__import__("os"), "mkfifo"), reason="no named pipes")
 def test_a_pipe_in_place_of_the_file_does_not_stop_opening(tmp_path):
     import os
+    import subprocess
+    import sys
     path = tmp_path / "m.anyfem"; lines_file(path).parent.mkdir(parents=True); os.mkfifo(lines_file(path))
-    assert load_lines(path, "hash", IntersectionSet()) is None
+    code = "import sys; from anyfem.io.intersection_lines import load_lines; assert load_lines(sys.argv[1], 'hash', None) is None"
+    subprocess.run([sys.executable, "-c", code, str(path)], check=True, timeout=120)
 
 
 def test_lines_with_more_points_than_a_window_can_draw_at_once_are_not_kept(tmp_path, monkeypatch):

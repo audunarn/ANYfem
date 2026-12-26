@@ -534,13 +534,17 @@ def test_nothing_is_calculated_ahead_with_live_calculation_off_or_a_mouse_button
     idle(qapp); assert len(held) == 1
 
 
-@pytest.mark.parametrize("job", ["mesh", "solve"])
+@pytest.mark.parametrize("job", ["mesh", "solve", "submodel"])
 def test_a_job_goes_before_the_calculation_ahead(window, qapp, held, ahead, monkeypatch, job):
     crossing(window); wait(qapp, lambda: held, 5)
-    manager, name = (window.mesh_task_manager, "busy") if job == "mesh" else (window.job_manager, "active_job_id")
+    from anyfem.ui.qt.submodel_task import submodel_task
+    manager, name = {"mesh": (window.mesh_task_manager, "busy"), "solve": (window.job_manager, "active_job_id"),
+                     "submodel": (submodel_task(window), "busy")}[job]
+    ahead._next = waiting = HeldWorker(); waiting.cancelled = False; waiting.cancel = lambda: setattr(waiting, "cancelled", True)
     with monkeypatch.context() as patch:
         patch.setattr(type(manager), name, property(lambda self: "job"))
         wait(qapp, lambda: held[0].cancelled, 5); idle(qapp); assert len(held) == 1
+        assert waiting.cancelled and ahead._next is None                # its memory is for the job
     wait(qapp, lambda: len(held) == 2, 5)
 
 
@@ -561,6 +565,16 @@ def test_saved_lines_go_along_to_a_new_name_before_they_were_looked_at(window, q
     for name in "bc":
         window.set_model_colour_mode("default"); window.new_project(); window.open_project(str(tmp_path / f"{name}.anyfem"))
         window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1
+
+
+@pytest.mark.parametrize("look", [False, True])
+def test_saved_lines_are_there_again_after_an_undo(window, qapp, held, tmp_path, look):
+    window.panels["Visualization"].live_intersections.click(); saved_crossing(window, held, qapp, tmp_path / "a.anyfem")
+    window.run(cmd.AddPoint(9, 9, 9))
+    if look:
+        window.set_model_colour_mode("intersections"); assert not joints(window); window.set_model_colour_mode("default")
+    window.undo(); window.set_model_colour_mode("intersections")
+    assert len(joints(window)) == 1 and "saved with the project" in note(window)
 
 
 @pytest.mark.parametrize("seen", ["before", "after", "after saving"])

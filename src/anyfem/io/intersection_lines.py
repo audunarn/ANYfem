@@ -24,7 +24,8 @@ MAGIC = b"ANYfem intersection lines 1\n"
 SIZE_LIMIT = 4 * 1024 * 1024                    # our largest model needs less than 1 MB
 HEADER_LIMIT = 64 * 1024
 # A window draws them while the project opens: so many lines and single points, and so many points of all lines.
-LINES_LIMIT, POINTS_LIMIT = 20_000, 100_000
+# Our largest models have about 1,500 lines with 3,000 points.
+LINES_LIMIT, POINTS_LIMIT = 10_000, 50_000
 _LINES = ("plate_lines", "beam_lines", "unknown_edges")
 _POINTS = ("points", "plate_points")
 _START = len(MAGIC) + 32                        # what the checksum covers

@@ -93,7 +93,7 @@ class InternalIntersections(QObject):
     With live calculation off it starts only when asked, and once per request.
 
     With live calculation on, it also starts while another view is shown, some time after the last edit, so that the lines
-    are there when they are wanted.  A mesh or solve job goes first: it stops such a calculation, whose steps are kept.
+    are there when they are wanted.  A mesh, solve or submodel job goes first: it stops such a calculation, whose steps are kept.
     That is looked at every ``WATCH_MS``; a calculation that is done before that keeps its result.
     Once the view is shown the calculation is its own, and goes on beside a job.
 
@@ -171,7 +171,8 @@ class InternalIntersections(QObject):
 
     def _job_running(self):
         app = self.app
-        return app.mesh_job_running or app.job_manager.active_job_id is not None or bool(app.job_manager.queued)
+        return (app.mesh_job_running or app.job_manager.active_job_id is not None or bool(app.job_manager.queued)
+                or getattr(getattr(app, "_submodel_task", None), "busy", False))
 
     def _look(self):
         """Start ahead for a model that has been left alone for a while; a view that is shown starts on its own."""
@@ -185,6 +186,7 @@ class InternalIntersections(QObject):
             if self.running:
                 self._stop()
                 self._report()
+            self._retire_next()                 # its memory is for the job
             self._seen = None, None, 0.
             return
         if self._is_current():
@@ -223,7 +225,7 @@ class InternalIntersections(QObject):
             self.cancel()
             self._key = self._model_key()
             shared = topology_intersections(self.app.project)
-            self._saved = self._take_saved(shared)
+            self._saved = self._beside_project(shared)
             self._current = self._saved or shared
         self._hidden = False
         self.follow_setting()
@@ -238,14 +240,13 @@ class InternalIntersections(QObject):
             note = (self.CALCULATING if self.running else self.WAITING)[self.mode]
         return replace(self._current, panels=None, note=note)
 
-    def _take_saved(self, shared):
-        """The lines saved with the project that was opened, when they are looked at for the first time."""
-        found, self.app._saved_lines = self._beside_project(shared), None
-        return found
-
     def _beside_project(self, shared):
+        """The lines saved with the project, if they are those of the present model: nothing was edited that moves a line, or it was
+        undone."""
         path, model, key = getattr(self.app, "_saved_lines", None) or (None,) * 3
-        return load_lines(path, model, shared) if self._matches(key) else None
+        if not self._matches(key) and model != self.app.session.revision.model_hash:
+            return None
+        return load_lines(path, model, shared)
 
     def save(self, path):
         """Put the lines beside the saved project, if they are those of the present model."""
@@ -254,7 +255,7 @@ class InternalIntersections(QObject):
             found = self._current if self._done and not self._failed else self._saved
         else:                                   # not looked at since the project was opened
             found = self._beside_project(IntersectionSet())
-        if found is not None and save_lines(path, model, found) and not self._is_current():
+        if found is not None and save_lines(path, model, found):
             self.app._saved_lines = path, model, self._model_key()          # another place, or another thickness
 
     @property
