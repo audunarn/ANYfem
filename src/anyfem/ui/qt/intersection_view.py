@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from threading import Event
 
-from PySide6.QtCore import QObject, Qt, QTimer
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 
 from ...presentation.intersections import IntersectionSet, SharedIntersections, topology_intersections
-from ...plan_handover import plan_shelf
+from ...plan_handover import PlanPacket, plan_shelf
 from ...structural_preparation import StructuralPreparationError
 from .geometry_cleaner import DiagnosisWorker, _retain_worker, connect_worker_shutdown
 
@@ -17,16 +18,67 @@ def _mouse_buttons():
 
 
 class IntersectionWorker(DiagnosisWorker):
-    """The owned worker process of the geometry cleaner, with the intersection query."""
+    """The owned worker process of the geometry cleaner, with the intersection query.
 
-    plan_request = None
+    Started without a model it only loads its modules, which takes longer than most updates, and waits for ``give``.
+    """
 
-    def __init__(self, snapshot):
+    steps_found = Signal(object)
+
+    def __init__(self, snapshot=None, plan_request=None):
         super().__init__(snapshot, None)
+        self.plan_request = plan_request
+        self._given = Event()
+        if snapshot is not None:
+            self._given.set()
+
+    def give(self, snapshot, plan_request):
+        self.snapshot, self.plan_request = snapshot, plan_request
+        self._given.set()
+
+    def wait_for_work(self, seconds=None):
+        return self._given.wait(seconds) and not self.cancelled
+
+    def cancel(self):
+        super().cancel()
+        self._given.set()                       # a thread that still waits for work ends now
 
     def _call(self):
         from ...presentation.intersections import intersect_snapshot_project
         return intersect_snapshot_project, {"plan_request": self.plan_request}, "background"
+
+    def _progress(self, value):
+        if isinstance(value, PlanPacket):
+            self.steps_found.emit(value)
+        else:
+            super()._progress(value)
+
+    def _calculate(self, work=None):
+        if self._given.is_set():
+            return super()._calculate()
+        from ...job_process import WorkerProcessError
+        try:
+            return super()._calculate(_Work(self))
+        except WorkerProcessError as error:
+            if (self.cancelled or getattr(error, "cleanup_failures", None)
+                    or error.remote_type not in ("PreparedWorkerEnded", "ContainmentUnavailable")):
+                raise
+            self.process = self.tree = None     # it ended while it waited; the work gets a new process
+            if not self.wait_for_work():
+                raise
+            return super()._calculate()
+
+
+class _Work:
+    """What the job thread waits for; packing the model happens there, not in the window's thread."""
+
+    def __init__(self, worker):
+        self.worker = worker
+
+    def wait(self, seconds):
+        if not self.worker.wait_for_work(seconds):
+            return None
+        return {"plan_request": self.worker.plan_request}, self.worker.snapshot.for_worker()
 
 
 class InternalIntersections(QObject):
@@ -35,6 +87,9 @@ class InternalIntersections(QObject):
     One result is kept, for one geometry revision and one set of beam edges.
     A newer model cancels the running calculation; leaving the view does not.
     With live calculation off it starts only when asked, and once per request.
+
+    With live calculation on, one more worker process is started ahead for the next edit.  It holds no model, does one
+    calculation like any other, and is given up when the view has not calculated for a while.
     """
 
     CALCULATING = "Calculating the other crossings; only shared edges are shown"
@@ -42,6 +97,8 @@ class InternalIntersections(QObject):
 
     RETRY_MS = 100          # copying the model or redrawing must not interrupt a rotation or a slider
     DELAY_MS = 300          # a burst of edits starts one calculation, not one per edit
+    PREPARE_MS = 1000       # the next worker starts after the present one, not beside it
+    IDLE_MS = 10 * 60 * 1000        # a waiting worker costs memory
 
     def __init__(self, app):
         super().__init__(app)
@@ -55,6 +112,11 @@ class InternalIntersections(QObject):
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._start)
+        self._next = None           # the worker that waits for the next edit
+        self._prepare_timer, self._idle_timer = QTimer(self), QTimer(self)
+        for timer, action in (self._prepare_timer, self._prepare), (self._idle_timer, self._retire_next):
+            timer.setSingleShot(True)
+            timer.timeout.connect(action)
 
     def _model_key(self):
         project = self.app.project
@@ -96,6 +158,8 @@ class InternalIntersections(QObject):
         """Switching live calculation off stops a calculation that nobody asked for."""
         if self.live:
             self._asked = False
+        else:
+            self._retire_next()
         if self.running and not self._wanted():
             self._stop()
         self._report()
@@ -119,8 +183,32 @@ class InternalIntersections(QObject):
         if worker is not None:
             worker.cancel()
 
+    def _prepare(self):
+        if self._next is not None or not self.live or getattr(self.app, "_closing", False):
+            return
+        self._next = self._launch(IntersectionWorker())
+        self._idle_timer.start(self.IDLE_MS)
+
+    def _retire_next(self):
+        self._prepare_timer.stop()
+        self._idle_timer.stop()
+        worker, self._next = self._next, None
+        if worker is not None:
+            worker.cancel()
+
+    def _launch(self, worker):
+        connect_worker_shutdown()
+        worker.completed.connect(lambda result, job=worker: self._received(job, result))
+        worker.failed.connect(lambda message, job=worker: self._received(job, message))
+        worker.steps_found.connect(lambda packet: plan_shelf(self.app).interim(packet))
+        _retain_worker(worker)
+        worker.start()
+        return worker
+
     def cancel(self):
         self._stop()
+        if getattr(self.app, "_closing", False):
+            self._retire_next()
         self._key = self._current = None
         self._done = self._asked = self._failed = False
         if not getattr(self.app, "_closing", False):
@@ -139,22 +227,25 @@ class InternalIntersections(QObject):
             return
         try:
             from ...geometry_diagnosis_worker import snapshot_project_for_diagnosis
-            worker = IntersectionWorker(snapshot_project_for_diagnosis(self.app.project))
+            snapshot, request = snapshot_project_for_diagnosis(self.app.project), None
             try:
-                worker.plan_request = plan_shelf(self.app).request(self.app.project)
+                request = plan_shelf(self.app).request(self.app.project)
             except StructuralPreparationError:
                 pass                    # a mesh setting no mesh accepts; the view does not depend on it
+            if self._next is None or self._next.finished_run:
+                self.worker = self._launch(IntersectionWorker(snapshot, request))
+            else:
+                self.worker, self._next = self._next, None
+                self.worker.give(snapshot, request)
         except Exception as error:
             self._fail(str(error))
             return
-        connect_worker_shutdown()
-        self.worker = worker
-        worker.completed.connect(lambda result, job=worker: self._received(job, result))
-        worker.failed.connect(lambda message, job=worker: self._received(job, message))
-        _retain_worker(worker)
-        worker.start()
+        self._idle_timer.stop()
+        self._prepare_timer.start(self.PREPARE_MS)
 
     def _received(self, worker, result):
+        if worker is self._next:
+            self._next = None           # it could not wait; the next calculation starts its own
         if worker is not self.worker:
             return
         self.worker = None

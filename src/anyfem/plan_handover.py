@@ -11,6 +11,8 @@ Both processes must extract the same working document, so each model state gets 
 After an edit the plan no longer fits, but most of its steps do.  The worker therefore also sends back the steps of
 its calculation (``anygeometry.IntersectionReuse``), and the next calculation gets them along.
 ANYgeometry uses a step again only when its complete input is the same, so the plan is that of a full calculation.
+A long calculation also sends its steps on the way (``INTERIM_SECONDS``): the next edit stops it, and what it had found
+is not lost.
 """
 from __future__ import annotations
 
@@ -42,6 +44,7 @@ class PlanRequest:
 
 NAMES_KEPT = 64                                 # model states of which a late calculation may still give its steps
 STEPS_LIMIT = 32 * 1024 * 1024                  # they travel with every calculation after an edit
+INTERIM_SECONDS = 3.                            # about so much of a calculation is lost when an edit stops it
 # What may go wrong with a plan or steps without failing the job: they only save time.  Once a plan is applied there is
 # no sound way back: the job fails, and the next one calculates (PROOF_FAILED).  Memory can run out in any line of a job,
 # so that part is best effort.  Sending plan and steps back can still fail in an application whose temporary storage is
@@ -88,6 +91,12 @@ class PlanShelf:
         if packet.data is not None and packet.working_id == self._working_id:
             self._packet = replace(packet, steps=None)
 
+    def interim(self, packet) -> None:
+        """Steps of a calculation that still runs, or was stopped since.  It started from the steps kept here and only
+        adds to them, so fewer bytes mean that another job has brought more in the meantime."""
+        if packet.working_id in self._given and len(packet.steps) >= len(self._steps or b""):
+            self._steps = packet.steps
+
     def job_failed(self, message) -> None:
         """Do not hand out again a plan that failed after it was applied; the next job calculates."""
         if PROOF_FAILED in str(message):
@@ -112,9 +121,11 @@ def _owner():
 class PlanHandover:
     """The worker's side of one job."""
 
-    def __init__(self, request: PlanRequest):
+    def __init__(self, request: PlanRequest, send=None):
+        """``send(packet)`` gets the steps of a long calculation while it runs."""
         self._owner = _owner()
         self.request = request
+        self._send = send
         self._plan = None
         self._store = self._used = self._earlier = None
         self._refused = self._counted = None    # notes on the last search; a job can prepare its model more than once
@@ -146,6 +157,17 @@ class PlanHandover:
         checksum, data = self._plan or (None, None)
         return PlanPacket(self.request.working_id, checksum, data, steps)
 
+    def survey(self, geometry, operands, policy):
+        """The crossings of a model that has no plan, from the steps of the refused one; None without that service."""
+        import anygeometry
+        survey = getattr(anygeometry, "survey_intersections", None)
+        if survey is None:
+            return None
+        try:
+            return survey(geometry, operands, policy=policy, reuse=self._store)
+        except GeometryError:
+            return None
+
     def plan(self, geometry, operands, policy):
         """``anygeometry.plan_intersections``, with the steps of earlier calculations where the owner has that."""
         import anygeometry
@@ -163,6 +185,9 @@ class PlanHandover:
                     self._store = reuse(max_bytes=STEPS_LIMIT)
                 except SETBACKS:
                     return anygeometry.plan_intersections(geometry, operands, policy=policy)
+            if self._send is not None and hasattr(self._store, "send_interim"):
+                self._store.send_interim(lambda steps: self._send(
+                    PlanPacket(self.request.working_id, None, None, steps)), INTERIM_SECONDS)
         self._used, self._adopted, self._counted = True, False, None       # a late child's plan can end this search
         plan = anygeometry.plan_intersections(geometry, operands, policy=policy, reuse=self._store)
         report = self._store.report

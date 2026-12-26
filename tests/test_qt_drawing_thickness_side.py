@@ -78,3 +78,42 @@ def test_representation_and_plate_side_invalidate_previews_and_reach_the_export(
         window.session.mark_saved()
         window.close()
         app.processEvents()
+
+
+def test_a_hidden_panel_does_not_resolve_sides_at_every_edit(tmp_path, monkeypatch):
+    """Resolving the sides took most of the time of an edit on a large barge, with the panel out of sight."""
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    from anyfem import commands as cmd
+    from anyfem.application import thickness_side
+    from anyfem.ui.qt.drawing_workspace import SetThicknessSide
+    from anyfem.io import recovery
+    from anyfem.ui.qt import app as qt_app, drawing_workspace
+    from test_drawing_thickness_side import _Conformal
+
+    settings = lambda *_: QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat)
+    monkeypatch.setattr(qt_app, "QSettings", settings)
+    monkeypatch.setattr(drawing_workspace, "QSettings", settings)
+    monkeypatch.setattr(recovery, "default_recovery_root", lambda: tmp_path / "recovery")
+    asked, resolve = [], thickness_side.resolve_thickness_sides
+    monkeypatch.setattr(thickness_side, "resolve_thickness_sides", lambda *a: asked.append(a) or resolve(*a))
+    m = _Conformal()
+    flange, web = m.flange(), m.web("web", 0, .5)
+    app = QApplication.instance() or QApplication([])
+    window = qt_app.QtFemWindow(project=m.p, viewer_backend="software")
+    window.show()
+    pane = window.panels["Drawings"]
+    try:
+        assert not pane.isVisible()
+        window.run(cmd.AddPoint(5, 5, 5))
+        assert not asked and pane.sides.rowCount() == 0
+        window.workspace_actions["Drawings"].trigger()
+        app.processEvents()
+        assert pane.isVisible() and pane.sides.rowCount() == 2 and "front" in pane.sides.item(pane.side_row(flange), 2).text()
+        shown = len(asked)
+        window.run(SetThicknessSide(flange, "back"))
+        assert len(asked) == shown + 1 and pane.side_choice(flange).currentData() == "back"      # visible: at once
+    finally:
+        window.session.mark_saved()
+        window.close()
+        app.processEvents()

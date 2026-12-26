@@ -67,6 +67,7 @@ _POLL_SECONDS = 0.05
 _CONTAINED_WORKER = False
 _CONTAINED_POLL_SECONDS = 0.1
 _HANDSHAKE_SECONDS = 10.0
+_PREPARED_POLL_SECONDS = 0.5  # how often a waiting job thread looks whether its worker is still there
 _HANDSHAKE_POLL_SECONDS = 0.1
 _CLEANUP_JOIN_SECONDS = 5.0
 _RETIRED_POLL_SECONDS = 0.05
@@ -1256,6 +1257,17 @@ def _worker_main(
 
         threading.Thread(target=forward_cancellation, name="anyfem-cancel", daemon=True).start()
 
+        if spec.get("work_follows"):
+            # A worker started ahead of its work: load what the job needs, then wait for the work itself.  The parent
+            # writes to this pipe only now and, at the end, closes it, which ends the wait too.
+            prepare = getattr(spec["function"], "prepare_worker", None)
+            if callable(prepare):
+                try:
+                    prepare()
+                except Exception:  # noqa: BLE001 - it only saves time; the job meets the cause itself
+                    pass
+            spec.update(loads(control.recv_bytes()))
+
         def progress(value: Any) -> None:
             if dataclasses.is_dataclass(value) and not isinstance(value, type):
                 # A structured progress record (e.g. a mesh stage) travels as itself.
@@ -1453,6 +1465,33 @@ def _await_startup(control: Any, token: Any) -> tuple:
                 "the contained mesh worker did not confirm startup",
                 remote_type="ContainmentUnavailable",
             )
+
+
+def _send_work(work: Any, control: Any, process: Any, token: Any) -> None:
+    """Wait, in the job thread, for the work of a worker that was started ahead, and send it."""
+
+    while True:
+        if _is_cancelled(token):
+            raise WorkerProcessError("the job was cancelled before it had any work", remote_type="CancelledBeforeDispatch")
+        if not process.is_alive():
+            raise WorkerProcessError("the prepared worker process ended before it had any work",
+                                     remote_type="PreparedWorkerEnded")
+        given = work.wait(_PREPARED_POLL_SECONDS)
+        if given is not None:
+            break
+    kwargs, snapshot = given
+    try:
+        payload = dumps({"kwargs": dict(kwargs), "snapshot": snapshot})
+    except Exception as error:
+        raise WorkerProcessError(
+            f"this job cannot run in a worker process: {type(error).__name__}: {error}",
+            remote_type="JobNotTransferable",
+        ) from error
+    try:
+        control.send_bytes(payload)
+    except OSError as error:
+        raise WorkerProcessError("the prepared worker process ended before it had its work",
+                                 remote_type="PreparedWorkerEnded") from error
 
 
 def _cleanup_worker(
@@ -1677,6 +1716,7 @@ def run_in_worker_process(
     terminate_on_cancel: bool = False,
     worker_priority: str = "background",
     solver_import: str | None = None,
+    work: Any = None,
 ) -> Any:
     """Run ``function`` in a fresh worker process and return its result.
 
@@ -1706,10 +1746,18 @@ def run_in_worker_process(
     the worker imported the solver before ``_worker_main`` (spawn replays the
     parent's main module first): otherwise the worker keeps the full import,
     which is complete and only slower.
+
+    ``work`` starts the worker ahead of its work (contained workers only): an object whose ``wait(seconds)`` gives None,
+    or ``(kwargs, snapshot)`` once there is something to do.  The worker loads its modules, calls
+    ``function.prepare_worker()`` if there is one, and waits; this call sends it the work.  It still does one job and is
+    retired like any other.  A worker that ends before it has its work raises
+    ``WorkerProcessError(remote_type="PreparedWorkerEnded")``: nothing was started, and the caller may use a new one.
     """
 
     if terminate_on_cancel and not containment:
         raise ValueError("terminate_on_cancel requires an owned contained process tree")
+    if work is not None and not containment:
+        raise ValueError("a worker that is started ahead of its work requires an owned contained process tree")
     if worker_priority not in ("background", "normal"):
         raise ValueError("worker_priority must be 'background' or 'normal'")
     if solver_import is not None and not (type(solver_import) is str and solver_import == "light-axes"):
@@ -1741,6 +1789,7 @@ def run_in_worker_process(
                 "snapshot": snapshot,
                 "project_override": project_override,
                 "containment": bool(containment),
+                **({} if work is None else {"work_follows": True}),
             }
         )
     except Exception as error:
@@ -1901,6 +1950,9 @@ def run_in_worker_process(
                 ) from error
         elif on_process is not None:
             on_process(process)
+
+        if work is not None:
+            _send_work(work, control_parent, process, token)
 
         outcome: tuple | None = None
         connection_error = None

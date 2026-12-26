@@ -166,6 +166,7 @@ class DrawingWorkspace(QWidget):
         self.sides.setToolTip("Auto keeps a plate's free face on the modelled surface and puts its thickness "
                               "toward attached plates of the same part; Centre, Front (+n) or Back (-n) override it.")
         self._side_rows = {}
+        self._sides_wanted = False
         form.addRow(QLabel("Thickness sides"))
         form.addRow(self.sides)
         self.density_label = form.labelForField(self.density)
@@ -424,6 +425,9 @@ class DrawingWorkspace(QWidget):
         from ...application.thickness_side import override_choices, resolve_thickness_sides
         self.sides.setRowCount(0)
         self._side_rows = {}
+        self._sides_wanted = not self.isVisible()       # resolving takes seconds on a large model: only when seen
+        if self._sides_wanted:
+            return
         project = self.app.project
         part = project.geometry.parts.get(self.part.currentData())
         if part is None:
@@ -450,6 +454,11 @@ class DrawingWorkspace(QWidget):
             side,source,reason = resolved.get(sheet_id,("unresolved","",problem))
             self.sides.setItem(row,2,QTableWidgetItem(f"{side} · {source}: {reason}" if source else
                                                       f"{side} · {reason}"))
+
+    def showEvent(self,event):
+        super().showEvent(event)
+        if self._sides_wanted:
+            self._fill_sides()
 
     def _defer_side(self,sheet_id,choice):
         QTimer.singleShot(0,lambda: self._side_changed(sheet_id,choice))

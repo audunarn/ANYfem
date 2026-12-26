@@ -52,20 +52,28 @@ class DiagnosisWorker(QThread):
         from ...geometry_diagnosis_worker import diagnose_snapshot_project
         return diagnose_snapshot_project, {"options": self.options, "submitted_at": time.perf_counter()}, "normal"
 
-    def run(self):
-        try:
-            from ...job_process import run_in_worker_process
-            function, kwargs, priority = self._call()
+    def _progress(self, value):
+        self.progress_changed.emit(str(value))
+
+    def _calculate(self, work=None):
+        from ...job_process import run_in_worker_process
+        function, kwargs, priority = self._call()
+        snapshot = None
+        if work is None:
             self.progress_changed.emit("Preparing model for diagnosis")
             snapshot = self.snapshot.for_worker()
             self.progress_changed.emit("Starting diagnosis")
-            result = run_in_worker_process(
-                function=function, kwargs=kwargs,
-                snapshot=snapshot, project_override=None,
-                progress=lambda value: self.progress_changed.emit(str(value)), token=self.token,
-                containment=True, on_tree=self._own_tree, terminate_on_cancel=True,
-                worker_priority=priority,
-            )
+        return run_in_worker_process(
+            function=function, kwargs=kwargs,
+            snapshot=snapshot, project_override=None,
+            progress=self._progress, token=self.token,
+            containment=True, on_tree=self._own_tree, terminate_on_cancel=True,
+            worker_priority=priority, work=work,
+        )
+
+    def run(self):
+        try:
+            result = self._calculate()
             if not self.cancelled:
                 self.completed.emit(result)
         except BaseException as error:

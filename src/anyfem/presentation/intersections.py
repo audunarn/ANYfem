@@ -38,6 +38,7 @@ class IntersectionSet:
     ``edge_ids`` names their geometry edges, and is empty for a mesh.  ``edge_seams`` holds the two
     faces of an edge where one surface simply continues, and None for every other edge.
     ``points`` are beams that end in or pass through a plate, ``plate_points`` plates that only touch.
+    ``unknown_edges`` outline the plates of which some crossings could not be calculated.
     """
 
     plate_lines: tuple = ()
@@ -49,6 +50,7 @@ class IntersectionSet:
     plate_edges: tuple = ()
     edge_ids: tuple = ()
     edge_seams: tuple = ()
+    unknown_edges: tuple = ()
 
 
 def _face_edges(geometry):
@@ -166,15 +168,18 @@ def topology_intersections(project) -> IntersectionSet:
                            edge_seams=tuple(seam for _points, seam in outline.values()))
 
 
-def geometry_intersections(project, planner=None) -> IntersectionSet:
+def geometry_intersections(project, handover=None) -> IntersectionSet:
     """Every internal intersection of the authored geometry, from ANYgeometry's plan.
 
-    The plan is made on a private copy and never applied.  A refusal returns the
-    shared edges with the reason, marked incomplete.  ``planner`` may stand in for
-    ``plan_intersections`` (:meth:`anyfem.plan_handover.PlanHandover.plan`).
+    The plan is made on a private copy and never applied.  A model without a plan gives the crossings that
+    ANYgeometry can find (``survey_intersections``), marked incomplete, with the plates it could not calculate.
+    ``handover`` (:class:`anyfem.plan_handover.PlanHandover`) keeps the steps from one calculation to the next.
     """
-    from anygeometry import ConnectionIntent, GeometryError, IntersectionBatchPolicy, plan_intersections
+    from anygeometry import ConnectionIntent, GeometryError, IntersectionBatchPolicy
+    from ..plan_handover import PlanHandover, PlanRequest
 
+    if handover is None:
+        handover = PlanHandover(PlanRequest(""))
     geometry = project.geometry.clone(include_features=True, preserve_identity=True)
     owned = {use.edge_id for use in geometry.member_edge_uses.values()}
     for edge in sorted(set(map(int, project.edge_sections)) - owned):
@@ -185,12 +190,36 @@ def geometry_intersections(project, planner=None) -> IntersectionSet:
         return IntersectionSet()
     try:
         policy = IntersectionBatchPolicy(ConnectionIntent.CONNECT)
-        plan = (plan_intersections(geometry, operands, policy=policy) if planner is None
-                else planner(geometry, operands, policy))
+        plan = handover.plan(geometry, operands, policy)
     except GeometryError as error:
-        return replace(topology_intersections(project),
-                       note=f"Only shared edges are shown. The other crossings could not be calculated: {error}")
+        shared, plan = topology_intersections(project), handover.survey(geometry, operands, policy)
+        if plan is None or not plan.refused:                # refused as a whole, so there is nothing to name
+            return replace(shared, note=f"Only shared edges are shown. The other crossings could not be calculated: {error}")
+        return _with_refusals(geometry, _from_plan(geometry, plan, shared), plan.refused)
     return _from_plan(geometry, plan, topology_intersections(project))
+
+
+REFUSALS_NAMED = 3
+
+
+def _with_refusals(geometry, found, refused):
+    """Say which crossings are unknown, and outline their plates."""
+    def name(kind, number):
+        if kind == "face":
+            return f"face {number}"
+        edges = sorted({use.edge_id for use in geometry.member_edge_uses.values() if use.member_id == number})
+        return "beam on edge " + ", ".join(map(str, edges))         # the member itself may be of this copy only
+
+    lines = [" with ".join(name(*operand) for operand in item.operands) +
+             (" (they overlap in one plane)" if "positive-area overlap" in item.reason else f" ({item.reason})")
+             for item in refused]
+    more = len(lines) - REFUSALS_NAMED
+    faces = {number for item in refused for kind, number in item.operands if kind == "face"}
+    edges = {use.edge: None for face in sorted(faces) for loop in (geometry.faces[face].loop, *geometry.faces[face].holes)
+             for use in loop}
+    note = "Crossings not calculated: " + "; ".join(lines[:REFUSALS_NAMED]) + (f"; and {more} more" if more > 0 else "")
+    return replace(found, complete=False, note=". ".join(filter(None, (note, found.note))), unknown_edges=tuple(
+        np.asarray(geometry.sample_edge(edge, np.linspace(0., 1., CURVE_SAMPLES)), dtype=float) for edge in edges))
 
 
 def _from_plan(geometry, plan, shared):
@@ -202,16 +231,16 @@ def _from_plan(geometry, plan, shared):
     for points in shared.beam_lines:
         traces.add(points)
     on_path = defaultdict(list)
-    for arrangement in plan.arrangements:
-        own = boundary[arrangement.face_id]
-        for path in arrangement.paths:
+    for face_id, paths in (*((item.face_id, item.paths) for item in plan.arrangements), *getattr(plan, "loose", ())):
+        own = boundary[face_id]
+        for path in paths:
             faces = set(path.owners)
-            if path.decomposition and not path.member_ids and not faces - {arrangement.face_id}:
+            if path.decomposition and not path.member_ids and not faces - {face_id}:
                 continue                # a helper cut of the planner, not a joint
             points = _sample(path.curve)
-            on_path[arrangement.face_id] += [points[0], points[-1]]
+            on_path[face_id] += [points[0], points[-1]]
             inside = path.source_edge not in own
-            if len(faces) > 2 or (inside and faces - {arrangement.face_id}):
+            if len(faces) > 2 or (inside and faces - {face_id}):
                 plates.add(points)
             if path.member_ids and (inside or _internal_beam(geometry, faces)):
                 traces.add(points)
@@ -229,7 +258,7 @@ def _from_plan(geometry, plan, shared):
             if ends and np.min(np.linalg.norm(np.asarray(ends) - position, axis=1)) <= limit:
                 continue
             found.setdefault(tuple(np.round(position, 7) + 0.), position)
-    special = sum(len(getattr(plan, name)) for name in (
+    special = sum(len(getattr(plan, name, ())) for name in (
         "interior_contacts", "cone_interior_contacts", "coincident_contacts", "skew_contacts"))
     note = f"{special} curved contact(s) may not be drawn" if special else ""
     return IntersectionSet(plates.result(), traces.result(),
@@ -362,8 +391,24 @@ def intersect_snapshot_project(*, project, plan_request=None, progress=None, can
     if plan_request is None:
         return geometry_intersections(project)
     from ..plan_handover import PlanHandover
-    handover = PlanHandover(plan_request)
+    handover = PlanHandover(plan_request, send=progress)
     lines = shared_intersections(project, handover)
     if lines is None:
-        lines = geometry_intersections(project, handover.plan)
+        lines = geometry_intersections(project, handover)
     return SharedIntersections(lines, handover.produced)
+
+
+def _prepare_worker():
+    """What a worker that waits for its model can do already: load the planner, and read what a store is bound to."""
+    import anygeometry
+    from .. import _batch_prepare, structural_preparation            # noqa: F401
+    geometry = anygeometry.GeometryModel()
+    for ring in (((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)), ((.5, 0, -1), (.5, 1, -1), (.5, 1, 1), (.5, 0, 1))):
+        geometry.add_plate(geometry.add_points(ring))
+    store = anygeometry.IntersectionReuse()
+    anygeometry.plan_intersections(geometry, [geometry.handle("face", face) for face in geometry.faces],
+                                   policy=anygeometry.ConnectionIntent.CONNECT, reuse=store)
+    anygeometry.IntersectionReuse.from_bytes(store.to_bytes())
+
+
+intersect_snapshot_project.prepare_worker = _prepare_worker
