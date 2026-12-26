@@ -675,6 +675,33 @@ def test_the_worker_deletes_the_files_behind_a_failed_proof(project, monkeypatch
     assert not any(file.exists() for file in files)          # so another ANYfem does not use them either
 
 
+def test_a_file_that_is_read_at_that_moment_is_emptied(project, monkeypatch):
+    import os
+    from anyfem.plan_handover import _read
+    shelf = PlanShelf(); view(project, shelf); request = shelf.request(project)
+    def refused(_path): raise PermissionError("in use")
+    monkeypatch.setattr(os, "unlink", refused)
+    with open(request.kept[0], "rb"):
+        PlanHandover(request).forget()
+    assert _read(request.kept[0]) == b"" and view(project, PlanShelf())[1] == "calculated"
+
+
+def test_a_changed_example_does_not_get_into_the_examples_file_after_a_failed_proof(project):
+    from pathlib import Path
+    from anyfem.plan_handover import PROOF_FAILED
+    shelf = PlanShelf(); shelf.clear(example="cross"); view(project, shelf)
+    own, example = map(Path, shelf.request(project).kept); good = example.read_bytes()
+    add_plate(project); shelf.job_failed(f"{PROOF_FAILED}: injected"); assert view(project, shelf)[1] == "calculated"
+    assert example.read_bytes() == good and own.read_bytes() != good
+
+
+def test_the_limit_is_restored_when_a_file_is_used(project, folder, tmp_path, monkeypatch):
+    from anyfem import plan_handover
+    monkeypatch.setattr(plan_handover, "FOLDER_LIMIT", 10**9); view(project, PlanShelf()); again, shelf = reopened(project, tmp_path)
+    monkeypatch.setattr(plan_handover, "FOLDER_LIMIT", 1); same, both = steps_reused(view(again, shelf)[1]); assert same == both
+    assert len(names(folder)) == 2                           # its own file and the one that somebody writes
+
+
 def test_a_long_calculation_keeps_its_steps_on_the_way(project, monkeypatch, tmp_path):
     monkeypatch.setattr("anyfem.plan_handover.INTERIM_SECONDS", 0.); monkeypatch.setattr("anyfem.plan_handover.KEEP_SECONDS", 0.)
     stopped(project, PlanShelf().request(project), 2)        # as when the application is closed
@@ -746,8 +773,11 @@ def test_a_file_that_is_too_large_is_not_read(project, tmp_path):
     shelf = PlanShelf(); view(project, shelf); file = Path(shelf.request(project).kept[0])
     with open(file, "r+b") as stream:
         stream.truncate(plan_handover.FILE_LIMIT + 1)
+    import tracemalloc
+    tracemalloc.start()
     with pytest.raises(OSError, match="too large"):
         plan_handover._read(file)
+    peak = tracemalloc.get_traced_memory()[1]; tracemalloc.stop(); assert peak < 1024 * 1024
     again, shelf = reopened(project, tmp_path); assert view(again, shelf)[1] == "calculated"
 
 
@@ -767,10 +797,12 @@ def test_a_project_cannot_name_itself_like_an_example(project):
 
 
 def test_a_mesh_job_in_the_applications_process_leaves_the_files_alone(project):
-    from anyfem import plan_handover
-    settings = replace(MeshSettings.create(1., element_order="linear"), intersection_plan=PlanShelf().request(project))
-    event = final(run(MeshTaskManager(executor="thread"), project, settings))
-    assert event.kind == "completed" and not plan_handover.steps_folder().exists()
+    from pathlib import Path
+    view(project, PlanShelf()); request = PlanShelf().request(project); file = Path(request.kept[0]); before = file.stat().st_mtime_ns
+    add_plate(project); settings = replace(MeshSettings.create(1., element_order="linear"), intersection_plan=request)
+    manager = MeshTaskManager(executor="thread"); events = run(manager, project, settings)
+    assert final(events).kind == "completed" and file.stat().st_mtime_ns == before
+    assert final(events).payload.execution["intersections"] == "calculated"         # the file has steps, and nobody looked
 
 
 def test_only_the_worker_touches_the_kept_files(project, monkeypatch):

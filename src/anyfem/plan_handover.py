@@ -60,7 +60,9 @@ INTERIM_SECONDS = 3.                            # about so much of a calculation
 KEEP_SECONDS = 30.                              # and about so much when the application is closed
 FOLDER_LIMIT = 300 * 1024 * 1024                # all files together; those not used for longest go first
 FILE_LIMIT = 2 * STEPS_LIMIT                    # one file, with room for what the packet adds to its steps
-FREE_SPACE = 1024 * 1024 * 1024                 # nothing is kept on a disk with less: results need it more
+# Nothing is kept on a disk with less left.  The result of the same job needs up to twice its size there on its way to the
+# application: this leaves room for one of more than 2 GB, far beyond our largest mesh.
+FREE_SPACE = 5 * 1024 * 1024 * 1024
 _OURS = re.compile(r"[0-9a-f]{32}(\.steps|-\w+\.tmp)")         # the only names that are ever deleted
 # What may go wrong with a plan or steps without failing the job: they only save time.  Once a plan is applied there is
 # no sound way back: the job fails, and the next one calculates (PROOF_FAILED).  Memory can run out in any line of a job,
@@ -288,8 +290,8 @@ class PlanHandover:
                 if self._store is not None:
                     self._found(source)
                     break
-            else:
-                self._files = kept
+            else:                               # nothing found; steps that are not trusted may be of a changed example
+                self._files = kept if self.request.trust_kept else kept[:1]
             self._earlier = bool(self._store)   # not None and not empty
             if self._store is None:
                 try:
@@ -322,6 +324,7 @@ class PlanHandover:
         if source is not None:
             try:
                 os.utime(source)                # used now: others are dropped first
+                _make_room(Path(source).parent, 0, Path(source))      # workers that write together can pass the limit
             except SETBACKS:
                 pass
 
@@ -335,11 +338,16 @@ class PlanHandover:
                 pass
 
     def forget(self):
-        """Delete the files of a model whose plan failed its proof, so that no other application trusts them either."""
+        """Delete the files of a model whose plan failed its proof, so that another application does not start from them.
+
+        Best effort: a calculation that has read them already keeps its steps.  This application trusts none of them any more."""
         for name in self.request.kept:
             try:
-                os.unlink(name)
-            except SETBACKS:                    # the application does not trust them any more, whatever happens here
+                try:
+                    os.unlink(name)
+                except PermissionError:         # Windows: somebody reads it.  Emptying it is allowed then.
+                    os.truncate(name, 0)
+            except SETBACKS:
                 pass
 
     def adopt(self, geometry, operands, policy):
