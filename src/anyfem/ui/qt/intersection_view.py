@@ -347,8 +347,8 @@ class InternalIntersections(QObject):
             self._asked = self._with_panels = False
             self._report()                      # shown again, the view starts anew or waits for the button
             return
-        if self._hidden and not self._shown() and self._job_running():
-            self._report()                      # a job came first; ``_look`` starts again after it
+        if self._hidden and not self._shown() and (self._job_running() or self._seen[1] is not self.app.session.revision):
+            self._report()                      # a job or an edit came first; ``_look`` starts again after it
             return
         if _mouse_buttons() != Qt.NoButton:
             self._timer.start(self.RETRY_MS)

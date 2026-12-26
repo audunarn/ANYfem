@@ -21,9 +21,10 @@ import numpy as np
 from .artifacts import ArtifactStore, _atomic_plain_destination
 
 MAGIC = b"ANYfem intersection lines 1\n"
-SIZE_LIMIT = 16 * 1024 * 1024                   # our largest model needs less than 1 MB
+SIZE_LIMIT = 4 * 1024 * 1024                    # our largest model needs less than 1 MB
 HEADER_LIMIT = 64 * 1024
-LINES_LIMIT = 20_000                            # and points: a window builds a drawing of each while the project opens
+# A window draws them while the project opens: so many lines and single points, and so many points of all lines.
+LINES_LIMIT, POINTS_LIMIT = 20_000, 100_000
 _LINES = ("plate_lines", "beam_lines", "unknown_edges")
 _POINTS = ("points", "plate_points")
 _START = len(MAGIC) + 32                        # what the checksum covers
@@ -56,7 +57,7 @@ def save_lines(project_path, model_hash: str, found) -> bool:
     rest = b"".join((len(header).to_bytes(8, "little"), header, np.array(sizes, dtype="<i8").tobytes(),
                      *(line.tobytes() for line in points)))
     drawn = sum(counts[name] for name in _LINES) + sum(sizes[-len(_POINTS):])
-    if len(header) > HEADER_LIMIT or _START + len(rest) > SIZE_LIMIT or drawn > LINES_LIMIT:
+    if len(header) > HEADER_LIMIT or _START + len(rest) > SIZE_LIMIT or drawn > LINES_LIMIT or sum(sizes) > POINTS_LIMIT:
         return False
     destination = lines_file(project_path)
     try:
@@ -71,10 +72,12 @@ def save_lines(project_path, model_hash: str, found) -> bool:
 def load_lines(project_path, model_hash: str, shared):
     """The saved lines for this model state on top of ``shared`` (its shared edges), or None."""
     try:
-        path = lines_file(project_path)
-        if not S_ISREG(os.stat(path).st_mode):                      # opening a pipe waits for its other end
+        # Opening a pipe would wait for its other end; what is looked at is the file that is open, not its name.
+        file = os.open(lines_file(project_path), os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0))
+        if not S_ISREG(os.fstat(file).st_mode):
+            os.close(file)
             return None
-        with open(path, "rb") as stream:
+        with os.fdopen(file, "rb") as stream:
             data = stream.read(SIZE_LIMIT + 1)
         values = None if len(data) > SIZE_LIMIT else _read(data, model_hash)
     except (OSError, ValueError, KeyError, TypeError, RecursionError, MemoryError):
@@ -102,7 +105,7 @@ def _read(data, model_hash):
     sizes = np.frombuffer(rest, dtype="<i8", count=number, offset=8 + length)
     points = np.frombuffer(rest[8 + length + 8 * number:], dtype="<f8")
     # Each size first: a sum of any sizes could overflow.
-    if (np.any(sizes < 0) or np.any(sizes > len(points)) or np.any(sizes[:sum(counts)] < 2)
+    if (len(points) > 3 * POINTS_LIMIT or np.any(sizes < 0) or np.any(sizes > len(points)) or np.any(sizes[:sum(counts)] < 2)
             or 3 * int(sizes.sum()) != len(points) or sum(counts) + int(sizes[-len(_POINTS):].sum()) > LINES_LIMIT
             or not np.all(np.isfinite(points))):
         return None

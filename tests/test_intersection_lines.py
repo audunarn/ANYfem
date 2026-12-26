@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from anyfem.document import DocumentSession
-from anyfem.io.intersection_lines import LINES_LIMIT, MAGIC, SIZE_LIMIT, lines_file, load_lines, save_lines
+from anyfem.io.intersection_lines import LINES_LIMIT, MAGIC, POINTS_LIMIT, SIZE_LIMIT, lines_file, load_lines, save_lines
 from anyfem.io.project_file import load_project, save_project
 from anyfem.model.project import Project
 from anyfem.presentation.intersections import IntersectionSet, geometry_intersections, topology_intersections
@@ -130,9 +130,30 @@ def test_more_lines_than_a_window_can_draw_at_once_are_not_kept(tmp_path, monkey
     assert len(load_lines(path, "hash", shared).plate_lines) == LINES_LIMIT
 
 
-def test_only_an_ordinary_file_is_opened(tmp_path, monkeypatch):
-    """A pipe without a writer would never open."""
+def test_only_an_ordinary_file_is_read_and_opening_it_never_waits(tmp_path, monkeypatch):
+    """A pipe without a writer: it is opened without waiting, and what was opened is looked at, not what had the name before."""
+    import os
     path = tmp_path / "m.anyfem"; save_lines(path, "hash", IntersectionSet()); assert load_lines(path, "hash", IntersectionSet()) is not None
-    monkeypatch.setattr("anyfem.io.intersection_lines.S_ISREG", lambda mode: False)
-    monkeypatch.setattr("builtins.open", lambda *given, **named: pytest.fail("opened"))
+    flags, true_open = [], os.open
+    monkeypatch.setattr(os, "O_NONBLOCK", 1 << 30, raising=False)
+    monkeypatch.setattr(os, "open", lambda name, flag, *rest: flags.append(flag) or true_open(name, flag & ~(1 << 30), *rest))
+    assert load_lines(path, "hash", IntersectionSet()) is not None and flags[0] & 1 << 30
+    looked = []; monkeypatch.setattr("anyfem.io.intersection_lines.S_ISREG", lambda mode: looked.append(mode))
+    monkeypatch.setattr(os, "fdopen", lambda *given, **named: pytest.fail("read"))
+    assert load_lines(path, "hash", IntersectionSet()) is None and looked
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "mkfifo"), reason="no named pipes")
+def test_a_pipe_in_place_of_the_file_does_not_stop_opening(tmp_path):
+    import os
+    path = tmp_path / "m.anyfem"; lines_file(path).parent.mkdir(parents=True); os.mkfifo(lines_file(path))
     assert load_lines(path, "hash", IntersectionSet()) is None
+
+
+def test_lines_with_more_points_than_a_window_can_draw_at_once_are_not_kept(tmp_path, monkeypatch):
+    path, shared = tmp_path / "m.anyfem", IntersectionSet()
+    found = replace(shared, plate_lines=(np.zeros((POINTS_LIMIT + 1, 3)),)); assert not save_lines(path, "hash", found)
+    with monkeypatch.context() as patch:
+        patch.setattr("anyfem.io.intersection_lines.POINTS_LIMIT", 10 ** 6); assert save_lines(path, "hash", found)
+    assert load_lines(path, "hash", shared) is None
+    assert save_lines(path, "hash", replace(shared, plate_lines=(np.zeros((POINTS_LIMIT, 3)),))) and load_lines(path, "hash", shared)

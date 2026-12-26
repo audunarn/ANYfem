@@ -608,8 +608,10 @@ def test_no_waiting_worker_starts_beside_a_job_in_another_view(window, ahead, mo
     ahead._prepare(); assert len(launched) == 1; ahead._next = None
 
 
-def test_another_thickness_starts_the_quiet_time_again(window, qapp, held, ahead, monkeypatch):
+def test_another_thickness_starts_the_quiet_time_again(window, qapp, ahead, monkeypatch):
     from anyfem.model.sections import PlateSection
+    held = []; monkeypatch.setattr(ahead, "_launch", lambda worker: held.append(worker) or worker)
+    monkeypatch.setattr(InternalIntersections, "DELAY_MS", 10 ** 6)
     now = [100.]; monkeypatch.setattr("anyfem.ui.qt.intersection_view.monotonic", lambda: now[0])
     monkeypatch.setattr(InternalIntersections, "QUIET_S", 2.); ahead._watch.stop(); crossing(window)
     ahead._look(); now[0] += 1.9; ahead._look()
@@ -617,3 +619,7 @@ def test_another_thickness_starts_the_quiet_time_again(window, qapp, held, ahead
     now[0] += .2; ahead._look(); assert ahead._key is None
     now[0] += 1.9; ahead._look(); assert ahead._key is None
     now[0] += .2; ahead._look(); assert ahead._hidden and ahead.running
+    ahead._timer.stop(); window.run(cmd.AddPlateSection(PlateSection("Q", .01, next(iter(window.project.materials)))))
+    ahead._start(); assert not held and not ahead.running               # an edit just before it starts
+    ahead._look(); now[0] += 1.9; ahead._look(); assert not ahead.running
+    now[0] += .2; ahead._look(); assert ahead.running; ahead._timer.stop(); ahead._start(); assert len(held) == 1; ahead.worker = None
