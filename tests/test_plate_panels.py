@@ -301,6 +301,21 @@ def test_depth_is_the_height_of_the_whole_profile():
         assert roles(found, low) == {"stiffener"} and roles(found, high) == {"girder"}
 
 
+def test_depth_is_that_of_the_part_at_the_crossing():
+    p = model(); g = p.geometry; plate(p, DECK); low = beam(p, (0, 1, 0), (4, 1, 0))
+    ends = points(p, ((2, 0, 0), (2, 2, 0), (2, 5, 0))); high, beyond = g.add_line(*ends[:2]), g.add_line(*ends[1:])
+    g.add_member((high, beyond)); p.edge_sections[high], p.edge_sections[beyond] = "girder", "stiffener"
+    found = panels(p)
+    assert roles(found, low) == {"stiffener"} and roles(found, high) == {"girder"}
+
+
+def test_a_flange_without_thickness_has_no_height():
+    from anyfem.plate_panels import _Beams
+    p = model(); p.beam_sections["bare"] = BeamSection("bare", "T-bar", "S355", .14, .01, .5, 0., rotation_deg=4.)
+    plate(p, DECK); edge = beam(p, (0, 1, 0), (4, 1, 0), "bare")
+    assert _Beams(p, p.geometry).depth((edge,), (0., 0., 1.)) == pytest.approx(.14 * np.cos(np.radians(4)) + .01 * np.sin(np.radians(4)))
+
+
 def test_a_beam_along_a_small_knuckle_holds_the_panel():
     p = model(); face = plate(p, DECK); plate(p, ((4, 0, 0), (7, 0, .4), (7, 2, .4), (4, 2, 0)))
     beam(p, (4, 0, 0), (4, 2, 0))
@@ -424,6 +439,16 @@ def test_a_plate_refused_by_itself_may_cross_any_other(monkeypatch):
     found = geometry_intersections(p)
     assert "not qualified" in found.note and found.panels.undivided == (wall,) and of(found.panels, face)
     assert all(panel.status == "unclear" for panel in found.panels.panels)
+
+
+def test_folds_that_add_up_are_unclear():
+    p = model(); x, z, slope = 0., 0., 0.; strips = []
+    for _ in range(4):                                                      # each is in one plane with the next, .08 um on 1 m
+        ahead = x + 1, z + slope
+        strips.append(plate(p, ((x, 0, z), (ahead[0], 0, ahead[1]), (ahead[0], 2, ahead[1]), (x, 2, z))))
+        (x, z), slope = ahead, slope + 8e-8
+    panel, = of(panels(p), strips[0])
+    assert len(panel.cells) == 4 and panel.unclear == ("plates that are not quite in one plane",)
 
 
 def test_a_plate_that_cannot_be_divided_is_named():

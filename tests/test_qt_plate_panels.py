@@ -117,6 +117,20 @@ def test_an_edit_undone_while_it_was_calculated_keeps_the_panels(window, qapp, h
         assert view.panels is before and shown(window) == {COLOURS["refused"]} and view.worker is None
 
 
+def test_the_button_calculates_the_panels_from_either_view(window, qapp, held):
+    crossing(window); panel = window.panels["Visualization"]; button = panel.calculate_intersections
+    panel.live_intersections.click(); window.set_model_colour_mode("panels"); button.click()
+    wait(qapp, lambda: held, 5); deliver(window, held[0])
+    window.set_model_colour_mode("intersections")
+    window.project.face_sections[1] = "Q"; window.show_geometry(); settle(qapp); assert len(held) == 1 and not note(window)
+    button.click(); wait(qapp, lambda: len(held) == 2, 5)
+    assert window._model_colour_mode == "intersections" and button.text() == "Stop"
+    deliver(window, held[1]); assert button.text() == "Calculate now"
+    window.set_model_colour_mode("panels"); settle(qapp)
+    assert len(held) == 2 and shown(window) == {COLOURS["refused"]}
+    button.click(); settle(qapp); assert len(held) == 2                 # nothing has changed
+
+
 def test_a_failure_is_stated_and_not_retried(window, qapp, held):
     crossing(window); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5)
     deliver(window, held[0], "worker stopped")

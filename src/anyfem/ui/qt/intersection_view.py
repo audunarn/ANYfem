@@ -145,9 +145,12 @@ class InternalIntersections(QObject):
         mode = getattr(self.app, "_model_colour_mode", None)
         return mode if mode in PLAN_MODES else "intersections"
 
+    def _panels_done(self):
+        return self._done and self._sections == self._section_state()
+
     def _settled(self):
         """Whether the view has all there is for the present model."""
-        return self._done and (self.mode != "panels" or self._sections == self._section_state())
+        return self._done and (self.mode != "panels" or self._panels_done())
 
     @property
     def panels(self):
@@ -206,9 +209,11 @@ class InternalIntersections(QObject):
             if self._done and self._failed:
                 self._done = self._failed = False           # try again
                 self._current = topology_intersections(self.app.project)
-            elif self._done and self.mode == "panels" and getattr(self._current.panels, "error", ""):
+            elif self._done and getattr(self._current.panels, "error", ""):
                 self._sections = None                       # the panels again; the lines stay
-            self._asked = not self._settled()
+            self._asked = not self._panels_done()           # for both views, whichever is shown
+            if self._asked and not self.running:
+                self._timer.start(0)
         self.app.set_model_colour_mode(self.mode)
 
     def _stop(self):
@@ -249,7 +254,8 @@ class InternalIntersections(QObject):
             self._report()
 
     def _start(self):
-        if self.worker is not None or self._settled() or not self._is_current() or not self._wanted():
+        done = self._panels_done() if self._asked else self._settled()
+        if self.worker is not None or done or not self._is_current() or not self._wanted():
             self._report()
             return
         if getattr(self.app, "_model_colour_mode", None) not in PLAN_MODES:
