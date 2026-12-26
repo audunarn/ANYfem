@@ -62,11 +62,13 @@ def test_no_panel_is_shown_from_an_unfinished_or_old_calculation(window, qapp, h
     assert shown(window) == {NOT_CALCULATED} and window._intersection_view.panels is None
     deliver(window, held[0])
     assert shown(window) == {COLOURS["refused"]} and window._intersection_view.panels is not None
-    old = geometry_intersections(window.project)
     window.run(cmd.AddPoint(9, 9, 9)); window.show_geometry()
     assert shown(window) == {NOT_CALCULATED} and "Calculating" in note(window) and window._intersection_view.panels is None
-    window._intersection_view._received(held[0], old)
-    assert shown(window) == {NOT_CALCULATED}
+    wait(qapp, lambda: len(held) == 2, 5); old = geometry_intersections(window.project)
+    window.project.geometry.add_point(8, 8, 8)                          # the worker of the model before is still the present one
+    assert window._intersection_view.worker is held[1]
+    deliver(window, held[1], old); window.show_geometry()
+    assert shown(window) == {NOT_CALCULATED} and window._intersection_view.panels is None
 
 
 def test_a_section_change_recalculates_the_panels_but_not_the_lines(window, qapp, held):
@@ -157,6 +159,18 @@ def test_a_click_tells_about_the_panel_under_it(window, qapp, held):
     click(window, 1, 2, 0); assert callout(window)
     window.set_model_colour_mode("default"); assert not callout(window)
     click(window, 1, 2, 0); assert not callout(window)
+
+
+def test_a_plate_without_panels_hides_those_behind_it(window, qapp, held):
+    crossing(window)
+    ring = [window.run(cmd.AddPoint(*q)) for q in ((.5, 1, 3), (1.5, 1, 4), (1.5, 3, 3), (.5, 3, 4))]      # warped
+    g = window.project.geometry; face = g.add_face([g.add_line(ring[i - 1], ring[i]) for i in range(4)])
+    window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    assert window._intersection_view.panels.undivided == (face,)
+    window.viewport.set_view("top"); settle(qapp)
+    click(window, 1, 2, 3.5); assert callout(window) == f"Plate {face} could not be divided into panels"
+    window.viewport.visibility.set_hidden([EntityRef("face", face)])
+    click(window, 1, 2, 3.5); assert "rectangle" in callout(window)
 
 
 def test_the_text_of_a_panel_goes_with_its_result(window, qapp, held):

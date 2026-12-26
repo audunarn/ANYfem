@@ -1489,7 +1489,8 @@ class Project:
         Faces that use the line come first (sorted); a line that is not part
         of any face topology takes the faces its midpoint lies on within the
         geometry's surface tolerance. ``near`` may give the faces to look at
-        for a point: all that can hold it, so that the answer is the same.
+        for a point: all that can hold it, so that the answer, where the full
+        search has one, is the same.
         """
 
         import numpy as np

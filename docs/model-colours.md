@@ -41,7 +41,7 @@ Shows the plate panels of the model before it is meshed: the fields between the 
 
 - **Ready for a check**: a flat rectangle of one thickness and one material, with a plate or a beam along each of its four sides and every crossing known;
 - **Refused**: a buckling check of a simple rectangular panel does not apply. The reasons are a free edge, an opening, two thicknesses or materials, no thickness or material, a curved plate, another shape than a rectangle, a beam or plate that ends inside the panel, and one that meets it only in a point;
-- **Unclear**: the model does not say. The reasons are a knuckle of less than 20 degrees, a side that could not be judged, a beam without a section, and crossings that could not be calculated.
+- **Unclear**: the model does not say. The reasons are a knuckle of less than 20 degrees without a beam or another plate along it, a side that could not be judged, a beam without a section, and crossings that could not be calculated.
 
 No buckling is calculated, and nothing is stored in the project. Click a panel for its size, thickness, sides and all its reasons. A plate for which the panels could not be found is grey.
 

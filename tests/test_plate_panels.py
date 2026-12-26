@@ -181,7 +181,7 @@ def test_an_opening_is_refused_and_not_filled():
     index = found.panels.index(panel)
     assert area(found, index) == pytest.approx(8 - np.pi / 4, rel=2e-3)
     assert panel_at(found, (2, 1, 5), (0, 0, -1), lambda number, _point: number == face) is None
-    assert panel_at(found, (.5, 1, 5), (0, 0, -1))[0] == index
+    assert panel_at(found, (.5, 1, 5), (0, 0, -1))[:2] == (face, index)
 
 
 def area(found, index):
@@ -288,6 +288,35 @@ def test_the_depth_is_measured_square_to_the_plate(on_an_edge):
         assert roles(found, lying) == {"stiffener"}
     p.beam_sections["lying"] = BeamSection("lying", "T-bar", "S355", .6, .01, .1, .01, web_direction=(0., 1., 0.))
     assert roles(panels(p), low) == {"equal"}                               # no web direction along the beam: not known
+
+
+def test_depth_is_the_height_of_the_whole_profile():
+    p = model(); plate(p, DECK)
+    p.beam_sections["tilted"] = BeamSection("tilted", "Flatbar", "S355", 0., 0., .25, .14, rotation_deg=4.)     # .157 m high
+    p.beam_sections["bar"] = BeamSection("bar", "Flatbar", "S355", 0., 0., .01, .1)
+    p.beam_sections["1.5 times"] = BeamSection("1.5 times", "Flatbar", "S355", 0., 0., .01, .15)
+    low, high = beam(p, (0, 1, 0), (4, 1, 0), "bar"), beam(p, (2, 0, 0), (2, 2, 0), "tilted")
+    for name in ("tilted", "1.5 times"):
+        p.edge_sections[high] = name; found = panels(p)
+        assert roles(found, low) == {"stiffener"} and roles(found, high) == {"girder"}
+
+
+def test_a_beam_along_a_small_knuckle_holds_the_panel():
+    p = model(); face = plate(p, DECK); plate(p, ((4, 0, 0), (7, 0, .4), (7, 2, .4), (4, 2, 0)))
+    beam(p, (4, 0, 0), (4, 2, 0))
+    panel, = of(panels(p), face)
+    assert not panel.unclear and ("beam",) in [side.kinds for side in panel.sides]
+
+
+def test_a_special_contact_concerns_only_its_own_plates():
+    from types import SimpleNamespace
+    from anygeometry.r4_skew_incidence import SkewContact
+    from anyfem.plate_panels import find_panels
+    p = model(); face, other = plate(p, DECK), plate(p, tuple((x + 9, y, z) for x, y, z in DECK)); supported(p)
+    contact = SkewContact((other, 99), 0, (), (), (), ())
+    plan = SimpleNamespace(arrangements=(), contacts=(), face_contacts=(), skew_contacts=(contact,))
+    found = find_panels(p, p.geometry, plan)
+    assert [bool(panel.unclear) for panel in of(found, face) + of(found, other)] == [False, True]
 
 
 def test_the_web_direction_of_a_beam_is_that_of_the_model():

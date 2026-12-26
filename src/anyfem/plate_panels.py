@@ -190,7 +190,10 @@ class _Beams:
         return faces[np.all((low <= point) & (point <= high), axis=1)].tolist()
 
     def frame(self, edge):
-        """Directions of the flange and the web, as everywhere in the program; None without a section or direction."""
+        """Directions of the flange and the web, as everywhere in the program; None without a section or direction.
+
+        Elsewhere a freely curved plate far from the beam can make the search for its plate fail.  Here it does not.
+        """
         if edge not in self._frames:
             try:
                 axes = self._project.beam_section_frame(edge, near=self._near)[1:]
@@ -212,12 +215,14 @@ class _Beams:
     def _depth(self, edge, normal):
         section = self._project.beam_sections.get(self._project.edge_sections.get(edge))
         frame = None if section is None else self.frame(edge)
-        for axis, direction in enumerate(frame or ()):          # flange, web
-            if abs(_dot(direction.tolist(), normal)) >= SQUARE:
-                parts = section.profile_rectangles()
-                return (max(part[axis] + part[axis + 2] / 2 for part in parts)
-                        - min(part[axis] - part[axis + 2] / 2 for part in parts))
-        return None
+        if frame is None:
+            return None
+        along, up = (_dot(direction.tolist(), normal) for direction in frame)         # flange, web
+        if max(abs(along), abs(up)) < SQUARE:
+            return None
+        spans = [(y * along + z * up, (wide * abs(along) + high * abs(up)) / 2)
+                 for y, z, wide, high in section.profile_rectangles()]
+        return max(middle + half for middle, half in spans) - min(middle - half for middle, half in spans)
 
 
 def curve_points(curve):
@@ -308,9 +313,10 @@ def _roles(beams, parts, surfaces):
                 deep, shallow = (beams.depth(member, surfaces[face].normal(positions[place])) for member in (one, two))
                 roles = "equal", "equal"
                 if deep is not None and shallow is not None:
-                    if deep >= GIRDER_DEPTH_RATIO * shallow:
+                    ratio = GIRDER_DEPTH_RATIO * (1 - 1e-9)             # 0.15 to 0.1 is 1.5
+                    if deep >= ratio * shallow:
                         roles = "girder", "stiffener"
-                    elif shallow >= GIRDER_DEPTH_RATIO * deep:
+                    elif shallow >= ratio * deep:
                         roles = "stiffener", "girder"
                 found[face, one].add(roles[0])
                 found[face, two].add(roles[1])
@@ -397,7 +403,7 @@ UNCLEAR_SIDES = {"knuckle": "a knuckle of less than 20 degrees", "smooth": "a fl
 
 def _contact_faces(contact):
     """The plates of one of ANYgeometry's special contacts on curved plates; None when it does not say."""
-    found = set(getattr(contact, "face_ids", ()) or ())
+    found = {number for name in ("face_ids", "faces") for number in getattr(contact, name, None) or () if type(number) is int}
     for owner in (contact, getattr(contact, "event", None)):
         for name in ("face_id", "plane_face_id", "cone", "cylinder"):
             number = getattr(owner, name, None)

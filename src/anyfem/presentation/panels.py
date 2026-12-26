@@ -316,17 +316,14 @@ def _note(found, view, ready, plates):
     return ". ".join(notes)
 
 
-def panel_at(view, origin, direction, shown=lambda plate, point: True):
-    """``(panel, point)`` where a ray first meets a panel, or None.  ``shown`` says what is not hidden or cut away."""
-    if not len(view.fill_sizes):
-        return None
-    origin, direction = np.asarray(origin, dtype=float), np.asarray(direction, dtype=float)
-    starts = np.cumsum(view.fill_sizes) - view.fill_sizes
-    fans = view.fill_sizes - 2                  # every polygon is convex, so its triangles share the first point
+def _met(points, sizes, origin, direction):
+    """``(distance, polygon)`` of the plane polygons that a ray meets, nearest first."""
+    starts = np.cumsum(sizes) - sizes
+    fans = sizes - 2                            # triangles that share the first point of the polygon
     owner = np.repeat(np.arange(len(fans)), fans)
     second = np.repeat(starts, fans) + np.arange(len(owner)) - np.repeat(np.cumsum(fans) - fans, fans) + 1
-    corner = view.fill_points[starts[owner]]
-    one, two = view.fill_points[second] - corner, view.fill_points[second + 1] - corner
+    corner = points[starts[owner]]
+    one, two = points[second] - corner, points[second + 1] - corner
     across, away = np.cross(direction, two), origin - corner
     size = np.einsum("ij,ij->i", one, across)
     met = np.abs(size) > 0                      # not a ray along the plate, nor a triangle without area
@@ -336,10 +333,36 @@ def panel_at(view, origin, direction, shown=lambda plate, point: True):
     v = turned @ direction / size
     distance = np.einsum("ij,ij->i", two, turned) / size
     met = np.flatnonzero((u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9) & (distance > 0))
-    for triangle in met[np.argsort(distance[met])]:
-        point = origin + distance[triangle] * direction
-        if shown(int(view.fill_plates[owner[triangle]]), point):
-            return int(view.fill_panels[owner[triangle]]), point
+    return sorted((float(distance[item]), int(owner[item])) for item in met)
+
+
+def panel_at(view, origin, direction, shown=lambda plate, point: True, scene=None):
+    """``(plate, panel, point)`` where a ray first meets a plate, or None.
+
+    ``shown`` says what is not hidden or cut away.  The panel is None on a plate that ``scene`` draws without its panels.
+    """
+    origin, direction = np.asarray(origin, dtype=float), np.asarray(direction, dtype=float)
+    met = [] if not len(view.fill_sizes) else [
+        (distance, int(view.fill_plates[item]), int(view.fill_panels[item]))
+        for distance, item in _met(view.fill_points, view.fill_sizes, origin, direction)]
+    plain = {*view.undivided, *(plate for plate, _panels in view.whole)}
+    if plain and scene is not None:
+        polygons, plates = [], []
+        for patch in scene.faces:
+            for number, polygon in enumerate(patch.polygons):
+                seen = (patch.owners_for_polygon(number) if patch.polygon_visibility_owners is None
+                        else patch.polygon_visibility_owners[number])
+                plate = next((ref.id for ref in seen if getattr(ref, "kind", None) == "face"), None)
+                if plate in plain and len(polygon) > 2:
+                    polygons.append(np.asarray(polygon, dtype=float)); plates.append(plate)
+        if polygons:
+            sizes = np.array([len(polygon) for polygon in polygons])
+            met += [(distance, plates[item], None) for distance, item in
+                    _met(np.concatenate(polygons), sizes, origin, direction)]
+    for distance, plate, panel in sorted(met, key=lambda item: item[0]):
+        point = origin + distance * direction
+        if shown(plate, point):
+            return plate, panel, point
     return None
 
 

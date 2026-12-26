@@ -948,21 +948,16 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         if view is None:return
         from anygeometry.entities import EntityRef              # geometry.entity_ref would name the plate: a change
         from ...presentation.panels import describe_panel,describe_plate,panel_at
-        viewport,geometry=self.viewport,self.project.geometry
+        viewport=self.viewport
         plane=getattr(viewport.canvas,"section_plane",None)
         def shown(plate,point):
             return (not viewport.visibility.is_hidden(EntityRef("face",plate))
                     and (plane is None or not plane.enabled or plane.contains(tuple(point))))
         # Not from the selection's hits: points or lines may be what a click selects.
-        found=panel_at(view,*(end.to_tuple() for end in viewport.canvas.screen_ray(*event.end)),shown)
-        if found is not None:
-            panel,place=view.panels[found[0]],found[1]
-            plate,text=panel.cells[0][0],describe_panel(panel,self.project)
-        else:
-            plates=sorted(owner.id for owner in viewport._event_owners(event) if getattr(owner,"kind",None)=="face")
-            plate,text=next(((plate,text) for plate in plates if (text:=describe_plate(view,plate))),(None,""))
-            if plate is None:return
-            place=geometry.sample_edge(geometry.faces[plate].loop[0].edge,[.5])[0]
+        found=panel_at(view,*(end.to_tuple() for end in viewport.canvas.screen_ray(*event.end)),shown,viewport._scene)
+        if found is None:return
+        plate,panel,place=found
+        text=describe_plate(view,plate) if panel is None else describe_panel(view.panels[panel],self.project)
         viewport.location_callout.locate(EntityRef("face",plate),place,text)
         self._panel_text=view,text
 
