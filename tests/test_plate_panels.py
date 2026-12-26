@@ -1,0 +1,399 @@
+"""Plate panels from the intersection plan: every case is a small model with a known answer."""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from anyfem import Project, steel
+from anyfem.commands import NeutralTrimHole
+from anyfem.model.sections import BeamSection, PlateSection
+from anyfem.plan_handover import PlanShelf
+from anyfem.presentation.intersections import geometry_intersections, intersect_snapshot_project
+from anyfem.presentation.panels import _slabs, describe_panel, describe_plate, panel_at
+
+DECK = ((0, 0, 0), (4, 0, 0), (4, 2, 0), (0, 2, 0))
+NEXT = ((4, 0, 0), (7, 0, 0), (7, 2, 0), (4, 2, 0))
+
+
+def model():
+    made = Project("panels")
+    made.materials["S355"] = steel("S355", .012)
+    made.materials["S235"] = steel("S235", .012)
+    for name, thickness, material in (("P", .012, "S355"), ("P again", .012, "S355"), ("Q", .02, "S355"), ("soft", .012, "S235"),
+                                      ("lost", .012, "gone")):
+        made.plate_sections[name] = PlateSection(name, thickness, material)
+    for name, web in (("stiffener", .2), ("girder", .6), ("like a stiffener", .25)):
+        made.beam_sections[name] = BeamSection(name, "T-bar", "S355", web, .01, .1, .01)
+    made.beam_sections["flat"] = BeamSection("flat", "Flatbar", "S355", 0., 0., .01, .12)
+    made.beam_sections["flat, lying"] = BeamSection("flat, lying", "Flatbar", "S355", 0., 0., .12, .01, rotation_deg=90.)
+    made.beam_sections["leaning"] = BeamSection("leaning", "T-bar", "S355", .6, .01, .1, .01, rotation_deg=30.)
+    return made
+
+
+def points(project, places):
+    geometry, found = project.geometry, []
+    for place in places:
+        near = [number for number in geometry.vertices if np.allclose(geometry.vertex_position(number), place, atol=1e-9)]
+        found.append(near[0] if near else geometry.add_point(*place))
+    return found
+
+
+def plate(project, places, section="P"):
+    face = project.geometry.add_plate(points(project, places))
+    if section:
+        project.face_sections[face] = section
+    return face
+
+
+def beam(project, start, end, section="stiffener"):
+    edge = project.geometry.add_line(*points(project, (start, end)))
+    project.geometry.add_member((edge,))
+    if section:
+        project.edge_sections[edge] = section
+    return edge
+
+
+def panels(project):
+    """By both routes of the view, which must agree."""
+    found = geometry_intersections(project).panels
+    shared = intersect_snapshot_project(project=project, plan_request=PlanShelf().request(project)).lines.panels
+    assert not found.error and found.panels == shared.panels and found.undivided == shared.undivided
+    return found
+
+
+def sizes(found):
+    return sorted((round(panel.length, 9), round(panel.width, 9)) for panel in found.panels if panel.shape == "rectangle")
+
+
+def one(found):
+    assert len(found.panels) == 1
+    return found.panels[0]
+
+
+def supported(project, places=DECK):
+    """Plates round the outline, so that no edge is free."""
+    for a, b in zip(places, places[1:] + places[:1]):
+        plate(project, (a, b, (b[0], b[1], b[2] - 1), (a[0], a[1], a[2] - 1)))
+
+
+def of(found, face):
+    return [panel for panel in found.panels if any(owner == face for owner, _cell in panel.cells)]
+
+
+def test_a_plate_held_on_all_sides_is_ready():
+    p = model(); face = plate(p, DECK); supported(p)
+    panel, = of(panels(p), face)
+    assert (panel.status, panel.shape, panel.length, panel.width) == ("ready", "rectangle", 4., 2.)
+    assert (panel.thickness, panel.material, panel.openings) == (.012, "S355", 0)
+    assert [side.kinds for side in panel.sides] == [("plate",)] * 4 and len({side.plates for side in panel.sides}) == 4
+
+
+def test_a_plate_that_nothing_meets_is_one_panel():
+    p = model(); face = plate(p, DECK)
+    beam(p, (0, 0, 5), (4, 0, 5))                                           # clear of the plate
+    found = panels(p); panel = one(found)
+    assert (panel.shape, panel.length, panel.width) == ("rectangle", 4., 2.) and panel.refused == ("a free edge",)
+    assert [side.kinds for side in panel.sides] == [("free",)] * 4 and area(found, 0) == pytest.approx(8.)
+    NeutralTrimHole(face, (2, 1, 0), .5).do(p)
+    found = panels(p)
+    assert one(found).openings == 1 and area(found, 0) == pytest.approx(8 - np.pi / 4, rel=2e-3)
+
+
+def test_a_lone_pipe_keeps_its_outline():
+    p = model(); pipe(p); found = panels(p); panel = one(found)
+    assert panel.refused == ("a curved plate", "a free edge") and area(found, 0) == pytest.approx(4 * np.pi, rel=.01)
+
+
+def test_a_stiffener_divides_and_a_free_edge_is_refused():
+    p = model(); plate(p, DECK); edge = beam(p, (0, 1, 0), (4, 1, 0))
+    found = panels(p)
+    assert sizes(found) == [(4., 1.), (4., 1.)]
+    for panel in found.panels:
+        assert panel.refused == ("a free edge",) and panel.status == "refused" and not panel.unclear
+        side, = (side for side in panel.sides if side.kinds == ("beam",))
+        assert side.beams == (edge,) and side.length == 4. and side.roles == ()
+
+
+@pytest.mark.parametrize("start, end", [((0, 1, 0), (2.5, 1, 0)), ((1, 1, 0), (2.5, 1, 0))])
+def test_a_beam_that_ends_inside_leaves_one_panel(start, end):
+    p = model(); face = plate(p, DECK); supported(p); beam(p, start, end)
+    panel, = of(panels(p), face)
+    assert (panel.length, panel.width) == (4., 2.) and panel.refused == ("a beam that ends inside",) and len(panel.cells) > 1
+
+
+def test_a_plate_that_ends_inside_leaves_one_panel():
+    p = model(); face = plate(p, DECK); supported(p); plate(p, ((2, 0, -1), (2, 1.2, -1), (2, 1.2, 0), (2, 0, 0)))
+    panel, = of(panels(p), face)
+    assert (panel.length, panel.width) == (4., 2.) and panel.refused == ("a plate that ends inside",)
+
+
+@pytest.mark.parametrize("section, reasons", [("P", ()), ("P again", ()), ("Q", ("two thicknesses",)), ("soft", ("two materials",)),
+                                              (None, ("a plate without a thickness",)), ("lost", ("two materials",))])
+def test_plates_in_one_plane_are_one_panel(section, reasons):
+    p = model(); first = plate(p, DECK); second = plate(p, NEXT, section)
+    supported(p, ((0, 0, 0), (7, 0, 0), (7, 2, 0), (0, 2, 0)))
+    panel, = of(panels(p), first)
+    assert {face for face, _cell in panel.cells} == {first, second} and panel.shape == "rectangle"
+    assert (panel.length, panel.width) == pytest.approx((7., 2.)) and panel.refused == reasons
+
+
+def test_a_missing_material_is_refused():
+    p = model(); face = plate(p, DECK, "lost"); supported(p)
+    panel, = of(panels(p), face)
+    assert panel.refused == ("a plate without a material",)
+
+
+def test_a_beam_on_the_seam_keeps_the_panels_apart():
+    p = model(); plate(p, DECK); plate(p, NEXT); beam(p, (4, 0, 0), (4, 2, 0))
+    assert sizes(panels(p)) == [(3., 2.), (4., 2.)]
+
+
+@pytest.mark.parametrize("rise, kind", [(.4, "knuckle"), (1.2, "plate")])
+def test_a_small_knuckle_is_unclear_and_a_corner_is_a_support(rise, kind):
+    p = model(); first = plate(p, DECK); plate(p, ((4, 0, 0), (7, 0, rise), (7, 2, rise), (4, 2, 0)))
+    panel, = of(panels(p), first)
+    side, = (side for side in panel.sides if side.kinds != ("free",))
+    assert side.kinds == (kind,) and (panel.status == "unclear") == (kind == "knuckle") and "a free edge" in panel.refused
+    assert bool(panel.unclear) == (kind == "knuckle")
+
+
+@pytest.mark.parametrize("start, end, shape, reason", [
+    ((0, 0, 0), (4, 2, 0), "triangle", "a triangle"), ((0, .6, 0), (4, 1.4, 0), "quadrilateral", "four sides, but not a rectangle")])
+def test_other_shapes_are_refused(start, end, shape, reason):
+    p = model(); face = plate(p, DECK); supported(p); beam(p, start, end)
+    found = of(panels(p), face)
+    assert [panel.shape for panel in found] == [shape] * 2 and all(panel.refused == (reason,) for panel in found)
+    assert all(panel.length is None and panel.width is None for panel in found)
+
+
+def test_an_opening_is_refused_and_not_filled():
+    p = model(); face = plate(p, DECK); supported(p); NeutralTrimHole(face, (2, 1, 0), .5).do(p)
+    found = panels(p); panel, = of(found, face)
+    assert panel.openings == 1 and set(panel.refused) == {"an opening", "a free edge"}
+    index = found.panels.index(panel)
+    assert area(found, index) == pytest.approx(8 - np.pi / 4, rel=2e-3)
+    assert panel_at(found, (2, 1, 5), (0, 0, -1), lambda number, _point: number == face) is None
+    assert panel_at(found, (.5, 1, 5), (0, 0, -1))[0] == index
+
+
+def area(found, index):
+    total = 0.
+    for polygon, owner in zip(found.fills(), found.fill_panels):
+        if owner == index:
+            total += np.linalg.norm(np.cross(polygon - polygon[0], np.roll(polygon, -1, axis=0) - polygon[0]).sum(axis=0)) / 2
+    return total
+
+
+def test_a_beam_that_only_meets_the_plate_in_a_point_is_refused_in_its_own_panel():
+    p = model(); face = plate(p, DECK); supported(p); beam(p, (0, 1, 0), (4, 1, 0)); beam(p, (2, .5, 0), (2, .5, -1))
+    assert sorted(panel.refused for panel in of(panels(p), face)) == [(), ("a beam that meets it in a point",)]
+
+
+def test_a_beam_that_meets_the_seam_of_two_joined_plates_is_refused():
+    p = model(); face = plate(p, DECK); plate(p, NEXT); supported(p, ((0, 0, 0), (7, 0, 0), (7, 2, 0), (0, 2, 0)))
+    beam(p, (4, 1, 0), (4, 1, -1))
+    panel, = of(panels(p), face)
+    assert len({number for number, _cell in panel.cells}) == 2 and panel.refused == ("a beam that meets it in a point",)
+
+
+def test_a_beam_that_meets_a_stiffener_does_not_touch_the_panels():
+    p = model(); face = plate(p, DECK); supported(p); beam(p, (0, 1, 0), (4, 1, 0)); beam(p, (2, 1, 0), (2, 1, -1))
+    assert [panel.refused for panel in of(panels(p), face)] == [(), ()]
+
+
+def test_the_corner_of_a_plate_that_touches_is_refused_in_its_own_panel():
+    p = model(); face = plate(p, DECK); supported(p); beam(p, (0, 1, 0), (4, 1, 0))
+    plate(p, ((2, 1.5, 0), (2.5, 1.5, 1), (1.5, 1.5, 1)))
+    assert sorted(panel.refused for panel in of(panels(p), face)) == [(), ("a plate that touches it in a point",)]
+
+
+def pipe(p):
+    g = p.geometry
+    ring = points(p, ((1, 0, 0), (0, 1, 0), (-1, 0, 0), (0, -1, 0)))
+    middle = points(p, [(x * .5 ** .5, y * .5 ** .5, 0) for x, y in ((1, 1), (-1, 1), (-1, -1), (1, -1))])
+    for face in g.extrude([g.add_arc(a, m, b) for a, m, b in zip(ring, middle, ring[1:] + ring[:1])], (0, 0, 2)):
+        p.face_sections[face] = "P"
+
+
+def test_curved_plates_are_refused_with_their_outline():
+    p = model(); pipe(p)
+    plate(p, ((-3, -3, 1), (3, -3, 1), (3, 3, 1), (-3, 3, 1)))
+    found = panels(p)
+    curved = [index for index, panel in enumerate(found.panels) if panel.shape == "curved plate"]
+    assert all("a curved plate" in found.panels[index].refused for index in curved)
+    # The seams of the pipe are no supports: two rings, above and below the plate, each of four quarters.
+    assert len(curved) == 2 and all(len(found.panels[index].cells) == 4 for index in curved)
+    assert sum(area(found, index) for index in curved) == pytest.approx(2 * np.pi * 2, rel=.01) and not found.whole
+    flat = [panel for panel in found.panels if panel.shape != "curved plate"]
+    assert sorted(panel.openings for panel in flat) == [0, 1] and not any(panel.unclear for panel in flat)
+    disc = next(panel for panel in flat if not panel.openings)
+    assert disc.refused == ("a curved side",) and set(kind for side in disc.sides for kind in side.kinds) == {"plate"}
+
+
+# ---------------------------------------------------------------------- stiffener or girder
+def roles(found, edge):
+    return {role for panel in found.panels for side in panel.sides if side.beams == (edge,) for role in side.roles or ("",)}
+
+
+@pytest.mark.parametrize("other, first, second", [
+    ("girder", "stiffener", "girder"), ("like a stiffener", "equal", "equal"), ("flat", "girder", "stiffener"),
+    ("leaning", "equal", "equal")])
+def test_the_deeper_beam_carries_the_other(other, first, second):
+    p = model(); plate(p, DECK); one_edge, two_edge = beam(p, (0, 1, 0), (4, 1, 0)), beam(p, (2, 0, 0), (2, 2, 0), other)
+    found = panels(p)
+    assert len(found.panels) == 4 and roles(found, one_edge) == {first} and roles(found, two_edge) == {second}
+
+
+def test_a_lying_flat_bar_counts_by_its_height():
+    p = model(); plate(p, DECK); standing, lying = beam(p, (0, 1, 0), (4, 1, 0), "flat"), beam(p, (2, 0, 0), (2, 2, 0), "flat, lying")
+    found = panels(p)
+    assert roles(found, standing) == {"equal"} == roles(found, lying)       # 0.12 m each, once it is turned
+
+
+def test_beams_that_meet_beside_a_plate_say_nothing_about_it():
+    p = model(); plate(p, DECK); a, b = beam(p, (0, 1, 0), (6, 1, 0)), beam(p, (5, 1, 0), (3, 1.9, 0), "girder")
+    assert "girder" not in roles(panels(p), a) | roles(panels(p), b)
+
+
+def test_a_beam_without_a_section_is_unclear():
+    p = model(); face = plate(p, DECK); supported(p); beam(p, (0, 1, 0), (4, 1, 0), None)
+    found = geometry_intersections(p).panels                                # the mesh route leaves this beam out
+    assert [panel.unclear for panel in of(found, face)] == [("a beam without a section",)] * 2
+
+
+# ---------------------------------------------------------------------- crossings that are not known
+def test_panels_of_a_plate_with_unknown_crossings_are_unclear():
+    p = model(); first = plate(p, DECK); supported(p); apart = plate(p, ((20, 0, 0), (22, 0, 0), (22, 2, 0), (20, 2, 0)))
+    supported(p, ((20, 0, 0), (22, 0, 0), (22, 2, 0), (20, 2, 0)))
+    lying = plate(p, ((1, .5, 0), (2, .5, 0), (2, 1.5, 0), (1, 1.5, 0)))
+    found = panels(p)
+    for panel in found.panels:
+        concerned = {face for face, _cell in panel.cells} & {first, lying}
+        assert (panel.status == "unclear") == bool(concerned)
+    assert of(found, apart)[0].status == "ready"
+    assert {first, lying} <= set(found.undivided) | {face for panel in found.panels for face, _cell in panel.cells}
+
+
+def test_a_plate_that_cannot_be_divided_is_named():
+    p = model(); plate(p, DECK)
+    ring = points(p, ((20, 0, 4), (22, 0, 5), (22, 2, 4), (20, 2, 5)))      # warped
+    face = p.geometry.add_face([p.geometry.add_line(ring[i - 1], ring[i]) for i in range(4)])
+    found = panels(p)
+    assert found.undivided == (face,) and "could not be divided" in describe_plate(found, face) and not of(found, face)
+    assert len(found.panels) == 1 and not describe_plate(found, 1)
+
+
+def freely_curved(project, x=0.):
+    from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
+    knots, uv = (0., 0., 1., 1.), ((0., 0.), (1., 0.), (1., 1.), (0., 1.))
+    corners = ((x, 0., 0.), (x + 1, 0., 0.), (x + 1, 1., .125), (x, 1., 0.))
+    support = NurbsSurface(1, 1, knots, knots, ((corners[0], corners[3]), (corners[1], corners[2])))
+    g = project.geometry; ring = g.add_points(corners)
+    face = g.add_face([g.add_curve(ring[i], ring[(i + 1) % 4], CurveOnSurface(support, NurbsCurve(1, knots, (uv[i], uv[(i + 1) % 4]))))
+                       for i in range(4)], surface=support)
+    project.face_sections[face] = "P"
+    return face
+
+
+@pytest.mark.parametrize("with_beam", [False, True])
+def test_a_freely_curved_plate_is_never_ready(with_beam):
+    p = model(); face = freely_curved(p); flat = plate(p, tuple((x + 9, y, z) for x, y, z in DECK))
+    supported(p, tuple((x + 9, y, z) for x, y, z in DECK))
+    if with_beam:
+        beam(p, (9, 1, 0), (13, 1, 0))
+    found = panels(p); mine = of(found, face)
+    assert (mine or face in found.undivided) and all("a curved plate" in panel.refused for panel in mine)
+    # With a beam anywhere, the planner can miss a crossing with the part that bulges past the outline.
+    assert all(("crossings with beams are not certain on a freely curved plate" in panel.unclear) == with_beam for panel in mine)
+    assert {panel.status for panel in of(found, flat)} == {"ready"}
+
+
+def test_a_beam_on_an_outer_edge_supports_it():
+    p = model(); g = p.geometry; face = plate(p, DECK)
+    for use, name in zip(g.faces[face].loop, ("girder", "stiffener", "girder", "stiffener")):
+        g.add_member((use.edge,)); p.edge_sections[use.edge] = name
+    panel = one(panels(p))
+    assert panel.status == "ready" and [side.kinds for side in panel.sides] == [("beam",)] * 4
+    assert sorted(role for side in panel.sides for role in side.roles) == ["girder", "girder", "stiffener", "stiffener"]
+
+
+def test_an_error_in_the_panels_does_not_cost_the_lines(monkeypatch):
+    from anyfem.presentation import panels as module
+    monkeypatch.setattr(module, "find_panels", lambda *_: 1 / 0)
+    p = model(); plate(p, DECK); plate(p, ((2, 0, -1), (2, 2, -1), (2, 2, 1), (2, 0, 1)))
+    found = geometry_intersections(p)
+    assert len(found.plate_lines) == 1 and found.complete and "ZeroDivisionError" in found.panels.error and not found.panels.panels
+
+
+# ---------------------------------------------------------------------- after an edit
+def grid():
+    p = model(); plate(p, DECK); plate(p, NEXT); supported(p, ((0, 0, 0), (7, 0, 0), (7, 2, 0), (0, 2, 0)))
+    for y in (.5, 1., 1.5):
+        beam(p, (0, y, 0), (4, y, 0)); beam(p, (4, y, 0), (7, y, 0))
+    beam(p, (2, 0, 0), (2, 2, 0), "girder")
+    return p
+
+
+def add_wall(p):
+    plate(p, ((1, 0, 0), (1, 2, 0), (1, 2, 1), (1, 0, 1)))
+
+
+def add_short_beam(p):
+    beam(p, (5, .5, 0), (5, .8, 0))
+
+
+def move_a_point(p):
+    p.geometry.move_point(points(p, ((7, 2, 0),))[0], 8, 2, 0)
+
+
+@pytest.mark.parametrize("edit", [add_wall, add_short_beam, move_a_point])
+def test_after_an_edit_the_panels_are_those_of_a_full_calculation(edit):
+    p, shelf = grid(), PlanShelf()
+    before = intersect_snapshot_project(project=p, plan_request=shelf.request(p))
+    shelf.offer(before.plan); edit(p)
+    after = intersect_snapshot_project(project=p, plan_request=shelf.request(p)).lines.panels
+    full = intersect_snapshot_project(project=p, plan_request=PlanShelf().request(p)).lines.panels
+    assert after.panels == full.panels != before.lines.panels.panels and not after.error
+    assert np.array_equal(after.fill_points, full.fill_points) and after.line_kinds == full.line_kinds
+    assert np.array_equal(after.line_points, full.line_points)
+
+
+def test_new_sections_change_the_panels_of_a_plan_that_is_kept():
+    p, shelf = grid(), PlanShelf()
+    first = intersect_snapshot_project(project=p, plan_request=shelf.request(p)); shelf.offer(first.plan)
+    p.face_sections[1] = "Q"
+    again = intersect_snapshot_project(project=p, plan_request=shelf.request(p))
+    assert any("two thicknesses" in panel.refused for panel in again.lines.panels.panels)
+    assert not any("two thicknesses" in panel.refused for panel in first.lines.panels.panels)
+
+
+# ---------------------------------------------------------------------- the drawing
+def test_every_polygon_lies_the_same_way_round():
+    found = panels(grid())
+    for polygon, face in zip(found.fills(), found.fill_plates):
+        if face == 1:
+            assert np.cross(polygon[1] - polygon[0], polygon[2] - polygon[1])[2] > 0
+
+
+def test_slabs_cover_a_concave_outline_with_a_hole():
+    ring = np.array(((0, 0), (4, 0), (4, 3), (2, 1.5), (0, 3)), dtype=float)
+    hole = np.array(((1, .5), (1, 1), (3, 1), (3, .5)), dtype=float)
+    made = _slabs([ring, hole], (.3, 2.7))
+    total = sum(.5 * np.sum(q[:, 0] * np.roll(q[:, 1], -1) - np.roll(q[:, 0], -1) * q[:, 1]) for q in made)
+    assert total == pytest.approx(12 - 3 - 1)
+
+
+def test_the_text_names_the_sides_and_the_reasons():
+    p = model(); face = plate(p, DECK); beam(p, (0, 1, 0), (4, 1, 0)); beam(p, (2, 0, 0), (2, 2, 0), "girder")
+    text = describe_panel(of(panels(p), face)[0], p)
+    assert "rectangle" in text and "stiffener (stiffener)" in text and "girder (girder)" in text and "Refused: a free edge" in text
+
+
+# ---------------------------------------------------------------------- the examples of the study
+@pytest.mark.parametrize("name, count, ready", [("floating_barge_large", 254, 208), ("drawing_barge_60m", 768, 766)])
+def test_the_barges_have_the_panels_of_the_study(name, count, ready):
+    from anyfem.application import examples
+    p = getattr(examples, name)()
+    found = intersect_snapshot_project(project=p, plan_request=PlanShelf().request(p)).lines.panels
+    assert len(found.panels) == count and sum(panel.status == "ready" for panel in found.panels) == ready
+    assert not found.undivided and not found.whole and all(not panel.unclear for panel in found.panels)

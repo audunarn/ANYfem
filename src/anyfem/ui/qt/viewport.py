@@ -366,7 +366,11 @@ class QtViewport(SceneViewport):
 
     def _handle_selection_event(self,event):
         self.dismiss_feature_highlight()
+        constructing=self.construction_active
         super()._handle_selection_event(event)
+        if not constructing and self._enum_value(getattr(event,"gesture","click"))=="click":
+            show=getattr(self._window,"show_clicked_panel",None)
+            if show is not None:show(event)
 
     def context_menu_at(self, surface, position, *, preserve_selection=False):
         if self._closed or surface is not self.canvas.event_widget or self.construction_active:

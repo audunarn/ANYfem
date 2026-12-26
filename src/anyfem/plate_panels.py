@@ -1,0 +1,582 @@
+"""Plate panels: the fields between the lines where plates and beams meet a plate.
+
+ANYgeometry's intersection plan already divides every plate into cells and says what lies on each line.  A panel is
+one cell, or several that only a helper cut of the planner or a seam within one surface keeps apart.  Nothing is
+searched for in space and nothing here changes a project.
+
+Whatever a buckling check could not use as it is gets a reason: ``refused`` when the facts are known (an opening, a free
+edge, two thicknesses), ``unclear`` when they are not (unknown crossings, a small knuckle).  A panel without a reason is
+``ready``: a flat rectangle of one thickness, held on all four sides, with every crossing known.
+
+There is no local update.  The search is a few percent of the time that finding the crossings takes after an edit, so it
+is always made in full, and the panels after an edit are those of a new calculation.
+"""
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+from dataclasses import dataclass
+from itertools import combinations
+
+import numpy as np
+
+__all__ = ["GIRDER_DEPTH_RATIO", "KNUCKLE_COSINE", "Panel", "PanelLine", "PanelSet", "PanelSide", "divided_plates",
+           "find_panels"]
+
+#: Plates at a smaller angle than this (20 degrees) form a knuckle, which may or may not hold a panel.
+KNUCKLE_COSINE = math.cos(math.radians(20.))
+#: Where two beams cross on a plate, one that is this much deeper carries the other.
+GIRDER_DEPTH_RATIO = 1.5
+SAME_DIRECTION = 1e-7               # sine of the angle
+BEAMS_CROSS = .94                   # beams closer to parallel (cosine) continue each other
+CURVE_POINTS = 17
+_STATIONS = np.linspace(0., 1., CURVE_POINTS)
+
+
+@dataclass(frozen=True, slots=True)
+class PanelLine:
+    """One line of the plan as a panel sees it."""
+    kind: str                       # plate | beam | knuckle | smooth | free | unknown (and seam | helper, inside a panel)
+    points: tuple                   # two for a straight line
+    plates: tuple = ()              # the other plates that meet here at an angle
+    beams: tuple = ()               # geometry edges of the beams
+    role: str = ""                  # of the beams on this plate: girder | stiffener | equal, "" when they cross no other
+
+
+@dataclass(frozen=True, slots=True)
+class PanelSide:
+    """Lines that together form one straight side, or one curved line."""
+    kinds: tuple
+    plates: tuple
+    beams: tuple
+    roles: tuple
+    length: float
+    straight: bool
+    start: tuple
+    end: tuple
+
+
+@dataclass(frozen=True, slots=True)
+class Panel:
+    cells: tuple                    # (plate, cell of the plan) pairs
+    sides: tuple                    # of the outline, in order
+    openings: int
+    shape: str                      # rectangle | triangle | quadrilateral | polygon | curved outline | curved plate | unknown
+    length: float | None            # of a rectangle
+    width: float | None
+    thickness: float | None
+    material: str | None
+    refused: tuple                  # reasons, in words
+    unclear: tuple
+    loops: tuple                    # PanelLine loops, the outline first; empty when it does not close
+    inside: tuple                   # PanelLines that end inside
+
+    @property
+    def status(self) -> str:
+        return "unclear" if self.unclear else "refused" if self.refused else "ready"
+
+
+@dataclass(frozen=True, slots=True)
+class PanelSet:
+    panels: tuple
+    #: Plates that could not be divided at all, so that they have no panels.
+    undivided: tuple = ()
+
+
+def _unit(vector):
+    length = math.sqrt(sum(value * value for value in vector))
+    return tuple(value / length for value in vector) if length else None
+
+
+def _cross(a, b):
+    return a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]
+
+
+def _dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _sine(a, b):
+    return math.sqrt(sum(value * value for value in _cross(a, b)))
+
+
+class _Surface:
+    """Type, size and normal of a plate's surface; the normal of a kind that is not listed here is unknown."""
+
+    def __init__(self, support):
+        from anygeometry import Cone, Cylinder, Plane
+        self.kind = next((kind for kind in (Plane, Cylinder, Cone) if type(support) is kind), None)
+        self.flat = self.kind is Plane
+        self.shape = ()
+        if self.flat:
+            self._normal = _unit(tuple(map(float, support.normal)))
+        elif self.kind is not None:
+            self.origin, self.axis = tuple(map(float, support.origin)), tuple(map(float, support.axis))
+            slope = (0. if self.kind is Cylinder else
+                     (float(support.radius_end) - float(support.radius_start)) / float(support.height))
+            self.shape, self._slope = (float(support.radius) if self.kind is Cylinder else slope,), slope
+
+    def normal(self, point):
+        if self.flat or self.kind is None:
+            return self._normal if self.flat else None
+        offset = tuple(a - b for a, b in zip(point, self.origin))
+        along = _dot(offset, self.axis)
+        radial = _unit(tuple(a - along * b for a, b in zip(offset, self.axis)))
+        return None if radial is None else _unit(tuple(a - self._slope * b for a, b in zip(radial, self.axis)))
+
+    def relation(self, other, point):
+        """How the other plate leaves the line through ``point``: seam | smooth | knuckle | plate | unknown."""
+        one, two = self.normal(point), other.normal(point)
+        if one is None or two is None:
+            return "unknown"
+        cosine = _dot(one, two)
+        if _sine(one, two) > SAME_DIRECTION:
+            return "knuckle" if abs(cosine) >= KNUCKLE_COSINE else "plate"
+        if self.flat and other.flat:
+            return "seam"
+        same = (self.kind is other.kind and cosine > 0 and _sine(self.axis, other.axis) <= SAME_DIRECTION
+                and abs(self.shape[0] - other.shape[0]) <= 1e-9 * max(1., abs(self.shape[0])))
+        return "seam" if same else "smooth"
+
+
+@dataclass(frozen=True, slots=True)
+class _Outline:
+    """A plate that nothing divides, in the form of the plan's arrangements."""
+    face_id: int
+    paths: tuple
+    cells: tuple
+    support: object
+    world_tolerance: float = 1e-9
+
+
+class _Path:
+    """One path of the plan on one plate."""
+    __slots__ = ("line", "members", "ends", "middle", "seam_to")
+
+    def __init__(self, line, members, seam_to):
+        self.line, self.members, self.seam_to = line, members, seam_to
+        self.ends = self.middle = None
+
+
+class _Beams:
+    """The beams of the plan's members: their edges and section depth."""
+
+    def __init__(self, project, geometry):
+        self.edges, self.on_edge = defaultdict(list), defaultdict(list)
+        for use in geometry.member_edge_uses.values():
+            self.edges[use.member_id].append(use.edge_id)
+            self.on_edge[use.edge_id].append(use.member_id)
+        self._project, self._depths = project, {}
+
+    def sections(self, edges):
+        return {self._project.beam_sections.get(self._project.edge_sections.get(edge)) for edge in edges}
+
+    def depth(self, member):
+        """Height of the profile over the plate; None without a section, with more than one height, or when it leans."""
+        if member not in self._depths:
+            depths = {None if section is None else _height(section) for section in self.sections(self.edges[member])}
+            self._depths[member] = depths.pop() if len(depths) == 1 else None
+        return self._depths[member] or None
+
+
+def _height(section):
+    turned = section.rotation_deg % 180.
+    if turned not in (0., 90.):
+        return None
+    middle, size = (1, 3) if turned == 0. else (0, 2)
+    parts = section.profile_rectangles()
+    return max(part[middle] + part[size] / 2 for part in parts) - min(part[middle] - part[size] / 2 for part in parts)
+
+
+def curve_points(curve):
+    """Two points of a line, and a fixed number of any other curve."""
+    from anygeometry.arrangement_geometry import LinePath
+    if type(curve) is LinePath:
+        return tuple(map(float, curve.start)), tuple(map(float, curve.end))
+    return tuple(map(tuple, np.asarray(curve.evaluate(_STATIONS), dtype=float).tolist()))
+
+
+def _paths(arrangement, own, faces_of, beams, surfaces, flat_relations):
+    """What lies on each path of one plate."""
+    face = arrangement.face_id
+    surface, found = surfaces[face], []
+    for path in arrangement.paths:
+        points, edge = curve_points(path.curve), path.source_edge
+        plates, members = set(path.owners), set(path.member_ids)
+        if edge is not None:
+            # The plan does not repeat a beam or a plate that already uses the plate's own edge.
+            members.update(beams.on_edge.get(edge, ()))
+            if edge in own:
+                plates |= faces_of[edge]
+        plates.discard(face)
+        middle, relations = points[len(points) // 2], {}
+        if len(points) == 2:
+            middle = tuple((a + b) / 2 for a, b in zip(*points))
+        for other in plates:
+            other_surface = surfaces.get(other)
+            if other_surface is None:
+                relations[other] = "unknown"
+            elif surface.flat and other_surface.flat:
+                key = (face, other)
+                relation = flat_relations.get(key)
+                if relation is None:
+                    relation = flat_relations[key] = surface.relation(other_surface, middle)
+                relations[other] = relation
+            else:
+                relations[other] = surface.relation(other_surface, middle)
+        kinds = set(relations.values())
+        kind = ("plate" if "plate" in kinds else "beam" if members else
+                next((name for name in ("unknown", "knuckle", "smooth", "seam") if name in kinds), None))
+        if kind is None:
+            kind = "free" if edge in own else "helper" if path.decomposition else "unknown"
+        lines = () if not members else (edge,) if edge in beams.on_edge else tuple(
+            sorted({item for member in members for item in beams.edges[member]}))
+        line = PanelLine(kind, points, tuple(sorted(other for other, name in relations.items() if name != "seam")), lines)
+        found.append(_Path(line, tuple(sorted(members)),
+                           tuple(sorted(other for other, name in relations.items() if name == "seam"))))
+    return found
+
+
+def _same_places(points, tolerance):
+    """Numbers for points, equal for points within ``tolerance`` in every coordinate."""
+    points = np.asarray(points, dtype=float).reshape(-1, 3)
+    numbers = np.empty(points.shape, dtype=np.int64)
+    for axis in range(3):
+        order = np.argsort(points[:, axis], kind="stable")
+        steps = np.diff(points[order, axis], prepend=points[order[:1], axis]) > tolerance
+        numbers[order, axis] = np.cumsum(steps)
+    return np.unique(numbers, axis=0, return_inverse=True)[1].reshape(-1).tolist()
+
+
+def _roles(beams, parts):
+    """Role of each member on each plate, from the places on the plate where its line meets that of another member.
+
+    The plan's contacts would not do: beams that share a point of the model are none.
+    """
+    found = defaultdict(set)
+    for face, paths in parts.items():
+        meeting = defaultdict(dict)                 # place -> member -> direction there
+        for path in paths:
+            if path.members:
+                points = path.line.points
+                for place, one, two in ((path.ends[0], points[0], points[1]), (path.ends[1], points[-1], points[-2])):
+                    direction = _unit(tuple(b - a for a, b in zip(one, two)))
+                    for member in path.members:
+                        meeting[place].setdefault(member, direction)
+        for members in meeting.values():
+            for (one, first), (two, second) in combinations(members.items(), 2):
+                if first and second and abs(_dot(first, second)) > BEAMS_CROSS:
+                    continue
+                deep, shallow = beams.depth(one), beams.depth(two)
+                roles = "equal", "equal"
+                if deep is not None and shallow is not None:
+                    if deep >= GIRDER_DEPTH_RATIO * shallow:
+                        roles = "girder", "stiffener"
+                    elif shallow >= GIRDER_DEPTH_RATIO * deep:
+                        roles = "stiffener", "girder"
+                found[face, one].add(roles[0])
+                found[face, two].add(roles[1])
+    return {key: next(role for role in ("equal", "girder", "stiffener") if role in given) for key, given in found.items()}
+
+
+def _loops(paths):
+    """Closed loops of ``(path, forward)``, or None when a point does not have exactly two line ends."""
+    at = defaultdict(list)
+    for index, path in enumerate(paths):
+        for end in path.ends:
+            at[end].append(index)
+    if any(len(ends) != 2 for ends in at.values()):
+        return None
+    left, loops = set(range(len(paths))), []
+    for first in range(len(paths)):
+        if first not in left:
+            continue
+        left.discard(first)
+        loop, (start, place) = [(paths[first], True)], paths[first].ends
+        while place != start:
+            index = next(item for item in at[place] if item in left)
+            left.discard(index)
+            path, forward = paths[index], paths[index].ends[0] == place
+            loop.append((path, forward))
+            place = path.ends[1] if forward else path.ends[0]
+        loops.append(loop)
+    return loops
+
+
+def _oriented(line, forward):
+    return line if forward else PanelLine(line.kind, line.points[::-1], line.plates, line.beams, line.role)
+
+
+def _size(loop):
+    """Area of a flat loop, times two."""
+    total, origin = (0., 0., 0.), loop[0].points[0]
+    for line in loop:
+        for a, b in zip(line.points, line.points[1:]):
+            cross = _cross(tuple(x - y for x, y in zip(a, origin)), tuple(x - y for x, y in zip(b, origin)))
+            total = tuple(x + y for x, y in zip(total, cross))
+    return math.sqrt(_dot(total, total))
+
+
+def _sides(loop):
+    def continues(one, two):
+        if len(one.points) != 2 or len(two.points) != 2:
+            return False
+        first, second = (_unit(tuple(b - a for a, b in zip(*line.points))) for line in (one, two))
+        return bool(first and second) and _sine(first, second) <= SAME_DIRECTION and _dot(first, second) > 0
+
+    start = next((index for index in range(len(loop)) if not continues(loop[index - 1], loop[index])), 0)
+    groups = []
+    for line in loop[start:] + loop[:start]:
+        if groups and continues(groups[-1][-1], line):
+            groups[-1].append(line)
+        else:
+            groups.append([line])
+    union = lambda group, name: tuple(sorted({item for line in group for item in getattr(line, name)}))    # noqa: E731
+    return tuple(PanelSide(
+        tuple(sorted({line.kind for line in group})), union(group, "plates"), union(group, "beams"),
+        tuple(sorted({line.role for line in group if line.role})),
+        sum(math.dist(a, b) for line in group for a, b in zip(line.points, line.points[1:])),
+        len(group[0].points) == 2, group[0].points[0], group[-1].points[-1]) for group in groups)
+
+
+def _shape(sides):
+    """Shape, length and width of a flat outline."""
+    if not all(side.straight for side in sides):
+        return "curved outline", None, None
+    if len(sides) == 4:
+        steps = [tuple(b - a for a, b in zip(side.start, side.end)) for side in sides]
+        lengths = [math.sqrt(_dot(step, step)) for step in steps]
+        if all(abs(_dot(steps[i], steps[i - 1])) <= SAME_DIRECTION * lengths[i] * lengths[i - 1] for i in range(4)):
+            return "rectangle", max(lengths[:2]), min(lengths[:2])
+    return {3: "triangle", 4: "quadrilateral"}.get(len(sides), "polygon"), None, None
+
+
+SHAPE_REASONS = {"triangle": "a triangle", "quadrilateral": "four sides, but not a rectangle",
+                 "polygon": "more than four sides", "curved outline": "a curved side"}
+UNCLEAR_SIDES = {"knuckle": "a knuckle of less than 20 degrees", "smooth": "a flat plate continues as a curved one",
+                 "unknown": "a side that could not be judged"}
+
+
+def _contact_faces(contact):
+    """The plates of one of ANYgeometry's special contacts on curved plates; None when it does not say."""
+    found = set(getattr(contact, "face_ids", ()) or ())
+    for owner in (contact, getattr(contact, "event", None)):
+        for name in ("face_id", "plane_face_id", "cone", "cylinder"):
+            number = getattr(owner, name, None)
+            if type(number) is int:
+                found.add(number)
+    return found or None
+
+
+def _unknown_plates(geometry, plan, parts, surfaces, has_beams):
+    """Reason per plate of which some crossing is not known."""
+    reasons = {}
+    for item in getattr(plan, "refused", ()):
+        faces = {number for kind, number in item.operands if kind == "face"}
+        members = {number for kind, number in item.operands if kind != "face"}
+        if not faces:                               # two beams: every plate that one of them lies on
+            faces = {face for face, paths in parts.items() if any(members & set(path.members) for path in paths)}
+        for face in faces:
+            reasons.setdefault(face, "crossings of this plate that could not be calculated")
+    for name in ("interior_contacts", "cone_interior_contacts", "coincident_contacts", "skew_contacts"):
+        for contact in getattr(plan, name, ()):
+            for face in _contact_faces(contact) or parts:
+                reasons.setdefault(face, "a contact with a curved plate that does not divide this one")
+    if has_beams:
+        for face in parts:
+            if surfaces[face].kind is None:         # a beam can miss the outline and still meet the part that bulges
+                reasons.setdefault(face, "crossings with beams are not certain on a freely curved plate")
+    return reasons
+
+
+def _holds(polygon, point, normal):
+    """Whether a flat outline, as ``(points, openings)``, holds the point."""
+    drop = max(range(3), key=lambda axis: abs(normal[axis]))
+    x, y = (axis for axis in range(3) if axis != drop)
+    inside = False
+    for loop in polygon:
+        for line in loop:
+            for a, b in zip(line.points, line.points[1:]):
+                if (a[y] > point[y]) != (b[y] > point[y]) and point[x] < a[x] + (point[y] - a[y]) * (b[x] - a[x]) / (b[y] - a[y]):
+                    inside = not inside
+    return inside
+
+
+def divided_plates(geometry, plan) -> dict:
+    """The plan's division by plate.  A plate that the plan leaves out, as nothing meets it, is one cell in its outline.
+
+    A plate whose crossings could not be calculated gets its outline too; :func:`find_panels` calls it unclear.
+    """
+    from anygeometry import GeometryError
+    from anygeometry.material_arrangement import ArrangementCell, MaterialDomain
+    found = {item.face_id: item for item in plan.arrangements}
+    for face in geometry.faces:
+        if face in found:
+            continue
+        try:
+            domain = MaterialDomain.from_model(geometry, face)
+        except (GeometryError, ValueError, TypeError):
+            continue                                # no outline on this kind of surface
+        paths, loops = [], []
+        for loop in domain.boundaries:
+            loops.append(tuple((len(paths) + index, True) for index in range(len(loop))))
+            paths += loop
+        if loops:
+            found[face] = _Outline(face, tuple(paths), (ArrangementCell(loops[0], tuple(loops[1:])),), domain.support)
+    return found
+
+
+def find_panels(project, geometry, plan, divided=None) -> PanelSet:
+    """The panels of every plate of ``geometry``, a copy of the project's own model, from its plan or survey."""
+    own = {number: {use.edge for loop in (face.loop, *face.holes) for use in loop} for number, face in geometry.faces.items()}
+    faces_of = defaultdict(set)
+    for face, edges in own.items():
+        for edge in edges:
+            faces_of[edge].add(face)
+    beams = _Beams(project, geometry)
+    arrangements = divided_plates(geometry, plan) if divided is None else divided
+    surfaces = {face: _Surface(geometry.faces[face].surface if face not in arrangements else arrangements[face].support)
+                for face in geometry.faces}
+    flat_relations = {}
+    parts = {face: _paths(item, own[face], faces_of, beams, surfaces, flat_relations) for face, item in arrangements.items()}
+
+    # One number per place, also for the same place on another plate.
+    contacts = [(contact.position, (contact.face_id,), tuple(sorted({member for member, _ in contact.member_parameters})))
+                for contact in plan.contacts]
+    contacts += [(contact.position, contact.face_ids, ()) for contact in plan.face_contacts]
+    paths = [path for found in parts.values() for path in found]
+    places = [point for path in paths for point in (path.line.points[0], path.line.points[-1], path.line.points[len(path.line.points) // 2])]
+    tolerance = max([1e-7, *(10 * float(item.world_tolerance) for item in arrangements.values())])
+    numbers = _same_places(places + [contact[0] for contact in contacts], tolerance) if places or contacts else []
+    for index, path in enumerate(paths):
+        path.ends = tuple(numbers[3 * index:3 * index + 2])
+        path.middle = None if len(path.line.points) == 2 else numbers[3 * index + 2]
+    contact_places = numbers[3 * len(paths):]
+    roles = _roles(beams, parts)
+    for face, found in parts.items():
+        for path in found:
+            if path.line.kind == "beam":
+                given = {roles.get((face, member), "") for member in path.members}
+                role = next((name for name in ("equal", "girder", "stiffener") if name in given), "")
+                if role:
+                    path.line = PanelLine("beam", path.line.points, path.line.plates, path.line.beams, role)
+
+    # Join the cells on both sides of a helper cut, and of a seam where one surface continues in the next plate.
+    parent = {}
+
+    def root(cell):
+        while parent[cell] != cell:
+            parent[cell] = parent[parent[cell]]
+            cell = parent[cell]
+        return cell
+
+    users, seams = defaultdict(list), defaultdict(list)
+    for face, item in arrangements.items():
+        found = parts[face]
+        for number, cell in enumerate(item.cells):
+            parent[face, number] = face, number
+            for loop in (cell.outer, *cell.holes):
+                for index, _forward in loop:
+                    users[face, index].append((face, number))
+                    if found[index].line.kind == "seam":
+                        seams[frozenset(found[index].ends), found[index].middle].append((face, number))
+    joined, unmatched = set(), set()
+    for (face, index), cells in users.items():
+        path = parts[face][index]
+        if path.line.kind == "helper" and len(cells) == 2:
+            parent[root(cells[0])] = root(cells[1])
+            joined.add((face, index))
+        elif path.line.kind == "seam":
+            others = [cell for cell in seams[frozenset(path.ends), path.middle] if cell[0] in path.seam_to]
+            if len(others) == 1 and len(cells) == 1:
+                parent[root(cells[0])] = root(others[0])
+                joined.add((face, index))
+            else:
+                unmatched.update(cells)
+    groups = defaultdict(list)
+    for cell in sorted(parent):
+        groups[root(cell)].append(cell)
+
+    # The planner ties a point inside a plate to the outline with helper cuts; these, and seams that were joined,
+    # are not lines of the panel.
+    reached = {face: {end for index, path in enumerate(found)
+                      if path.line.kind != "helper" and (face, index) not in joined for end in path.ends}
+               for face, found in parts.items()}
+    touched = defaultdict(list)                     # plate -> points inside it that no line reaches
+    for place, (position, faces, members) in zip(contact_places, contacts):
+        for face in faces:
+            if face in parts and place not in reached[face]:
+                touched[face].append((position, bool(members)))
+    unknown = _unknown_plates(geometry, plan, parts, surfaces, bool(beams.edges))
+    cell_paths = {}
+    for (face, index), cells in users.items():
+        for cell in cells:
+            cell_paths.setdefault(cell, []).append((face, index))
+    panels = tuple(_panel(project, cells, cell_paths, parts, joined, bool(unmatched.intersection(cells)), surfaces,
+                          unknown, touched, beams) for cells in groups.values())
+    return PanelSet(tuple(sorted(panels, key=lambda panel: panel.cells[0])),
+                    tuple(sorted(set(geometry.faces) - {face for face, item in arrangements.items() if item.cells})))
+
+
+def _panel(project, cells, cell_paths, parts, joined, unmatched, surfaces, unknown, touched, beams):
+    counts = defaultdict(int)
+    for cell in cells:
+        for key in cell_paths.get(cell, ()):
+            counts[key] += 1
+    border, inside = [], []
+    for key, count in counts.items():
+        if key not in joined:
+            (inside if count > 1 else border).append(parts[key[0]][key[1]])
+    faces = sorted({face for face, _number in cells})
+    curved = not all(surfaces[face].flat for face in faces)
+    refused, unclear = [], sorted({unknown[face] for face in faces if face in unknown})
+    if unmatched:
+        unclear.append("a seam that differs between its two plates")
+    sections = [project.plate_sections.get(project.face_sections.get(face)) for face in faces]
+    thicknesses, materials = ({None if section is None else getattr(section, name) for section in sections}
+                              for name in ("thickness", "material"))
+    if None in thicknesses:
+        refused.append("a plate without a thickness")
+    elif len(thicknesses) > 1:
+        refused.append("two thicknesses")
+    elif len(materials) > 1:
+        refused.append("two materials")
+    elif not materials <= set(project.materials):
+        refused.append("a plate without a material")
+
+    loops, sides, shape, length, width = _loops(border), (), "unknown", None, None
+    if not loops:
+        loops = ()
+        unclear.append("an outline that does not close or touches itself")
+    else:
+        loops = [tuple(_oriented(path.line, forward) for path, forward in loop) for loop in loops]
+        if len(loops) > 1:
+            loops.sort(key=_size, reverse=True)     # the outline of a flat plate holds its openings
+        sides = _sides(loops[0])
+        if curved:
+            shape = "curved plate"
+        else:
+            shape, length, width = _shape(sides)
+    if curved:
+        refused.append("a curved plate")
+    elif len(loops) > 1:
+        refused.append("an opening")
+    if shape in SHAPE_REASONS:
+        refused.append(SHAPE_REASONS[shape])
+    for path in inside:
+        refused.append("a beam that ends inside" if path.line.kind == "beam" else "a plate that ends inside")
+    for face in faces:
+        for position, by_beam in touched.get(face, ()):
+            # On a curved plate, and when the outline is not known, the point may lie in this panel.
+            if curved or not loops or _holds(loops, position, surfaces[face]._normal):
+                refused.append("a beam that meets it in a point" if by_beam else "a plate that touches it in a point")
+    lines = [line for loop in loops for line in loop]
+    kinds = {line.kind for line in lines}
+    if "free" in kinds:
+        refused.append("a free edge")
+    unclear += [reason for kind, reason in UNCLEAR_SIDES.items() if kind in kinds]
+    if any(line.kind == "beam" and None in beams.sections(line.beams) for line in lines):
+        unclear.append("a beam without a section")
+    return Panel(tuple(cells), sides, 0 if curved else max(0, len(loops) - 1), shape, length, width,
+                 thicknesses.pop() if len(thicknesses) == 1 else None, materials.pop() if len(materials) == 1 else None,
+                 tuple(dict.fromkeys(refused)), tuple(dict.fromkeys(unclear)), tuple(loops), tuple(path.line for path in inside))

@@ -9,7 +9,8 @@ from ..selection import MeshEntityRef
 
 UNASSIGNED = '#9b9fa5'
 UNKNOWN_CROSSINGS = '#ef8c00'
-MODES = {'default', 'thickness', 'section', 'density', 'intersections'}
+MODES = {'default', 'thickness', 'section', 'density', 'intersections', 'panels'}
+PLAN_MODES = ('intersections', 'panels')         # they show the result of one background calculation
 
 
 def _category_colour(key):
@@ -104,6 +105,9 @@ def colour_scene(scene, project, mode='default', *, mesh=None, intersections=Non
     result=scene.copy()
     if mode=='default' or scene.result_field is not None:return result
     if mode=='intersections':return _intersection_scene(scene, intersections, style, parts)
+    if mode=='panels':
+        from .panels import panel_scene
+        return panel_scene(scene, intersections, mesh=mesh is not None)
     field,note=_target_field(project) if mode=='density' and mesh is None else (None,'')
     values={}
     element_faces={} if mesh is None else {eid:fid for fid,ids in mesh.elements_of_face.items() for eid in ids}

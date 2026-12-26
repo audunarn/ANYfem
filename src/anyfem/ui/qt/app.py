@@ -15,6 +15,7 @@ from ...application.workflow import WorkbenchWorkflow,_job_progress_text
 from ...application.worker import JobWorkerFacade
 from ...diagnostics import ErrorDiagnostic
 from ...plan_handover import plan_shelf
+from ...presentation.colour_modes import PLAN_MODES
 from ...scripting import ScriptRunner
 from .ports import QtSchedulerPort, QtDialogPort, QtClipboardPort, QtStatusPort
 from .runtime_diagnostics import extend_report_with_qt_runtime
@@ -926,22 +927,50 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
             ("section","Section","sections","Colour structural members by beam section; grey means unassigned"),
             ("density","Density","mode_mesh","Model: requested target size sampled on geometry. Mesh: actual shell √area or beam length"),
             ("intersections","Intersections","intersections","Wireframe of plate edges and where other plates and beams meet the inside of each plate. Line thickness and colours: Visualization > Intersections view"),
+            ("panels","Panels","panels","Plate panels between the lines where plates and beams meet a plate, coloured by whether a buckling check could use them. Click a panel for its sides and the reasons"),
             ("default","Default","geometry","Restore default model and mesh colours")):
             action=QAction(navigation_icon(icon),label,self);action.setCheckable(True);action.setToolTip(tip)
             action.setProperty("colour_base_tip",tip)
             group.addAction(action);toolbar.addAction(action);self._model_colour_actions[key]=action
-            button=toolbar.widgetForAction(action);button.setToolButtonStyle(Qt.ToolButtonIconOnly if key=="intersections" else Qt.ToolButtonTextBesideIcon);button.setAccessibleName({"thickness":"Plate thickness","section":"Beam section","density":"Mesh density","intersections":"Internal intersections","default":"Default"}[key]+" colours")
+            button=toolbar.widgetForAction(action);button.setToolButtonStyle(Qt.ToolButtonIconOnly if key in ("intersections","panels") else Qt.ToolButtonTextBesideIcon);button.setAccessibleName({"thickness":"Plate thickness","section":"Beam section","density":"Mesh density","intersections":"Internal intersections","panels":"Plate panels","default":"Default"}[key]+" colours")
             action.triggered.connect(lambda checked=False,key=key:self.guarded(lambda:self.set_model_colour_mode(key))())
         self._model_colour_actions["default"].setChecked(True)
 
     def set_model_colour_mode(self,mode):
+        self.viewport.hide_location()
         super().set_model_colour_mode(mode)
-        if mode=="intersections":self.panels["Visualization"].line_section.set_expanded(True)
+        if mode in PLAN_MODES:self.panels["Visualization"].line_section.set_expanded(True)
+
+    def show_clicked_panel(self,event):
+        """Panels view: the sides and the reasons of the panel under a click, beside it."""
+        if getattr(self,"_model_colour_mode",None)!="panels" or self._view_mode!="geometry":return
+        self.viewport.hide_location()
+        view=self._intersection_controller().panels
+        if view is None:return
+        from anygeometry.entities import EntityRef              # geometry.entity_ref would name the plate: a change
+        from ...presentation.panels import describe_panel,describe_plate,panel_at
+        viewport,geometry=self.viewport,self.project.geometry
+        plane=getattr(viewport.canvas,"section_plane",None)
+        def shown(plate,point):
+            return (not viewport.visibility.is_hidden(EntityRef("face",plate))
+                    and (plane is None or not plane.enabled or plane.contains(tuple(point))))
+        # Not from the selection's hits: points or lines may be what a click selects.
+        found=panel_at(view,*(end.to_tuple() for end in viewport.canvas.screen_ray(*event.end)),shown)
+        if found is not None:
+            panel,place=view.panels[found[0]],found[1]
+            plate,text=panel.cells[0][0],describe_panel(panel,self.project)
+        else:
+            plates=sorted(owner.id for owner in viewport._event_owners(event) if getattr(owner,"kind",None)=="face")
+            plate,text=next(((plate,text) for plate in plates if (text:=describe_plate(view,plate))),(None,""))
+            if plate is None:return
+            place=geometry.sample_edge(geometry.faces[plate].loop[0].edge,[.5])[0]
+        viewport.location_callout.locate(EntityRef("face",plate),place,text)
 
     def _line_style_changed(self):
         view=getattr(self,"_intersection_view",None)
         if view is not None:view.follow_setting()
-        if getattr(self,"_model_colour_mode",None)=="intersections":self.set_model_colour_mode("intersections")
+        mode=getattr(self,"_model_colour_mode",None)
+        if mode in PLAN_MODES:self.set_model_colour_mode(mode)
 
     def _internal_intersections(self,mesh=None):
         if mesh is not None:return super()._internal_intersections(mesh)

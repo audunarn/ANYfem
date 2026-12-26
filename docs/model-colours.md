@@ -1,6 +1,6 @@
 # Model colour modes
 
-The camera toolbar offers **Thickness**, **Section**, **Density**, **Intersections** (icon only) and **Default**. These change only the displayed model or mesh. The selected colour mode stays active when switching between Model and Mesh. Default restores the ordinary colours. Results and diagnostic mesh inspection keep their own colours.
+The camera toolbar offers **Thickness**, **Section**, **Density**, **Intersections** and **Panels** (icons only) and **Default**. These change only the displayed model or mesh. The selected colour mode stays active when switching between Model and Mesh. Default restores the ordinary colours. Results and diagnostic mesh inspection keep their own colours.
 
 - Thickness groups plates by their actual SI thickness. Equal thicknesses share a colour even when section names differ. The legend uses the project's length units.
 - Section gives each stable beam-section definition a deterministic colour, including both its axis and displayed profile. Grey identifies unassigned entities.
@@ -34,3 +34,21 @@ On a large model the calculation can be switched to manual: clear **Calculate au
 ANYfem keeps the finished steps of the calculation on this computer, so a project or an example that is opened again is ready much sooner. The files are in the folder `intersections` of the user cache of ANYfem (on Windows `%LOCALAPPDATA%\ANYfem\Cache`), about 300 MB at most; those not used for longest are deleted first, and nothing is written when the disk has less than 5 GB left. The folder can be deleted at any time; ANYfem calculates what it does not find. The environment variable `ANYFEM_CACHE_DIR` names another place. The files hold geometry of your models and never leave the computer.
 
 The background calculation and mesh generation share their result: a mesh made after the view has finished does not search for the crossings again, and neither does the next mesh of an unchanged model, for example with another element size. The view also uses the result of a finished mesh. After a change of the geometry, most crossings that the change cannot affect are taken from the last calculation, in the view as well as in a mesh; the others are calculated again. After deleting a plate that was made early in the model, nearly everything is calculated once more. Crossings on cones, on curved surfaces of other kinds and along coplanar plates are calculated every time. The view calculates on its own for models with a seam policy (such as the floating tripod example), with structural members that have no beam section, and for some curved models. The result is kept until another project is opened or the application is closed; it is not saved with the project.
+
+## Panels
+
+Shows the plate panels of the model before it is meshed: the fields between the lines where other plates and beams meet a plate. Each panel is filled by status:
+
+- **Ready for a check**: a flat rectangle of one thickness and one material, with a plate or a beam along each of its four sides and every crossing known;
+- **Refused**: a buckling check of a simple rectangular panel does not apply. The reasons are a free edge, an opening, two thicknesses or materials, no thickness or material, a curved plate, another shape than a rectangle, a beam or plate that ends inside the panel, and one that meets it only in a point;
+- **Unclear**: the model does not say. The reasons are a knuckle of less than 20 degrees, a side that could not be judged, a beam without a section, and crossings that could not be calculated.
+
+No buckling is calculated, and nothing is stored in the project. Click a panel for its size, thickness, sides and all its reasons. A plate for which the panels could not be found is grey.
+
+Two plates in one plane that share an edge form one panel when no beam or other plate lies on that edge. The seams of a pipe do not divide it either. A beam that ends inside a panel does not divide it.
+
+Sides along a beam are coloured by role. Where two beams meet on a plate, one with a profile at least 1.5 times as deep is the **girder** and the other the **stiffener**. With less difference, without a section, or with a profile that is turned to neither 0 nor 90 degrees, the role is unclear. This does not change the status of the panel. A beam that meets no other beam on the plate has its own colour.
+
+Panels on a freely curved plate are always refused. If the model has beams, they are unclear as well, since a crossing with the part that bulges past the outline can be missed. Panels in an unknown state are never shown as ready.
+
+The panels come with the lines of the Intersections view, from the same background calculation: **Calculate automatically** and **Calculate now** act on both views, and changing between them calculates nothing. While a calculation runs, all plates are grey; panels of an unfinished calculation are not shown. After a change of a plate or beam section only the panels are found again. The render mode does not affect the fill. In Mesh the ordinary mesh is shown, with a note.

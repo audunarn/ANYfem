@@ -2102,7 +2102,8 @@ class WorkbenchWorkflow:
     def _colour_model_scene(self, scene, *, mesh=None):
         from ..presentation.colour_modes import colour_scene
         mode = getattr(self, "_model_colour_mode", "default")
-        found = self._internal_intersections(mesh) if mode == "intersections" else None
+        found = (self._internal_intersections(mesh) if mode == "intersections" or (mode == "panels" and mesh is None)
+                 else None)
         if found is None:
             return colour_scene(scene, self.project, mode, mesh=mesh)
         from ..selection import collapsed_plate_groups
@@ -2515,8 +2516,9 @@ class WorkbenchWorkflow:
 
         if not self._show_attributes.get():
             return scene
-        if getattr(self, "_model_colour_mode", "default") == "intersections" and self._view_mode in ("geometry", "mesh"):
-            return scene  # only the three line types, no load arrows or wet outlines
+        mode = getattr(self, "_model_colour_mode", "default")
+        if (mode == "intersections" and self._view_mode in ("geometry", "mesh")) or (mode, self._view_mode) == ("panels", "geometry"):
+            return scene  # only the line types of the view, no load arrows or wet outlines
         project = self.project if project is None else project
         overlay = build_attribute_overlay(
             project,
