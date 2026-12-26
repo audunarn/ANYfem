@@ -138,7 +138,7 @@ def test_a_plan_that_does_not_fit_is_refused_and_found_again(project, planned, d
     else:
         packet = replace(packet, source_checksum="0" * 64)
     plain = mesh(project, None); planned.clear()
-    result = mesh(project, replace(request, packet=packet))
+    result = mesh(project, replace(request, packet=packet, kept=()))
     assert len(planned) == 1 and result.execution["intersections"].startswith("calculated (saved result refused")
     assert result.intersection_plan is not None
     same_mesh(result, plain)
@@ -197,7 +197,7 @@ def test_an_unexpected_owner_error_is_a_refusal(project, planned, monkeypatch):
     result = mesh(project, shelf.request(project))
     text = result.execution["intersections"]
     assert len(planned) == 1 and re.fullmatch(r"calculated \((\d+) of \1 steps reused; saved result refused: error\)", text), text
-    planned.clear(); result = mesh(project, replace(shelf.request(project), steps=None))
+    planned.clear(); result = mesh(project, replace(shelf.request(project), steps=None, kept=()))
     assert len(planned) == 1 and result.execution["intersections"] == "calculated (saved result refused: error)"
 
 
@@ -318,7 +318,7 @@ def test_unreadable_steps_are_calculated_again(project, steps):
     if steps == "damaged":
         steps = mesh(project, PlanShelf().request(project)).intersection_plan.steps
         steps = steps[:-1] + bytes([steps[-1] ^ 1])
-    result = mesh(project, replace(PlanShelf().request(project), steps=steps))
+    result = mesh(project, replace(PlanShelf().request(project), steps=steps, kept=()))
     assert result.execution["intersections"] == "calculated" and result.intersection_plan.steps
     same_mesh(result, mesh(project, None))
 
@@ -571,3 +571,129 @@ def test_an_anygeometry_that_keeps_its_steps_until_the_end_still_calculates(proj
     sent = []
     found = intersect_snapshot_project(project=project, plan_request=PlanShelf().request(project), progress=sent.append)
     assert found.lines.complete and found.plan.steps and all(isinstance(value, str) for value in sent)
+
+
+def reopened(project, folder):
+    """The project as another start of the application has it: saved, opened, and with a new shelf."""
+    from anyfem.io.project_file import load_project, save_project
+    return load_project(save_project(project, folder / "saved.anyfem")), PlanShelf()
+
+
+def view(project, shelf, **options):
+    """One calculation of the view; its lines and what it says about the steps."""
+    handover = PlanHandover(shelf.request(project), **options)
+    found = shared_intersections(project, handover)
+    shelf.offer(handover.produced)
+    return lines(found), handover.outcome
+
+
+def steps_reused(outcome):
+    same, both = map(int, re.search(r"(\d+) of (\d+) steps reused", outcome).groups())
+    return same, both
+
+
+@pytest.mark.parametrize("first", ["view", "mesh"])
+def test_a_project_that_is_opened_again_finds_its_steps(project, tmp_path, first):
+    shelf = PlanShelf()
+    if first == "view":
+        assert view(project, shelf)[1] == "calculated"
+    else:
+        mesh(project, shelf.request(project))
+    again, shelf = reopened(project, tmp_path)
+    found, outcome = view(again, shelf)
+    same, both = steps_reused(outcome); assert same == both > 0
+    assert found == lines(geometry_intersections(project))
+    again, shelf = reopened(project, tmp_path); result = mesh(again, shelf.request(again))
+    same, both = steps_reused(result.execution["intersections"]); assert same == both
+    same_mesh(result, mesh(project, None))
+
+
+def test_an_edit_after_opening_calculates_only_its_own_steps_and_keeps_them(project, tmp_path):
+    view(project, PlanShelf()); again, shelf = reopened(project, tmp_path); add_plate(again)
+    found, outcome = view(again, shelf); same, both = steps_reused(outcome); assert 0 < same < both
+    assert found == lines(geometry_intersections(again))
+    last, shelf = reopened(again, tmp_path); same, both = steps_reused(view(last, shelf)[1]); assert same == both
+
+
+def test_an_example_that_is_opened_again_finds_its_steps_but_not_the_changes_made_to_it(project):
+    from anyfem.model.project import Project as Fresh
+    def opened():
+        shelf, made = PlanShelf(), Fresh("example")
+        for points in (((0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0)), ((2, -1, -1), (2, 5, -1), (2, 5, 1), (2, -1, 1))):
+            plate(made, points)
+        shelf.clear(example="cross"); return made, shelf
+    made, shelf = opened(); assert view(made, shelf)[1] == "calculated"
+    from anyfem.plan_handover import steps_folder
+    kept = {item.name: item.read_bytes() for item in steps_folder().iterdir()}; assert len(kept) == 2
+    plate(made, ((0, 1, -1), (4, 1, -1), (4, 1, 1), (0, 1, 1))); view(made, shelf)
+    changed = [name for name, data in kept.items() if (steps_folder() / name).read_bytes() != data]; assert len(changed) == 1
+    second, shelf = opened(); assert second.document_id != made.document_id
+    same, both = steps_reused(view(second, shelf)[1]); assert same == both
+    assert len(list(steps_folder().iterdir())) == 3         # the second document has its own file now, for when it is saved
+
+
+@pytest.mark.parametrize("damage", ["cut", "other", "folder"])
+def test_kept_steps_that_cannot_be_read_are_calculated_and_written_again(project, tmp_path, damage):
+    from pathlib import Path
+    shelf = PlanShelf(); found, _ = view(project, shelf); file = Path(shelf.request(project).kept[0]); good = file.read_bytes()
+    if damage == "cut":
+        file.write_bytes(good[:-1])
+    elif damage == "other":
+        file.write_bytes(b"steps of another program")
+    else:
+        file.unlink(); file.mkdir()                          # neither readable nor replaceable
+    again, shelf = reopened(project, tmp_path); assert view(again, shelf) == (found, "calculated")
+    assert file.is_dir() if damage == "folder" else len(file.read_bytes()) == len(good)
+
+
+def test_a_place_that_cannot_be_written_does_not_fail_a_job(project, tmp_path, monkeypatch):
+    (tmp_path / "file").write_text("not a folder"); monkeypatch.setenv("ANYFEM_CACHE_DIR", str(tmp_path / "file"))
+    shelf = PlanShelf(); found, outcome = view(project, shelf)
+    assert outcome == "calculated" and found == lines(geometry_intersections(project)) and shelf.request(project).packet
+
+
+def test_after_a_failed_proof_the_kept_steps_are_replaced_and_not_used(project):
+    from pathlib import Path
+    from anyfem.plan_handover import PROOF_FAILED
+    shelf = PlanShelf(); view(project, shelf); file = Path(shelf.request(project).kept[0]); file.write_bytes(good := file.read_bytes())
+    shelf.job_failed(f"{PROOF_FAILED}: injected"); before = file.stat().st_mtime_ns
+    assert mesh(project, shelf.request(project)).execution["intersections"] == "calculated"
+    assert file.stat().st_mtime_ns > before and len(file.read_bytes()) == len(good)
+
+
+def test_a_long_calculation_keeps_its_steps_on_the_way(project, monkeypatch, tmp_path):
+    monkeypatch.setattr("anyfem.plan_handover.INTERIM_SECONDS", 0.); monkeypatch.setattr("anyfem.plan_handover.KEEP_SECONDS", 0.)
+    stopped(project, PlanShelf().request(project), 2)        # as when the application is closed
+    again, shelf = reopened(project, tmp_path); same, both = steps_reused(view(again, shelf)[1]); assert 0 < same < both
+
+
+def test_the_folder_stays_within_its_limit_and_drops_what_was_not_used(monkeypatch):
+    import os
+    from anyfem import plan_handover
+    from anyfem.plan_handover import _keep, steps_folder
+    monkeypatch.setattr(plan_handover, "FOLDER_LIMIT", 35)
+    folder = steps_folder()
+    for number in range(3):
+        _keep(b"x" * 10, folder / f"{number}.steps"); os.utime(folder / f"{number}.steps", (1000 + number, 1000 + number))
+    (folder / "left.tmp").write_bytes(b"x"); os.utime(folder / "left.tmp", (1, 1)); (folder / "busy.tmp").write_bytes(b"x")
+    (folder / "note.txt").write_bytes(b"x" * 99)             # not ours
+    os.utime(folder / "0.steps", (5000, 5000))
+    _keep(b"y" * 10, folder / "new.steps")
+    assert {item.name for item in folder.iterdir()} == {"0.steps", "2.steps", "new.steps", "busy.tmp", "note.txt"}
+    _keep(b"z" * 50, folder / "large.steps")                 # one that is larger than all of it stays alone
+    assert {item.name for item in folder.iterdir()} == {"large.steps", "busy.tmp", "note.txt"}
+
+
+def test_only_the_worker_touches_the_kept_files(project, monkeypatch):
+    from pathlib import Path
+    from anyfem import plan_handover
+    shelf = PlanShelf()
+    def no(*_args, **_options): raise AssertionError("file access in the application's process")
+    with monkeypatch.context() as patched:
+        for name in ("read_bytes", "open", "mkdir", "stat"):
+            patched.setattr(Path, name, no)
+        patched.setattr(plan_handover, "_keep", no)
+        request = shelf.request(project)
+        shelf.interim(plan_handover.PlanPacket(request.working_id, None, None, b"steps")); shelf.job_failed("another reason"); shelf.clear()
+    project.document_id = "../../../outside"
+    assert Path(shelf.request(project).kept[0]).parent == plan_handover.steps_folder()

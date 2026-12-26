@@ -14,6 +14,7 @@ from ...application.controller import WorkbenchController, default_project
 from ...application.workflow import WorkbenchWorkflow,_job_progress_text
 from ...application.worker import JobWorkerFacade
 from ...diagnostics import ErrorDiagnostic
+from ...plan_handover import plan_shelf
 from ...scripting import ScriptRunner
 from .ports import QtSchedulerPort, QtDialogPort, QtClipboardPort, QtStatusPort
 from .runtime_diagnostics import extend_report_with_qt_runtime
@@ -1159,6 +1160,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         project=(drawing_barge_60m() if drawing else floating_barge_large() if large
                  else floating_barge_seaway() if end_loading=="seaway" else floating_barge_section(end_loading))
         self._set_project(project)
+        plan_shelf(self).clear(example=f"barge {end_loading}")
         self.session.dirty=True
         self.refresh_all()
         self.show_geometry(reset_view=True)
@@ -1175,6 +1177,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
                                    QMessageBox.Ok|QMessageBox.Cancel,QMessageBox.Cancel)
         if answer!=QMessageBox.Ok or not self._confirm_discard():return
         self._set_project(floating_tripod())
+        plan_shelf(self).clear(example="tripod")
         self.session.dirty=True
         self.refresh_all()
         solve=self.panels["Solve"];solve.analysis.setCurrentText("Linear static")

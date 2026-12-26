@@ -29,6 +29,10 @@
 - The crossings appear sooner after an edit: a worker process waits ready for the next one (about 250 MB; given up after ten minutes, and
   not used with manual calculation), and a calculation that an edit stops hands on what it had found. On the large barge the lines follow
   an edit after about 1.6 s instead of 4.6 s.
+- A project or example that is opened again finds its crossings sooner, for the Intersections view and for meshing: the steps of the
+  calculation are kept on the computer (at most 300 MB, in the user cache folder; `ANYFEM_CACHE_DIR` names another place). The large
+  barge takes 0.7 s instead of 4.0 s and the 60 m barge 2.5 s instead of 9.7 s (CPU). Lines and meshes are unchanged; a mesh record then
+  says `calculated (n of m steps reused)`, also for the first mesh after opening.
 - Editing is faster while the Drawings panel is out of sight: its thickness sides are resolved when the panel is shown, not at every edit.
   One edit of the large barge takes about 0.9 s instead of 3.5 s.
 - Geometry cleaner: when the model changes during a diagnosis, the message about it is no longer overwritten by the running clock.

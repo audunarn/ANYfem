@@ -52,6 +52,12 @@ if importlib.util.find_spec("PySide6") is not None:
         pass  # Qt libraries missing: no test can build a window either.
 
 
+@pytest.fixture(autouse=True)
+def _no_steps_of_other_runs(tmp_path_factory, monkeypatch):
+    """Intersection steps are kept in the user's cache folder: tests neither read nor write that."""
+    monkeypatch.setenv("ANYFEM_CACHE_DIR", str(tmp_path_factory.getbasetemp() / "cache" / uuid4().hex))
+
+
 def pytest_unconfigure(config):
     _qt_isolation.remove_settings_directory()
 
