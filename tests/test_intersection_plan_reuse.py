@@ -109,7 +109,9 @@ def test_edits_give_a_new_name_and_an_old_plan_is_dropped(project):
     after = shelf.request(project)
     assert after.working_id != before.working_id
     shelf.offer(made); assert shelf.request(project).packet is None
-    shelf.offer(None); assert shelf.request(project) == after
+    kept = shelf.request(project)
+    assert kept.working_id == after.working_id and kept.steps == made.steps
+    shelf.offer(None); assert shelf.request(project) == kept
 
 
 @pytest.mark.parametrize("change", ["section", "seam", "project"])
@@ -148,7 +150,7 @@ def test_the_view_keeps_its_own_calculation_when_a_mesh_asks_something_else(proj
     handover = PlanHandover(PlanShelf().request(project))
     assert shared_intersections(project, handover) is None and handover.produced is None
     found = intersect_snapshot_project(project=project, plan_request=handover.request)
-    assert found.plan is None and lines(found.lines) == lines(geometry_intersections(project))
+    assert found.plan.data is None and lines(found.lines) == lines(geometry_intersections(project))
 
 
 def test_the_view_keeps_its_own_calculation_for_a_model_with_a_seam_policy(project):
@@ -193,6 +195,9 @@ def test_an_unexpected_owner_error_is_a_refusal(project, planned, monkeypatch):
         raise GeometryError("not a refusal")
     monkeypatch.setattr(plan_adoption, "adopt_intersection_plan", broken)
     result = mesh(project, shelf.request(project))
+    text = result.execution["intersections"]
+    assert len(planned) == 1 and re.fullmatch(r"calculated \((\d+) of \1 steps reused; saved result refused: error\)", text), text
+    planned.clear(); result = mesh(project, replace(shelf.request(project), steps=None))
     assert len(planned) == 1 and result.execution["intersections"] == "calculated (saved result refused: error)"
 
 
@@ -216,12 +221,21 @@ def test_an_evidence_run_searches_for_itself(project, planned):
     assert len(planned) == 1 and len(rows) == 1 and result.execution["intersections"] == "calculated"
 
 
+def test_an_evidence_run_after_an_edit_calculates_every_step(project, planned):
+    from anyfem._preparation_context import _collect_preparation_evidence
+    shelf = PlanShelf(); shelf.offer(mesh(project, shelf.request(project)).intersection_plan); add_plate(project)
+    request = shelf.request(project); assert request.steps
+    with _collect_preparation_evidence():
+        assert mesh(project, request).execution["intersections"] == "calculated"
+    assert "steps reused" in mesh(project, request).execution["intersections"]
+
+
 def test_a_refusal_in_the_view_reads_as_before():
     project = Project()
     for shift in (0, 1):                                          # two plates on top of each other
         plate(project, ((shift, 0, 0), (4 + shift, 0, 0), (4 + shift, 4, 0), (shift, 4, 0)))
     found = intersect_snapshot_project(project=project, plan_request=PlanShelf().request(project))
-    assert found.plan is None and found.lines.note == geometry_intersections(project).note
+    assert found.plan.data is None and found.lines.note == geometry_intersections(project).note
 
 
 def test_an_older_anygeometry_meshes_without_handing_over(project, monkeypatch):
@@ -247,3 +261,269 @@ def test_worker_processes_hand_the_plan_over(project):
         results.append(event.payload); shelf.offer(event.payload.intersection_plan)
     assert [result.execution["intersections"] for result in results] == ["calculated", "reused"]
     same_mesh(results[1], mesh(project, None, .5))
+
+
+def add_plate(project, x=3.):
+    project.assign_plate(plate(project, ((x, -1, -1), (x, 5, -1), (x, 5, 1), (x, -1, 1))), "plate")
+
+
+def test_a_mesh_after_an_edit_calculates_only_the_changed_steps(project, planned):
+    shelf = PlanShelf(); shelf.offer(mesh(project, shelf.request(project)).intersection_plan)
+    assert shelf.request(project).packet and shelf.request(project).steps       # the steps in case it does not fit
+    add_plate(project); request = shelf.request(project)
+    assert request.packet is None and request.steps
+    planned.clear(); result = mesh(project, request)
+    same, total = map(int, re.fullmatch(r"calculated \((\d+) of (\d+) steps reused\)", result.execution["intersections"]).groups())
+    assert len(planned) == 1 and 0 < same < total
+    same_mesh(result, mesh(project, None))
+    shelf.offer(result.intersection_plan)
+    assert mesh(project, shelf.request(project)).execution["intersections"] == "reused"
+
+
+def test_the_view_updates_after_an_edit_and_passes_the_steps_on(project, planned):
+    shelf = PlanShelf()
+    view = lambda: intersect_snapshot_project(project=project, plan_request=shelf.request(project))
+    shelf.offer(view().plan); add_plate(project); found = view()
+    assert lines(found.lines) == lines(geometry_intersections(project)) and found.plan.data is not None
+    shelf.offer(found.plan); add_plate(project, 3.5)
+    assert "steps reused" in mesh(project, shelf.request(project)).execution["intersections"]
+
+
+def test_a_view_that_calculates_on_its_own_also_updates(project):
+    """With a seam policy the view does not share the plan, only its own steps."""
+    project.native_mesh_settings = NativeMeshSettings.create(1., element_order="linear", backend="quad_first",
+                                                             parameters={"seam_policy": "ring_split"})
+    shelf = PlanShelf(); request = shelf.request(project)
+    found = intersect_snapshot_project(project=project, plan_request=request).plan
+    assert found.data is None and found.steps
+    shelf.offer(found); assert shelf.request(project).packet is None
+    add_plate(project); handover = PlanHandover(shelf.request(project))
+    assert lines(geometry_intersections(project, handover.plan)) == lines(geometry_intersections(project))
+    assert "steps reused" in handover.outcome
+
+
+def test_steps_of_an_earlier_state_are_kept_but_its_plan_is_not(project):
+    shelf = PlanShelf(); made = mesh(project, shelf.request(project)).intersection_plan
+    add_plate(project); shelf.request(project); shelf.offer(made)
+    request = shelf.request(project)
+    assert request.packet is None and request.steps == made.steps
+    project.geometry = project.geometry.clone(preserve_identity=True)       # as after an undo
+    assert shelf.request(project).steps == made.steps
+    other = PlanShelf(); other.request(project); other.offer(made)          # not asked for there
+    assert other.request(project).steps is None
+
+
+@pytest.mark.parametrize("steps", [b"", b"something else", "damaged"])
+def test_unreadable_steps_are_calculated_again(project, steps):
+    if steps == "damaged":
+        steps = mesh(project, PlanShelf().request(project)).intersection_plan.steps
+        steps = steps[:-1] + bytes([steps[-1] ^ 1])
+    result = mesh(project, replace(PlanShelf().request(project), steps=steps))
+    assert result.execution["intersections"] == "calculated" and result.intersection_plan.steps
+    same_mesh(result, mesh(project, None))
+
+
+@pytest.mark.parametrize("error", [OSError("the network drive is gone"), MemoryError()])
+def test_steps_that_cannot_be_packed_do_not_fail_a_finished_mesh(project, monkeypatch, error):
+    def broken(store):
+        raise error
+    monkeypatch.setattr(anygeometry.IntersectionReuse, "to_bytes", broken)
+    made = mesh(project, PlanShelf().request(project)).intersection_plan
+    assert made.data is not None and made.steps is None
+
+
+def test_an_owner_without_steps_still_shares_plans(project, monkeypatch):
+    monkeypatch.delattr(anygeometry, "IntersectionReuse")
+    shelf = PlanShelf(); made = mesh(project, shelf.request(project)).intersection_plan
+    assert made.data is not None and made.steps is None
+    shelf.offer(made); assert mesh(project, shelf.request(project)).execution["intersections"] == "reused"
+
+
+@pytest.mark.parametrize("error", [OSError("the network drive is gone"), MemoryError()])
+def test_steps_that_cannot_be_opened_do_not_fail_a_job(project, monkeypatch, error):
+    def broken(data):
+        raise error
+    monkeypatch.setattr(anygeometry.IntersectionReuse, "from_bytes", broken)
+    result = mesh(project, replace(PlanShelf().request(project), steps=b"steps"))
+    assert result.execution["intersections"] == "calculated" and result.intersection_plan.data is not None
+
+
+def test_another_project_gets_neither_the_steps_nor_late_results_of_the_last_one(project):
+    shelf = PlanShelf(); made = mesh(project, shelf.request(project)).intersection_plan
+    shelf.offer(made)
+    other = Project("another"); plate(other, ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)))
+    first = shelf.request(other)
+    assert first.packet is None and first.steps is None
+    shelf.offer(made)                                                       # it finished after the change of project
+    assert shelf.request(other) == first
+    assert shelf.request(project).steps is None
+
+
+def test_the_shelf_does_not_grow_with_every_edit(project):
+    from anyfem.plan_handover import NAMES_KEPT
+    shelf = PlanShelf()
+    for i in range(NAMES_KEPT + 5):
+        project.geometry.add_point(10. + i, 0, 0)
+        shelf.request(project)
+    assert len(shelf._given) == NAMES_KEPT
+
+
+def test_a_plan_that_does_not_fit_leaves_the_steps_and_the_record_says_both(project, planned):
+    shelf = PlanShelf(); shelf.offer(mesh(project, shelf.request(project)).intersection_plan)
+    request = shelf.request(project)
+    planned.clear()
+    result = mesh(project, replace(request, packet=replace(request.packet, data=request.packet.data[:-9])))
+    assert len(planned) == 1
+    assert re.fullmatch(r"calculated \((\d+) of \1 steps reused; saved result refused: \w+\)", result.execution["intersections"])
+    same_mesh(result, mesh(project, None))
+
+
+def test_a_view_that_does_not_take_the_plan_takes_its_steps(project):
+    shelf = PlanShelf(); shelf.offer(mesh(project, shelf.request(project)).intersection_plan)
+    request = shelf.request(project)
+    handover = PlanHandover(request)
+    assert request.packet and lines(geometry_intersections(project, handover.plan)) == lines(geometry_intersections(project))
+    assert "steps reused" in handover.outcome
+
+
+@pytest.mark.parametrize("name", ["encode_intersection_plan", "adopt_intersection_plan"])
+def test_no_room_for_a_plan_does_not_fail_a_job(project, monkeypatch, name):
+    from anygeometry import plan_adoption
+    shelf = PlanShelf(); shelf.offer(mesh(project, shelf.request(project)).intersection_plan)
+    request, expected = shelf.request(project), mesh(project, None)
+    def broken(*args, **options):
+        raise MemoryError
+    monkeypatch.setattr(plan_adoption, name, broken)
+    if name == "encode_intersection_plan":
+        request = replace(request, packet=None)
+    result = mesh(project, request)
+    assert "steps reused" in result.execution["intersections"]
+    same_mesh(result, expected)
+    view = intersect_snapshot_project(project=project, plan_request=request)
+    assert lines(view.lines) == lines(geometry_intersections(project))
+
+
+def test_a_first_mesh_never_mentions_steps(project):
+    """One calculation can use a step twice, here for two beams on the same line."""
+    geometry = project.geometry
+    for _ in range(2):
+        project.assign_beam(geometry.add_line(*geometry.add_points(((1, -3, 5), (1, -2, 5)))), "bar")
+        project.assign_beam(geometry.add_line(*geometry.add_points(((.5, -2.5, 5), (1.5, -2.5, 5)))), "bar")
+    handover = PlanHandover(PlanShelf().request(project))
+    geometry_intersections(project, handover.plan); handover.searched()
+    report = handover._store.report
+    assert sum(getattr(report, kind).reused for kind in ("face_pair", "axis_face", "axis_axis", "arrangement"))
+    assert handover.outcome == "calculated"
+
+
+def test_no_room_for_a_store_does_not_fail_a_first_mesh(project, monkeypatch):
+    import anygeometry
+
+    class Full(anygeometry.IntersectionReuse):
+        def __init__(self, *args, **options):
+            raise MemoryError
+    expected = mesh(project, None)
+    monkeypatch.setattr(anygeometry, "IntersectionReuse", Full)
+    result = mesh(project, PlanShelf().request(project))
+    assert result.execution["intersections"] == "calculated" and result.intersection_plan.steps is None
+    same_mesh(result, expected)
+
+
+def test_after_a_failure_while_an_applied_plan_is_checked_the_next_mesh_calculates(project, monkeypatch):
+    from anyfem import thread_route
+    shelf = PlanShelf(); shelf.offer(mesh(project, shelf.request(project)).intersection_plan)
+
+    def broken(geometry):
+        raise MemoryError
+    with monkeypatch.context() as patched:
+        patched.setattr(thread_route, "_genuine_proof", broken)
+        with pytest.raises(Exception, match="not checked: MemoryError") as failure:
+            mesh(project, shelf.request(project))
+    shelf.job_failed(failure.value)
+    result = mesh(project, shelf.request(project))
+    assert result.execution["intersections"] == "calculated"
+    same_mesh(result, mesh(project, None))
+
+
+def test_an_empty_store_of_an_earlier_calculation_is_no_earlier_step(project):
+    from anygeometry import IntersectionReuse
+    geometry = project.geometry
+    for _ in range(2):
+        project.assign_beam(geometry.add_line(*geometry.add_points(((1, -3, 5), (1, -2, 5)))), "bar")
+        project.assign_beam(geometry.add_line(*geometry.add_points(((.5, -2.5, 5), (1.5, -2.5, 5)))), "bar")
+    handover = PlanHandover(replace(PlanShelf().request(project), steps=IntersectionReuse().to_bytes()))
+    geometry_intersections(project, handover.plan); handover.searched()
+    assert handover._store.report.axis_axis.reused and handover.outcome == "calculated"
+
+
+def test_a_result_that_was_on_its_way_cannot_bring_a_failed_plan_back(project):
+    from anyfem.plan_handover import PROOF_FAILED
+    shelf = PlanShelf()
+    request = shelf.request(project)
+    late = mesh(project, request).intersection_plan
+    shelf.offer(late)
+    shelf.job_failed(f"{PROOF_FAILED}: injected")
+    shelf.offer(late)                                    # for example a view that was started before
+    after = shelf.request(project)
+    assert after.packet is None and after.steps is None and after.working_id != request.working_id
+
+
+def test_hits_within_one_calculation_are_not_called_an_update(project):
+    geometry = project.geometry
+    shelf = PlanShelf(); shelf.offer(mesh(project, shelf.request(project)).intersection_plan)
+    geometry.set_document_settings(tolerance=replace(geometry.tolerance, angular=2 * geometry.tolerance.angular))
+    for _ in range(2):
+        project.assign_beam(geometry.add_line(*geometry.add_points(((1, -3, 5), (1, -2, 5)))), "bar")
+        project.assign_beam(geometry.add_line(*geometry.add_points(((.5, -2.5, 5), (1.5, -2.5, 5)))), "bar")
+    handover = PlanHandover(shelf.request(project))
+    geometry_intersections(project, handover.plan); handover.searched()
+    assert re.fullmatch(r"calculated \(\d+ of \d+ steps reused\)", handover.outcome), handover.outcome
+
+
+def test_a_second_search_in_one_job_replaces_the_count_of_the_first(project):
+    """Automatic prepares the model again when it falls back to quad-first."""
+    shelf = PlanShelf(); shelf.offer(mesh(project, shelf.request(project)).intersection_plan)
+    crossing = [project.geometry.add_point(*point) for point in ((3, -1, -1), (3, 5, -1), (3, 5, 1), (3, -1, 1))]
+    project.assign_plate(project.geometry.add_plate(crossing), "plate")
+    handover = PlanHandover(replace(shelf.request(project), packet=None))
+    for _ in range(2):
+        geometry_intersections(project, handover.plan); handover.searched()
+        assert re.fullmatch(r"calculated \(\d+ of \d+ steps reused\)", handover.outcome), handover.outcome
+
+
+def test_a_plan_that_failed_while_the_mesh_was_cancelled_is_not_used_again(project, monkeypatch):
+    from types import SimpleNamespace
+    from anyfem import mesh_jobs
+    from anyfem.application.workflow import WorkbenchWorkflow
+    from anyfem.plan_handover import PROOF_FAILED, plan_shelf
+    manager = MeshTaskManager(executor="thread")
+
+    def failing(*_):
+        manager.cancel()
+        raise RuntimeError(f"{PROOF_FAILED}: injected")
+    monkeypatch.setattr(mesh_jobs, "run_mesh_job", failing)
+    events = run(manager, project, MeshSettings.create(1., element_order="linear"))
+    assert final(events).kind == "cancelled" and final(events).message == "mesh generation cancelled"
+    app = SimpleNamespace(mesh_task_manager=SimpleNamespace(poll=lambda: events), _mesh_submissions={},
+                          project=SimpleNamespace(mesh_records={}))
+    shelf = plan_shelf(app); request = shelf.request(project)
+    WorkbenchWorkflow._poll_mesh_jobs(app)
+    assert shelf.request(project).working_id != request.working_id
+
+
+def test_a_search_that_a_late_child_ends_leaves_no_count_of_an_earlier_one(project, monkeypatch):
+    shelf = PlanShelf(); shelf.offer(mesh(project, shelf.request(project)).intersection_plan)
+    handover = PlanHandover(replace(shelf.request(project), packet=None))
+    geometry_intersections(project, handover.plan); handover.searched()
+    assert "steps reused" in handover.outcome
+
+    class Ended(Exception):
+        pass
+
+    def ended(*args, **options):
+        raise Ended
+    monkeypatch.setattr(anygeometry, "plan_intersections", ended)
+    with pytest.raises(Ended):
+        handover.plan(None, (), None)
+    handover.searched()
+    assert handover.outcome == "calculated"

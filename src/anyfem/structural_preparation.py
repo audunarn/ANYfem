@@ -345,7 +345,7 @@ def _adopted_state(geometry, operands, handover, cancellation_check, seam_policy
         return None                             # an evidence run looks at the plan of its own process
     from . import thread_route
     from ._batch_prepare import plan_apply_phase
-    from .plan_handover import PROOF_FAILED
+    from .plan_handover import PROOF_FAILED, SETBACKS
 
     def source(policy):
         plan = handover.adopt(geometry, operands, policy)
@@ -358,7 +358,10 @@ def _adopted_state(geometry, operands, handover, cancellation_check, seam_policy
                                  record_plan=_record_preparation_plan, plan_source=source, seam_policy=seam_policy)
     except _NotAdopted:
         return None
-    problem = thread_route._genuine_proof(geometry)
+    try:
+        problem = thread_route._genuine_proof(geometry)
+    except SETBACKS as error:                   # said as a failed proof, so that the next job calculates
+        problem = f"not checked: {type(error).__name__}"
     if problem:     # the owner's own apply just ran, so this should never happen, and there is no sound way back
         raise thread_route.AdoptedPreparationFailed(f"{PROOF_FAILED}: {problem}")
     return state
@@ -517,9 +520,12 @@ def prepare_structural_connectivity(
     operands = batch_operands(geometry, active_members)
     from . import thread_route
     from ._batch_prepare import plan_apply_phase, report_rows_phase
-    from ._preparation_context import _record_preparation_plan
-    record = _record_preparation_plan
+    from ._preparation_context import _preparation_evidence, _record_preparation_plan
+    record, planner = _record_preparation_plan, None
     if handover is not None:
+        if not _preparation_evidence.get():     # an evidence run calculates every step itself
+            planner = handover.plan             # the ordinary planner, which keeps the steps an edit did not touch
+
         def record(plan):
             _record_preparation_plan(plan)
             handover.record(plan)
@@ -533,10 +539,11 @@ def prepare_structural_connectivity(
                                              seam_policy=seam_policy)
         if state is None:
             state = thread_route.late_prepare(geometry, operands, cancellation_check=cancellation_check,
-                                              record_plan=record, seam_policy=seam_policy)
+                                              record_plan=record, seam_policy=seam_policy, planner=planner)
         if state is None:
             state = plan_apply_phase(geometry, operands, cancellation_check=cancellation_check,
-                                     record_plan=record, seam_policy=seam_policy)
+                                     record_plan=record, seam_policy=seam_policy,
+                                     plan_source=None if planner is None else lambda policy: planner(geometry, operands, policy))
         if handover is not None:
             handover.searched()
     except GeometryError as error:

@@ -166,11 +166,12 @@ def topology_intersections(project) -> IntersectionSet:
                            edge_seams=tuple(seam for _points, seam in outline.values()))
 
 
-def geometry_intersections(project) -> IntersectionSet:
+def geometry_intersections(project, planner=None) -> IntersectionSet:
     """Every internal intersection of the authored geometry, from ANYgeometry's plan.
 
     The plan is made on a private copy and never applied.  A refusal returns the
-    shared edges with the reason, marked incomplete.
+    shared edges with the reason, marked incomplete.  ``planner`` may stand in for
+    ``plan_intersections`` (:meth:`anyfem.plan_handover.PlanHandover.plan`).
     """
     from anygeometry import ConnectionIntent, GeometryError, IntersectionBatchPolicy, plan_intersections
 
@@ -183,7 +184,9 @@ def geometry_intersections(project) -> IntersectionSet:
     if not geometry.faces:
         return IntersectionSet()
     try:
-        plan = plan_intersections(geometry, operands, policy=IntersectionBatchPolicy(ConnectionIntent.CONNECT))
+        policy = IntersectionBatchPolicy(ConnectionIntent.CONNECT)
+        plan = (plan_intersections(geometry, operands, policy=policy) if planner is None
+                else planner(geometry, operands, policy))
     except GeometryError as error:
         return replace(topology_intersections(project),
                        note=f"Only shared edges are shown. The other crossings could not be calculated: {error}")
@@ -335,7 +338,7 @@ def shared_intersections(project, handover) -> IntersectionSet | None:
             return None
         plan = handover.adopt(working, operands, policy)
         if plan is None:
-            plan = anygeometry.plan_intersections(working, operands, policy=policy)
+            plan = handover.plan(working, operands, policy)
             handover.record(plan)
     except anygeometry.GeometryError:
         return None                             # the authored model gives the refusal its own numbers
@@ -347,6 +350,10 @@ class SharedIntersections:
     lines: IntersectionSet
     plan: object = None                         # a PlanPacket made on the way, for the next mesh
 
+    def without_cache(self):
+        """For :mod:`anyfem.job_process`, when the complete result cannot be sent."""
+        return SharedIntersections(self.lines)
+
 
 def intersect_snapshot_project(*, project, plan_request=None, progress=None, cancellation_token=None):
     """Importable entry point for the application worker process."""
@@ -357,4 +364,6 @@ def intersect_snapshot_project(*, project, plan_request=None, progress=None, can
     from ..plan_handover import PlanHandover
     handover = PlanHandover(plan_request)
     lines = shared_intersections(project, handover)
-    return SharedIntersections(geometry_intersections(project) if lines is None else lines, handover.produced)
+    if lines is None:
+        lines = geometry_intersections(project, handover.plan)
+    return SharedIntersections(lines, handover.produced)

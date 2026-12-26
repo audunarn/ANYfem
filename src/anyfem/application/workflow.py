@@ -1181,10 +1181,12 @@ class WorkbenchWorkflow:
 
     def _poll_mesh_jobs(self) -> None:
         for event in self.mesh_task_manager.poll():
-            if event.kind == "failed":
-                plan_shelf(self).job_failed(event.message)
+            if event.kind in ("failed", "cancelled"):
+                plan_shelf(self).job_failed(event.message if event.kind == "failed" else event.payload)
             record = self.project.mesh_records.get(event.job_id)
-            if record is None:
+            if record is None:                  # deleted while it ran
+                if event.kind not in ("started", "progress", "cancelling"):
+                    self._mesh_submissions.pop(event.job_id, None)
                 continue
             submission = self._mesh_submissions.get(record.id)
             review_pending = event.kind == "completed" and submission is not None and submission.candidate_review is not None
@@ -4199,6 +4201,8 @@ class WorkbenchWorkflow:
             imported=imported,
             read_only=read_only,
         )
+        plan_shelf(self).clear()
+        self.__dict__.setdefault("_mesh_submissions", {}).clear()       # their manager is gone, no event comes for them
         self._active_loading_hash = _loading_hash(project)
         self._inspection_mesh = None
         self._geometry_scene_cache = None

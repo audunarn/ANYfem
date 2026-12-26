@@ -351,7 +351,7 @@ def test_new_project_and_close_cancel_the_worker(window, qapp, held):
     assert held[0].cancelled
 
 
-def test_a_mesh_made_after_the_view_reuses_its_plan_and_an_edit_does_not(window, qapp):
+def test_a_mesh_made_after_the_view_reuses_its_plan_and_after_an_edit_its_steps(window, qapp):
     crossing(window)
     window._model_colour_actions["intersections"].trigger()
     wait(qapp, lambda: window._intersection_view._done)
@@ -364,4 +364,29 @@ def test_a_mesh_made_after_the_view_reuses_its_plan_and_an_edit_does_not(window,
     record = window.generate_mesh_async(1.)
     wait(qapp, lambda: window.project.mesh_records[record.id].status not in ("running", "queued"))
     used.append(window.project.mesh_records[record.id].summary["execution"]["intersections"])
-    assert used == ["reused", "reused", "calculated"]
+    assert used[:2] == ["reused", "reused"] and used[2].startswith("calculated (")
+
+
+def test_opening_a_project_forgets_the_steps_and_the_abandoned_jobs(window, qapp):
+    """Also the same project again: its document id is the same."""
+    from anyfem.plan_handover import PlanPacket, plan_shelf
+    crossing(window)
+    shelf = plan_shelf(window); request = shelf.request(window.project)
+    late = PlanPacket(request.working_id, None, None, steps=b"steps")
+    shelf.offer(late); assert shelf.request(window.project).steps == b"steps"
+    window._mesh_submissions["abandoned"] = request
+    window._set_project(window.project)
+    assert not window._mesh_submissions
+    shelf.offer(late)                                    # a worker that was still running
+    after = plan_shelf(window).request(window.project)
+    assert after.steps is None and after.working_id != request.working_id
+
+
+def test_a_mesh_record_deleted_while_it_runs_keeps_no_submission(window, qapp):
+    crossing(window)
+    record = window.generate_mesh_async(1.)
+    assert record.id in window._mesh_submissions
+    with window.session.transaction("delete mesh", solver_affecting=False):
+        window.project.mesh_records.pop(record.id)
+    wait(qapp, lambda: record.id not in window._mesh_submissions)
+    assert record.id not in window.project.mesh_records

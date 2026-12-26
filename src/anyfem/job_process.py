@@ -175,6 +175,7 @@ def dumps_spooled(value: Any, *, cancelled: Any = None) -> BoundedSpool:
     spool = BoundedSpool(_MAX_TRANSFER_BYTES, _SPOOL_MEMORY_BYTES, cancelled)
     try:
         _TransportPickler(spool, protocol=pickle.HIGHEST_PROTOCOL).dump(value)
+        spool.rewind()                          # a full disk shows here, before anything of the message is sent
     except BaseException:
         spool.close()
         raise
@@ -1293,36 +1294,46 @@ def _worker_main(
                 remote_type="ResultTransferError",
             )
 
-        try:
-            data = dumps_spooled(("result", result), cancelled=cancelled)
-            result_kind="result"
-        except TransportSpoolError as error:
-            raise transfer_failure(error) from error
-        except Exception:
-            # A completed result can hold live solver objects that refuse
-            # pickle by contract (the qualified S3 V2D shells block
-            # python_pickle_restart pending a successor gate).  The solve is
-            # done; only the transfer needs a supported route.  The result is
-            # encoded through its supported plain-data APIs instead of
-            # pickling the live objects; anything without such a route
-            # fails below with the same structured transfer error as before.
-            from .result_transport import encode_result_stream
-
-            progress("preparing the completed result for transfer")
+        def packed(result):
             try:
-                data = encode_result_stream(
-                    result, lambda envelope: dumps_spooled(
-                        ("encoded_result", envelope), cancelled=cancelled)
-                )
-                result_kind="encoded_result"
+                data = dumps_spooled(("result", result), cancelled=cancelled)
+                return data, "result"
             except TransportSpoolError as error:
                 raise transfer_failure(error) from error
-            except Exception as error:
-                raise WorkerProcessError(
-                    f"the result could not be transferred to the application: "
-                    f"{type(error).__name__}: {error}",
-                    remote_type="ResultTransferError",
-                ) from error
+            except Exception:
+                # A completed result can hold live solver objects that refuse
+                # pickle by contract (the qualified S3 V2D shells block
+                # python_pickle_restart pending a successor gate).  The solve is
+                # done; only the transfer needs a supported route.  The result is
+                # encoded through its supported plain-data APIs instead of
+                # pickling the live objects; anything without such a route
+                # fails below with the same structured transfer error as before.
+                from .result_transport import encode_result_stream
+
+                progress("preparing the completed result for transfer")
+                try:
+                    data = encode_result_stream(
+                        result, lambda envelope: dumps_spooled(
+                            ("encoded_result", envelope), cancelled=cancelled)
+                    )
+                    return data, "encoded_result"
+                except TransportSpoolError as error:
+                    raise transfer_failure(error) from error
+                except Exception as error:
+                    raise WorkerProcessError(
+                        f"the result could not be transferred to the application: "
+                        f"{type(error).__name__}: {error}",
+                        remote_type="ResultTransferError",
+                    ) from error
+
+        try:
+            data, result_kind = packed(result)
+        except WorkerProcessError as error:
+            # What a result only carries to make a later job faster must not cost the result.
+            lighter = getattr(result, "without_cache", None)
+            if error.remote_type != "ResultTransferError" or not callable(lighter):
+                raise
+            data, result_kind = packed(lighter())
         with transport_lock:
             if transport_failed:
                 data.close()

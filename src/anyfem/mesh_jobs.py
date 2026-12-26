@@ -25,7 +25,7 @@ from .job_process import WorkerProcessError, run_in_worker_process
 from .jobs import _resolve_executor
 from .mesh_controls import MeshControls, StructuredMeshControls
 from .mesh_numbering import MeshNumbering, number_full_mesh
-from .plan_handover import PlanHandover, PlanPacket, PlanRequest
+from .plan_handover import PROOF_FAILED, PlanHandover, PlanPacket, PlanRequest
 
 __all__ = [
     "clone_mesh_for_job",
@@ -740,9 +740,10 @@ class MeshTaskManager:
                     )
                     result = replace(result, execution=execution)
         except BaseException as error:  # noqa: BLE001 - retained as diagnostics
-            if _is_cancelled(cancellation):
+            if _is_cancelled(cancellation):     # the payload says so if a saved plan failed at the same moment
                 self._events.put(
-                    MeshJobEvent(job_id, "cancelled", "mesh generation cancelled")
+                    MeshJobEvent(job_id, "cancelled", "mesh generation cancelled",
+                                 str(error) if PROOF_FAILED in str(error) else None)
                 )
             else:
                 diagnostic = (
@@ -1236,6 +1237,10 @@ class _MeshTransport:
     retained_element_ids: tuple[int, ...] = ()
     mesh_input_hash: str = ""
     intersection_plan: PlanPacket | None = None
+
+    def without_cache(self):
+        """For :mod:`anyfem.job_process`, when the complete result cannot be sent."""
+        return replace(self, intersection_plan=None)
 
 
 def mesh_job_entry(*, project, progress, cancellation_token, settings, model_hash):
