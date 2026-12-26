@@ -7,7 +7,8 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ..plate_panels import CURVE_POINTS, Panel, PanelSet, _cross, _dot, _unit, curve_points, divided_plates, find_panels
+from ..plate_panels import (CURVE_POINTS, Panel, PanelSet, _cross, _dot, _unit, curve_points, divided_plates, find_panels,
+                            place_tolerance, same_places)
 
 __all__ = ["PanelView", "describe_panel", "describe_plate", "panel_at", "panel_scene", "prepare_panel_view"]
 
@@ -66,12 +67,14 @@ def _line_kind(line):
 def _pack(found: PanelSet, arrangements) -> PanelView:
     rank = {kind: index for index, (kind, *_rest) in enumerate(LINE_LOOKS)}
     lines, polygons, owners, plates, whole = {}, [], [], [], {}
+    drawn = [[*(line for loop in panel.loops for line in loop), *panel.inside] for panel in found.panels]
+    places = iter(same_places([point for items in drawn for line in items for point in (
+        line.points[0], line.points[-1], line.points[len(line.points) // 2])], place_tolerance(arrangements)))
     for index, panel in enumerate(found.panels):
-        for line in (*(line for loop in panel.loops for line in loop), *panel.inside):
+        for line in drawn[index]:
             points, kind = line.points, _line_kind(line)
-            middle = points[len(points) // 2] if len(points) > 2 else ()
-            key = (*sorted(tuple(round(value, 6) + 0. for value in end) for end in (points[0], points[-1])),
-                   tuple(round(value, 5) + 0. for value in middle))
+            one, two, middle = next(places), next(places), next(places)
+            key = min(one, two), max(one, two), middle if len(points) > 2 else None
             known = lines.get(key)
             if known is None or rank[kind] < rank[known[0]]:
                 lines[key] = kind, _thinned(points), known[2] if known else set()

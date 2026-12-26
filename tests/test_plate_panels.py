@@ -33,7 +33,7 @@ def model():
 def points(project, places):
     geometry, found = project.geometry, []
     for place in places:
-        near = [number for number in geometry.vertices if np.allclose(geometry.vertex_position(number), place, atol=1e-9)]
+        near = [number for number in geometry.vertices if np.allclose(geometry.vertex_position(number), place, rtol=0., atol=1e-9)]
         found.append(near[0] if near else geometry.add_point(*place))
     return found
 
@@ -310,18 +310,41 @@ def test_beams_that_leave_one_point_together_are_no_continuation(end, role):
 
 
 def test_two_lines_of_the_plan_from_one_point_are_two_beams():
-    p = model(); plate(p, ((0, 0, 0), (40, 0, 0), (40, 2, 0), (0, 2, 0)))
-    high, low = beam(p, (0, 1, 0), (40, 1, 0), "girder"), beam(p, (0, 1, 0), (40, 1.00003, 0))
+    p = model(); plate(p, DECK)
+    high, low = beam(p, (0, 1, 0), (4, 1, 0), "girder"), beam(p, (0, 1, 0), (4, 1.000002, 0))
     found = panels(p); assert len(found.panels) == 3
     assert roles(found, high) == {"girder"} and roles(found, low) == {"stiffener"}
 
 
 def test_far_points_do_not_join_near_ones():
-    from anyfem.plate_panels import _same_places
+    from anyfem.plate_panels import same_places
     near = [(0., 0., 0.), (4e-7, 0., 0.), (5e-8, 0., 0.)]
     bridge = [(index * 8e-8, 50., index * 8e-8) for index in range(6)]
-    one, two, same, *_rest = _same_places(near + bridge, 1e-7)
+    one, two, same, *_rest = same_places(near + bridge, 1e-7)
     assert one == same != two
+    apart = [(x * 9e-8, y * 9e-8, 0.) for x, y in ((0, 1), (1, 3), (2, 0), (3, 2))]     # every two differ in x or y
+    assert len(set(same_places(apart, 1e-7))) == 4
+
+
+def test_beams_that_run_together_may_cross_elsewhere():
+    p = model(); g = p.geometry; plate(p, DECK); a, b, c, d, e, f = points(
+        p, ((0, 1, 0), (1, 1, 0), (2, 1.5, 0), (3, .5, 0), (2, .5, 0), (3, 1.5, 0)))
+    shared = g.add_line(a, b); one, two = [shared], [shared]
+    for lines, ends in ((one, (b, c, d)), (two, (b, e, f))):
+        lines += [g.add_line(*pair) for pair in zip(ends, ends[1:])]
+    for lines, name in ((one, "girder"), (two, "stiffener")):
+        g.add_member(tuple(lines)); p.edge_sections.update({edge: name for edge in lines[1:]})
+    p.edge_sections[shared] = "girder"
+    found = panels(p)
+    assert roles(found, one[1]) == {"girder"} and roles(found, two[1]) == {"stiffener"}
+
+
+def test_two_lines_close_to_each_other_are_both_drawn():
+    p = model(); plate(p, DECK)
+    for y in (1.00000003, 1.00000043):
+        beam(p, (0, y, 0), (4, y, 0))
+    found = panels(p); assert len(found.panels) == 3
+    assert sum(kind == "beam" for kind in found.line_kinds) == 2
 
 
 def test_an_unclear_role_is_not_said_to_be_similar_depth():

@@ -20,7 +20,7 @@ from itertools import combinations
 
 import numpy as np
 
-__all__ = ["GIRDER_DEPTH_RATIO", "KNUCKLE_COSINE", "Panel", "PanelLine", "PanelSet", "PanelSide", "divided_plates",
+__all__ = ["GIRDER_DEPTH_RATIO", "KNUCKLE_COSINE", "Panel", "PanelLine", "PanelSet", "PanelSide", "divided_plates", "place_tolerance", "same_places",
            "find_panels"]
 
 #: Plates at a smaller angle than this (20 degrees) form a knuckle, which may or may not hold a panel.
@@ -305,8 +305,12 @@ def _paths(arrangement, own, faces_of, beams, surfaces, flat_relations):
     return found
 
 
-def _same_places(points, tolerance):
-    """Numbers for points, equal for points within ``tolerance`` in every coordinate."""
+def place_tolerance(arrangements):
+    return max([1e-7, *(10 * float(item.world_tolerance) for item in arrangements.values())])
+
+
+def same_places(points, tolerance):
+    """Numbers for points, equal only for points within ``tolerance`` of one of them in every coordinate."""
     points = np.asarray(points, dtype=float).reshape(-1, 3)
     numbers, count = np.zeros(len(points), dtype=np.int64), 0
     while len(points):
@@ -319,6 +323,18 @@ def _same_places(points, tolerance):
         if found == count:
             break
         count = found
+    # Points may still hang together in a chain that is longer than the tolerance.
+    order = np.argsort(numbers, kind="stable")
+    starts = np.flatnonzero(np.diff(numbers[order], prepend=-1))
+    long = np.zeros(len(starts), dtype=bool)
+    if len(starts):
+        long = np.any(np.maximum.reduceat(points[order], starts) - np.minimum.reduceat(points[order], starts) > tolerance, axis=1)
+    for group in np.flatnonzero(long).tolist():
+        left = np.flatnonzero(numbers == group)
+        while len(left):
+            near = np.all(np.abs(points[left] - points[left[0]]) <= tolerance, axis=1)
+            numbers[left[near]] = count
+            left, count = left[~near], count + 1
     return numbers.tolist()
 
 
@@ -330,11 +346,12 @@ def _roles(beams, parts, surfaces):
     """
     found = defaultdict(set)
     for face, paths in parts.items():
-        positions, together = {}, {pair for path in paths for pair in combinations(sorted(path.members), 2)}
+        positions, together = {}, set()             # place, member, member of beams with a path in common there
         meeting = defaultdict(dict)                 # place -> member -> direction there, whether it goes on, edges
         for path in paths:
             if path.members:
                 points = path.line.points
+                together.update((place, *pair) for pair in combinations(sorted(path.members), 2) for place in path.ends)
                 for place, one, two in ((path.ends[0], points[0], points[1]), (path.ends[1], points[-1], points[-2])):
                     direction = _unit(tuple(b - a for a, b in zip(one, two)))
                     positions[place] = one
@@ -346,7 +363,8 @@ def _roles(beams, parts, surfaces):
         for place, members in meeting.items():
             for (one, (first, on, mine)), (two, (second, further, others)) in combinations(members.items(), 2):
                 # Along one line, or one beam that ends where the next one, in nearly the same direction, begins.
-                if (min(one, two), max(one, two)) in together or (first and second and not (on or further) and _dot(first, second) < -BEAMS_CONTINUE):
+                if (place, min(one, two), max(one, two)) in together or (
+                        first and second and not (on or further) and _dot(first, second) < -BEAMS_CONTINUE):
                     continue
                 deep, shallow = (beams.depth(edges, surfaces[face].normal(positions[place])) for edges in (mine, others))
                 roles = "equal", "equal"
@@ -534,8 +552,7 @@ def find_panels(project, geometry, plan, divided=None) -> PanelSet:
     contacts += [(contact.position, contact.face_ids, ()) for contact in plan.face_contacts]
     paths = [path for found in parts.values() for path in found]
     places = [point for path in paths for point in (path.line.points[0], path.line.points[-1], path.line.points[len(path.line.points) // 2])]
-    tolerance = max([1e-7, *(10 * float(item.world_tolerance) for item in arrangements.values())])
-    numbers = _same_places(places + [contact[0] for contact in contacts], tolerance) if places or contacts else []
+    numbers = same_places(places + [contact[0] for contact in contacts], place_tolerance(arrangements))
     for index, path in enumerate(paths):
         path.ends = tuple(numbers[3 * index:3 * index + 2])
         path.middle = None if len(path.line.points) == 2 else numbers[3 * index + 2]
