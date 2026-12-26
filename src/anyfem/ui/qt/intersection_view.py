@@ -138,6 +138,7 @@ class InternalIntersections(QObject):
         self._asked = False         # the button started it; with live calculation on every start is automatic
         self._with_panels = False   # the button asked: also the panels, whichever view is shown
         self._failed = False
+        self._failure = None        # why there is no result
         self._sections = self._started_sections = None      # what the panels were, or are being, found with
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -218,7 +219,7 @@ class InternalIntersections(QObject):
     @property
     def panels(self):
         """The panels on display (:class:`anyfem.presentation.panels.PanelView`), or None."""
-        found = self._current.panels if self._is_current() and self._settled() else None
+        found = self._current.panels if self._current is not None and self._is_current() and self._settled() else None
         return None if found is None or found.error else found
 
     def _is_current(self):
@@ -246,11 +247,25 @@ class InternalIntersections(QObject):
         return replace(self._current, panels=None, note=note)
 
     def _first_lines(self):
-        """What there is without a calculation: the shared edges and the lines that came with the project."""
+        """What there is without a calculation: the shared edges and the lines that came with the project.  It is built when the
+        view is opened, also after a calculation that failed before."""
         if self._current is None:
             shared = topology_intersections(self.app.project)
             self._saved = self._beside_project(shared)
             self._current = self._saved or shared
+            if self._failure is not None:
+                self._current = self._without_result()
+
+    def _has_saved(self):
+        """Whether lines came with the project; before the view is opened only whether there may be some."""
+        saved = getattr(self.app, "_saved_lines", None)
+        return self._saved is not None if self._current is not None else (
+            saved is not None and saved.follow(self.app.project, self.app.session.revision.model_hash) and saved.exists())
+
+    def _without_result(self):
+        note = ("Only shared edges are shown. The other crossings could not be calculated" if self._saved is None else
+                "Lines saved with the project. They could not be calculated again")
+        return replace(self._current, complete=False, panels=PanelView(error=self._failure), note=f"{note}: {self._failure}")
 
     def _beside_project(self, shared):
         """The lines saved with the project, if they are those of the present model."""
@@ -299,7 +314,7 @@ class InternalIntersections(QObject):
         else:
             self.lines()                        # first the present model, which drops an earlier request
             if self._done and self._failed:
-                self._done = self._failed = False           # try again
+                self._done, self._failed, self._failure = False, False, None                # try again
                 self._current = self._saved or topology_intersections(self.app.project)
             elif self._done and getattr(self._current.panels, "error", ""):
                 self._sections = None                       # the panels again; the lines stay
@@ -345,6 +360,7 @@ class InternalIntersections(QObject):
             self._retire_next()
         self._key = self._current = self._saved = None
         self._done = self._asked = self._failed = False
+        self._failure = None
         if not getattr(self.app, "_closing", False):
             self._report()
 
@@ -401,9 +417,7 @@ class InternalIntersections(QObject):
             return
         if isinstance(result, IntersectionSet):
             nothing = not result.complete and result.panels is None             # neither a plan nor a survey
-            if nothing:
-                self._first_lines()
-            if nothing and (self._done or self._saved is not None):
+            if nothing and (self._done or self._has_saved()):
                 self._fail("the crossings could not be calculated")             # the lines that are known stay
                 return
             if self._done and (self._current.complete or not result.complete):
@@ -414,15 +428,11 @@ class InternalIntersections(QObject):
             self._fail(result)
 
     def _fail(self, message):
-        panels = PanelView(error=str(message))
         if self._done:                      # the lines are known; only the panels were asked for
-            self._finish(replace(self._current, panels=panels))
+            self._finish(replace(self._current, panels=PanelView(error=str(message))))
             return
-        self._failed = True
-        self._first_lines()
-        note = ("Only shared edges are shown. The other crossings could not be calculated" if self._saved is None else
-                "Lines saved with the project. They could not be calculated again")
-        self._finish(replace(self._current, complete=False, panels=panels, note=f"{note}: {message}"))
+        self._failed, self._failure = True, str(message)
+        self._finish(None if self._current is None else self._without_result())
 
     def _finish(self, result):
         self._current, self._done, self._asked, self._with_panels = result, True, False, False

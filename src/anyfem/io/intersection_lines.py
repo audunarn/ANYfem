@@ -58,6 +58,9 @@ class SavedLines:
             return False
         return True
 
+    def exists(self) -> bool:
+        return lines_file(self.path).is_file()
+
     def load(self, project, model_hash, shared):
         return load_lines(self.path, self.model_hash, shared) if self.follow(project, model_hash) else None
 
