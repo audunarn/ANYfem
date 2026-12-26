@@ -36,6 +36,7 @@ class ShellChildEditorWindow(QtFemWindow):
     _locked = False  # class defaults: QtFemWindow.__init__ may run before the instance is configured
     _forced = False
     _outdated = False
+    calculates_ahead = False  # its jobs run in the parent's window, which this one does not see
 
     def __init__(self, parent_app: Any, definition_id: str, *, viewer_backend: str = "auto") -> None:
         definition = parent_app.project.submodels.get(definition_id)

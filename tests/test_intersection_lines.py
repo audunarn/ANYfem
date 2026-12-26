@@ -1,13 +1,13 @@
 """Lines of the Intersections view beside a saved project."""
+import hashlib
 import json
-import zipfile
 from dataclasses import replace
 
 import numpy as np
 import pytest
 
 from anyfem.document import DocumentSession
-from anyfem.io.intersection_lines import lines_file, load_lines, save_lines
+from anyfem.io.intersection_lines import MAGIC, SIZE_LIMIT, lines_file, load_lines, save_lines
 from anyfem.io.project_file import load_project, save_project
 from anyfem.model.project import Project
 from anyfem.presentation.intersections import IntersectionSet, geometry_intersections, topology_intersections
@@ -56,48 +56,61 @@ def test_lines_of_another_state_do_not_count(model, tmp_path):
     assert load_lines(tmp_path / "other.anyfem", "before", topology_intersections(model)) is None
 
 
-def rewritten(path, **changes):
-    with np.load(path) as data:
-        arrays = dict(data)
-    header = json.loads(arrays["header"].tobytes())
-    for name, value in changes.items():
-        if name in arrays:
-            arrays[name] = value
-        else:
-            header[name] = value
-    if "header" not in changes:
-        arrays["header"] = np.frombuffer(json.dumps(header).encode(), dtype=np.uint8)
-    with open(path, "wb") as stream:
-        np.savez(stream, **arrays)
+def parts(path):
+    rest = lines_file(path).read_bytes()[len(MAGIC) + 32:]
+    end = 8 + int.from_bytes(rest[:8], "little")
+    header = json.loads(rest[8:end]); number = sum(header[name] for name in ("plate_lines", "beam_lines", "unknown_edges")) + 2
+    return header, np.frombuffer(rest, "<i8", number, end), np.frombuffer(rest[end + 8 * number:], "<f8")
+
+
+def rewritten(path, header, sizes, points):
+    """The file with other contents and the right checksum, as somebody could make it."""
+    header = header if isinstance(header, bytes) else json.dumps(header).encode()
+    rest = len(header).to_bytes(8, "little") + header + np.asarray(sizes, "<i8").tobytes() + np.asarray(points, "<f8").tobytes()
+    lines_file(path).write_bytes(MAGIC + hashlib.sha256(rest).digest() + rest)
 
 
 @pytest.mark.parametrize("change", [
-    {"schema": "other"}, {"complete": 1}, {"note": None}, {"header": np.frombuffer(b"[1, 2]", dtype=np.uint8)},
-    {"header": np.frombuffer(b"\xff{", dtype=np.uint8)}, {"header": np.frombuffer(b"[" * 100000, dtype=np.uint8)},
-    {"plate_lines": np.zeros((2, 2))}, {"plate_lines": np.full((2, 3), np.nan)}, {"points": np.array(["a"])},
-    {"plate_lines_sizes": np.array([1], dtype=np.int64)}, {"plate_lines_sizes": np.array([-5, 7], dtype=np.int64)},
-    {"beam_lines_sizes": np.array([10**9], dtype=np.int64)}, {"points": np.array([{}], dtype=object)}])
-def test_a_file_with_wrong_contents_does_not_count(model, tmp_path, change):
+    {"complete": 1}, {"note": None}, {"model_hash": "other"}, {"plate_lines": 0}, {"plate_lines": -1}, {"plate_lines": 1.0},
+    {"plate_lines": True}, {"plate_lines": 10 ** 30}, {"beam_lines": 10 ** 6}, {"plate_lines": None}])
+def test_a_header_with_wrong_contents_does_not_count(model, tmp_path, change):
     path = tmp_path / "m.anyfem"; shared = topology_intersections(model); save_lines(path, "hash", geometry_intersections(model))
-    assert load_lines(path, "hash", shared) is not None
-    rewritten(lines_file(path), **change); assert load_lines(path, "hash", shared) is None
+    header, sizes, points = parts(path); rewritten(path, header, sizes, points); assert load_lines(path, "hash", shared) is not None
+    rewritten(path, {**header, **change}, sizes, points); assert load_lines(path, "hash", shared) is None
+    rewritten(path, {k: v for k, v in header.items() if k not in change}, sizes, points); assert load_lines(path, "hash", shared) is None
 
 
-def test_a_damaged_or_huge_file_does_not_count(model, tmp_path, monkeypatch):
+@pytest.mark.parametrize("header", [b"", b"[1, 2]", b"\xff{", b"[" * 60000, b"{}", b" " * 70000],
+                         ids=["empty", "list", "no text", "deep", "no names", "long"])
+def test_a_header_that_is_none_does_not_count(model, tmp_path, header):
+    path = tmp_path / "m.anyfem"; save_lines(path, "hash", geometry_intersections(model)); _, sizes, points = parts(path)
+    rewritten(path, header, sizes, points); assert load_lines(path, "hash", topology_intersections(model)) is None
+
+
+def test_sizes_and_points_that_do_not_fit_do_not_count(tmp_path):
+    shared, line = IntersectionSet(), np.arange(6.).reshape(2, 3)
+    path = tmp_path / "m.anyfem"; save_lines(path, "hash", replace(shared, plate_lines=(line,) * 4)); header, sizes, points = parts(path)
+    assert load_lines(path, "hash", shared) is not None and sizes.tolist() == [2, 2, 2, 2, 0, 0]
+    for wrong in ([2 ** 62, 2 ** 62, 2 ** 62, 2 ** 62 + 8, 0, 0], [2, 2, 2, 1, 1, 0], [2, 2, 2, 3, -1, 0], [2, 2, 2, 4, 0, 0], [2, 2, 2, 0, 0, 2],
+                  [2, 2, 2, 2, 0], [2, 2, 2, 2, 0, 0, 0]):
+        rewritten(path, header, wrong, points); assert load_lines(path, "hash", shared) is None, wrong
+    for wrong in (points[:-1], points[:-3], np.append(points, 1.), np.where(points == 3, np.nan, points), np.where(points == 3, np.inf, points)):
+        rewritten(path, header, sizes, wrong); assert load_lines(path, "hash", shared) is None
+
+
+def test_a_damaged_or_huge_file_does_not_count(model, tmp_path):
     path = tmp_path / "m.anyfem"; shared = topology_intersections(model); save_lines(path, "hash", geometry_intersections(model))
     file = lines_file(path); good = file.read_bytes()
-    for size in (0, 10, len(good) // 2, len(good) - 30):
+    for size in (0, 10, 70, len(good) // 2, len(good) - 1):
         file.write_bytes(good[:size]); assert load_lines(path, "hash", shared) is None
-    changed = 0
-    for position in range(0, len(good), 97):
+    for position in range(0, len(good), 13):
         file.write_bytes(good[:position] + bytes([good[position] ^ 255]) + good[position + 1:])
-        load_lines(path, "hash", shared); changed += 1               # nothing is raised
-    assert changed > 20
+        assert load_lines(path, "hash", shared) is None
     file.unlink(); file.mkdir(); assert load_lines(path, "hash", shared) is None and not save_lines(path, "hash", shared)
     file.rmdir(); file.write_bytes(good); assert load_lines(path, "hash", shared) is not None
-    with zipfile.ZipFile(file, "a", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("more.npy", bytes(65 * 1024 * 1024))
-    assert file.stat().st_size < 1024 * 1024 and load_lines(path, "hash", shared) is None
+    header, sizes, points = parts(path); rewritten(path, header, sizes, np.zeros(SIZE_LIMIT // 8)); assert load_lines(path, "hash", shared) is None
+    assert not save_lines(path, "hash", replace(shared, plate_lines=(np.zeros((SIZE_LIMIT // 24, 3)),)))
+    assert not save_lines(path, "hash", replace(shared, note="x" * 70000))
 
 
 def test_an_empty_set_is_a_result_too(tmp_path):

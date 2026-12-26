@@ -441,7 +441,7 @@ def saved_crossing(window, held, qapp, path):
     crossing(window); window._intersection_controller().calculate(); window.set_model_colour_mode("intersections")
     wait(qapp, lambda: held, 5)
     window._intersection_view._received(held[0], geometry_intersections(window.project)); assert len(joints(window)) == 1
-    window.save_project(path=str(path)); window.new_project(); assert not joints(window)
+    window.save_project(path=str(path)); window.set_model_colour_mode("default"); window.new_project(); assert not joints(window)
     held.clear(); window.open_project(str(path))
 
 
@@ -456,7 +456,7 @@ def test_an_opened_project_shows_its_saved_lines_at_once(window, qapp, held, tmp
     assert len(joints(window)) == 1 and "saved with the project" in note(window)
     assert ("Calculate now" in note(window)) == (not live) and not window.session.dirty
     window.save_project(path=str(tmp_path / "b.anyfem"))                # not calculated yet: the lines go along
-    assert list(tmp_path.glob("b*/intersections.npz"))
+    assert list(tmp_path.glob("b*/intersections.lines"))
     if live:
         wait(qapp, lambda: held, 5)
     else:
@@ -552,5 +552,42 @@ def test_a_real_calculation_ahead_leaves_no_waiting_worker(window, qapp, ahead):
 
 def test_saved_lines_go_along_to_a_new_name_before_they_were_looked_at(window, qapp, held, tmp_path):
     saved_crossing(window, held, qapp, tmp_path / "a.anyfem")
-    window.save_project(path=str(tmp_path / "b.anyfem")); window.new_project(); window.open_project(str(tmp_path / "b.anyfem"))
+    assert window._intersection_view._key is None
+    window.save_project(path=str(tmp_path / "b.anyfem"))
+    for file in tmp_path.glob("a*/intersections.lines"):
+        file.unlink()                                                   # this window looks beside the new name now
+    window.save_project(path=str(tmp_path / "c.anyfem")); assert window._intersection_view._key is None
     window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1
+    for name in "bc":
+        window.set_model_colour_mode("default"); window.new_project(); window.open_project(str(tmp_path / f"{name}.anyfem"))
+        window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1
+
+
+def test_saved_lines_stay_when_a_section_gets_another_thickness(window, qapp, held, tmp_path):
+    from anyfem.model.sections import PlateSection
+    from anyfem.presentation.intersections import geometry_intersections
+    def section(thickness):
+        with window.session.transaction("thickness"):
+            window.project.plate_sections["P"] = PlateSection("P", thickness, "steel")
+            for face in window.project.geometry.faces:
+                if window.project.face_sections.get(face) != "P":
+                    window.project.face_sections[face] = "P"
+    window.panels["Visualization"].live_intersections.click(); crossing(window); section(.01)
+    window._intersection_view.calculate(); window.set_model_colour_mode("intersections"); wait(qapp, lambda: held, 5)
+    window._intersection_view._received(held[0], geometry_intersections(window.project)); window.save_project(path=str(tmp_path / "a.anyfem"))
+    window.new_project(); window.open_project(str(tmp_path / "a.anyfem")); window.set_model_colour_mode("intersections")
+    before = window.session.revision.model_hash; section(.02); assert window.session.revision.model_hash != before
+    window.show_geometry(); assert len(joints(window)) == 1 and "saved with the project" in note(window)
+    window.save_project(); window.new_project(); window.open_project(str(tmp_path / "a.anyfem"))
+    window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1
+
+
+def test_a_job_that_starts_just_before_the_calculation_ahead_goes_first(window, qapp, ahead, monkeypatch):
+    launched = []; monkeypatch.setattr(ahead, "_launch", lambda worker: launched.append(worker) or worker)
+    monkeypatch.setattr(InternalIntersections, "DELAY_MS", 10 ** 6)
+    crossing(window); wait(qapp, lambda: ahead._timer.isActive(), 5); assert ahead._hidden and not launched
+    ahead._watch.stop()
+    with monkeypatch.context() as patch:
+        patch.setattr(type(window.mesh_task_manager), "busy", property(lambda self: True))
+        ahead._timer.stop(); ahead._start(); assert not launched and not ahead.running
+    ahead._start(); assert len(launched) == 1; ahead.worker = None

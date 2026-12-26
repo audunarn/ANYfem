@@ -93,12 +93,14 @@ class InternalIntersections(QObject):
 
     With live calculation on, it also starts while another view is shown, some time after the last edit, so that the lines
     are there when they are wanted.  A mesh or solve job goes first: it stops such a calculation, whose steps are kept.
+    Once the view is shown the calculation is its own, and goes on beside a job.
 
     With live calculation on, one more worker process is started ahead for the next edit.  It holds no model, does one
     calculation like any other, and is given up when the view has not calculated for a while.
 
     The lines of a finished calculation are saved beside the project.  An opened project shows them at once, until its own
-    calculation is done; with live calculation off they stay.
+    calculation is done; with live calculation off they stay.  Lines depend on the geometry and the beam edges alone, so when
+    a section gets another thickness they are still those of the model, whether they were calculated or came with the project.
 
     The Panels view shows the same result.  Its panels also depend on the plate and beam sections, the lines do not:
     after a change of these the lines stay, and the worker finds the panels again with the plan that is kept.
@@ -143,7 +145,7 @@ class InternalIntersections(QObject):
         self._seen = None, 0.       # an edited model, and when it was seen
         self._watch = QTimer(self)
         self._watch.timeout.connect(self._look)
-        if self.WATCH_MS:
+        if self.WATCH_MS and getattr(app, "calculates_ahead", True):
             self._watch.start(self.WATCH_MS)
 
     def _model_key(self):
@@ -167,6 +169,10 @@ class InternalIntersections(QObject):
     def _shown(self):
         return getattr(self.app, "_model_colour_mode", None) in PLAN_MODES and self.app._view_mode == "geometry"
 
+    def _job_running(self):
+        app = self.app
+        return app.mesh_job_running or app.job_manager.active_job_id is not None or bool(app.job_manager.queued)
+
     def _look(self):
         """Start ahead for a model that has been left alone for a while; a view that is shown starts on its own."""
         app = self.app
@@ -175,7 +181,7 @@ class InternalIntersections(QObject):
             return
         if not self.live or self._shown():
             return
-        if app.mesh_job_running or app.job_manager.active_job_id is not None or app.job_manager.queued:
+        if self._job_running():
             if self.running:
                 self._stop()
                 self._report()
@@ -248,8 +254,8 @@ class InternalIntersections(QObject):
             found = self._current if self._done and not self._failed else self._saved
         else:                                   # not looked at since the project was opened
             found = None if before is None else load_lines(before, model, IntersectionSet())
-        if found is not None:
-            save_lines(path, model, found)
+        if found is not None and save_lines(path, model, found) and not self._is_current():
+            self.app._saved_lines_path = path   # the open project has another place now
 
     @property
     def live(self):
@@ -338,6 +344,9 @@ class InternalIntersections(QObject):
         if getattr(self.app, "_model_colour_mode", None) not in PLAN_MODES and not self._hidden:
             self._asked = self._with_panels = False
             self._report()                      # shown again, the view starts anew or waits for the button
+            return
+        if self._hidden and not self._shown() and self._job_running():
+            self._report()                      # a job came first; ``_look`` starts again after it
             return
         if _mouse_buttons() != Qt.NoButton:
             self._timer.start(self.RETRY_MS)
