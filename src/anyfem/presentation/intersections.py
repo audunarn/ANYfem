@@ -192,7 +192,7 @@ def geometry_intersections(project, handover=None) -> IntersectionSet:
     if curved:
         found = handover.survey(geometry, operands, policy)
         if found is not None:
-            return _with_refusals(geometry, _from_plan(geometry, found, topology_intersections(project)), found.refused)
+            return _with_refusals(geometry, _from_plan(geometry, found, topology_intersections(project)), found)
     try:
         plan = handover.plan(geometry, operands, policy)
     except GeometryError as error:
@@ -201,7 +201,7 @@ def geometry_intersections(project, handover=None) -> IntersectionSet:
             return replace(shared, note=f"Only shared edges are shown. The other crossings could not be calculated: {error}")
         # Without a refused crossing the reason concerns meshing only, such as a warped plate that nothing meets.
         found = _from_plan(geometry, plan, shared)
-        return _with_refusals(geometry, found, plan.refused)
+        return _with_refusals(geometry, found, plan)
     found = _from_plan(geometry, plan, topology_intersections(project))
     if curved:                                  # a planning mode without the survey
         found = replace(found, complete=False, note=". ".join(filter(None, (
@@ -219,9 +219,10 @@ def _has_nurbs_face(geometry):
 REFUSALS_NAMED = 3
 
 
-def _with_refusals(geometry, found, refused):
-    """Say which crossings are unknown, if any, and outline their plates."""
-    if not refused:
+def _with_refusals(geometry, found, survey):
+    """Say which crossings are unknown or only approximate, if any, and outline the plates of the unknown ones."""
+    refused, approximate = survey.refused, getattr(survey, "approximate", ())
+    if not refused and not approximate:
         return found
 
     def name(kind, number):
@@ -230,15 +231,23 @@ def _with_refusals(geometry, found, refused):
         edges = sorted({use.edge_id for use in geometry.member_edge_uses.values() if use.member_id == number})
         return "beam on edge " + ", ".join(map(str, edges))         # the member itself may be of this copy only
 
-    lines = [" with ".join(name(*operand) for operand in item.operands) +
-             (" (they overlap in one plane)" if "positive-area overlap" in item.reason else f" ({item.reason})")
-             for item in refused]
-    more = len(lines) - REFUSALS_NAMED
+    def pair(item):
+        return " with ".join(name(*operand) for operand in item.operands)
+
+    def some(lines):
+        more = len(lines) - REFUSALS_NAMED
+        return "; ".join(lines[:REFUSALS_NAMED]) + (f"; and {more} more" if more > 0 else "")
+
+    notes = []
+    if refused:
+        notes.append("Crossings not calculated: " + some([pair(item) + (
+            " (they overlap in one plane)" if "positive-area overlap" in item.reason else f" ({item.reason})") for item in refused]))
+    if approximate:
+        notes.append("Crossings that are approximate, and may be incomplete: " + some(list(map(pair, approximate))))
     faces = {number for item in refused for kind, number in item.operands if kind == "face"}
     edges = {use.edge: None for face in sorted(faces) for loop in (geometry.faces[face].loop, *geometry.faces[face].holes)
              for use in loop}
-    note = "Crossings not calculated: " + "; ".join(lines[:REFUSALS_NAMED]) + (f"; and {more} more" if more > 0 else "")
-    return replace(found, complete=False, note=". ".join(filter(None, (note, found.note))), unknown_edges=tuple(
+    return replace(found, complete=False, note=". ".join(filter(None, (*notes, found.note))), unknown_edges=tuple(
         np.asarray(geometry.sample_edge(edge, np.linspace(0., 1., CURVE_SAMPLES)), dtype=float) for edge in edges))
 
 

@@ -858,6 +858,25 @@ def test_a_crossing_with_a_nurbs_plate_is_never_missing_without_a_word(more):
     assert geometry_intersections(far).complete
 
 
+def test_approximate_crossings_are_named_and_not_outlined(monkeypatch):
+    from types import SimpleNamespace
+    survey = anygeometry.survey_intersections; made = Project("bulge"); sagging(made.geometry)
+    first, second = sorted(made.geometry.faces)[0], plate(made, ((-.9, -.9, 0), (.9, -.9, 0), (.9, .9, 0), (-.9, .9, 0)))
+
+    def approximate(count, refused):
+        item = SimpleNamespace(operands=(("face", first), ("face", second)), reason="NURBS")
+
+        def found(*args, **options):
+            result = survey(*args, **options); names = {field: getattr(result, field) for field in result.__dataclass_fields__}
+            return SimpleNamespace(**names | {"approximate": (item,) * count, "refused": (item,) * refused})
+        monkeypatch.setattr(anygeometry, "survey_intersections", found)
+        return geometry_intersections(made)
+    words = "Crossings that are approximate, and may be incomplete: "; pair = f"face {first} with face {second}"
+    found = approximate(1, 0); assert found.note == words + pair and not found.complete and not found.unknown_edges
+    found = approximate(5, 1); assert found.note == f"Crossings not calculated: {pair} (NURBS). {words}{pair}; {pair}; {pair}; and 2 more"
+    assert found.unknown_edges and not approximate(0, 0).note
+
+
 def test_without_the_survey_a_nurbs_plate_is_never_called_complete(monkeypatch):
     made = Project("bulge"); sagging(made.geometry); plate(made, ((-.9, -.9, 0), (.9, -.9, 0), (.9, .9, 0), (-.9, .9, 0)))
     monkeypatch.setattr(anygeometry, "survey_intersections", lambda *_a, **_o: (_ for _ in ()).throw(anygeometry.GeometryError("mode")))
