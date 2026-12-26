@@ -24,6 +24,7 @@ from ..mesh_jobs import (
     mesh_semantic_hash,
 )
 from ..io.decks import export_calculix_deck
+from ..io.intersection_lines import lines_key
 from ..io.project_file import load_project, project_from_dict, save_project
 from ..io.recovery import (
     ProjectLock, discover_recoveries, load_recovery, write_autosave,
@@ -4215,7 +4216,8 @@ class WorkbenchWorkflow:
             read_only=read_only,
         )
         plan_shelf(self).clear()
-        self._saved_lines_path = path
+        # Where the lines of the Intersections view may be, and for which state of the model.
+        self._saved_lines = None if path is None else (path, self.session.revision.model_hash, lines_key(project))
         self.__dict__.setdefault("_mesh_submissions", {}).clear()       # their manager is gone, no event comes for them
         self._active_loading_hash = _loading_hash(project)
         self._inspection_mesh = None

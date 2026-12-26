@@ -563,7 +563,8 @@ def test_saved_lines_go_along_to_a_new_name_before_they_were_looked_at(window, q
         window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1
 
 
-def test_saved_lines_stay_when_a_section_gets_another_thickness(window, qapp, held, tmp_path):
+@pytest.mark.parametrize("seen", ["before", "after", "after saving"])
+def test_saved_lines_stay_when_a_section_gets_another_thickness(window, qapp, held, tmp_path, seen):
     from anyfem.model.materials import steel
     from anyfem.model.sections import PlateSection
     from anyfem.presentation.intersections import geometry_intersections
@@ -577,10 +578,14 @@ def test_saved_lines_stay_when_a_section_gets_another_thickness(window, qapp, he
     section(.01)
     window._intersection_view.calculate(); window.set_model_colour_mode("intersections"); wait(qapp, lambda: held, 5)
     window._intersection_view._received(held[0], geometry_intersections(window.project)); window.save_project(path=str(tmp_path / "a.anyfem"))
-    window.new_project(); window.open_project(str(tmp_path / "a.anyfem")); window.set_model_colour_mode("intersections")
+    window.set_model_colour_mode("default"); window.new_project(); window.open_project(str(tmp_path / "a.anyfem"))
+    if seen == "before":
+        window.set_model_colour_mode("intersections")
     before = window.session.revision.model_hash; section(.02); assert window.session.revision.model_hash != before
-    window.show_geometry(); assert len(joints(window)) == 1 and "saved with the project" in note(window)
-    window.save_project(); window.new_project(); window.open_project(str(tmp_path / "a.anyfem"))
+    if seen == "after saving":
+        window.save_project(); section(.03)
+    window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1 and "saved with the project" in note(window)
+    window.save_project(); window.set_model_colour_mode("default"); window.new_project(); window.open_project(str(tmp_path / "a.anyfem"))
     window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1
 
 
@@ -593,3 +598,22 @@ def test_a_job_that_starts_just_before_the_calculation_ahead_goes_first(window, 
         patch.setattr(type(window.mesh_task_manager), "busy", property(lambda self: True))
         ahead._timer.stop(); ahead._start(); assert not launched and not ahead.running
     ahead._start(); assert len(launched) == 1; ahead.worker = None
+
+
+def test_no_waiting_worker_starts_beside_a_job_in_another_view(window, ahead, monkeypatch):
+    launched = []; monkeypatch.setattr(ahead, "_launch", lambda worker: launched.append(worker) or worker); ahead._watch.stop()
+    with monkeypatch.context() as patch:
+        patch.setattr(type(window.mesh_task_manager), "busy", property(lambda self: True))
+        ahead._prepare(); assert not launched and ahead._next is None
+    ahead._prepare(); assert len(launched) == 1; ahead._next = None
+
+
+def test_another_thickness_starts_the_quiet_time_again(window, qapp, held, ahead, monkeypatch):
+    from anyfem.model.sections import PlateSection
+    now = [100.]; monkeypatch.setattr("anyfem.ui.qt.intersection_view.monotonic", lambda: now[0])
+    monkeypatch.setattr(InternalIntersections, "QUIET_S", 2.); ahead._watch.stop(); crossing(window)
+    ahead._look(); now[0] += 1.9; ahead._look()
+    window.run(cmd.AddPlateSection(PlateSection("P", .01, next(iter(window.project.materials)))))
+    now[0] += .2; ahead._look(); assert ahead._key is None
+    now[0] += 1.9; ahead._look(); assert ahead._key is None
+    now[0] += .2; ahead._look(); assert ahead._hidden and ahead.running

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from anyfem.document import DocumentSession
-from anyfem.io.intersection_lines import MAGIC, SIZE_LIMIT, lines_file, load_lines, save_lines
+from anyfem.io.intersection_lines import LINES_LIMIT, MAGIC, SIZE_LIMIT, lines_file, load_lines, save_lines
 from anyfem.io.project_file import load_project, save_project
 from anyfem.model.project import Project
 from anyfem.presentation.intersections import IntersectionSet, geometry_intersections, topology_intersections
@@ -116,3 +116,23 @@ def test_a_damaged_or_huge_file_does_not_count(model, tmp_path):
 def test_an_empty_set_is_a_result_too(tmp_path):
     assert save_lines(tmp_path / "m.anyfem", "hash", IntersectionSet())
     same(load_lines(tmp_path / "m.anyfem", "hash", IntersectionSet()), IntersectionSet())
+
+
+def test_more_lines_than_a_window_can_draw_at_once_are_not_kept(tmp_path, monkeypatch):
+    path, line = tmp_path / "m.anyfem", np.arange(6.).reshape(2, 3); shared = IntersectionSet()
+    for many in (dict(plate_lines=(line,) * (LINES_LIMIT + 1)), dict(points=np.zeros((LINES_LIMIT + 1, 3))),
+                 dict(beam_lines=(line,) * LINES_LIMIT, plate_points=np.zeros((1, 3)))):
+        found = replace(shared, **many); assert not save_lines(path, "hash", found)
+        with monkeypatch.context() as patch:
+            patch.setattr("anyfem.io.intersection_lines.LINES_LIMIT", 10 ** 6); assert save_lines(path, "hash", found)
+        assert load_lines(path, "hash", shared) is None
+    assert save_lines(path, "hash", replace(shared, plate_lines=(line,) * LINES_LIMIT))
+    assert len(load_lines(path, "hash", shared).plate_lines) == LINES_LIMIT
+
+
+def test_only_an_ordinary_file_is_opened(tmp_path, monkeypatch):
+    """A pipe without a writer would never open."""
+    path = tmp_path / "m.anyfem"; save_lines(path, "hash", IntersectionSet()); assert load_lines(path, "hash", IntersectionSet()) is not None
+    monkeypatch.setattr("anyfem.io.intersection_lines.S_ISREG", lambda mode: False)
+    monkeypatch.setattr("builtins.open", lambda *given, **named: pytest.fail("opened"))
+    assert load_lines(path, "hash", IntersectionSet()) is None

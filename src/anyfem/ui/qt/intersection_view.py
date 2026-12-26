@@ -11,6 +11,7 @@ from PySide6.QtGui import QGuiApplication
 from ...presentation.colour_modes import PLAN_MODES
 from ...presentation.intersections import IntersectionSet, SharedIntersections, topology_intersections
 from ...presentation.panels import PanelView
+from ...io.intersection_lines import lines_key, load_lines, same_lines, save_lines
 from ...plan_handover import PlanPacket, plan_shelf
 from ...structural_preparation import StructuralPreparationError
 from .geometry_cleaner import DiagnosisWorker, _retain_worker, connect_worker_shutdown
@@ -93,6 +94,7 @@ class InternalIntersections(QObject):
 
     With live calculation on, it also starts while another view is shown, some time after the last edit, so that the lines
     are there when they are wanted.  A mesh or solve job goes first: it stops such a calculation, whose steps are kept.
+    That is looked at every ``WATCH_MS``; a calculation that is done before that keeps its result.
     Once the view is shown the calculation is its own, and goes on beside a job.
 
     With live calculation on, one more worker process is started ahead for the next edit.  It holds no model, does one
@@ -142,16 +144,14 @@ class InternalIntersections(QObject):
             timer.setSingleShot(True)
             timer.timeout.connect(action)
         self._hidden = False        # the calculation was started while another view was shown
-        self._seen = None, 0.       # an edited model, and when it was seen
+        self._seen = None, None, 0.             # an edited model, its revision, and when it was seen
         self._watch = QTimer(self)
         self._watch.timeout.connect(self._look)
         if self.WATCH_MS and getattr(app, "calculates_ahead", True):
             self._watch.start(self.WATCH_MS)
 
     def _model_key(self):
-        project = self.app.project
-        # The geometry object itself is kept, so its identity cannot be reused.
-        return project.geometry, int(project.geometry.revision), frozenset(project.edge_sections)
+        return lines_key(self.app.project)
 
     def _section_state(self):
         """The sections in use, and which of their materials exist."""
@@ -185,16 +185,17 @@ class InternalIntersections(QObject):
             if self.running:
                 self._stop()
                 self._report()
-            self._seen = None, 0.
+            self._seen = None, None, 0.
             return
         if self._is_current():
             if self._done or self.running:
                 return
         elif self._key is not None:
             self.cancel()                       # for a model that is no more
-        if not self._matches(self._seen[0]):
-            self._seen = self._model_key(), monotonic()
-        elif monotonic() - self._seen[1] >= self.QUIET_S and app.project.geometry.faces and _mouse_buttons() == Qt.NoButton:
+        key, revision, since = self._seen
+        if not self._matches(key) or revision is not app.session.revision:             # also an edit that moves no line
+            self._seen = self._model_key(), app.session.revision, monotonic()
+        elif monotonic() - since >= self.QUIET_S and app.project.geometry.faces and _mouse_buttons() == Qt.NoButton:
             self.lines()
             self._hidden = True
 
@@ -215,8 +216,7 @@ class InternalIntersections(QObject):
         return self._matches(self._key)
 
     def _matches(self, key):
-        now = self._model_key()
-        return key is not None and key[0] is now[0] and key[1:] == now[1:]
+        return same_lines(key, self._model_key())
 
     def lines(self) -> IntersectionSet:
         if not self._is_current():
@@ -239,23 +239,23 @@ class InternalIntersections(QObject):
         return replace(self._current, panels=None, note=note)
 
     def _take_saved(self, shared):
-        """The lines saved with the project that was opened, for its first model state only: a later one is an edited one."""
-        path, self.app._saved_lines_path = getattr(self.app, "_saved_lines_path", None), None
-        if path is None:
-            return None
-        from ...io.intersection_lines import load_lines
-        return load_lines(path, self.app.session.revision.model_hash, shared)
+        """The lines saved with the project that was opened, when they are looked at for the first time."""
+        found, self.app._saved_lines = self._beside_project(shared), None
+        return found
+
+    def _beside_project(self, shared):
+        path, model, key = getattr(self.app, "_saved_lines", None) or (None,) * 3
+        return load_lines(path, model, shared) if self._matches(key) else None
 
     def save(self, path):
         """Put the lines beside the saved project, if they are those of the present model."""
-        from ...io.intersection_lines import load_lines, save_lines
-        model, before = self.app.session.revision.model_hash, getattr(self.app, "_saved_lines_path", None)
+        model = self.app.session.revision.model_hash
         if self._is_current():
             found = self._current if self._done and not self._failed else self._saved
         else:                                   # not looked at since the project was opened
-            found = None if before is None else load_lines(before, model, IntersectionSet())
+            found = self._beside_project(IntersectionSet())
         if found is not None and save_lines(path, model, found) and not self._is_current():
-            self.app._saved_lines_path = path   # the open project has another place now
+            self.app._saved_lines = path, model, self._model_key()          # another place, or another thickness
 
     @property
     def live(self):
@@ -308,6 +308,8 @@ class InternalIntersections(QObject):
     def _prepare(self):
         if self._next is not None or not self.live or getattr(self.app, "_closing", False):
             return
+        if self._job_running() and not self._shown():
+            return                              # the job goes first; the next calculation starts its own process
         self._next = self._launch(IntersectionWorker())
         self._idle_timer.start(self.IDLE_MS)
 
