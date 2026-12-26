@@ -1482,7 +1482,7 @@ def _is_reaped(process: Any) -> bool:
     return getattr(getattr(process, "_popen", None), "returncode", None) is not None
 
 
-def _send_work(work: Any, control: Any, receiver: Any, token: Any) -> None:
+def _send_work(work: Any, control: Any, receiver: Any, tree: Any, token: Any) -> None:
     """Wait, in the job thread, for the work of a worker that was started ahead, and send it.
 
     The worker says when it is ready to read, so that a big model is not written to a worker that still loads its
@@ -1524,11 +1524,24 @@ def _send_work(work: Any, control: Any, receiver: Any, token: Any) -> None:
             remote_type="JobNotTransferable",
         ) from error
     not_cancelled()                             # packing a big model takes a while
+    sent = threading.Event()
+
+    def watch() -> None:
+        # Writing a big model waits for the worker to read it; only its end gets this thread out of there.
+        while not sent.wait(_HANDSHAKE_POLL_SECONDS):
+            if _is_cancelled(token):
+                tree.terminate()
+                return
+
+    threading.Thread(target=watch, name="anyfem-dispatch-cancel", daemon=True).start()
     try:
         control.send_bytes(payload)
     except OSError as error:
+        not_cancelled()
         raise WorkerProcessError("the prepared worker process ended before it had its work",
                                  remote_type="PreparedWorkerEnded") from error
+    finally:
+        sent.set()
     while not heard(_HANDSHAKE_POLL_SECONDS):
         pass
 
@@ -1991,7 +2004,7 @@ def run_in_worker_process(
             on_process(process)
 
         if work is not None:
-            _send_work(work, control_parent, receiver, token)
+            _send_work(work, control_parent, receiver, tree, token)
 
         outcome: tuple | None = None
         connection_error = None

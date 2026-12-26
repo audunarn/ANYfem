@@ -747,13 +747,13 @@ class _Slow(_Later):
         self.given = {"a": 1}, b"x" * 5_000_000
 
 
-def _send(work, control, token=None, results=None):
+def _send(work, control, token=None, results=None, tree=None):
     outcome = []
     results = results or multiprocessing.Pipe(duplex=False)
 
     def send():
         try:
-            outcome.append(job_process._send_work(work, control, results[0], token or _cancellation_token()))
+            outcome.append(job_process._send_work(work, control, results[0], tree, token or _cancellation_token()))
         except WorkerProcessError as error:
             outcome.append(error.remote_type)
     thread = threading.Thread(target=send, daemon=True)
@@ -822,6 +822,22 @@ def test_a_cancellation_while_the_work_is_packed_sends_nothing():
     thread, outcome = _send(Cancels(), control, token)
     thread.join(10)
     assert outcome == ["CancelledBeforeDispatch"] and not worker.poll()
+
+
+def test_a_cancellation_ends_the_writing_to_a_worker_that_does_not_read():
+    control, worker = multiprocessing.Pipe()
+    token = _cancellation_token()
+
+    class Tree:
+        terminate = staticmethod(worker.close)
+    worker.send("ready for work")
+    thread, outcome = _send(_Slow(), control, token, tree=Tree)
+    assert worker.poll(10)
+    time.sleep(.3)
+    assert thread.is_alive()                    # five megabytes, and nobody reads them
+    token.cancel("not needed")
+    thread.join(10)
+    assert outcome == ["CancelledBeforeDispatch"]
 
 
 def test_only_a_contained_worker_is_started_ahead():
