@@ -307,6 +307,8 @@ class InternalIntersections(QObject):
             if nothing and self._done:
                 self._fail("the crossings could not be calculated")             # the lines that are known stay
                 return
+            if self._done and (self._current.complete or not result.complete):
+                result = replace(self._current, panels=result.panels)           # asked for the panels only
             self._failed = nothing
             self._finish(result)
         else:

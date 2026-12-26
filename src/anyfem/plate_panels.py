@@ -30,7 +30,6 @@ GIRDER_DEPTH_RATIO = 1.5
 #: Plates that share an edge lie in one plane up to this angle (its sine): .1 mm on 1 km, far below any built plate, and
 #: above the rounding of coordinates in a file.
 SAME_DIRECTION = 1e-7
-BEAMS_ALIGNED = 1e-6                # sine of the angle
 SQUARE = math.cos(math.radians(5.))         # a web or flange within this of the plate's normal has a depth on it
 BEAMS_CONTINUE = .94                # cosine: of a beam that ends in a point and one that begins there
 CURVE_POINTS = 17
@@ -309,12 +308,18 @@ def _paths(arrangement, own, faces_of, beams, surfaces, flat_relations):
 def _same_places(points, tolerance):
     """Numbers for points, equal for points within ``tolerance`` in every coordinate."""
     points = np.asarray(points, dtype=float).reshape(-1, 3)
-    numbers = np.empty(points.shape, dtype=np.int64)
-    for axis in range(3):
-        order = np.argsort(points[:, axis], kind="stable")
-        steps = np.diff(points[order, axis], prepend=points[order[:1], axis]) > tolerance
-        numbers[order, axis] = np.cumsum(steps)
-    return np.unique(numbers, axis=0, return_inverse=True)[1].reshape(-1).tolist()
+    numbers, count = np.zeros(len(points), dtype=np.int64), 0
+    while len(points):
+        for axis in range(3):                   # again until nothing changes: only points of one place may link two others
+            order = np.lexsort((points[:, axis], numbers))
+            steps = ((np.diff(points[order, axis], prepend=points[order[:1], axis]) > tolerance)
+                     | (np.diff(numbers[order], prepend=numbers[order[:1]]) > 0))
+            numbers[order] = np.cumsum(steps)
+        found = int(numbers.max()) + 1
+        if found == count:
+            break
+        count = found
+    return numbers.tolist()
 
 
 def _roles(beams, parts, surfaces):
@@ -325,7 +330,7 @@ def _roles(beams, parts, surfaces):
     """
     found = defaultdict(set)
     for face, paths in parts.items():
-        positions = {}
+        positions, together = {}, {pair for path in paths for pair in combinations(sorted(path.members), 2)}
         meeting = defaultdict(dict)                 # place -> member -> direction there, whether it goes on, edges
         for path in paths:
             if path.members:
@@ -341,8 +346,7 @@ def _roles(beams, parts, surfaces):
         for place, members in meeting.items():
             for (one, (first, on, mine)), (two, (second, further, others)) in combinations(members.items(), 2):
                 # Along one line, or one beam that ends where the next one, in nearly the same direction, begins.
-                if first and second and (_sine(first, second) <= BEAMS_ALIGNED
-                                         or not (on or further) and _dot(first, second) < -BEAMS_CONTINUE):
+                if (min(one, two), max(one, two)) in together or (first and second and not (on or further) and _dot(first, second) < -BEAMS_CONTINUE):
                     continue
                 deep, shallow = (beams.depth(edges, surfaces[face].normal(positions[place])) for edges in (mine, others))
                 roles = "equal", "equal"

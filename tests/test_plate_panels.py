@@ -309,6 +309,21 @@ def test_beams_that_leave_one_point_together_are_no_continuation(end, role):
     assert roles(found, high) == ({"girder"} if role else {""}) and roles(found, low) == ({"stiffener"} if role else {""})
 
 
+def test_two_lines_of_the_plan_from_one_point_are_two_beams():
+    p = model(); plate(p, ((0, 0, 0), (40, 0, 0), (40, 2, 0), (0, 2, 0)))
+    high, low = beam(p, (0, 1, 0), (40, 1, 0), "girder"), beam(p, (0, 1, 0), (40, 1.00003, 0))
+    found = panels(p); assert len(found.panels) == 3
+    assert roles(found, high) == {"girder"} and roles(found, low) == {"stiffener"}
+
+
+def test_far_points_do_not_join_near_ones():
+    from anyfem.plate_panels import _same_places
+    near = [(0., 0., 0.), (4e-7, 0., 0.), (5e-8, 0., 0.)]
+    bridge = [(index * 8e-8, 50., index * 8e-8) for index in range(6)]
+    one, two, same, *_rest = _same_places(near + bridge, 1e-7)
+    assert one == same != two
+
+
 def test_an_unclear_role_is_not_said_to_be_similar_depth():
     p = model(); plate(p, DECK); beam(p, (0, 1, 0), (4, 1, 0)); beam(p, (2, 0, 0), (2, 2, 0), "leaning")
     text = describe_panel(panels(p).panels[0], p)

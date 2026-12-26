@@ -180,6 +180,19 @@ def test_plates_that_wait_are_filled_in_every_render_mode(window, qapp, held):
     assert shown(window) == {NOT_CALCULATED} and all(patch.filled for patch in window.viewport._scene.faces)
 
 
+@pytest.mark.parametrize("complete", [True, False])
+def test_a_section_change_never_takes_known_lines_away(window, qapp, held, complete):
+    crossing(window); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5)
+    full = geometry_intersections(window.project)
+    less = replace(full, complete=False, plate_lines=(), note="Crossings not calculated: face 1 with face 2")
+    deliver(window, held[0], full if complete else less); view = window._intersection_view
+    window.project.face_sections[1] = "Q"; window.show_geometry(); wait(qapp, lambda: len(held) == 2, 5)
+    error = PanelView(error="no room")
+    deliver(window, held[1], replace(less if complete else full, panels=error))
+    assert len(view._current.plate_lines) == len(full.plate_lines) > 0 and view._current.complete
+    assert view._current.panels is error and "no room" in note(window)
+
+
 def test_a_failure_is_stated_and_not_retried(window, qapp, held):
     crossing(window); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5)
     deliver(window, held[0], "worker stopped")
