@@ -829,3 +829,65 @@ def test_only_the_worker_touches_the_kept_files(project, monkeypatch):
         shelf.interim(plan_handover.PlanPacket(request.working_id, None, None, b"steps")); shelf.job_failed("another reason"); shelf.clear()
     project.document_id = "../../../outside"
     assert Path(shelf.request(project).kept[0]).parent == plan_handover.steps_folder()
+
+
+def sagging(geometry, up=0.):
+    """A NURBS plate with a straight outline at z = 1 and its middle at z = -1, or ``up`` higher."""
+    from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
+    knots, at = (0., 0., 0., 1., 1., 1.), (-1., 0., 1.)
+    surface = NurbsSurface(2, 2, knots, knots, tuple(tuple((x, y, up + (-7. if x == y == 0. else 1.)) for y in at) for x in at))
+    chart = [(0., 0.), (1., 0.), (1., 1.), (0., 1.)]
+    corners = geometry.add_points([surface.evaluate(*place) for place in chart])
+    return geometry.add_face([geometry.add_curve(corners[i - 1], corners[i], CurveOnSurface(
+        surface, NurbsCurve(1, (0., 0., 1., 1.), (chart[i - 1], chart[i])))) for i in (1, 2, 3, 0)], surface=surface)
+
+
+@pytest.mark.parametrize("more", ["nothing", "beam", "plates"])
+def test_a_crossing_with_a_nurbs_plate_is_never_missing_without_a_word(more):
+    made = Project("bulge"); geometry = made.geometry; patch = sagging(geometry)
+    deck = plate(made, ((-.9, -.9, 0), (.9, -.9, 0), (.9, .9, 0), (-.9, .9, 0)))
+    if more == "beam":
+        geometry.add_member([geometry.add_line(*geometry.add_points(((5, 5, 0), (5, 5, 1))))])
+    elif more == "plates":
+        for points in (((4, 0, 0), (6, 0, 0), (6, 2, 0), (4, 2, 0)), ((5, 0, -1), (5, 2, -1), (5, 2, 1), (5, 0, 1))):
+            plate(made, points)
+    for found in (geometry_intersections(made), intersect_snapshot_project(project=made, plan_request=PlanShelf().request(made)).lines):
+        assert not found.complete and f"face {patch} with face {deck}" in found.note and found.unknown_edges
+        assert len(found.plate_lines) == (more == "plates")
+    far = Project("far"); sagging(far.geometry, 50.); plate(far, ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)))
+    assert geometry_intersections(far).complete
+
+
+def test_approximate_crossings_are_named_and_not_outlined(monkeypatch):
+    from types import SimpleNamespace
+    survey = anygeometry.survey_intersections; made = Project("bulge"); sagging(made.geometry)
+    first, second = sorted(made.geometry.faces)[0], plate(made, ((-.9, -.9, 0), (.9, -.9, 0), (.9, .9, 0), (-.9, .9, 0)))
+
+    def approximate(count, refused):
+        item = SimpleNamespace(operands=(("face", first), ("face", second)), reason="NURBS")
+
+        def found(*args, **options):
+            result = survey(*args, **options); names = {field: getattr(result, field) for field in result.__dataclass_fields__}
+            return SimpleNamespace(**names | {"approximate": (item,) * count, "refused": (item,) * refused})
+        monkeypatch.setattr(anygeometry, "survey_intersections", found)
+        return geometry_intersections(made)
+    words = "Crossings that are approximate, and may be incomplete: "; pair = f"face {first} with face {second}"
+    found = approximate(1, 0); assert found.note == words + pair and not found.complete and not found.unknown_edges
+    found = approximate(5, 1); assert found.note == f"Crossings not calculated: {pair} (NURBS). {words}{pair}; {pair}; {pair}; and 2 more"
+    assert found.unknown_edges and not approximate(0, 0).note
+
+
+def test_without_the_survey_a_nurbs_plate_is_never_called_complete(monkeypatch):
+    made = Project("bulge"); sagging(made.geometry); plate(made, ((-.9, -.9, 0), (.9, -.9, 0), (.9, .9, 0), (-.9, .9, 0)))
+    monkeypatch.setattr(anygeometry, "survey_intersections", lambda *_a, **_o: (_ for _ in ()).throw(anygeometry.GeometryError("mode")))
+    found = geometry_intersections(made); assert not found.complete and "NURBS" in found.note
+
+
+def test_the_steps_of_a_refused_model_are_kept_too(project, tmp_path):
+    plate(project, ((3, 3, 0), (3.5, 3, 0), (3.5, 3.5, 0), (3, 3.5, 0)))
+    outcomes = []
+    for _ in range(2):
+        again, shelf = reopened(project, tmp_path); handover = PlanHandover(shelf.request(again))
+        assert "overlap in one plane" in geometry_intersections(again, handover).note and handover.produced.steps
+        outcomes.append(handover.outcome)
+    assert outcomes[0] == "calculated"; same, both = steps_reused(outcomes[1]); assert 0 < same <= both

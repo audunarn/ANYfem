@@ -52,6 +52,7 @@ class PlanRequest:
     steps: bytes | None = None
     kept: tuple[str, ...] = ()                  # files with earlier steps: the project's own, then that of its example
     trust_kept: bool = True                     # False: only write them
+    finished: bool = True                       # whether ``steps`` are those of a finished calculation
 
 
 NAMES_KEPT = 64                                 # model states of which a late calculation may still give its steps
@@ -63,7 +64,7 @@ FILE_LIMIT = 2 * STEPS_LIMIT                    # one file, with room for what t
 # Nothing is kept on a disk with less left.  The result of the same job needs up to twice its size there on its way to the
 # application: this leaves room for one of more than 2 GB, far beyond our largest mesh.
 FREE_SPACE = 5 * 1024 * 1024 * 1024
-_OURS = re.compile(r"[0-9a-f]{32}(\.steps|-\w+\.tmp)")         # the only names that are ever deleted
+_OURS = re.compile(r"[0-9a-f]{32}(\.steps|\.part|-\w+\.tmp)")         # the only names that are ever deleted
 # What may go wrong with a plan or steps without failing the job: they only save time.  Once a plan is applied there is
 # no sound way back: the job fails, and the next one calculates (PROOF_FAILED).  Memory can run out in any line of a job,
 # so that part is best effort.  Sending plan and steps back can still fail in an application whose temporary storage is
@@ -86,6 +87,11 @@ def _steps_file(name) -> str:
     return str(steps_folder() / (hashlib.sha256(str(name).encode("utf-8", "replace")).hexdigest()[:32] + ".steps"))
 
 
+def _part(name) -> str:
+    """The file beside it for the steps of a calculation that nobody has finished; it goes when one has."""
+    return name.removesuffix(".steps") + ".part"
+
+
 def _read(path) -> bytes:
     with open(path, "rb") as stream:
         size = os.fstat(stream.fileno()).st_size
@@ -95,8 +101,9 @@ def _read(path) -> bytes:
 
 
 def _make_room(folder, needed, spare) -> bool:
-    """Whether ``needed`` more bytes fit into the folder, after dropping what is left over or was used longest ago."""
-    files = []
+    """Whether ``needed`` more bytes fit into the folder.  What is left over goes; what was used longest ago, only if they do
+    fit then, and never a file in ``spare``."""
+    total, others = needed, []
     for item in folder.iterdir():
         if _OURS.fullmatch(item.name) is None:
             continue
@@ -105,30 +112,41 @@ def _make_room(folder, needed, spare) -> bool:
         except OSError:                         # another worker was faster
             continue
         # A file that is written has this name for a moment only: after an hour its worker was ended.
-        left = item.suffix == ".tmp" and state.st_mtime < time.time() - 3600
-        files.append((not left, state.st_mtime, state.st_size, item))
-    total = needed + sum(size for _, _, size, _ in files)
-    for used, _when, size, item in sorted(files, key=lambda entry: entry[:2]):
-        if not used or (total > FOLDER_LIMIT and item.suffix == ".steps" and item != spare):
+        if item.suffix == ".tmp" and state.st_mtime < time.time() - 3600:
             try:
                 item.unlink()
-            except OSError:                     # in use: it still counts
                 continue
-            total -= size
-    return total <= FOLDER_LIMIT and shutil.disk_usage(folder).free - needed >= FREE_SPACE
+            except OSError:                     # in use: it still counts
+                pass
+        total += state.st_size
+        if item.suffix != ".tmp" and item not in spare:
+            others.append((state.st_mtime, state.st_size, item))
+    if needed and (total - sum(size for _, size, _ in others) > FOLDER_LIMIT
+                   or shutil.disk_usage(folder).free - needed < FREE_SPACE):
+        return False
+    for _when, size, item in sorted(others, key=lambda entry: entry[0]):
+        if total <= FOLDER_LIMIT:
+            break
+        try:
+            item.unlink()
+        except OSError:
+            continue
+        total -= size
+    return total <= FOLDER_LIMIT
 
 
-def _keep(data, path) -> None:
-    """Replace the file as a whole, if there is room for it."""
+def _keep(data, path, spare=()) -> bool:
+    """Replace the file as a whole, if there is room for it without those in ``spare``; whether there was."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    if len(data) > FILE_LIMIT or not _make_room(path.parent, len(data), path):
-        return
+    if len(data) > FILE_LIMIT or not _make_room(path.parent, len(data), {path, *map(Path, spare)}):
+        return False
     handle, temporary = tempfile.mkstemp(prefix=path.stem + "-", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(handle, "wb") as stream:
             stream.write(data)
         os.replace(temporary, path)
+        return True
     except BaseException:
         try:
             os.unlink(temporary)
@@ -155,6 +173,7 @@ class PlanShelf:
         self._example = example
         self._geometry = lambda: None
         self._document = self._state = self._working_id = self._packet = self._steps = None
+        self._finished = True                   # whether the steps are those of a finished calculation
         self._given = deque(maxlen=NAMES_KEPT)  # the last names given out for this project
 
     def request(self, project) -> PlanRequest:
@@ -170,7 +189,8 @@ class PlanShelf:
             self._given.append(self._working_id)
         # The steps go along in case the plan does not fit.
         kept = self._files()
-        return PlanRequest(self._working_id, self._packet, self._steps, kept, self._distrusted.isdisjoint(kept))
+        return PlanRequest(self._working_id, self._packet, self._steps, kept, self._distrusted.isdisjoint(kept),
+                           self._finished)
 
     def _files(self) -> tuple[str, ...]:
         if self._document is None:
@@ -183,7 +203,7 @@ class PlanShelf:
         if packet is None or packet.working_id not in self._given:
             return
         if packet.steps is not None:
-            self._steps = packet.steps
+            self._steps, self._finished = packet.steps, True
         if packet.data is not None and packet.working_id == self._working_id:
             self._packet = replace(packet, steps=None)
 
@@ -192,7 +212,9 @@ class PlanShelf:
         adds to them, so fewer bytes mean that another job has brought more in the meantime.  One of the two is kept; at
         worst the next calculation repeats the steps of the other.  (The same goes for a full store of ANYgeometry, which
         drops old steps, far beyond the 5 MB of our largest model.)"""
-        if packet.working_id in self._given and len(packet.steps) >= len(self._steps or b""):
+        more = len(packet.steps) - len(self._steps or b"")
+        if packet.working_id in self._given and (more > 0 or more == 0 and not self._finished):
+            self._finished = self._finished and self._steps is not None        # one calculation has finished since
             self._steps = packet.steps
 
     def job_failed(self, message) -> None:
@@ -231,6 +253,7 @@ class PlanHandover:
         self._searched = self._adopted = False
         self._files = ()                        # where steps of this job are to be kept
         self._new = False                       # whether there are steps that the project's own file may lack
+        self._began_finished = False            # whether this job adds to the steps of a finished calculation
         self._kept_at = time.monotonic()
 
     @property
@@ -268,75 +291,113 @@ class PlanHandover:
         survey = getattr(anygeometry, "survey_intersections", None)
         if survey is None:
             return None
+        self._open()
         try:
-            return survey(geometry, operands, policy=policy, reuse=self._store)
+            found = survey(geometry, operands, policy=policy, reuse=self._store)
         except GeometryError:
             return None
+        counted = self._counted if self._used else None
+        self._count(0)
+        if self._used:                          # after a refused plan, whose steps are no earlier ones
+            self._counted = counted
+        self._used = self._store is not None
+        self.searched()
+        return found
 
     def plan(self, geometry, operands, policy):
         """``anygeometry.plan_intersections``, with the steps of earlier calculations where the owner has that."""
         import anygeometry
-        reuse = None if self._owner is None else getattr(anygeometry, "IntersectionReuse", None)
-        if reuse is None:
-            return anygeometry.plan_intersections(geometry, operands, policy=policy)
+        unfinished = self._open()
         if self._store is None:
+            return anygeometry.plan_intersections(geometry, operands, policy=policy)
+        self._used, self._adopted, self._counted = True, False, None       # a late child's plan can end this search
+        shared = 0
+        if unfinished:                          # after a finished calculation only the steps of an edit are missing
+            from .shared_steps import calculate_steps
+            shared = calculate_steps(geometry, operands, policy, self._store)
+        try:
+            plan = anygeometry.plan_intersections(geometry, operands, policy=policy, reuse=self._store)
+        except GeometryError:
+            self._count(shared)                 # the steps of a refused plan are kept as well
+            raise
+        self._count(shared)
+        return plan
+
+    def _open(self) -> bool:
+        """Get the store for this job, where the owner has one; whether it is new here and nobody finished its steps."""
+        import anygeometry
+        reuse = None if self._owner is None else getattr(anygeometry, "IntersectionReuse", None)
+        finished = True
+        if reuse is not None and self._store is None:
             kept = self.request.kept
-            for source in (None, *(kept if self.request.trust_kept else ())):
+            files = [(name, path) for name in kept for path in (name, _part(name))] if self.request.trust_kept else []
+            for source, path in ((None, None), *files):
                 try:
-                    steps = self.request.steps if source is None else _read(source)
+                    steps = self.request.steps if path is None else _read(path)
+                    finished = self.request.finished if path is None else path == source
                     self._store = None if steps is None else reuse.from_bytes(steps)
                 except SETBACKS:                # no such file, another installation, damaged, or no room for it
                     continue
                 if self._store is not None:
-                    self._found(source)
+                    self._found(source, path)
                     break
             else:                               # nothing found; steps that are not trusted may be of a changed example
-                self._files = kept if self.request.trust_kept else kept[:1]
+                self._files, finished = (kept if self.request.trust_kept else kept[:1]), False
+            self._began_finished = finished
+            self._new = self._new or not finished                   # there may be no file with them as finished ones
             self._earlier = bool(self._store)   # not None and not empty
             if self._store is None:
                 try:
                     self._store = reuse(max_bytes=STEPS_LIMIT)
                 except SETBACKS:
-                    return anygeometry.plan_intersections(geometry, operands, policy=policy)
+                    return False
             if self._send is not None and hasattr(self._store, "send_interim"):
                 self._store.send_interim(self._interim, INTERIM_SECONDS)
-        self._used, self._adopted, self._counted = True, False, None       # a late child's plan can end this search
-        plan = anygeometry.plan_intersections(geometry, operands, policy=policy, reuse=self._store)
-        report = self._store.report
+        return not finished
+
+    def _count(self, shared):
+        """Note how much of the last search was known; ``shared`` steps of it came from helpers of this job."""
+        report = None if self._store is None else self._store.report
+        if report is None:
+            return
         counts = [getattr(report, kind) for kind in ("face_pair", "axis_face", "axis_axis", "arrangement")]
         same, new = sum(count.reused for count in counts), sum(count.calculated for count in counts)
+        same, new = max(0, same - shared), new + min(same, shared)
         self._new = self._new or bool(new)
         # including steps of this calculation used twice; they are not told apart
         self._counted = f"{same} of {same + new} steps reused" if same and self._earlier else None
-        return plan
 
     def _interim(self, steps):
         self._send(PlanPacket(self.request.working_id, None, None, steps))
         if time.monotonic() - self._kept_at >= KEEP_SECONDS:
-            self._write(steps)
+            self._write(steps, finished=self._began_finished)
 
-    def _found(self, source):
-        """The steps came from this file, or from the application (None).  The file of an example is written only by jobs
-        that started from it or from nothing, so it does not follow the changes a user makes to the example."""
+    def _found(self, source, path):
+        """The steps came from ``path``, a file of this name, or from the application (None).  The file of an example is
+        written only by jobs that started from it or from nothing, so it does not follow the changes a user makes to the
+        example."""
         own = self.request.kept[:1]
         self._files = own if source in (None, *own) else (*own, source)
         self._new = source not in (None, *own)
         if source is not None:
             try:
                 try:
-                    os.utime(source)            # used now: others are dropped first
+                    os.utime(path)              # used now: others are dropped first
                 except SETBACKS:
                     pass
-                _make_room(Path(source).parent, 0, Path(source))      # workers that write together can pass the limit
+                # Workers that write together can pass the limit.
+                _make_room(Path(path).parent, 0, {Path(path), *map(Path, self._files)})
             except SETBACKS:
                 pass
 
-    def _write(self, steps):
-        """Keep the steps for the next time the project is opened; the job does not depend on it."""
+    def _write(self, steps, finished=True):
+        """Keep the steps for the next time the project is opened; the job does not depend on it.  Unfinished ones have
+        a file of their own, so they never replace those that another job has finished in the meantime."""
         self._kept_at, self._new = time.monotonic(), False
         for name in self._files:
             try:
-                _keep(steps, name)
+                if _keep(steps, name if finished else _part(name), self._files) and finished:
+                    Path(_part(name)).unlink(missing_ok=True)
             except SETBACKS:
                 pass
 
@@ -344,7 +405,7 @@ class PlanHandover:
         """Delete the files of a model whose plan failed its proof, so that another application does not start from them.
 
         Best effort: a calculation that has read them already keeps its steps.  This application trusts none of them any more."""
-        for name in self.request.kept:
+        for name in (path for name in self.request.kept for path in (name, _part(name))):
             try:
                 try:
                     os.unlink(name)
