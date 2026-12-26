@@ -1266,7 +1266,10 @@ def _worker_main(
                     prepare()
                 except Exception:  # noqa: BLE001 - it only saves time; the job meets the cause itself
                     pass
-            spec.update(loads(control.recv_bytes()))
+            control.send("ready for work")
+            work = control.recv_bytes()
+            control.send("has its work")
+            spec.update(loads(work))
 
         def progress(value: Any) -> None:
             if dataclasses.is_dataclass(value) and not isinstance(value, type):
@@ -1467,18 +1470,28 @@ def _await_startup(control: Any, token: Any) -> tuple:
             )
 
 
-def _send_work(work: Any, control: Any, process: Any, token: Any) -> None:
-    """Wait, in the job thread, for the work of a worker that was started ahead, and send it."""
+def _send_work(work: Any, control: Any, token: Any) -> None:
+    """Wait, in the job thread, for the work of a worker that was started ahead, and send it.
 
-    while True:
+    The worker says when it is ready to read, so that a big model is not written to a worker that still loads its
+    modules, where nobody would look at a cancellation; and it says when it has the work.  Its end is seen as the end of
+    the control pipe, never by ``is_alive``: on POSIX that would reap it, and its process group is still to be stopped.
+    """
+
+    def heard(seconds: float) -> bool:
         if _is_cancelled(token):
             raise WorkerProcessError("the job was cancelled before it had any work", remote_type="CancelledBeforeDispatch")
-        if not process.is_alive():
-            raise WorkerProcessError("the prepared worker process ended before it had any work",
-                                     remote_type="PreparedWorkerEnded")
-        given = work.wait(_PREPARED_POLL_SECONDS)
-        if given is not None:
-            break
+        try:
+            return control.poll(seconds) and bool(control.recv())
+        except (EOFError, OSError) as error:
+            raise WorkerProcessError("the prepared worker process ended before it had its work",
+                                     remote_type="PreparedWorkerEnded") from error
+
+    given, ready = None, False
+    while given is None or not ready:
+        ready = heard(0. if given is None else _HANDSHAKE_POLL_SECONDS) or ready
+        if given is None:
+            given = work.wait(_PREPARED_POLL_SECONDS)
     kwargs, snapshot = given
     try:
         payload = dumps({"kwargs": dict(kwargs), "snapshot": snapshot})
@@ -1492,6 +1505,8 @@ def _send_work(work: Any, control: Any, process: Any, token: Any) -> None:
     except OSError as error:
         raise WorkerProcessError("the prepared worker process ended before it had its work",
                                  remote_type="PreparedWorkerEnded") from error
+    while not heard(_HANDSHAKE_POLL_SECONDS):
+        pass
 
 
 def _cleanup_worker(
@@ -1952,7 +1967,7 @@ def run_in_worker_process(
             on_process(process)
 
         if work is not None:
-            _send_work(work, control_parent, process, token)
+            _send_work(work, control_parent, token)
 
         outcome: tuple | None = None
         connection_error = None

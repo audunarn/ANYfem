@@ -739,18 +739,51 @@ def test_a_worker_that_ends_before_its_work_is_reported_as_such():
     assert outcome[0].remote_type == "PreparedWorkerEnded" and not getattr(outcome[0], "cleanup_failures", ())
 
 
-def test_a_worker_that_ends_while_its_work_is_sent_is_reported_the_same_way():
-    class Gone:
-        def is_alive(self):
-            return True
+class _Slow(_Later):
+    """Work that is there at once, for a worker that is played by the test at the other end of the pipe."""
 
-        def send_bytes(self, payload):
-            raise BrokenPipeError
-    work = _Later()
-    work.given = {}, None
-    with pytest.raises(WorkerProcessError) as caught:
-        job_process._send_work(work, Gone(), Gone(), _cancellation_token())
-    assert caught.value.remote_type == "PreparedWorkerEnded"
+    def __init__(self):
+        super().__init__()
+        self.given = {"a": 1}, b"x" * 5_000_000
+
+
+def _send(work, control, token=None):
+    outcome = []
+
+    def send():
+        try:
+            outcome.append(job_process._send_work(work, control, token or _cancellation_token()))
+        except WorkerProcessError as error:
+            outcome.append(error.remote_type)
+    thread = threading.Thread(target=send, daemon=True)
+    thread.start()
+    return thread, outcome
+
+
+def test_big_work_is_not_written_to_a_worker_that_still_prepares_itself():
+    control, worker = multiprocessing.Pipe()
+    token = _cancellation_token()
+    thread, outcome = _send(_Slow(), control, token)
+    time.sleep(.3)
+    assert thread.is_alive() and not worker.poll()
+    token.cancel("not needed")
+    thread.join(10)
+    assert outcome == ["CancelledBeforeDispatch"]
+
+
+@pytest.mark.parametrize("steps", [0, 1, 2])
+def test_a_worker_that_ends_before_it_says_that_it_has_its_work_never_had_it(steps):
+    control, worker = multiprocessing.Pipe()
+    work = _Slow()
+    if steps == 2:
+        work.given = {}, None                   # small enough to be sent although nobody reads it
+    thread, outcome = _send(work, control)
+    if steps:
+        worker.send("ready for work")
+        assert worker.poll(10)
+    worker.close()
+    thread.join(10)
+    assert outcome == ["PreparedWorkerEnded"]
 
 
 def test_only_a_contained_worker_is_started_ahead():
