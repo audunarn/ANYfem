@@ -548,6 +548,34 @@ def test_a_job_goes_before_the_calculation_ahead(window, qapp, held, ahead, monk
     wait(qapp, lambda: len(held) == 2, 5)
 
 
+@pytest.mark.parametrize("mode", ["intersections", "panels"])
+@pytest.mark.parametrize("waits", [True, False])
+def test_no_worker_waits_beside_a_job_in_the_views_either(window, qapp, held, ahead, monkeypatch, mode, waits):
+    """The calculation of a view that is shown goes on beside a job; the worker for the edit after it waits for the end of the job."""
+    launched = []
+    def launch(worker):
+        launched.append(worker); worker.cancelled = False; worker.cancel = lambda: setattr(worker, "cancelled", True)
+        return worker
+    monkeypatch.setattr(ahead, "_launch", launch); monkeypatch.setattr(InternalIntersections, "PREPARE_MS", 10)
+    crossing(window); window.set_model_colour_mode(mode); wait(qapp, lambda: held, 5)
+    if waits:
+        ahead._prepare(); assert ahead._next is launched[0]
+    with monkeypatch.context() as patch:
+        patch.setattr(type(window.mesh_task_manager), "busy", property(lambda self: True))
+        ahead._prepare_timer.start(1); idle(qapp)
+        assert ahead._next is None and len(launched) == waits and all(worker.cancelled for worker in launched)
+        assert ahead.worker is held[0] and not held[0].cancelled
+    wait(qapp, lambda: ahead._next is not None, 5); idle(qapp, .1)
+    assert len(launched) == waits + 1 and not launched[-1].cancelled and not ahead._prepare_timer.isActive()
+
+
+def test_a_calculation_that_was_asked_for_goes_on_beside_a_job(window, qapp, held, ahead, monkeypatch):
+    crossing(window); window.panels["Visualization"].live_intersections.click(); window.set_model_colour_mode("intersections")
+    window.panels["Visualization"].calculate_intersections.click(); wait(qapp, lambda: held, 5); window.set_model_colour_mode("default")
+    monkeypatch.setattr(type(window.mesh_task_manager), "busy", property(lambda self: True)); idle(qapp)
+    assert ahead.worker is held[0] and not held[0].cancelled and len(held) == 1
+
+
 def test_a_real_calculation_ahead_leaves_no_waiting_worker(window, qapp, ahead):
     crossing(window); wait(qapp, lambda: ahead._done)
     assert not ahead._failed and ahead._next is None and not ahead._prepare_timer.isActive()
@@ -708,24 +736,35 @@ def test_a_calculation_ahead_that_fails_leaves_the_saved_lines(window, qapp, ahe
     ahead._watch.stop(); saved_crossing(window, held, qapp, tmp_path / "a.anyfem"); del held[:]
     read, load = [], module.SavedLines.load; monkeypatch.setattr(module.SavedLines, "load", lambda *given: read.append(1) or load(*given))
     ahead._watch.start(10); wait(qapp, lambda: held, 5)
-    ahead._received(held[0], replace(topology_intersections(window.project), complete=False) if ends == "nothing" else "it broke")
+    ahead._received(held[0], replace(topology_intersections(window.project), complete=False, refusal="it broke") if ends == "nothing" else "it broke")
     assert ahead._done and not read
     window.save_project(path=str(tmp_path / "b.anyfem")); assert list(tmp_path.glob("b*/intersections.lines"))
-    window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1 and "could not be calculated again" in note(window)
+    window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1 and "could not be calculated again: it broke" in note(window)
     idle(qapp); assert len(held) == 1
 
 
+@pytest.mark.parametrize("file_is", ["damaged", "locked"])
 @pytest.mark.parametrize("ends", ["looked at", "not looked at"])
-def test_an_unreadable_file_of_lines_does_not_hide_why_nothing_was_calculated(window, qapp, ahead, held, tmp_path, ends):
+def test_an_unreadable_file_of_lines_does_not_hide_why_nothing_was_calculated(window, qapp, ahead, held, monkeypatch, tmp_path, ends, file_is):
+    import os
     from dataclasses import replace
     from anyfem.presentation.intersections import topology_intersections
     ahead._watch.stop(); path = tmp_path / "a.anyfem"; saved_crossing(window, held, qapp, path); del held[:]
-    [file] = tmp_path.glob("a*/intersections.lines"); file.write_bytes(b"something else")
+    [file] = tmp_path.glob("a*/intersections.lines"); refused, opened = [], os.open
+    if file_is == "damaged":
+        file.write_bytes(b"something else")
+    else:
+        def locked(name, *given, **named):
+            if str(name) == str(file):
+                refused.append(name); raise PermissionError(13, "in use by another program", str(name))
+            return opened(name, *given, **named)
+        monkeypatch.setattr(os, "open", locked)
     ahead._watch.start(10); wait(qapp, lambda: held, 5)
     if ends == "looked at":
         window.set_model_colour_mode("intersections"); window.show_geometry()
     ahead._received(held[0], replace(topology_intersections(window.project), complete=False, note="Only shared edges are shown: the reason"))
     window.set_model_colour_mode("intersections"); assert not joints(window) and "the reason" in note(window)
+    assert bool(refused) == (file_is == "locked")
 
 
 def test_a_result_for_a_closed_window_waits_for_no_mouse_button(window, qapp, ahead, held, monkeypatch):

@@ -96,10 +96,12 @@ class InternalIntersections(QObject):
     are there when they are wanted.  A mesh, solve or submodel job goes first: it stops such a calculation, whose steps are kept.
     That is looked at every ``WATCH_MS``: a job that is shorter is not seen, and a calculation that is done before keeps its
     result.  The worker has a low priority in any case.
-    Once the view is shown the calculation is its own, and goes on beside a job.
+    Once the view is shown the calculation is its own, and goes on beside a job.  So does one that the button started with live
+    calculation off, also after leaving the view: nothing would start it again.
 
     Only ``_look`` starts one while neither view is shown: a start that the view has armed is given up if neither is shown at
-    that moment.  A waiting worker stays after leaving the view, for a quick return, but not beside a job.
+    that moment.  A waiting worker stays after leaving the view, for a quick return.  None waits beside a job, in any view: its
+    memory is for the job.
 
     With live calculation on, one more worker process is started ahead for the next edit in the view.  It holds no model, does one
     calculation like any other, and is given up when the view has not calculated for a while.
@@ -191,7 +193,12 @@ class InternalIntersections(QObject):
         if getattr(app, "_closing", False):
             self._watch.stop()
             return
-        if not self.live or self._shown():
+        if not self.live:
+            return
+        if self._shown():
+            if self._next is not None and self._job_running():
+                self._retire_next()
+                self._prepare_timer.start(self.PREPARE_MS)          # another one after the job
             return
         if self._job_running():
             if self.running:
@@ -342,6 +349,9 @@ class InternalIntersections(QObject):
             return
         if not self._shown():
             return                              # no edit waits for it; the next calculation starts its own process
+        if self._job_running():
+            self._prepare_timer.start(self.PREPARE_MS)
+            return
         self._next = self._launch(IntersectionWorker())
         self._idle_timer.start(self.IDLE_MS)
 
@@ -428,7 +438,7 @@ class InternalIntersections(QObject):
                 self._shared = result                       # it says why, should the lines beside the project be of no use
             known = self._done and not self._failed
             if nothing and (known or self._has_saved()):
-                self._fail("the crossings could not be calculated")             # the lines that are known stay
+                self._fail(result.refusal or "the crossings could not be calculated")           # the lines that are known stay
                 return
             if known and (self._current.complete or not result.complete):
                 result = replace(self._current, panels=result.panels)           # asked for the panels only

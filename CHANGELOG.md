@@ -33,9 +33,9 @@
 - Intersections view: one plate that cannot be calculated no longer hides all other crossings. The view shows every crossing that can
   be found, outlines the plates concerned in orange and names them, for example two plates that overlap in one plane. Meshing refuses such
   a model as before.
-- The crossings appear sooner after an edit: a worker process waits ready for the next one (about 250 MB; given up after ten minutes, and
-  not used with manual calculation), and a calculation that an edit stops hands on what it had found. On the large barge the lines follow
-  an edit after about 1.6 s instead of 4.6 s.
+- The crossings appear sooner after an edit: a worker process waits ready for the next one (about 250 MB; given up after ten minutes and
+  while a mesh, solve or submodel job runs, and not used with manual calculation), and a calculation that an edit stops hands on what
+  it had found. On the large barge the lines follow an edit after about 1.6 s instead of 4.6 s.
 - A project or example that is opened again finds its crossings sooner, for the Intersections view and for meshing: the steps of the
   calculation are kept on the computer (about 300 MB at most, in the user cache folder; `ANYFEM_CACHE_DIR` names another place). The large
   barge takes 0.7 s instead of 4.0 s and the 60 m barge 2.5 s instead of 9.7 s (CPU). Lines and meshes are unchanged; a mesh record then
