@@ -188,8 +188,12 @@ def geometry_intersections(project, handover=None) -> IntersectionSet:
     operands += [geometry.handle("member", member) for member in sorted(geometry.members)]
     if not geometry.faces:
         return IntersectionSet()
+    policy = IntersectionBatchPolicy(ConnectionIntent.CONNECT)
+    if _has_nurbs_face(geometry):
+        found = handover.survey(geometry, operands, policy)
+        if found is not None:
+            return _with_refusals(geometry, _from_plan(geometry, found, topology_intersections(project)), found.refused)
     try:
-        policy = IntersectionBatchPolicy(ConnectionIntent.CONNECT)
         plan = handover.plan(geometry, operands, policy)
     except GeometryError as error:
         shared, plan = topology_intersections(project), handover.survey(geometry, operands, policy)
@@ -197,15 +201,25 @@ def geometry_intersections(project, handover=None) -> IntersectionSet:
             return replace(shared, note=f"Only shared edges are shown. The other crossings could not be calculated: {error}")
         # Without a refused crossing the reason concerns meshing only, such as a warped plate that nothing meets.
         found = _from_plan(geometry, plan, shared)
-        return _with_refusals(geometry, found, plan.refused) if plan.refused else found
+        return _with_refusals(geometry, found, plan.refused)
     return _from_plan(geometry, plan, topology_intersections(project))
+
+
+def _has_nurbs_face(geometry):
+    """A plan says nothing about a crossing with a NURBS face: it has the curve in another form, or it does not know that
+    it missed one.  The survey names what it cannot calculate."""
+    from anygeometry.nurbs import NurbsSurface
+    return any(isinstance(face.surface, NurbsSurface) for face in geometry.faces.values())
 
 
 REFUSALS_NAMED = 3
 
 
 def _with_refusals(geometry, found, refused):
-    """Say which crossings are unknown, and outline their plates."""
+    """Say which crossings are unknown, if any, and outline their plates."""
+    if not refused:
+        return found
+
     def name(kind, number):
         if kind == "face":
             return f"face {number}"
@@ -357,7 +371,7 @@ def shared_intersections(project, handover) -> IntersectionSet | None:
     owned = {use.edge_id for use in geometry.member_edge_uses.values()}
     seam_policy = seam_policy_of(project.native_mesh_settings)
     if (not geometry.faces or seam_policy is not None or not owned >= set(project.edge_sections)
-            or project.mesh_members() != set(geometry.members)):
+            or project.mesh_members() != set(geometry.members) or _has_nurbs_face(geometry)):
         return None
     policy = make_policy(None, seam_policy)
     try:

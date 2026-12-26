@@ -1,0 +1,226 @@
+"""Helper processes for the first intersection calculation: the plan is the same, and none of them stays behind."""
+import threading
+import time
+from dataclasses import replace
+
+import anygeometry
+import pytest
+from anygeometry import IntersectionReuse
+from anygeometry.plan_adoption import encode_intersection_plan
+
+from anyfem import job_process, shared_steps
+from anyfem.job_process import run_in_worker_process
+from anyfem.mesh_jobs import _cancellation_token
+from anyfem.plan_handover import PlanHandover, PlanShelf
+from anyfem.presentation.intersections import geometry_intersections
+
+from test_intersection_plan_reuse import add_plate, lines, project, stopped, view  # noqa: F401
+from test_job_process_containment import _pid_alive
+
+TEAM = shared_steps._Team
+pytestmark = pytest.mark.skipif(not hasattr(anygeometry, "share_intersection_steps"), reason="needs a newer ANYgeometry")
+
+
+def grid(count=4):
+    """Plates across each other and beams through them."""
+    model = anygeometry.GeometryModel()
+    for at in range(count):
+        for a, b in ((0, 1), (1, 2), (2, 0)):
+            corner = [0., 0., 0.]
+            corner[3 - a - b] = at + .5
+            ring = []
+            for u, v in ((0, 0), (count, 0), (count, count), (0, count)):
+                point = list(corner)
+                point[a], point[b] = float(u), float(v)
+                ring.append(tuple(point))
+            model.add_plate(model.add_points(ring))
+        model.add_member([model.add_line(*model.add_points(((at + .25, .2, -1.), (at + .25, .3, count + 1.))))])
+    return model
+
+
+def operands(model):
+    return [model.handle(kind, item) for kind, found in (("face", model.faces), ("member", model.members)) for item in sorted(found)]
+
+
+def planned(model, store=None, **policy):
+    policy = anygeometry.IntersectionBatchPolicy(anygeometry.ConnectionIntent.CONNECT, **policy)
+    return encode_intersection_plan(anygeometry.plan_intersections(model, operands(model), policy=policy, reuse=store), job_id="test")
+
+
+def filled(model, store, **policy):
+    policy = anygeometry.IntersectionBatchPolicy(anygeometry.ConnectionIntent.CONNECT, **policy)
+    return shared_steps.calculate_steps(model, operands(model), policy, store)
+
+
+@pytest.fixture
+def helped(monkeypatch):
+    """This process may start two helpers for anything; gives the teams."""
+    teams = []
+    monkeypatch.setattr(job_process, "_CONTAINED_WORKER", True)
+    monkeypatch.setattr(shared_steps, "WORTH_SECONDS", 0.)
+    monkeypatch.setattr(shared_steps, "HELPERS", 2)
+    monkeypatch.setattr(shared_steps.os, "cpu_count", lambda: 16)
+    monkeypatch.setattr(shared_steps, "_Team", lambda *args: teams.append(TEAM(*args)) or teams[-1])
+    yield teams
+    for team in teams:
+        assert not any(process.is_alive() for process in team._helpers.values())
+
+
+def slowly(monkeypatch, seconds=.05):
+    """This process takes its time, so that the helpers get their share."""
+    begin = TEAM._merge
+    monkeypatch.setattr(TEAM, "_merge", lambda team: (time.sleep(seconds), begin(team)))
+
+
+def received(monkeypatch):
+    """The steps that came from helpers."""
+    found, merge = [], IntersectionReuse.merge
+    monkeypatch.setattr(IntersectionReuse, "merge",
+                        lambda store, data: (found.append(len(IntersectionReuse.from_bytes(data))), merge(store, data))[1])
+    return found
+
+
+def test_the_plan_is_that_of_one_process(helped, monkeypatch):
+    slowly(monkeypatch); came = received(monkeypatch)
+    model, alone, store = grid(), IntersectionReuse(), IntersectionReuse()
+    expected = planned(model, alone)
+    count = filled(model, store)
+    assert planned(model, store) == expected
+    assert sum(came) > 5 and count >= sum(came)
+    assert dict(store._entries) == dict(alone._entries)
+    report = store.report
+    assert report.axis_face.calculated == report.arrangement.calculated == 0
+
+
+@pytest.mark.parametrize("moment", ["work", "keys", "done"])
+def test_a_helper_that_ends_costs_only_time(helped, monkeypatch, moment):
+    slowly(monkeypatch, .02); answer, killed = TEAM._answer, []
+    serve = TEAM._serve
+
+    def kill(team, connection):
+        if not killed:
+            killed.append(team._helpers[connection])
+            killed[0].kill()
+            killed[0].join()
+
+    def answered(team, connection, question):
+        if question[0] == moment:
+            kill(team, connection)
+        answer(team, connection, question)
+    monkeypatch.setattr(TEAM, "_answer", answered)
+    if moment == "work":
+        monkeypatch.setattr(TEAM, "_serve",
+                            lambda team, work, helpers: (kill(team, next(iter(helpers))), serve(team, work, helpers)))
+    model, store = grid(), IntersectionReuse()
+    filled(model, store)
+    assert killed and planned(model, store) == planned(model)
+
+
+def test_helpers_that_never_ask_are_not_waited_for(helped, monkeypatch):
+    monkeypatch.setattr(shared_steps, "_help", time.sleep)               # fails at once: a connection is no number
+    model, store = grid(2), IntersectionReuse()
+    filled(model, store)
+    assert planned(model, store) == planned(model)
+
+
+def test_no_process_can_be_started(helped, monkeypatch):
+    def refused(*_args, **_options):
+        raise OSError("no more processes")
+    monkeypatch.setattr("multiprocessing.context.SpawnProcess.start", refused)
+    model, store = grid(2), IntersectionReuse()
+    assert filled(model, store) == 0 and planned(model, store) == planned(model)
+
+
+def test_a_cancelled_calculation_ends_its_helpers(helped, monkeypatch):
+    slowly(monkeypatch); asked = []
+    answer = TEAM._answer
+    monkeypatch.setattr(TEAM, "_answer", lambda *args: (asked.append(1), answer(*args)))
+    model, store = grid(), IntersectionReuse()
+    filled(model, store, cancellation_check=lambda: bool(asked))
+    assert asked and helped[0].started                                  # the fixture looks at the processes
+    with pytest.raises(anygeometry.GeometryError, match="cancelled"):
+        planned(model, store, cancellation_check=lambda: True)
+
+
+def test_a_refused_model_is_refused_as_always(helped):
+    model = grid(2)
+    model.add_plate(model.add_points(((.1, .1, .5), (.4, .1, .5), (.4, .4, .5), (.1, .4, .5))))
+    with pytest.raises(anygeometry.GeometryError) as alone:
+        planned(model)
+    store = IntersectionReuse()
+    filled(model, store)
+    with pytest.raises(anygeometry.GeometryError) as after:
+        planned(model, store)
+    assert str(after.value) == str(alone.value) and len(store) > 5
+
+
+def test_how_many_helpers(monkeypatch):
+    monkeypatch.setattr(shared_steps.os, "cpu_count", lambda: 16)
+    assert [shared_steps.helpers_for({b"": seconds}) for seconds in (0., 4.9, 5., 999.)] == [0, 0, 3, 3]
+    assert shared_steps.helpers_for({}) == 0
+    for cores, most in ((None, 0), (2, 0), (4, 1), (8, 2), (64, 3)):
+        monkeypatch.setattr(shared_steps.os, "cpu_count", lambda: cores)
+        assert shared_steps.helpers_for({b"": 100.}) == most
+
+
+def test_only_a_worker_that_owns_its_processes_starts_helpers(helped, monkeypatch):
+    monkeypatch.setattr(job_process, "_CONTAINED_WORKER", False)
+    assert filled(grid(2), IntersectionReuse()) == 0 and not helped
+
+
+def test_helpers_are_for_calculations_without_finished_steps(helped, project, monkeypatch):
+    shelf = PlanShelf(); expected = lines(geometry_intersections(project)); assert len(helped) == 1; helped.clear()
+    found, outcome = view(project, shelf); assert found == expected and outcome == "calculated" and len(helped) == 1
+    add_plate(project); view(project, shelf); assert len(helped) == 1                   # an edit
+    view(project, PlanShelf()); assert len(helped) == 1                                 # opened again: the kept file
+    request = replace(PlanShelf().request(project), kept=()); monkeypatch.setattr("anyfem.plan_handover.INTERIM_SECONDS", 0.)
+    steps = stopped(project, request, 2)[-1]; assert not steps.finished
+    shelf = PlanShelf(); shelf.request(project); shelf._given.append(steps.working_id); shelf.interim(steps)
+    teams = len(helped); request = replace(shelf.request(project), kept=()); assert not request.finished
+    handover = PlanHandover(request); geometry_intersections(project, handover); assert len(helped) == teams + 1
+
+
+def test_an_unfinished_file_is_known_as_one(project, monkeypatch):
+    from anyfem.plan_handover import _read
+    monkeypatch.setattr("anyfem.plan_handover.INTERIM_SECONDS", 0.); monkeypatch.setattr("anyfem.plan_handover.KEEP_SECONDS", 0.)
+    request = PlanShelf().request(project); stopped(project, request, 2); assert _read(request.kept[0])[1] is False
+    view(project, PlanShelf()); assert _read(request.kept[0])[1] is True
+
+
+def shared_job(*, project, progress, cancellation_token=None):
+    """In a worker process: the calculation with helpers, whose process numbers are told."""
+    shared_steps.WORTH_SECONDS, shared_steps.HELPERS, shared_steps.os.cpu_count = 0., 2, lambda: 16
+    start = TEAM._start
+
+    def started(team, count):
+        start(team, count)
+        progress(" ".join(str(process.pid) for process in team._helpers.values()))
+    TEAM._start = started
+    model, store = grid(), IntersectionReuse()
+    if project:                                 # to be stopped
+        TEAM._merge = lambda team: time.sleep(60)
+    filled(model, store)
+    return planned(model, store) == planned(model) and store.report.axis_face.calculated == 0
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_in_a_real_worker_the_helpers_end_with_it(stop):
+    pids, token, trees = [], _cancellation_token(), []
+
+    def progress(value):
+        pids.extend(map(int, value.split()))
+        if stop:
+            token.cancel("test")
+            threading.Thread(target=trees[0].terminate).start()
+    call = dict(function=shared_job, kwargs={}, snapshot=None, project_override={"stop": 1} if stop else {}, progress=progress,
+                token=token, containment=True, on_tree=lambda tree, _process: trees.append(tree), terminate_on_cancel=True)
+    if stop:
+        with pytest.raises(Exception):
+            run_in_worker_process(**call)
+    else:
+        assert run_in_worker_process(**call) is True
+    assert len(pids) == 2
+    until = time.monotonic() + 10
+    while any(map(_pid_alive, pids)) and time.monotonic() < until:
+        time.sleep(.05)
+    assert not any(map(_pid_alive, pids))

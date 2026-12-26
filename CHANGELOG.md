@@ -32,6 +32,11 @@
   calculation are kept on the computer (about 300 MB at most, in the user cache folder; `ANYFEM_CACHE_DIR` names another place). The large
   barge takes 0.7 s instead of 4.0 s and the 60 m barge 2.5 s instead of 9.7 s (CPU). Lines and meshes are unchanged; a mesh record then
   says `calculated (n of m steps reused)`, also for the first mesh after opening.
+- The first intersection calculation of a large model with pipes uses up to four processor cores (at most a quarter of the computer's, at low
+  priority): the lines of the floating tripod take about 100 s instead of more than four minutes. Models of flat plates stay with one
+  process, which is as fast for them. Lines are unchanged.
+- Fixed: the Intersections view of a plate that crosses a NURBS plate could show no line and still call the result complete. It
+  now names the two plates and outlines them in orange, and the finished steps of a model that cannot be planned are kept as well.
 - Editing is faster while the Drawings panel is out of sight: its thickness sides are resolved when the panel is shown, not at every edit.
   One edit of the large barge takes about 0.9 s instead of 3.5 s.
 - Geometry cleaner: when the model changes during a diagnosis, the message about it is no longer overwritten by the running clock.

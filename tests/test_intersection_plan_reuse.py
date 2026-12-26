@@ -684,7 +684,9 @@ def test_a_file_that_is_read_at_that_moment_is_emptied(project, monkeypatch):
     monkeypatch.setattr(os, "unlink", refused)
     with open(request.kept[0], "rb"):
         PlanHandover(request).forget()
-    assert _read(request.kept[0]) == b"" and view(project, PlanShelf())[1] == "calculated"
+    with pytest.raises(OSError, match="not a file with steps"):
+        _read(request.kept[0])
+    assert view(project, PlanShelf())[1] == "calculated"
 
 
 def test_what_a_link_names_is_not_emptied(project, monkeypatch, tmp_path):
@@ -721,13 +723,13 @@ def test_a_long_calculation_keeps_its_steps_on_the_way(project, monkeypatch, tmp
 
 @pytest.fixture
 def folder(monkeypatch):
-    """A folder with room for 35 bytes: three files of 10, the first one used last, two unfinished ones and others' files."""
+    """A folder with room for 35 bytes: three files of 10 with their mark, the first one used last, two unfinished ones and others' files."""
     import os
     from anyfem import plan_handover
     monkeypatch.setattr(plan_handover, "FOLDER_LIMIT", 35)
     folder = plan_handover.steps_folder()
     for number, used in ((0, 5000), (1, 1001), (2, 1002)):
-        plan_handover._keep(b"x" * 10, folder / f"{number:032x}.steps"); os.utime(folder / f"{number:032x}.steps", (used, used))
+        plan_handover._keep(b"x" * 9, folder / f"{number:032x}.steps"); os.utime(folder / f"{number:032x}.steps", (used, used))
     for name in (*OTHERS, f"{9:032x}-left.tmp", f"{9:032x}-busy.tmp"):
         (folder / name).write_bytes(b"x")
         if "busy" not in name:
@@ -747,9 +749,9 @@ def names(folder):
 def test_the_folder_stays_within_its_limit_and_drops_what_was_not_used(folder):
     from anyfem.plan_handover import _keep
     assert names(folder) == {0, 1, 2, "left.tmp", "busy.tmp"}
-    _keep(b"y" * 10, folder / f"{3:032x}.steps"); assert names(folder) == {0, 2, 3, "busy.tmp"}
-    _keep(b"y" * 11, folder / f"{2:032x}.steps"); assert names(folder) == {2, 3, "busy.tmp"}         # both versions had to fit
-    assert (folder / f"{2:032x}.steps").read_bytes() == b"y" * 11
+    _keep(b"y" * 9, folder / f"{3:032x}.steps"); assert names(folder) == {0, 2, 3, "busy.tmp"}
+    _keep(b"y" * 10, folder / f"{2:032x}.steps"); assert names(folder) == {2, 3, "busy.tmp"}         # both versions had to fit
+    assert (folder / f"{2:032x}.steps").read_bytes()[1:] == b"y" * 10
     _keep(b"z" * 50, folder / f"{4:032x}.steps"); assert 4 not in names(folder)
 
 
@@ -763,7 +765,7 @@ def test_a_file_that_cannot_be_dropped_still_counts(folder, monkeypatch):
             raise PermissionError("in use")
         return unlink(self, *args, **options)
     monkeypatch.setattr(Path, "unlink", busy)
-    _keep(b"y" * 10, folder / f"{3:032x}.steps")
+    _keep(b"y" * 9, folder / f"{3:032x}.steps")
     assert names(folder) == {0, 1, 2, "busy.tmp"}            # room was made as far as possible, and nothing written
 
 
@@ -772,8 +774,8 @@ def test_nothing_is_written_to_a_disk_that_is_nearly_full(project, folder, monke
     from types import SimpleNamespace
     from anyfem import plan_handover
     monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(free=plan_handover.FREE_SPACE + 9))
-    plan_handover._keep(b"y" * 10, folder / f"{3:032x}.steps"); assert 3 not in names(folder)
-    plan_handover._keep(b"y" * 9, folder / f"{3:032x}.steps"); assert 3 in names(folder)
+    plan_handover._keep(b"y" * 9, folder / f"{3:032x}.steps"); assert 3 not in names(folder)
+    plan_handover._keep(b"y" * 8, folder / f"{3:032x}.steps"); assert 3 in names(folder)
     monkeypatch.setattr(plan_handover, "FOLDER_LIMIT", 10**9); before = names(folder)
     assert mesh(project, PlanShelf().request(project)).execution["intersections"] == "calculated" and names(folder) == before
 
@@ -829,3 +831,40 @@ def test_only_the_worker_touches_the_kept_files(project, monkeypatch):
         shelf.interim(plan_handover.PlanPacket(request.working_id, None, None, b"steps")); shelf.job_failed("another reason"); shelf.clear()
     project.document_id = "../../../outside"
     assert Path(shelf.request(project).kept[0]).parent == plan_handover.steps_folder()
+
+
+def sagging(geometry, up=0.):
+    """A NURBS plate with a straight outline at z = 1 and its middle at z = -1, or ``up`` higher."""
+    from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
+    knots, at = (0., 0., 0., 1., 1., 1.), (-1., 0., 1.)
+    surface = NurbsSurface(2, 2, knots, knots, tuple(tuple((x, y, up + (-7. if x == y == 0. else 1.)) for y in at) for x in at))
+    chart = [(0., 0.), (1., 0.), (1., 1.), (0., 1.)]
+    corners = geometry.add_points([surface.evaluate(*place) for place in chart])
+    return geometry.add_face([geometry.add_curve(corners[i - 1], corners[i], CurveOnSurface(
+        surface, NurbsCurve(1, (0., 0., 1., 1.), (chart[i - 1], chart[i])))) for i in (1, 2, 3, 0)], surface=surface)
+
+
+@pytest.mark.parametrize("more", ["nothing", "beam", "plates"])
+def test_a_crossing_with_a_nurbs_plate_is_never_missing_without_a_word(more):
+    made = Project("bulge"); geometry = made.geometry; patch = sagging(geometry)
+    deck = plate(made, ((-.9, -.9, 0), (.9, -.9, 0), (.9, .9, 0), (-.9, .9, 0)))
+    if more == "beam":
+        geometry.add_member([geometry.add_line(*geometry.add_points(((5, 5, 0), (5, 5, 1))))])
+    elif more == "plates":
+        for points in (((4, 0, 0), (6, 0, 0), (6, 2, 0), (4, 2, 0)), ((5, 0, -1), (5, 2, -1), (5, 2, 1), (5, 0, 1))):
+            plate(made, points)
+    for found in (geometry_intersections(made), intersect_snapshot_project(project=made, plan_request=PlanShelf().request(made)).lines):
+        assert not found.complete and f"face {patch} with face {deck}" in found.note and found.unknown_edges
+        assert len(found.plate_lines) == (more == "plates")
+    far = Project("far"); sagging(far.geometry, 50.); plate(far, ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)))
+    assert geometry_intersections(far).complete
+
+
+def test_the_steps_of_a_refused_model_are_kept_too(project, tmp_path):
+    plate(project, ((3, 3, 0), (3.5, 3, 0), (3.5, 3.5, 0), (3, 3.5, 0)))
+    outcomes = []
+    for _ in range(2):
+        again, shelf = reopened(project, tmp_path); handover = PlanHandover(shelf.request(again))
+        assert "overlap in one plane" in geometry_intersections(again, handover).note and handover.produced.steps
+        outcomes.append(handover.outcome)
+    assert outcomes[0] == "calculated"; same, both = steps_reused(outcomes[1]); assert 0 < same <= both
