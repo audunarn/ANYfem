@@ -488,3 +488,69 @@ def test_lines_of_an_older_state_are_not_shown_and_saving_never_fails_over_them(
     assert not joints(window) and "saved" not in note(window)
     monkeypatch.setattr(type(window._intersection_view), "save", lambda *args: 1 / 0)
     window.save_project(); assert not window.session.dirty
+
+
+@pytest.fixture
+def ahead(window, monkeypatch):
+    """The calculation in the other views, without the long waits."""
+    monkeypatch.setattr(InternalIntersections, "QUIET_S", .1)
+    view = window._intersection_view; view._watch.start(10)
+    return view
+
+
+def idle(qapp, seconds=.4):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        qapp.processEvents(); time.sleep(.005)
+
+
+def test_the_lines_are_calculated_ahead_in_another_view(window, qapp, held, ahead):
+    from anyfem.presentation.intersections import geometry_intersections
+    idle(qapp); assert not held                                         # nothing to calculate
+    crossing(window); wait(qapp, lambda: held, 5); assert getattr(window, "_model_colour_mode", "default") == "default"
+    ahead._received(held[0], geometry_intersections(window.project)); idle(qapp)
+    assert len(held) == 1 and not joints(window)                        # once, and this view does not change
+    window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1 and not note(window)
+    idle(qapp); assert len(held) == 1
+
+
+def test_an_edit_in_another_view_stops_the_calculation_and_a_burst_starts_one(window, qapp, held, ahead):
+    crossing(window); wait(qapp, lambda: held, 5)
+    for x in range(8):
+        window.run(cmd.AddPoint(9, x, 9)); idle(qapp, .04)
+    assert held[0].cancelled and len(held) == 1
+    wait(qapp, lambda: len(held) == 2, 5); idle(qapp); assert len(held) == 2 and not held[1].cancelled
+
+
+def test_nothing_is_calculated_ahead_with_live_calculation_off_or_a_mouse_button(window, qapp, held, ahead, monkeypatch):
+    from PySide6.QtCore import Qt
+    from anyfem.ui.qt import intersection_view
+    crossing(window); live = window.panels["Visualization"].live_intersections
+    live.click(); idle(qapp); assert not held
+    monkeypatch.setattr(intersection_view, "_mouse_buttons", lambda: Qt.LeftButton)
+    live.click(); idle(qapp); assert not held
+    monkeypatch.setattr(intersection_view, "_mouse_buttons", lambda: Qt.NoButton)
+    wait(qapp, lambda: held, 5); live.click(); assert held[0].cancelled
+    idle(qapp); assert len(held) == 1
+
+
+@pytest.mark.parametrize("job", ["mesh", "solve"])
+def test_a_job_goes_before_the_calculation_ahead(window, qapp, held, ahead, monkeypatch, job):
+    crossing(window); wait(qapp, lambda: held, 5)
+    manager, name = (window.mesh_task_manager, "busy") if job == "mesh" else (window.job_manager, "active_job_id")
+    with monkeypatch.context() as patch:
+        patch.setattr(type(manager), name, property(lambda self: "job"))
+        wait(qapp, lambda: held[0].cancelled, 5); idle(qapp); assert len(held) == 1
+    wait(qapp, lambda: len(held) == 2, 5)
+
+
+def test_a_real_calculation_ahead_leaves_no_waiting_worker(window, qapp, ahead):
+    crossing(window); wait(qapp, lambda: ahead._done)
+    assert not ahead._failed and ahead._next is None and not ahead._prepare_timer.isActive()
+    window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1 and ahead.worker is None
+
+
+def test_saved_lines_go_along_to_a_new_name_before_they_were_looked_at(window, qapp, held, tmp_path):
+    saved_crossing(window, held, qapp, tmp_path / "a.anyfem")
+    window.save_project(path=str(tmp_path / "b.anyfem")); window.new_project(); window.open_project(str(tmp_path / "b.anyfem"))
+    window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1

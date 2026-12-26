@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The lines of the Intersections view are saved with the project and shown at once when it is opened again, until the calculation has
+  confirmed or replaced them. They are for display only, and only for the model state they were saved with.
+- The crossings are calculated in the background in every view, about two seconds after the last change of the model, so that the
+  Intersections and Panels views are usually ready when they are chosen. A mesh or solve job stops such a calculation and goes first.
+  Clear Calculate automatically in Visualization > Intersections view to switch this off.
 - Panels view in Model, before meshing: the plate panels between the lines where plates and beams meet a plate, coloured by whether a
   check of a simple rectangular panel could use them (ready, refused or unclear). Click a panel for its size, sides and reasons. The
   panels come from the calculation of the Intersections view and follow its switch and button. No buckling is calculated.

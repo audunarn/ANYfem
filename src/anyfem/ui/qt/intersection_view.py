@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from threading import Event
+from time import monotonic
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
@@ -90,6 +91,9 @@ class InternalIntersections(QObject):
     A newer model cancels the running calculation; leaving the view does not.
     With live calculation off it starts only when asked, and once per request.
 
+    With live calculation on, it also starts while another view is shown, some time after the last edit, so that the lines
+    are there when they are wanted.  A mesh or solve job goes first: it stops such a calculation, whose steps are kept.
+
     With live calculation on, one more worker process is started ahead for the next edit.  It holds no model, does one
     calculation like any other, and is given up when the view has not calculated for a while.
 
@@ -112,6 +116,8 @@ class InternalIntersections(QObject):
     DELAY_MS = 300          # a burst of edits starts one calculation, not one per edit
     PREPARE_MS = 1000       # the next worker starts after the present one, not beside it
     IDLE_MS = 10 * 60 * 1000        # a waiting worker costs memory
+    WATCH_MS = 1000         # how often a view that is not shown looks for an edit; 0 is never
+    QUIET_S = 2.            # and how long the last edit must be ago
 
     def __init__(self, app):
         super().__init__(app)
@@ -133,6 +139,12 @@ class InternalIntersections(QObject):
         for timer, action in (self._prepare_timer, self._prepare), (self._idle_timer, self._retire_next):
             timer.setSingleShot(True)
             timer.timeout.connect(action)
+        self._hidden = False        # the calculation was started while another view was shown
+        self._seen = None, 0.       # an edited model, and when it was seen
+        self._watch = QTimer(self)
+        self._watch.timeout.connect(self._look)
+        if self.WATCH_MS:
+            self._watch.start(self.WATCH_MS)
 
     def _model_key(self):
         project = self.app.project
@@ -152,6 +164,34 @@ class InternalIntersections(QObject):
         mode = getattr(self.app, "_model_colour_mode", None)
         return mode if mode in PLAN_MODES else "intersections"
 
+    def _shown(self):
+        return getattr(self.app, "_model_colour_mode", None) in PLAN_MODES and self.app._view_mode == "geometry"
+
+    def _look(self):
+        """Start ahead for a model that has been left alone for a while; a view that is shown starts on its own."""
+        app = self.app
+        if getattr(app, "_closing", False):
+            self._watch.stop()
+            return
+        if not self.live or self._shown():
+            return
+        if app.mesh_job_running or app.job_manager.active_job_id is not None or app.job_manager.queued:
+            if self.running:
+                self._stop()
+                self._report()
+            self._seen = None, 0.
+            return
+        if self._is_current():
+            if self._done or self.running:
+                return
+        elif self._key is not None:
+            self.cancel()                       # for a model that is no more
+        if not self._matches(self._seen[0]):
+            self._seen = self._model_key(), monotonic()
+        elif monotonic() - self._seen[1] >= self.QUIET_S and app.project.geometry.faces and _mouse_buttons() == Qt.NoButton:
+            self.lines()
+            self._hidden = True
+
     def _panels_done(self):
         return self._done and self._sections == self._section_state()
 
@@ -166,8 +206,11 @@ class InternalIntersections(QObject):
         return None if found is None or found.error else found
 
     def _is_current(self):
-        key = self._model_key()
-        return self._key is not None and self._key[0] is key[0] and self._key[1:] == key[1:]
+        return self._matches(self._key)
+
+    def _matches(self, key):
+        now = self._model_key()
+        return key is not None and key[0] is now[0] and key[1:] == now[1:]
 
     def lines(self) -> IntersectionSet:
         if not self._is_current():
@@ -176,6 +219,7 @@ class InternalIntersections(QObject):
             shared = topology_intersections(self.app.project)
             self._saved = self._take_saved(shared)
             self._current = self._saved or shared
+        self._hidden = False
         self.follow_setting()
         if self._settled():
             return self._current
@@ -198,11 +242,14 @@ class InternalIntersections(QObject):
 
     def save(self, path):
         """Put the lines beside the saved project, if they are those of the present model."""
-        found = self._current if self._done and not self._failed else self._saved
-        if found is None or not self._is_current():
-            return
-        from ...io.intersection_lines import save_lines
-        save_lines(path, self.app.session.revision.model_hash, found)
+        from ...io.intersection_lines import load_lines, save_lines
+        model, before = self.app.session.revision.model_hash, getattr(self.app, "_saved_lines_path", None)
+        if self._is_current():
+            found = self._current if self._done and not self._failed else self._saved
+        else:                                   # not looked at since the project was opened
+            found = None if before is None else load_lines(before, model, IntersectionSet())
+        if found is not None:
+            save_lines(path, model, found)
 
     @property
     def live(self):
@@ -288,7 +335,7 @@ class InternalIntersections(QObject):
         if self.worker is not None or done or not self._is_current() or not self._wanted():
             self._report()
             return
-        if getattr(self.app, "_model_colour_mode", None) not in PLAN_MODES:
+        if getattr(self.app, "_model_colour_mode", None) not in PLAN_MODES and not self._hidden:
             self._asked = self._with_panels = False
             self._report()                      # shown again, the view starts anew or waits for the button
             return
@@ -312,7 +359,8 @@ class InternalIntersections(QObject):
             self._fail(str(error))
             return
         self._idle_timer.stop()
-        self._prepare_timer.start(self.PREPARE_MS)
+        if not self._hidden:
+            self._prepare_timer.start(self.PREPARE_MS)
 
     def _received(self, worker, result):
         if worker is self._next:
@@ -363,5 +411,5 @@ class InternalIntersections(QObject):
         if _mouse_buttons() != Qt.NoButton:
             QTimer.singleShot(self.RETRY_MS, self, self._show)
             return
-        if app._model_colour_mode in PLAN_MODES and app._view_mode == "geometry" and not app._closing:
+        if self._shown() and not app._closing:
             app.guarded(lambda: app.show_geometry())()
