@@ -195,6 +195,9 @@ def test_an_unexpected_owner_error_is_a_refusal(project, planned, monkeypatch):
         raise GeometryError("not a refusal")
     monkeypatch.setattr(plan_adoption, "adopt_intersection_plan", broken)
     result = mesh(project, shelf.request(project))
+    text = result.execution["intersections"]
+    assert len(planned) == 1 and re.fullmatch(r"updated \((\d+) of \1 steps unchanged; saved result refused: error\)", text), text
+    planned.clear(); result = mesh(project, replace(shelf.request(project), steps=None))
     assert len(planned) == 1 and result.execution["intersections"] == "calculated (saved result refused: error)"
 
 
@@ -266,7 +269,7 @@ def add_plate(project, x=3.):
 
 def test_a_mesh_after_an_edit_calculates_only_the_changed_steps(project, planned):
     shelf = PlanShelf(); shelf.offer(mesh(project, shelf.request(project)).intersection_plan)
-    assert shelf.request(project).steps is None              # the plan itself is there
+    assert shelf.request(project).packet and shelf.request(project).steps       # the steps in case it does not fit
     add_plate(project); request = shelf.request(project)
     assert request.packet is None and request.steps
     planned.clear(); result = mesh(project, request)
@@ -334,3 +337,50 @@ def test_an_owner_without_steps_still_shares_plans(project, monkeypatch):
     shelf = PlanShelf(); made = mesh(project, shelf.request(project)).intersection_plan
     assert made.data is not None and made.steps is None
     shelf.offer(made); assert mesh(project, shelf.request(project)).execution["intersections"] == "reused"
+
+
+@pytest.mark.parametrize("error", [OSError("the network drive is gone"), MemoryError()])
+def test_steps_that_cannot_be_opened_do_not_fail_a_job(project, monkeypatch, error):
+    def broken(data):
+        raise error
+    monkeypatch.setattr(anygeometry.IntersectionReuse, "from_bytes", broken)
+    result = mesh(project, replace(PlanShelf().request(project), steps=b"steps"))
+    assert result.execution["intersections"] == "calculated" and result.intersection_plan.data is not None
+
+
+def test_another_project_gets_neither_the_steps_nor_late_results_of_the_last_one(project):
+    shelf = PlanShelf(); made = mesh(project, shelf.request(project)).intersection_plan
+    shelf.offer(made)
+    other = Project("another"); plate(other, ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)))
+    first = shelf.request(other)
+    assert first.packet is None and first.steps is None
+    shelf.offer(made)                                                       # it finished after the change of project
+    assert shelf.request(other) == first
+    assert shelf.request(project).steps is None
+
+
+def test_the_shelf_does_not_grow_with_every_edit(project):
+    from anyfem.plan_handover import NAMES_KEPT
+    shelf = PlanShelf()
+    for i in range(NAMES_KEPT + 5):
+        project.geometry.add_point(10. + i, 0, 0)
+        shelf.request(project)
+    assert len(shelf._given) == NAMES_KEPT
+
+
+def test_a_plan_that_does_not_fit_leaves_the_steps_and_the_record_says_both(project, planned):
+    shelf = PlanShelf(); shelf.offer(mesh(project, shelf.request(project)).intersection_plan)
+    request = shelf.request(project)
+    planned.clear()
+    result = mesh(project, replace(request, packet=replace(request.packet, data=request.packet.data[:-9])))
+    assert len(planned) == 1
+    assert re.fullmatch(r"updated \((\d+) of \1 steps unchanged; saved result refused: \w+\)", result.execution["intersections"])
+    same_mesh(result, mesh(project, None))
+
+
+def test_a_view_that_does_not_take_the_plan_takes_its_steps(project):
+    shelf = PlanShelf(); shelf.offer(mesh(project, shelf.request(project)).intersection_plan)
+    request = shelf.request(project)
+    handover = PlanHandover(request)
+    assert request.packet and lines(geometry_intersections(project, handover.plan)) == lines(geometry_intersections(project))
+    assert handover.outcome.startswith("updated")

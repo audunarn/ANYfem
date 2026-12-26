@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import inspect
 import weakref
+from collections import deque
 from dataclasses import dataclass, replace
 from uuid import uuid4
 
@@ -39,27 +40,34 @@ class PlanRequest:
     steps: bytes | None = None
 
 
+NAMES_KEPT = 64                                 # model states of which a late calculation may still give its steps
 STEPS_LIMIT = 32 * 1024 * 1024                  # they travel with every calculation after an edit
 PROOF_FAILED = "reused intersection plan failed the owner proof check"
 
 
 class PlanShelf:
-    """The application's side: at most one plan, for one state of one model, and the steps of the last calculation."""
+    """The application's side: at most one plan, for one state of one model, and the steps of the last calculation.
+
+    The steps outlive an edit, an undo and a job that fails or is stopped: each is used for its own complete input only,
+    and a user who corrects a mesh setting should not wait for all of them again.  They do not outlive the project."""
 
     def __init__(self):
         self._geometry = lambda: None
-        self._state = self._working_id = self._packet = self._steps = None
-        self._given = set()                     # every name given out here
+        self._document = self._state = self._working_id = self._packet = self._steps = None
+        self._given = deque(maxlen=NAMES_KEPT)  # the last names given out for this project
 
     def request(self, project) -> PlanRequest:
         from .structural_preparation import seam_policy_of
         geometry = project.geometry
         state = (int(geometry.revision), frozenset(project.edge_sections), seam_policy_of(project.native_mesh_settings))
+        if self._document != project.document_id:
+            self._document, self._state, self._steps = project.document_id, None, None
+            self._given.clear()
         if self._geometry() is not geometry or self._state != state:
             self._geometry, self._state = weakref.ref(geometry), state
             self._working_id, self._packet = str(uuid4()), None
-            self._given.add(self._working_id)
-        return PlanRequest(self._working_id, self._packet, self._steps if self._packet is None else None)
+            self._given.append(self._working_id)
+        return PlanRequest(self._working_id, self._packet, self._steps)      # the steps in case the plan does not fit
 
     def offer(self, packet: PlanPacket | None) -> None:
         """Keep a worker's plan; one for an earlier model state has another name and is dropped, but not its steps."""
@@ -127,7 +135,7 @@ class PlanHandover:
         if self._store is None:
             try:
                 self._store = None if self.request.steps is None else reuse.from_bytes(self.request.steps)
-            except GeometryError:               # another installation, or damaged
+            except (GeometryError, OSError, MemoryError):       # another installation, damaged, or no room for it
                 pass
             if self._store is None:
                 self._store = reuse(max_bytes=STEPS_LIMIT)
@@ -136,8 +144,9 @@ class PlanHandover:
         report = self._store.report
         counts = [getattr(report, kind) for kind in ("face_pair", "axis_face", "axis_axis", "arrangement")]
         same, new = sum(count.reused for count in counts), sum(count.calculated for count in counts)
-        if same and self.outcome == "not needed":
-            self.outcome = f"updated ({same} of {same + new} steps unchanged)"
+        if same:
+            refused = self.outcome.partition(" (")[2] if self.outcome.startswith("calculated (") else ""
+            self.outcome = f"updated ({same} of {same + new} steps unchanged{'; ' + refused if refused else ')'}"
         return plan
 
     def adopt(self, geometry, operands, policy):
