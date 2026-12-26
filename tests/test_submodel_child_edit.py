@@ -517,3 +517,36 @@ def test_closing_the_editor_unregisters_it(window, parent):
     definition_id = next(iter(window.project.submodels))
     editor = open_shell_child_editor(window, definition_id)
     assert editor.close_editor(force=True) and child_editors(window) == {}
+
+
+@qt
+@pytest.mark.parametrize("job", ["mesh", "solve", "submodel"])
+def test_the_editor_calculates_crossings_ahead_but_after_the_jobs_of_the_parent(window, parent, monkeypatch, job):
+    import time
+    from PySide6.QtWidgets import QApplication
+    from anyfem.ui.qt.intersection_view import InternalIntersections
+    from anyfem.ui.qt.submodel_child_editor import open_shell_child_editor
+    from anyfem.ui.qt.submodel_task import submodel_task
+
+    def wait(condition, seconds=10):
+        end = time.monotonic() + seconds
+        while not condition() and time.monotonic() < end:
+            QApplication.processEvents(); time.sleep(.005)
+        return condition()
+
+    for name, value in {"WATCH_MS": 10, "QUIET_S": .05, "DELAY_MS": 0}.items():
+        monkeypatch.setattr(InternalIntersections, name, value)
+    class Held:
+        cancelled = False
+        def cancel(self): self.cancelled = True
+    launched = []; monkeypatch.setattr(InternalIntersections, "_launch", lambda view, worker: launched.append((view, Held())) or launched[-1][1])
+    editor = open_shell_child_editor(window, next(iter(window.project.submodels))); view = editor._intersection_view
+    own = lambda: [worker for of, worker in launched if of is view]
+    assert wait(own) and not own()[0].cancelled
+    view._next = waiting = Held()
+    manager, name = {"mesh": (window.mesh_task_manager, "busy"), "solve": (window.job_manager, "active_job_id"), "submodel": (submodel_task(window), "busy")}[job]
+    with monkeypatch.context() as patch:
+        patch.setattr(type(manager), name, property(lambda self: "job"))
+        assert wait(lambda: own()[0].cancelled) and wait(lambda: waiting.cancelled); wait(lambda: False, .3); assert len(own()) == 1
+    assert wait(lambda: len(own()) == 2)
+    assert editor.close_editor(force=True)

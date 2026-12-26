@@ -713,3 +713,29 @@ def test_a_calculation_ahead_that_fails_leaves_the_saved_lines(window, qapp, ahe
     window.save_project(path=str(tmp_path / "b.anyfem")); assert list(tmp_path.glob("b*/intersections.lines"))
     window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1 and "could not be calculated again" in note(window)
     idle(qapp); assert len(held) == 1
+
+
+@pytest.mark.parametrize("ends", ["looked at", "not looked at"])
+def test_an_unreadable_file_of_lines_does_not_hide_why_nothing_was_calculated(window, qapp, ahead, held, tmp_path, ends):
+    from dataclasses import replace
+    from anyfem.presentation.intersections import topology_intersections
+    ahead._watch.stop(); path = tmp_path / "a.anyfem"; saved_crossing(window, held, qapp, path); del held[:]
+    [file] = tmp_path.glob("a*/intersections.lines"); file.write_bytes(b"something else")
+    ahead._watch.start(10); wait(qapp, lambda: held, 5)
+    if ends == "looked at":
+        window.set_model_colour_mode("intersections"); window.show_geometry()
+    ahead._received(held[0], replace(topology_intersections(window.project), complete=False, note="Only shared edges are shown: the reason"))
+    window.set_model_colour_mode("intersections"); assert not joints(window) and "the reason" in note(window)
+
+
+def test_a_result_for_a_closed_window_waits_for_no_mouse_button(window, qapp, ahead, held, monkeypatch):
+    from PySide6.QtCore import Qt
+    from anyfem.presentation.intersections import geometry_intersections
+    from anyfem.ui.qt import intersection_view as module
+    crossing(window); wait(qapp, lambda: held, 5); ahead._watch.stop()
+    asked = []; monkeypatch.setattr(module, "_mouse_buttons", lambda: asked.append(1) or Qt.LeftButton)
+    monkeypatch.setattr(InternalIntersections, "RETRY_MS", 5)
+    ahead._received(held[0], geometry_intersections(window.project)); idle(qapp, .1); assert not asked      # nothing to draw in this view
+    window.set_model_colour_mode("intersections"); ahead._show(); idle(qapp, .1); assert len(asked) > 2
+    monkeypatch.setattr(window, "_closing", True); idle(qapp, .05); del asked[:]
+    idle(qapp, .1); assert not asked

@@ -139,6 +139,7 @@ class InternalIntersections(QObject):
         self._with_panels = False   # the button asked: also the panels, whichever view is shown
         self._failed = False
         self._failure = None        # why there is no result
+        self._shared = None         # the shared edges that came instead of one before the view was opened
         self._sections = self._started_sections = None      # what the panels were, or are being, found with
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -152,7 +153,7 @@ class InternalIntersections(QObject):
         self._seen = None, None, 0.             # an edited model, its revision, and when it was seen
         self._watch = QTimer(self)
         self._watch.timeout.connect(self._look)
-        if self.WATCH_MS and getattr(app, "calculates_ahead", True):
+        if self.WATCH_MS:
             self._watch.start(self.WATCH_MS)
 
     def _model_key(self):
@@ -175,9 +176,14 @@ class InternalIntersections(QObject):
         return getattr(self.app, "_model_colour_mode", None) in PLAN_MODES and self.app._view_mode == "geometry"
 
     def _job_running(self):
+        """Whether this window has a job, or the one that opened it: the jobs of a submodel run there."""
         app = self.app
-        return (app.mesh_job_running or app.job_manager.active_job_id is not None or bool(app.job_manager.queued)
-                or getattr(getattr(app, "_submodel_task", None), "busy", False))
+        while app is not None:
+            if (app.mesh_job_running or app.job_manager.active_job_id is not None or app.job_manager.queued
+                    or getattr(getattr(app, "_submodel_task", None), "busy", False)):
+                return True
+            app = getattr(app, "parent_app", None)
+        return False
 
     def _look(self):
         """Start ahead for a model that has been left alone for a while; a view that is shown starts on its own."""
@@ -250,10 +256,10 @@ class InternalIntersections(QObject):
         """What there is without a calculation: the shared edges and the lines that came with the project.  It is built when the
         view is opened, also after a calculation that failed before."""
         if self._current is None:
-            shared = topology_intersections(self.app.project)
+            shared = self._shared or topology_intersections(self.app.project)
             self._saved = self._beside_project(shared)
             self._current = self._saved or shared
-            if self._failure is not None:
+            if self._failure is not None and self._current is not self._shared:
                 self._current = self._without_result()
 
     def _has_saved(self):
@@ -314,7 +320,7 @@ class InternalIntersections(QObject):
         else:
             self.lines()                        # first the present model, which drops an earlier request
             if self._done and self._failed:
-                self._done, self._failed, self._failure = False, False, None                # try again
+                self._done, self._failed, self._failure, self._shared = False, False, None, None                # try again
                 self._current = self._saved or topology_intersections(self.app.project)
             elif self._done and getattr(self._current.panels, "error", ""):
                 self._sections = None                       # the panels again; the lines stay
@@ -360,7 +366,7 @@ class InternalIntersections(QObject):
             self._retire_next()
         self._key = self._current = self._saved = None
         self._done = self._asked = self._failed = False
-        self._failure = None
+        self._failure = self._shared = None
         if not getattr(self.app, "_closing", False):
             self._report()
 
@@ -417,6 +423,8 @@ class InternalIntersections(QObject):
             return
         if isinstance(result, IntersectionSet):
             nothing = not result.complete and result.panels is None             # neither a plan nor a survey
+            if nothing and self._current is None:
+                self._shared = result                       # it says why, should the lines beside the project be of no use
             if nothing and (self._done or self._has_saved()):
                 self._fail("the crossings could not be calculated")             # the lines that are known stay
                 return
@@ -442,8 +450,9 @@ class InternalIntersections(QObject):
 
     def _show(self):
         app = self.app
+        if app._closing or not self._shown():
+            return                              # a view that is opened later draws what there is by itself
         if _mouse_buttons() != Qt.NoButton:
             QTimer.singleShot(self.RETRY_MS, self, self._show)
             return
-        if self._shown() and not app._closing:
-            app.guarded(lambda: app.show_geometry())()
+        app.guarded(lambda: app.show_geometry())()
