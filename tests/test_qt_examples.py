@@ -108,9 +108,16 @@ def test_examples_menu_creates_floating_tripod(window, qapp, monkeypatch, tmp_pa
     assert (settings["inertia_relief"], settings["constraint_mode"]) == (True, "nullspace")
     mesh = window.panels["Mesh"]
     assert (mesh.strategy_token(), mesh.size.text(), mesh.order.currentText()) == ("quad_first", "0.5", "linear")
+    from anyfem.plan_handover import plan_shelf
+    own, example = plan_shelf(window).request(window.project).kept
     path = tmp_path/"tripod.anyfem"
     window.save_project(path=str(path))
-    window.new_project(); window.open_project(str(path))
+    window.new_project(); assert len(plan_shelf(window).request(window.project).kept) == 1
+    window.open_project(str(path))
+    assert plan_shelf(window).request(window.project).kept == (own,)        # its crossings are found again there
+    window.open_tripod_example()
+    other, again = plan_shelf(window).request(window.project).kept; assert again == example and other != own
+    window.open_project(str(path))
     assert len(window.project.geometry.faces) == 453
     assert len(window.project.face_sections) == 453
     assert seam_policy_of(window.project.native_mesh_settings) == "ring_split"

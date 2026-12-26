@@ -727,7 +727,7 @@ class MeshTaskManager:
                 result = run_mesh_job(
                     snapshot.thaw(),
                     snapshot.revision.model_hash,
-                    serial_settings,
+                    _without_files(serial_settings),
                     progress,
                     cancellation,
                 )
@@ -1270,6 +1270,12 @@ def mesh_job_entry(*, project, progress, cancellation_token, settings, model_has
 
 # Structured evidence a mesher error exposes is computed where the error is raised.
 mesh_job_entry.error_diagnostic = _exception_diagnostic
+
+def _without_files(settings: MeshSettings) -> MeshSettings:
+    """For a job in the application's own process, which leaves the kept steps on the disk alone."""
+    plan = settings.intersection_plan
+    return settings if plan is None else replace(settings, intersection_plan=replace(plan, kept=()))
+
 
 def _cancellation_token():
     from .native_meshing import NativeMeshingCancellation
