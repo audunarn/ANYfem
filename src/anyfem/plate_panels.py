@@ -498,11 +498,14 @@ def _contact_faces(contact):
 
 def _unknown_plates(geometry, plan, parts, surfaces, has_beams):
     """Reason per plate of which some crossing is not known."""
+    from anygeometry.nurbs import NurbsSurface
     reasons, divided = {}, {face for face, _paths in getattr(plan, "loose", ())}
-    for item in getattr(plan, "refused", ()):
+    unsure = [(item, "crossings of this plate that could not be calculated") for item in getattr(plan, "refused", ())]
+    unsure += [(item, "crossings of this plate that are only approximate") for item in getattr(plan, "approximate", ())]
+    for item, reason in unsure:
         faces = [number for kind, number in item.operands if kind == "face"]
         for face in faces:
-            reasons.setdefault(face, "crossings of this plate that could not be calculated")
+            reasons.setdefault(face, reason)
         # A beam or a plate that is refused by itself was compared with no plate: it may cross any of them.  Only a
         # plate in ``loose`` was, as it was refused afterwards.
         if len(item.operands) < 2 and not divided.intersection(faces):
@@ -512,6 +515,9 @@ def _unknown_plates(geometry, plan, parts, surfaces, has_beams):
         for contact in getattr(plan, name, ()):
             for face in _contact_faces(contact) or parts:
                 reasons.setdefault(face, "a contact with a curved plate that does not divide this one")
+    if not hasattr(plan, "refused") and any(isinstance(face.surface, NurbsSurface) for face in geometry.faces.values()):
+        for face in parts:                          # a plan, unlike a survey, does not say which crossing it missed
+            reasons.setdefault(face, "crossings with the freely curved plates of the model may be missing")
     if has_beams:
         for face in parts:
             if surfaces[face].kind is None:         # a beam can miss the outline and still meet the part that bulges

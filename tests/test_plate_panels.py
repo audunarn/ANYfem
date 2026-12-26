@@ -616,6 +616,34 @@ def test_a_freely_curved_plate_is_never_ready(with_beam):
     assert {panel.status for panel in of(found, flat)} == {"ready"}
 
 
+@pytest.mark.parametrize("with_survey", [True, False])
+def test_no_plate_is_ready_where_a_freely_curved_one_can_bulge_through_it(monkeypatch, with_survey):
+    import anygeometry
+    from test_intersection_plan_reuse import sagging
+    p = model(); sagging(p.geometry); near = plate(p, tuple((x / 4 - .5, y / 2 - .5, z) for x, y, z in DECK))
+    supported(p, tuple((x / 4 - .5, y / 2 - .5, z) for x, y, z in DECK)); beam(p, (20, 0, 0), (21, 0, 0))
+    if not with_survey:                                                     # a plan does not say what it may have missed
+        monkeypatch.setattr(anygeometry, "survey_intersections", lambda *_a, **_o: (_ for _ in ()).throw(anygeometry.GeometryError("mode")))
+    found = geometry_intersections(p).panels
+    assert of(found, near) and all(panel.status == "unclear" for panel in of(found, near))
+
+
+def test_no_plate_with_an_approximate_crossing_is_ready(monkeypatch):
+    import anygeometry
+    from types import SimpleNamespace
+    survey = anygeometry.survey_intersections
+    p = model(); freely_curved(p, 50.); face, other = plate(p, DECK), plate(p, tuple((x + 9, y, z) for x, y, z in DECK))
+    supported(p); supported(p, tuple((x + 9, y, z) for x, y, z in DECK))
+
+    def approximate(*args, **options):
+        found = survey(*args, **options); names = {name: getattr(found, name) for name in found.__dataclass_fields__}
+        return SimpleNamespace(**names, approximate=(SimpleNamespace(operands=(("face", face), ("face", 99)), reason="NURBS"),))
+    assert {panel.status for panel in of(geometry_intersections(p).panels, face)} == {"ready"}
+    monkeypatch.setattr(anygeometry, "survey_intersections", approximate); found = geometry_intersections(p).panels
+    assert {panel.unclear for panel in of(found, face)} == {("crossings of this plate that are only approximate",)}
+    assert {panel.status for panel in of(found, other)} == {"ready"}
+
+
 def test_a_beam_on_an_outer_edge_supports_it():
     p = model(); g = p.geometry; face = plate(p, DECK)
     for use, name in zip(g.faces[face].loop, ("girder", "stiffener", "girder", "stiffener")):
