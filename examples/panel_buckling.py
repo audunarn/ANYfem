@@ -1,6 +1,6 @@
 """Buckling of the plate panels of an example model: mesh, solve, panel stresses, DNV-RP-C201 checks.  Prototype.
 
-    python examples/panel_buckling.py large [--variation] [--out FOLDER]
+    python examples/panel_buckling.py large [--mean] [--out FOLDER]
 
 Models: ``small`` (5 m section), ``large`` (15 m barge with openings), ``60m``, ``tripod``.  Each barge has its own bending
 case; a second case has water outside to a draught and the same load on the deck, so that the pressure sides can be seen.
@@ -54,7 +54,7 @@ class Clock:
         print(f"  {name:44s}{self.times[name]:9.2f} s", flush=True)
 
 
-def run(name, *, variation=False, solve=True):
+def run(name, *, variation=True, solve=True):
     from anyfem.panel_buckling import MembraneOperator, check_panels, combined, panel_frames, panel_loads
     from anyfem.solve.run import solve_linear_static_many
     clock = Clock()
@@ -119,12 +119,12 @@ def report(made, folder, name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("model", choices=("small", "large", "60m", "tripod"))
-    parser.add_argument("--variation", action="store_true", help="use the linear variation of the stresses, not only the mean")
+    parser.add_argument("--mean", action="store_true", help="use only the mean stress of each panel, for comparison")
     parser.add_argument("--out", type=Path, default=Path("panel-buckling-results"))
     options = parser.parse_args()
     warnings.simplefilter("ignore")
     print(f"{options.model} (processor time)")
-    made = run(options.model, variation=options.variation)
+    made = run(options.model, variation=not options.mean)
     if "results" in made:
         report(made, options.out, options.model)
     else:

@@ -32,6 +32,7 @@ __all__ = ["MembraneOperator", "PanelFrame", "PanelLoads", "PanelResult", "Panel
            "panel_loads", "panel_stiffeners"]
 
 METHOD = "DNV-RP-C201 - prescriptive"
+TOO_FEW = "too few elements to know how the stress varies over the panel: the mesh needs at least two rows each way"
 C208_LIMITS = (.016, .04, .063, .1)      # thickness classes of the steel table [m]
 EDITION = "DNV-RP-C201, 2010 edition (ANYbuckling)"
 STIFFENER_TYPES = {"T-bar": "T", "Angle": "L", "L-bulb": "L-bulb", "Flatbar": "FB"}
@@ -392,11 +393,11 @@ def _turned(loads, number, case, along, variation):
     return x1, x2, y1, y2, float(shear), mean[3], spread
 
 
-def check_panels(project, found: MeshPanels, frames, loads: PanelLoads, *, material_factor=1.15, variation=False):
+def check_panels(project, found: MeshPanels, frames, loads: PanelLoads, *, material_factor=1.15, variation=True):
     """Results of every panel in every load case: ``results[panel][case]``.
 
-    ``variation=False`` uses the mean stresses of a panel.  ``True`` uses the linear variation over it as well, and refuses
-    a panel with too few elements to know that.  A stiffener that does not go on past both ends is calculated both as
+    The linear variation of the stresses over a panel counts, and a panel with too few elements to know it is refused.
+    ``variation=False`` uses the mean stresses only, for comparison; that can hide an overloaded panel.  A stiffener that does not go on past both ends is calculated both as
     continuous and as sniped, and the higher use counts.
     """
     stiffeners, unclear = panel_stiffeners(project, found, frames)
@@ -411,7 +412,7 @@ def check_panels(project, found: MeshPanels, frames, loads: PanelLoads, *, mater
         if not reasons and strength is None:
             reasons = ("a material without a known yield stress for this thickness",)
         if not reasons and variation and np.isnan(loads.slopes[:, :, number]).any():
-            reasons = ("too few elements to know how the stress varies over the panel",)
+            reasons = (TOO_FEW,)
         if reasons:
             results.append(tuple(PanelResult(number, case, None, reasons=tuple(dict.fromkeys(reasons))) for case in range(cases)))
             continue

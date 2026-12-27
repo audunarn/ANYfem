@@ -11,7 +11,7 @@ from anygeometry import EntityRef
 from anyfem.application import examples
 from anyfem.mesh_jobs import mesh_semantic_hash
 from anyfem.model.attributes import LoadCase, Pressure
-from anyfem.panel_buckling import MembraneOperator, _turned, check_panels, combined, panel_frames, panel_loads, panel_stiffeners
+from anyfem.panel_buckling import TOO_FEW, MembraneOperator, _turned, check_panels, combined, panel_frames, panel_loads, panel_stiffeners
 from anyfem.panel_mesh import PreparedPanels, polygon_measures
 from anyfem.post.shell_axes_record import recover_shell_axes_record
 from anyfem.solve.run import solve_linear_static, solve_linear_static_many
@@ -177,7 +177,7 @@ def test_pressure_total_and_its_side():
     assert seen == {"side", "deck", "bottom"}
     total = sum(loads.pressure[number, 1] * 1e6 * area[number] for number, frame in enumerate(frames) if frame.origin[2] == 0 and abs(frame.normal[2]) > .5)
     assert abs(total) == pytest.approx(WATER * 11 * 5, rel=1e-12)
-    results = check_panels(project, found, frames, combined(loads, [[0, 1], [0, -1]]))
+    results = check_panels(project, found, frames, combined(loads, [[0, 1], [0, -1]]), variation=False)     # only the side
     checked = [pair for pair in results if pair[0].use is not None and pair[0].inputs["pressure"]]
     assert checked and all((pair[0].inputs["pressure_side"], pair[1].inputs["pressure_side"]) == ("plate side", "stiffener side") for pair in checked)
 
@@ -247,14 +247,19 @@ def test_no_stiffener_gives_the_plate_check():
 
 
 def test_refusals_say_why():
-    project, _mesh, found, frames, _solution, _operator, loads = barge()
+    project, _mesh, found, frames, _solution, operator, loads = barge()
     results = check_panels(project, found, frames, loads)
-    for panel, (result, _other) in zip(found.panels, results):
+    for number, (panel, (result, _other)) in enumerate(zip(found.panels, results)):
         assert (result.use is None) == bool(result.reasons)
         assert result.edition == "DNV-RP-C201, 2010 edition (ANYbuckling)"      # in every result, refused or not
         if panel.status != "ready":
             assert result.reasons[0] in panel.unclear + panel.refused
-    assert sum(one.use is None for one, _two in results) == 40
+        else:                                               # refused exactly when the elements are in one row
+            place = operator.place[operator.panel == number].round(6)
+            assert (result.use is None) == (min(len(set(place[:, 0])), len(set(place[:, 1]))) < 2)
+            assert result.reasons in ((), (TOO_FEW,))
+    assert sum(one.use is None for one, _two in results) == 40 + 68
+    assert sum(one.use is None for one, _two in check_panels(project, found, frames, loads, variation=False)) == 40
     # What is not proved about the elements or the loads refuses the panel as well.
     number = next(number for number, (one, _two) in enumerate(results) if one.use is not None)
     known = list(loads.reasons)
@@ -315,6 +320,56 @@ def test_variation_is_added_on_the_compressed_side():
     assert _turned(loads, 0, 0, True, False) == pytest.approx((10, 10, -4, -4, 3, .02, 0))
 
 
+def bent_plate(size, width=2., largest=110., smallest=40.):
+    """A 3 m long plate, 12 mm, bent in its plane: compression along x from ``largest`` at one side to ``smallest`` at the other.
+
+    The displacements of that stress are quadratic, so that elements with 8 nodes carry it exactly.
+    """
+    from anyfem.model.attributes import Support
+    from anyfem.solve.build import build_fe_model
+    project = strip(width, stiff=False)
+    del project.plate_sections["lost"]
+    upright = [face for face in project.geometry.faces if abs(project.geometry.faces[face].surface.normal[2]) < .5]
+    project.add_support(Support("held", EntityRef("face", upright[0]), {"ux": 0., "uy": 0., "uz": 0.}))     # to be solvable; not solved
+    project.load_cases["default"] = LoadCase("default", pressures=[Pressure(EntityRef("face", upright[1]), 1.)])
+    project.set_element_order("quadratic")
+    mesh = project.generate_mesh(target_size=size)
+    found, built = mesh._anyfem_panels, build_fe_model(project, mesh)
+    frames = panel_frames(project, found)
+    number = next(number for number, frame in enumerate(frames) if frame is not None and abs(frame.normal[2]) > .5)
+    material = project.materials["S355"]
+    mean, slope = -(largest + smallest) / 2 * 1e6, (largest - smallest) / width * 1e6      # Pa, Pa/m
+    moved = np.zeros(6 * len(mesh.nodes))
+    for name, (x, y, _z) in mesh.nodes.items():
+        along, across = built.node_dofs(name)[:2]
+        y = y - width / 2
+        moved[along] = (mean + slope * y) * x / material.elastic_modulus
+        moved[across] = -(material.poisson_ratio * (mean * y + slope * y * y / 2) + slope * x * x / 2) / material.elastic_modulus
+    loads = panel_loads(MembraneOperator(built, found, frames), found, frames, moved[:, None], [built.load_case], mesh)
+    return project, found, frames, loads, number
+
+
+def test_a_plate_that_only_the_variation_fails():
+    """By hand (section 6.6): the mean of 75 MPa uses 0.931 by (6.4) and 0.933 by (6.25); 110 and 40 MPa use 1.137, and
+    1.294 in the combined check that section 6.9 asks for as well: (6.18) has the squares of the ratios."""
+    project, found, frames, loads, number = bent_plate(.5)
+    mean = check_panels(project, found, frames, loads, variation=False)[number][0]
+    result = check_panels(project, found, frames, loads)[number][0]             # the variation counts unless switched off
+    assert sorted((result.inputs["sigma_x1"], result.inputs["sigma_x2"])) == pytest.approx([40, 110], abs=1e-6)
+    assert mean.use < 1 < result.use
+    assert mean.use == pytest.approx(.933139577, abs=1e-6)
+    assert result.use == pytest.approx(1.137435709 ** 2, abs=1e-6)
+
+
+def test_one_row_of_elements_is_refused():
+    project, found, frames, loads, number = bent_plate(1., width=.6)
+    assert len(found.elements[number]) == 3                                     # one row of three
+    result = check_panels(project, found, frames, loads)[number][0]
+    assert result.use is None and result.reasons == (
+        "too few elements to know how the stress varies over the panel: the mesh needs at least two rows each way",)
+    assert check_panels(project, found, frames, loads, variation=False)[number][0].use < 1
+
+
 def test_measures_of_a_polygon():
     vector, moment = polygon_measures([(1, 0, 0), (3, 0, 0), (3, 1, 0), (1, 1, 0)], np.zeros(3))
     assert vector.tolist() == [0, 0, 2] and moment == pytest.approx([4, 1, 0])
@@ -334,12 +389,10 @@ def test_the_specified_yield_stress_is_used():
     assert specified_yield(Material("none", 2.1e11, .3), .02) is None
 
 
-# Calculated by hand from the text of RP-C201 (2010) without the program; beta by (7.35) and f_ET by (7.31).  The three
-# stiffened panels: 103 and 53 of the large barge and 174 of the 60 m barge; the plate alone is 748 of the 60 m barge.
+# Calculated by hand from the text of RP-C201 (2010); f_ET by (7.31).  Panel 103 of the large barge and 748 of the 60 m barge:
+# neither depends on beta of the stiffener's twisting, which is about to become a choice in ANYbuckling.
 @pytest.mark.parametrize("steel, plate, section, ends, stresses, pressure, name, use", [
     (355, (700, 10, 4000), (200, 8, 100, 10), "Sniped", (130.6369073, 23.00018131, .48590251), .01809945, "Overpressure plate side", 2.5424167315739927),
-    (355, (700, 12, 3000), (200, 8, 100, 10), "Continuous", (114.4829940, 7.37790625, .04483141), .01809945, "Overpressure plate side", .6933379094338985),
-    (235, (625, 6, 2777.777999), (120, 7, 25, 7), "Continuous", (12.14154852, 2.83436336, .20245084), .01407735, "Overpressure plate side", .7344189444969875),
     (235, (2000, 6, 2500), None, "", (1.13727807, 4.89517289, .13018853), 0., "Plate buckling", .14995)])
 def test_hand_calculations(steel, plate, section, ends, stresses, pressure, name, use):
     from anybuckling import FlatStru
