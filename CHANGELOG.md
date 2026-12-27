@@ -10,11 +10,20 @@
 - Panels view in Model, before meshing: the plate panels between the lines where plates and beams meet a plate, coloured by whether a
   check of a simple rectangular panel could use them (ready, refused or unclear). Click a panel for its size, sides and reasons. The
   panels come from the calculation of the Intersections view and follow its switch and button. No buckling is calculated.
+- Pin ANYgeometry f776494 (ANYgeometry #150-#154). The final check of the mesh of a curved free-form (NURBS) plate is about 3.5 times
+  faster: with Quad-first, a complete 12 x 6 m panel at 1 m takes 31 s instead of 256 s (at 3 m 5-6 s instead of 26-27 s), measured on a
+  busy PC. The meshes of the 29 model setups compared, the large barge and the floating tripod among them, are unchanged.
+  **Measure (Inspect menu) gives other areas and centroids for many plates**: of the plate as it is trimmed, with holes taken out.
+  Before, a trim could be ignored: the plates of some half pipes measured 2-3 times too much, and a tripod plate of 372.8 m2 measured 1.
+  Of 1195 plates compared, 249 change by more than 1 %. A plate whose area cannot be determined is refused. Meshing and solving do not
+  use these values.
+  A flat plate against a free-form shell is no longer refused because of the size of the model. One that ends inside the shell still
+  gets no mesh, and is now refused after 20-150 s instead of about 1 s.
 - Pin ANYmesher 64f9b57 (ANYmesher #60-#62). In a model with a curved free-form (NURBS or extruded) face, every mesh job now generates
   the mesh with its own cancel signal instead of a progress callback; before, only linear Automatic without beams did. Quad-first, and
   Native with frontal point placement, are then 5-10 times faster on such a face up to the final check of the mesh, which takes as
-  long as before; a stretched panel that was refused may now be meshed. **The meshes of free-form faces change** (a 5 x 4 m panel
-  from 128 to 132 nodes) and are now those a script gets without a cancel button.
+  long as before; a stretched panel that was refused may now be meshed. **The meshes of free-form faces change** (a 12 x 6 m panel
+  with 5 x 4 control points from 128 to 132 nodes) and are now those a script gets without a cancel button.
   A recovery policy with a time limit, and jobs that take the parallel route (no recovery policy), keep the callback and its speed;
   so do Quad-first and Native in a model whose only splines are edges of flat plates. While the mesh is generated with the signal, the
   status stays at "generating mesh elements"; a job cancelled then still ends as cancelled.
