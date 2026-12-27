@@ -867,8 +867,8 @@ def test_a_crossing_with_a_nurbs_plate_is_never_missing_without_a_word(more):
             plate(made, points)
     for found in (geometry_intersections(made), intersect_snapshot_project(project=made, plan_request=PlanShelf().request(made)).lines):
         assert not found.complete and found.note == APPROXIMATE + f"face {patch} with face {deck}" and not found.unknown_edges
-        exact = [line for line in found.plate_lines if line[:, 0].min() > 3]; assert len(exact) == (more == "plates")
-        drawn = np.concatenate([line for line in found.plate_lines if line[:, 0].max() < 3]); x, y, z = drawn.T
+        assert len(found.plate_lines) == (more == "plates") and all(line[:, 0].min() > 3 for line in found.plate_lines)
+        x, y, z = np.concatenate(found.approximate_plate_lines).T
         # The plate is z = 1 - 2 (1 - x^2) (1 - y^2): it meets the deck in one closed line around the middle.
         assert np.abs(z).max() < 2e-4 and np.abs((1 - x * x) * (1 - y * y) - .5).max() < 4e-4
         around = np.sort(np.arctan2(y, x)); assert np.diff(around, append=around[0] + 2 * np.pi).max() < .3
@@ -885,7 +885,8 @@ def test_a_warped_plate_shows_where_a_plate_and_a_beam_cross_it():
     for found in (geometry_intersections(made), intersect_snapshot_project(project=made, plan_request=PlanShelf().request(made)).lines):
         assert not found.complete and found.note.startswith(APPROXIMATE) and not found.unknown_edges
         assert set(found.note[len(APPROXIMATE):].split("; ")) == {f"face {warped} with face {wall}", f"beam on edge {beam} with face {warped}"}
-        (line,), (point,) = found.plate_lines, found.points
+        assert not found.plate_lines and not len(found.points)
+        (line,), (point,) = found.approximate_plate_lines, found.approximate_points
         x, y, z = line.T; assert np.abs(x - 1).max() < 2e-4 and np.abs(z - x * y / 8).max() < 2e-4
         assert np.sort(y[[0, -1]]) == pytest.approx([0, 2], abs=3e-4) and point == pytest.approx([1.5, 1.5, .28125], abs=3e-4)
 

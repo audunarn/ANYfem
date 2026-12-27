@@ -402,3 +402,66 @@ def test_legend_never_presents_a_partial_result_as_complete():
     partial = IntersectionSet(complete=False, note="Calculating plate crossings")
     assert "Calculating" in colour_scene(base, p, "intersections", intersections=partial).legend["note"]
     assert "Not calculated" in colour_scene(base, p, "intersections").legend["note"]
+
+
+def test_a_line_or_point_that_is_also_found_exactly_is_exact(monkeypatch):
+    """The pairs that the survey names decide, not the kind of the line; the same line found both ways is drawn once, exact."""
+    import anygeometry
+    from types import SimpleNamespace
+    survey = anygeometry.survey_intersections
+    p = Project("both"); deck = plate(p, ((0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0))); plate(p, ((1, -1, -1), (1, 5, -1), (1, 5, 1), (1, -1, 1)))
+    other = plate(p, ((3, -1, -1), (3, 5, -1), (3, 5, 1), (3, -1, 1))); beams = []
+    for x in (2., 2.5):
+        beams.append(p.geometry.add_line(*p.geometry.add_points(((x, 1, -1), (x, 1, 1))))); p.geometry.add_member((beams[-1],))
+    plate(p, ((20, 0, 0), (24, 0, 0), (24, 4, 0), (20, 4, 0))); plate(p, ((21, 0, 0), (25, 0, 0), (25, 4, 0), (21, 4, 0)))       # no plan
+    before = geometry_intersections(p); assert len(before.points) == 2 and not before.approximate_plate_lines
+    assert {x for line in before.plate_lines for x in line[:, 0]} == {1., 3.}
+
+    def approximate(*args, **options):
+        found = survey(*args, **options); names = {name: getattr(found, name) for name in found.__dataclass_fields__}
+        member, = {use.member_id for use in args[0].member_edge_uses.values() if use.edge_id == beams[0]}
+        return SimpleNamespace(**names | {"approximate": tuple(SimpleNamespace(operands=pair, reason="") for pair in (
+            (("face", deck), ("face", other)), (("member", member), ("face", deck))))})
+    monkeypatch.setattr(anygeometry, "survey_intersections", approximate); found = geometry_intersections(p)
+    exact, near = found.plate_lines[0], found.approximate_plate_lines[0]
+    assert {x for line in found.plate_lines for x in line[:, 0]} == {1.} and {x for line in found.approximate_plate_lines for x in line[:, 0]} == {3.}
+    assert found.points.tolist() == [[2.5, 1, 0]] and found.approximate_points.tolist() == [[2, 1, 0]]
+    from anyfem.presentation.intersections import _Lines
+    lines = _Lines(); lines.add(near, True); lines.add(exact); lines.add(near[::-1]); assert len(lines.result()) == 2 and not lines.approximate()
+
+
+def test_dashes_cover_the_line_with_gaps_and_never_become_too_many():
+    from anyfem.presentation.intersections import DASHES_LIMIT, crosses, dashed
+    turn = np.linspace(0, 2 * np.pi, 65); circle = np.column_stack((np.cos(turn), np.sin(turn), 0 * turn))
+    for line, size in ((np.array(((0, 0, 0), (10, 0, 0.))), 12), (circle, 3.), (np.array(((0, 0, 0), (.001, 0, 0.))), 12)):
+        dashes = dashed([line], size); length = np.linalg.norm(np.diff(line, axis=0), axis=1).sum()
+        assert len(dashes) == max(2, round(length / size * 12 + .6))
+        assert np.allclose(dashes[0][0], line[0]) and np.allclose(dashes[-1][-1], line[-1])
+        drawn = sum(np.linalg.norm(np.diff(dash, axis=0), axis=1).sum() for dash in dashes)
+        assert .3 * length < drawn < .6 * length
+        gaps = [np.linalg.norm(two[0] - one[-1]) for one, two in zip(dashes, dashes[1:])]; assert min(gaps) > .9 * max(gaps) > 0
+    inner = np.concatenate(dashed([circle], 3.)); assert np.abs(np.linalg.norm(inner, axis=1) - 1).max() < 2e-3
+    many = [np.array(((0, i, 0), (10., i, 0))) for i in range(1000)]; assert 2000 <= len(dashed(many, 10.)) <= DASHES_LIMIT
+    for nothing in (np.zeros((2, 3)), np.ones((5, 3))):
+        assert len(dashed([nothing], 1.)) == len(dashed([nothing], 0.)) == 2
+    assert dashed((), 1.) == [] and crosses(np.empty((0, 3)), 1.) == []
+    assert all(np.allclose(line.mean(axis=0), (1, 2, 3)) for line in crosses(np.array([(1., 2, 3)]), 5.))
+
+
+def test_approximate_crossings_are_dashed_and_crossed_without_the_legend():
+    from dataclasses import replace as changed
+    from anyfem.presentation.colour_modes import colour_scene
+    from anyfem.ui.scene import build_geometry_scene
+    p = Project("dashes"); plate(p, ((0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0))); found = geometry_intersections(p)
+    scene, line, point = build_geometry_scene(p), np.array(((1., 0, 0), (1, 4, 0))), np.array([(2., 2, 0)])
+
+    def view(**fields):
+        return colour_scene(scene, p, "intersections", intersections=changed(found, **fields))
+    roles = lambda result: [item.role for item in result.lines if item.role != "plate_edge"]
+    plain = view(plate_lines=(line,), points=point); assert roles(plain) == ["plate_intersection"] and len(plain.points) == 1
+    assert not any("pproximate" in text for text, _colour in plain.legend["entries"])
+    near = view(approximate_plate_lines=(line,), approximate_points=point); assert not near.points
+    assert roles(near).count("plate_intersection") >= 2 and roles(near).count("beam_intersection") == 3
+    assert [text for text, _colour in near.legend["entries"]][-2:] == ["Approximate (dashed line)", "Approximate (cross)"]
+    beam = view(approximate_beam_lines=(line,), approximate_plate_points=point, approximate_points=point); assert not beam.points
+    assert [text for text, _colour in beam.legend["entries"]][-2:] == ["Approximate (cross)", "Approximate (dashed line or cross)"]

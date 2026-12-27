@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from anyfem.document import DocumentSession
-from anyfem.io.intersection_lines import LINES_LIMIT, MAGIC, POINTS_LIMIT, SIZE_LIMIT, lines_file, load_lines, save_lines
+from anyfem.io.intersection_lines import _LINES, _POINTS, LINES_LIMIT, MAGIC, MAGIC_1, POINTS_LIMIT, SIZE_LIMIT, lines_file, load_lines, save_lines
 from anyfem.io.project_file import load_project, save_project
 from anyfem.model.project import Project
 from anyfem.presentation.intersections import IntersectionSet, geometry_intersections, topology_intersections
@@ -29,10 +29,10 @@ def model():
 def same(first, second):
     assert (first.complete, first.note, first.edge_ids, first.edge_seams) == (
         second.complete, second.note, second.edge_ids, second.edge_seams)
-    for name in ("plate_lines", "beam_lines", "plate_edges", "unknown_edges"):
+    for name in (*_LINES, "plate_edges"):
         one, two = getattr(first, name), getattr(second, name)
         assert len(one) == len(two) and all(np.array_equal(a, b) for a, b in zip(one, two))
-    assert np.array_equal(first.points, second.points) and np.array_equal(first.plate_points, second.plate_points)
+    assert all(np.array_equal(getattr(first, name), getattr(second, name)) for name in _POINTS)
 
 
 def test_an_opened_project_has_the_lines_it_was_saved_with(model, tmp_path):
@@ -45,6 +45,8 @@ def test_an_opened_project_has_the_lines_it_was_saved_with(model, tmp_path):
 def test_curved_unknown_and_empty_lines_survive(model, tmp_path):
     shared, curve = topology_intersections(model), np.linspace(0, 1, 99).reshape(33, 3)
     for found in (replace(shared, plate_lines=(curve, curve[:2] + .1), unknown_edges=(curve,), complete=False, note="æøå: face 6"),
+                  replace(shared, approximate_plate_lines=(curve, curve[:2]), approximate_beam_lines=(curve[3:7],), complete=False,
+                          approximate_points=curve[:3], approximate_plate_points=curve[5:6], points=curve[7:9]),
                   replace(shared, plate_lines=(), beam_lines=(), complete=True, note="")):
         assert save_lines(tmp_path / "m.anyfem", "hash", found)
         same(load_lines(tmp_path / "m.anyfem", "hash", shared), found)
@@ -59,15 +61,25 @@ def test_lines_of_another_state_do_not_count(model, tmp_path):
 def parts(path):
     rest = lines_file(path).read_bytes()[len(MAGIC) + 32:]
     end = 8 + int.from_bytes(rest[:8], "little")
-    header = json.loads(rest[8:end]); number = sum(header[name] for name in ("plate_lines", "beam_lines", "unknown_edges")) + 2
+    header = json.loads(rest[8:end]); number = sum(header[name] for name in _LINES) + len(_POINTS)
     return header, np.frombuffer(rest, "<i8", number, end), np.frombuffer(rest[end + 8 * number:], "<f8")
 
 
-def rewritten(path, header, sizes, points):
+def test_a_file_of_the_first_version_still_counts(model, tmp_path):
+    """It has three kinds of lines and two of points: no approximate crossings, which were not calculated then."""
+    path = tmp_path / "m.anyfem"; found, shared = geometry_intersections(model), topology_intersections(model); save_lines(path, "hash", found)
+    header, sizes, points = parts(path); header = {k: v for k, v in header.items() if not k.startswith("approximate")}
+    assert sizes[-2:].tolist() == [0, 0]
+    rewritten(path, header, sizes[:-2], points, MAGIC_1); same(load_lines(path, "hash", shared), found)
+    rewritten(path, header, sizes[:-2], points); assert load_lines(path, "hash", shared) is None
+    rewritten(path, header, sizes, points, MAGIC_1); assert load_lines(path, "hash", shared) is None
+
+
+def rewritten(path, header, sizes, points, magic=MAGIC):
     """The file with other contents and the right checksum, as somebody could make it."""
     header = header if isinstance(header, bytes) else json.dumps(header).encode()
     rest = len(header).to_bytes(8, "little") + header + np.asarray(sizes, "<i8").tobytes() + np.asarray(points, "<f8").tobytes()
-    lines_file(path).write_bytes(MAGIC + hashlib.sha256(rest).digest() + rest)
+    lines_file(path).write_bytes(magic + hashlib.sha256(rest).digest() + rest)
 
 
 @pytest.mark.parametrize("change", [
@@ -90,11 +102,11 @@ def test_a_header_that_is_none_does_not_count(model, tmp_path, header):
 def test_sizes_and_points_that_do_not_fit_do_not_count(tmp_path):
     shared, line = IntersectionSet(), np.arange(6.).reshape(2, 3)
     path = tmp_path / "m.anyfem"; save_lines(path, "hash", replace(shared, plate_lines=(line,) * 4)); header, sizes, points = parts(path)
-    assert load_lines(path, "hash", shared) is not None and sizes.tolist() == [2, 2, 2, 2, 0, 0]
+    assert load_lines(path, "hash", shared) is not None and sizes.tolist() == [2, 2, 2, 2, 0, 0, 0, 0]
     for wrong in ([2 ** 62, 2 ** 62, 2 ** 62, 2 ** 62 + 8, 0, 0], [2, 2, 2, 1, 1, 0], [2, 2, 2, 3, -1, 0], [2, 2, 2, 4, 0, 0], [2, 2, 2, 0, 0, 2],
                   [2, 2, 2, 2, 0], [2, 2, 2, 2, 0, 0, 0]):
-        rewritten(path, header, wrong, points); assert load_lines(path, "hash", shared) is None, wrong
-    for wrong in (points[:-1], points[:-3], np.append(points, 1.), np.where(points == 3, np.nan, points), np.where(points == 3, np.inf, points)):
+        rewritten(path, header, wrong + [0, 0], points); assert load_lines(path, "hash", shared) is None, wrong
+    for wrong in (points[:-1], points[:-3], np.append(points, 1.), np.where(points == 3, np.nan, points), np.where(points == 3, np.inf, points), np.where(points == 3, 1e200, points)):
         rewritten(path, header, sizes, wrong); assert load_lines(path, "hash", shared) is None
 
 

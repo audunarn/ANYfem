@@ -20,14 +20,15 @@ import numpy as np
 
 from .artifacts import ArtifactStore, _atomic_plain_destination
 
-MAGIC = b"ANYfem intersection lines 1\n"
+MAGIC, MAGIC_1 = b"ANYfem intersection lines 2\n", b"ANYfem intersection lines 1\n"
 SIZE_LIMIT = 4 * 1024 * 1024                    # our largest model needs less than 1 MB
 HEADER_LIMIT = 64 * 1024
 # A window draws them while the project opens: so many lines and single points, and so many points of all lines.
 # Our largest models have about 1,500 lines with 3,000 points.
 LINES_LIMIT, POINTS_LIMIT = 10_000, 50_000
-_LINES = ("plate_lines", "beam_lines", "unknown_edges")
-_POINTS = ("points", "plate_points")
+_LINES = ("plate_lines", "beam_lines", "unknown_edges", "approximate_plate_lines", "approximate_beam_lines")
+_POINTS = ("points", "plate_points", "approximate_points", "approximate_plate_points")
+_FIELDS = {MAGIC: (_LINES, _POINTS), MAGIC_1: (_LINES[:3], _POINTS[:2])}          # version 1 had no approximate crossings
 _START = len(MAGIC) + 32                        # what the checksum covers
 
 
@@ -117,8 +118,8 @@ def load_lines(project_path, model_hash: str, shared):
 
 
 def _read(data, model_hash):
-    rest = data[_START:]
-    if not data.startswith(MAGIC) or data[len(MAGIC):_START] != hashlib.sha256(rest).digest():
+    rest, fields = data[_START:], _FIELDS.get(data[:len(MAGIC)])
+    if fields is None or data[len(MAGIC):_START] != hashlib.sha256(rest).digest():
         return None
     length = int.from_bytes(rest[:8], "little")
     if not 0 < length <= min(HEADER_LIMIT, len(rest) - 8):
@@ -126,22 +127,23 @@ def _read(data, model_hash):
     header = json.loads(rest[8:8 + length].decode("utf-8"))
     if type(header) is not dict or header["model_hash"] != model_hash:
         return None
-    counts, room = [header[name] for name in _LINES], (len(rest) - 8 - length) // 8
+    line_names, point_names = fields
+    counts, room = [header[name] for name in line_names], (len(rest) - 8 - length) // 8
     if type(header["complete"]) is not bool or type(header["note"]) is not str or not all(
             type(count) is int and 0 <= count <= room for count in counts):
         return None
-    number = sum(counts) + len(_POINTS)
-    if number > min(room, LINES_LIMIT + len(_POINTS)):
+    number = sum(counts) + len(point_names)
+    if number > min(room, LINES_LIMIT + len(point_names)):
         return None
     sizes = np.frombuffer(rest, dtype="<i8", count=number, offset=8 + length)
     points = np.frombuffer(rest[8 + length + 8 * number:], dtype="<f8")
     # Each size first: a sum of any sizes could overflow.
     if (len(points) > 3 * POINTS_LIMIT or np.any(sizes < 0) or np.any(sizes > len(points)) or np.any(sizes[:sum(counts)] < 2)
-            or 3 * int(sizes.sum()) != len(points) or sum(counts) + int(sizes[-len(_POINTS):].sum()) > LINES_LIMIT
-            or not np.all(np.isfinite(points))):
+            or 3 * int(sizes.sum()) != len(points) or sum(counts) + int(sizes[-len(point_names):].sum()) > LINES_LIMIT
+            or not np.all(np.abs(points) <= 1e100)):            # also not finite; lengths are calculated from them
         return None
     lines = np.split(points.astype(float).reshape(-1, 3), np.cumsum(sizes)[:-1])
     values = {"complete": header["complete"], "note": header["note"]}
-    for name, count in zip(_LINES, counts):
+    for name, count in zip(line_names, counts):
         values[name], lines = tuple(lines[:count]), lines[count:]
-    return {**values, **dict(zip(_POINTS, lines))}
+    return {**values, **dict(zip(point_names, lines))}

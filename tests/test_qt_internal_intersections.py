@@ -776,6 +776,23 @@ def test_saved_lines_stay_marked_as_approximate_after_a_failure(window, qapp, ah
     assert len(joints(window)) == 1 and "could not be calculated again: it broke" in note(window) and note(window).count(words) == 1
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_saved_approximate_lines_are_dashed_also_without_the_legend(window, qapp, ahead, held, tmp_path, fails):
+    import numpy as np
+    from dataclasses import replace
+    from anyfem.presentation.intersections import geometry_intersections
+    crossing(window); window._intersection_controller().calculate(); window.set_model_colour_mode("intersections"); wait(qapp, lambda: held, 5)
+    found = geometry_intersections(window.project)
+    ahead._received(held[0], replace(found, plate_lines=(), approximate_plate_lines=found.plate_lines, approximate_points=np.array([(1., 1., 0.)]), complete=False))
+    drawn = [np.asarray(line.points).tolist() for line in joints(window)]; assert len(drawn) > 2
+    window.save_project(path=str(tmp_path / "a.anyfem")); window.set_model_colour_mode("default"); window.new_project()
+    held.clear(); window.open_project(str(tmp_path / "a.anyfem")); window.set_model_colour_mode("intersections")
+    if fails:
+        wait(qapp, lambda: held, 5); ahead._received(held[0], "it broke"); assert "it broke" in note(window)
+    assert [np.asarray(line.points).tolist() for line in joints(window)] == drawn
+    assert sum(line.role == "beam_intersection" for line in window.viewport._scene.lines) == 3 and not window.viewport._scene.points
+
+
 @pytest.mark.parametrize("file_is", ["damaged", "locked"])
 @pytest.mark.parametrize("ends", ["looked at", "not looked at"])
 def test_an_unreadable_file_of_lines_does_not_hide_why_nothing_was_calculated(window, qapp, ahead, held, monkeypatch, tmp_path, ends, file_is):
