@@ -366,7 +366,8 @@ def test_one_row_of_elements_is_refused():
     assert len(found.elements[number]) == 3                                     # one row of three
     result = check_panels(project, found, frames, loads)[number][0]
     assert result.use is None and result.reasons == (
-        "too few elements to know how the stress varies over the panel: the mesh needs at least two rows each way",)
+        "too few elements to know how the stress varies over the panel: the mesh needs at least two rows each way, "
+        "which the mesh setting \"mesh for buckling\" gives",)
     assert check_panels(project, found, frames, loads, variation=False)[number][0].use < 1
 
 

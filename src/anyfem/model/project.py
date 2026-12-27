@@ -2561,6 +2561,7 @@ class Project:
         quad_t3_minimum_angle: float | None = None,
         quad_t3_angle_action: str | None = None,
         automation: MeshAutomationOptions | None = None,
+        mesh_for_buckling: bool | None = None,
         change_set: object | None = None,
         cancellation_check: Callable[[str], None] | None = None,
         _source_cancellation=None,
@@ -2569,6 +2570,9 @@ class Project:
         pool_lease: object | None = None,
     ) -> Mesh:
         """One meshing pass (see :meth:`generate_mesh`, which adds the Automatic fallback).
+
+        ``mesh_for_buckling`` (off unless given or stored with the mesh settings) gives every plate panel that the
+        buckling check accepts at least two rows of elements each way (see :mod:`anyfem.buckling_mesh`).
 
         ``refinements`` and ``order`` default to the project's own, so a script
         that sets them once does not have to repeat them at every call, and a
@@ -3092,6 +3096,29 @@ class Project:
                 resolved_t3_angle, resolved_t3_action = automatic_t3
                 native_backend = "python"
 
+        for_buckling = parameters.get("mesh_for_buckling", False) if mesh_for_buckling is None else mesh_for_buckling
+        if type(for_buckling) is not bool:
+            raise ProjectError("mesh_for_buckling must be True or False")
+        buckling = None
+        if for_buckling:
+            from importlib.util import find_spec
+
+            from ..buckling_mesh import buckling_divisions
+
+            if find_spec("anybuckling") is None:
+                raise ProjectError('the setting "mesh for buckling" needs ANYbuckling, which is not installed')
+            buckling = buckling_divisions(self, working, preparation.panels, resolved_size, working_refinements, working_overrides,
+                                          mapped=quad_options is None and resolved_strategy in ("mapped", "native"),
+                                          growth=None if quad_options is not None or working_refinements or owner_tensor_layout or resolved_strategy == "native"
+                                          else structure_options.max_element_growth)
+            local = resolved_strategy != "smart_mapped"
+            if buckling.edges:
+                if not local:       # takes no numbers on edges: smaller elements everywhere
+                    resolved_size = buckling.size
+                else:
+                    working_overrides.update(buckling.edges)
+                    working_seeding = None      # made without them
+
         mapped_fast_path = (
             qualification is None
             and automation is None
@@ -3302,6 +3329,8 @@ class Project:
         panels = None
         owner_parallel = getattr(mesh, "hybrid_diagnostics", {}).get("parallel")
         self._last_mesh_execution["preparation_cache_hit"] = cache_hit
+        if buckling is not None:
+            self._last_mesh_execution["mesh_for_buckling"] = buckling.record(local)
         if _plan_handover is not None:
             self._last_mesh_execution["intersections"] = _plan_handover.outcome
         if isinstance(owner_parallel, Mapping) and "used" in owner_parallel:

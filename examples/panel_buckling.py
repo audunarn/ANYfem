@@ -54,14 +54,16 @@ class Clock:
         print(f"  {name:44s}{self.times[name]:9.2f} s", flush=True)
 
 
-def run(name, *, variation=True, solve=True):
+def run(name, *, variation=True, solve=True, for_buckling=False):
     from anyfem.panel_buckling import MembraneOperator, check_panels, combined, panel_frames, panel_loads
     from anyfem.solve.run import solve_linear_static_many
     clock = Clock()
     project, cases = model(name)
     clock("model")
-    mesh = project.generate_mesh()
+    mesh = project.generate_mesh(mesh_for_buckling=for_buckling)
     clock("mesh, with panels")
+    if for_buckling:
+        print("  mesh for buckling:", project._last_mesh_execution["mesh_for_buckling"])
     found, frames = mesh._anyfem_panels, None
     if found is None or found.problem:
         raise SystemExit(f"no panels: {found and found.problem}")
@@ -121,11 +123,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("model", choices=("small", "large", "60m", "tripod"))
     parser.add_argument("--mean", action="store_true", help="use only the mean stress of each panel, for comparison")
+    parser.add_argument("--mesh-for-buckling", action="store_true", help="two rows of elements each way in every panel that can be checked")
     parser.add_argument("--out", type=Path, default=Path("panel-buckling-results"))
     options = parser.parse_args()
     warnings.simplefilter("ignore")
     print(f"{options.model} (processor time)")
-    made = run(options.model, variation=not options.mean)
+    made = run(options.model, variation=not options.mean, for_buckling=options.mesh_for_buckling)
     if "results" in made:
         report(made, options.out, options.model)
     else:

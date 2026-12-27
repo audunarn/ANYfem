@@ -32,7 +32,8 @@ __all__ = ["MembraneOperator", "PanelFrame", "PanelLoads", "PanelResult", "Panel
            "panel_loads", "panel_stiffeners"]
 
 METHOD = "DNV-RP-C201 - prescriptive"
-TOO_FEW = "too few elements to know how the stress varies over the panel: the mesh needs at least two rows each way"
+TOO_FEW = ("too few elements to know how the stress varies over the panel: the mesh needs at least two rows each way, "
+           "which the mesh setting \"mesh for buckling\" gives")
 C208_LIMITS = (.016, .04, .063, .1)      # thickness classes of the steel table [m]
 EDITION = "DNV-RP-C201, 2010 edition (ANYbuckling)"
 STIFFENER_TYPES = {"T-bar": "T", "Angle": "L", "L-bulb": "L-bulb", "Flatbar": "FB"}
