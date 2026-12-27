@@ -7,8 +7,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ..plate_panels import (CURVE_POINTS, Panel, PanelSet, _cross, _dot, _unit, curve_points, divided_plates, find_panels,
-                            place_tolerance, same_places)
+from ..plate_panels import Panel, PanelSet, _dot, _unit, find_panels
 
 __all__ = ["PanelView", "describe_panel", "describe_plate", "panel_at", "panel_scene", "prepare_panel_view"]
 
@@ -52,8 +51,9 @@ class PanelView:
 def prepare_panel_view(project, geometry, plan) -> PanelView:
     """Never raises: the lines of the Intersections view, which come along, do not depend on it."""
     try:
-        divided = divided_plates(geometry, plan)
-        return _pack(find_panels(project, geometry, plan, divided), divided)
+        from anygeometry.plate_fields import plate_fields
+        fields = plate_fields(geometry, plan)
+        return _pack(find_panels(project, geometry, plan, fields), {plate.face: plate for plate in fields.plates})
     except Exception as error:                  # noqa: BLE001 - shown to the user, with no panels
         return PanelView(error=f"{type(error).__name__}: {error}")
 
@@ -64,12 +64,17 @@ def _line_kind(line):
     return line.kind if line.kind in ("plate", "free") else "unclear"
 
 
-def _pack(found: PanelSet, arrangements) -> PanelView:
+def _cross(a, b):
+    return a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]
+
+
+def _pack(found: PanelSet, divisions) -> PanelView:
+    from anygeometry.plate_fields import same_places
     rank = {kind: index for index, (kind, *_rest) in enumerate(LINE_LOOKS)}
     lines, polygons, owners, plates, whole = {}, [], [], [], {}
     drawn = [[*(line for loop in panel.loops for line in loop), *panel.inside] for panel in found.panels]
     places = iter(same_places([point for items in drawn for line in items for point in (
-        line.points[0], line.points[-1], line.points[len(line.points) // 2])], place_tolerance(arrangements)))
+        line.points[0], line.points[-1], line.points[len(line.points) // 2])], max((plate.tolerance for plate in divisions.values()), default=0.)))
     for index, panel in enumerate(found.panels):
         for line in drawn[index]:
             points, kind = line.points, _line_kind(line)
@@ -79,7 +84,7 @@ def _pack(found: PanelSet, arrangements) -> PanelView:
             if known is None or rank[kind] < rank[known[0]]:
                 lines[key] = kind, _thinned(points), known[2] if known else set()
             lines[key][2].add(line.plate)
-        for plate, made in _fill(panel, arrangements):
+        for plate, made in _fill(panel, divisions):
             if made is None:
                 whole.setdefault(plate, []).append(index)
                 continue
@@ -97,25 +102,23 @@ def _pack(found: PanelSet, arrangements) -> PanelView:
         tuple(tuple(sorted(faces)) for _kind, _points, faces in lines.values()))
 
 
-def _fill(panel: Panel, arrangements):
+def _fill(panel: Panel, divisions):
     """``(plate, polygons)`` for each plate of the panel; None instead of polygons when it has no chart."""
     if panel.shape == "rectangle" and len(panel.cells) == 1 and not panel.openings:
         ring = np.array([side.start for side in panel.sides])
-        normal = arrangements[panel.cells[0][0]].support.normal
+        normal = divisions[panel.cells[0][0]].surface.normal
         return [(panel.cells[0][0], [ring if _dot(_cross(ring[1] - ring[0], ring[2] - ring[1]), normal) > 0 else ring[::-1]])]
     faces = {face for face, _number in panel.cells}
     if len(faces) == 1 and panel.loops:
         face = next(iter(faces))
-        made = _chart_polygons(arrangements[face].support, [_ring(line.points for line in loop) for loop in panel.loops])
+        made = _chart_polygons(divisions[face].surface, [_ring(line.points for line in loop) for loop in panel.loops])
         if made is not None:
             return [(face, made)]
     found = []
     for face, number in panel.cells:
-        item = arrangements[face]
-        rings = []
-        for loop in (item.cells[number].outer, *item.cells[number].holes):
-            rings.append(_ring(curve_points(item.paths[index].curve)[::1 if forward else -1] for index, forward in loop))
-        found.append((face, _chart_polygons(item.support, rings)))
+        item = divisions[face]
+        found.append((face, _chart_polygons(item.surface, [
+            _ring(item.lines[index].points[::1 if forward else -1] for index, forward in loop) for loop in item.cells[number]])))
     return found
 
 
@@ -129,7 +132,7 @@ def _thinned(points):
     No point that is left out is further than .2 % of the length of the curve from the polyline: over ``n`` steps a chord
     is at most ``n * n / 8`` times the largest second difference away.
     """
-    if len(points) != CURVE_POINTS:
+    if len(points) == 2:
         return points
     steps = [tuple(b - a for a, b in zip(*pair)) for pair in zip(points[:-4:4], points[4::4])]
     lengths, bend = [math.hypot(*step) for step in steps], 0.

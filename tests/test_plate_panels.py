@@ -364,16 +364,6 @@ def test_two_lines_of_the_plan_from_one_point_are_two_beams():
     assert roles(found, high) == {"girder"} and roles(found, low) == {"stiffener"}
 
 
-def test_far_points_do_not_join_near_ones():
-    from anyfem.plate_panels import same_places
-    near = [(0., 0., 0.), (4e-7, 0., 0.), (5e-8, 0., 0.)]
-    bridge = [(index * 8e-8, 50., index * 8e-8) for index in range(6)]
-    one, two, same, *_rest = same_places(near + bridge, 1e-7)
-    assert one == same != two
-    apart = [(x * 9e-8, y * 9e-8, 0.) for x, y in ((0, 1), (1, 3), (2, 0), (3, 2))]     # every two differ in x or y
-    assert len(set(same_places(apart, 1e-7))) == 4
-
-
 def test_beams_that_run_together_may_cross_elsewhere():
     p = model(); g = p.geometry; plate(p, DECK); a, b, c, d, e, f = points(
         p, ((0, 1, 0), (1, 1, 0), (2, 1.5, 0), (3, .5, 0), (2, .5, 0), (3, 1.5, 0)))
@@ -433,14 +423,23 @@ def test_a_beam_along_a_small_knuckle_holds_the_panel():
 
 
 def test_a_special_contact_concerns_only_its_own_plates():
-    from types import SimpleNamespace
+    from anygeometry import plan_intersections
+    from anygeometry.batch_intersections import _InteriorContactPlan
     from anygeometry.r4_skew_incidence import SkewContact
     from anyfem.plate_panels import find_panels
     p = model(); face, other = plate(p, DECK), plate(p, tuple((x + 9, y, z) for x, y, z in DECK)); supported(p)
     contact = SkewContact((other, 99), 0, (), (), (), ())
-    plan = SimpleNamespace(arrangements=(), contacts=(), face_contacts=(), skew_contacts=(contact,))
+    plan = plan_intersections(p.geometry, [p.geometry.handle("face", number) for number in p.geometry.faces], policy="connect")
+    plan = _InteriorContactPlan(**{name: getattr(plan, name) for name in plan.__dataclass_fields__}, skew_contacts=(contact,))
     found = find_panels(p, p.geometry, plan)
     assert [bool(panel.unclear) for panel in of(found, face) + of(found, other)] == [False, True]
+
+
+def test_every_doubt_of_anygeometry_has_a_reason():
+    import re
+    from anygeometry import plate_fields
+    from anyfem.plate_panels import DOUBTS
+    assert set(DOUBTS) == set(re.findall(r"^``(\w+)``  ", plate_fields.__doc__, re.M))
 
 
 def test_the_web_direction_of_a_beam_is_that_of_the_model():
@@ -695,14 +694,12 @@ def test_no_plate_is_ready_where_a_freely_curved_one_can_bulge_through_it(monkey
 
 def test_no_plate_with_an_approximate_crossing_is_ready(monkeypatch):
     import anygeometry
-    from types import SimpleNamespace
     survey = anygeometry.survey_intersections
     p = model(); freely_curved(p, 50.); face, other = plate(p, DECK), plate(p, tuple((x + 9, y, z) for x, y, z in DECK))
     supported(p); supported(p, tuple((x + 9, y, z) for x, y, z in DECK))
 
     def approximate(*args, **options):
-        found = survey(*args, **options); names = {name: getattr(found, name) for name in found.__dataclass_fields__}
-        return SimpleNamespace(**names | {"approximate": (SimpleNamespace(operands=(("face", face), ("face", 99)), reason="NURBS"),)})
+        return replace(survey(*args, **options), approximate=(anygeometry.RefusedIntersection((("face", face), ("face", 99)), "NURBS"),))
     assert {panel.status for panel in of(geometry_intersections(p).panels, face)} == {"ready"}
     monkeypatch.setattr(anygeometry, "survey_intersections", approximate); found = geometry_intersections(p).panels
     assert {panel.unclear for panel in of(found, face)} == {("crossings of this plate that are only approximate",)}
