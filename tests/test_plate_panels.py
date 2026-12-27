@@ -542,7 +542,8 @@ def test_a_warped_plate_that_stands_on_one_corner(height, touches, survey):
     if survey:                                                              # two plates that overlap have no plan
         plate(p, tuple((x + 20, y, z) for x, y, z in DECK)); plate(p, tuple((x + 21, y, z) for x, y, z in DECK))
     panel, = of(panels(p), deck)
-    assert panel.refused == (("a plate that touches it in a point",) if touches else ()) and not panel.unclear
+    assert panel.refused == (("a plate that touches it in a point",) if touches else ())
+    assert panel.unclear == (("crossings of this plate that are only approximate",) if touches and survey else ())
 
 
 @pytest.mark.parametrize("bow", [.04, -.04, 1.])
@@ -655,7 +656,7 @@ def test_no_plate_with_an_approximate_crossing_is_ready(monkeypatch):
 
     def approximate(*args, **options):
         found = survey(*args, **options); names = {name: getattr(found, name) for name in found.__dataclass_fields__}
-        return SimpleNamespace(**names, approximate=(SimpleNamespace(operands=(("face", face), ("face", 99)), reason="NURBS"),))
+        return SimpleNamespace(**names | {"approximate": (SimpleNamespace(operands=(("face", face), ("face", 99)), reason="NURBS"),)})
     assert {panel.status for panel in of(geometry_intersections(p).panels, face)} == {"ready"}
     monkeypatch.setattr(anygeometry, "survey_intersections", approximate); found = geometry_intersections(p).panels
     assert {panel.unclear for panel in of(found, face)} == {("crossings of this plate that are only approximate",)}
