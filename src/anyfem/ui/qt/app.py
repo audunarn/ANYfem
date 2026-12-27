@@ -950,16 +950,16 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         from anygeometry.entities import EntityRef              # geometry.entity_ref would name the plate: a change
         from ...presentation.panels import describe_panel,describe_plate,panel_at
         viewport=self.viewport
-        plane=getattr(viewport.canvas,"section_plane",None)
         def shown(plate,point):
+            cuts=(getattr(viewport.canvas,name,None) for name in ("section_plane","section_box"))
             return (not viewport.visibility.is_hidden(EntityRef("face",plate))
-                    and (plane is None or not plane.enabled or plane.contains(tuple(point))))
+                    and all(cut is None or not cut.enabled or cut.contains(tuple(point)) for cut in cuts))
         # Not from the selection's hits: points or lines may be what a click selects.
         found=panel_at(view,*(end.to_tuple() for end in viewport.canvas.screen_ray(*event.end)),shown,viewport._scene)
         if found is None:return
         plate,panel,place=found
         text=describe_plate(view,plate) if panel is None else describe_panel(view.panels[panel],self.project)
-        viewport.location_callout.locate(EntityRef("face",plate),place,text)
+        viewport.location_callout.locate(EntityRef("face",plate),place,text,lambda:shown(plate,place))
         self._panel_text=view,text
 
     def _drop_panel_text(self,always=False):

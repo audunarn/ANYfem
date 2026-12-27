@@ -237,6 +237,34 @@ def test_a_click_tells_about_the_panel_under_it(window, qapp, held):
     click(window, 1, 2, 0); assert not callout(window)
 
 
+HIDDEN_BY = {
+    "hide": lambda window: (window.selection.set_mode("face"), window.selection.select(EntityRef("face", 1)), window.set_selection_hidden(True)),
+    "tree": lambda window: (window.viewport.visibility.set_hidden([EntityRef("face", 1)]), window.viewport.refresh_visibility()),
+    "plane": lambda window: window.viewport.set_section_plane((1, 0, 0), 1.5),
+    "box": lambda window: window.viewport.canvas.set_section_box((3, 2, 0), (1, 5, 5))}
+
+
+@pytest.mark.parametrize("way", HIDDEN_BY)
+def test_the_text_of_a_panel_goes_when_its_place_is_no_longer_shown(window, qapp, held, way):
+    crossing(window); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    window.viewport.set_view("top"); settle(qapp)
+    click(window, 1, 2, 0); settle(qapp); assert "rectangle" in callout(window)
+    HIDDEN_BY[way](window)
+    wait(qapp, lambda: not callout(window), 5)
+    click(window, 1, 2, 0); assert not callout(window)                  # nothing is shown there
+    window.viewport.location_callout.locate(EntityRef("face", 1), (1, 2, 0), "from the tree")
+    settle(qapp); assert callout(window) == "from the tree"             # a location asked for by name stays
+
+
+def test_the_text_of_a_panel_stays_when_something_else_is_hidden(window, qapp, held):
+    crossing(window); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    window.viewport.set_view("top"); settle(qapp)
+    click(window, 1, 2, 0); text = callout(window); assert text
+    window.viewport.visibility.set_hidden([EntityRef("face", 2)]); window.viewport.refresh_visibility()
+    window.viewport.set_section_plane((1, 0, 0), .5); window.viewport.canvas.set_section_box((1, 2, 0), (5, 5, 5))
+    settle(qapp); assert callout(window) == text
+
+
 def test_a_plate_without_panels_hides_those_behind_it(window, qapp, held):
     crossing(window)
     ring = [window.run(cmd.AddPoint(*q)) for q in ((.5, 1, 3), (1.5, 1, 4), (1.5, 3, 3), (.5, 3, 4))]      # warped
