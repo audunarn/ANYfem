@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Panels view: a free short side of a rectangular plate panel, as where a model is cut, now counts as the end of the panel, so such a panel
+  can be ready for a check. A free long side, any free side of a square and a free edge of an opening are still refused. In the 15 m
+  barge, 248 of 254 panels are ready instead of 208; the other 6 have an opening. In the 60 m barge all 768 are, instead of 766.
 - The lines of the Intersections view are saved with the project and shown at once when it is opened again, until the calculation has
   confirmed or replaced them. They are for display only, and only for the model state they were saved with.
 - The crossings are calculated in the background in every view, about two seconds after the last change of the model, so that the
