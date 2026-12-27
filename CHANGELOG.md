@@ -11,10 +11,11 @@
   check of a simple rectangular panel could use them (ready, refused or unclear). Click a panel for its size, sides and reasons. The
   panels come from the calculation of the Intersections view and follow its switch and button. No buckling is calculated.
 - Pin ANYmesher 64f9b57 (ANYmesher #60-#62), and mesh every free-form (NURBS) plate with the job's own cancel signal instead of a
-  progress callback. Stiffened free-form plates and Quad-first are now meshed 5-10 times faster up to the final check of the mesh, which
-  takes as long as before; a stretched panel that was refused may now be meshed. **The meshes of free-form plates change** (a stiffened
-  5 x 4 m panel from 128 to 132 nodes) and are now those a script gets without a cancel button. Other plates, and mesh jobs without a
-  recovery policy, keep the callback. While such a plate is meshed, the status stays at "generating mesh elements".
+  progress callback. Quad-first, and Native with frontal point placement, are now 5-10 times faster on such a plate up to the final
+  check of the mesh, which takes as long as before; a stretched panel that was refused may now be meshed. **The meshes of free-form
+  plates change** (a 5 x 4 m panel from 128 to 132 nodes) and are now those a script gets without a cancel button. Other plates, and
+  mesh jobs without a recovery policy, keep the callback. While such a plate is meshed, the status stays at "generating mesh elements".
+  A free-form plate with a beam on it is still refused after meshing ("no current authenticated immediate source/clone lineage").
 - Pin ANYmesher e779d9f (ANYmesher #49-#59). Quad-first and triangle meshes are made faster; nodes, elements and reports are unchanged.
 - Pin ANYgeometry 81512e2 (ANYgeometry #137-#149). The material area of uncut pipe and cone faces is found faster. Some answers change:
   a curve that ends on or within tolerance of a side of a flat plate, and a spline that ends on, touches or follows a pipe, now has its
