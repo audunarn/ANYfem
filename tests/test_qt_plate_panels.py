@@ -279,6 +279,25 @@ def test_a_section_box_without_usable_sides_shows_no_panel(window, qapp, held):
     canvas._section_box = None
 
 
+def test_a_section_plane_along_a_plate_keeps_its_text(window, qapp, held):
+    window.run(cmd.AddPlate([window.run(cmd.AddPoint(*point)) for point in ((0, 0, .1), (4, 0, .1), (4, 4, .1), (0, 4, .1))]))
+    window.show_geometry(); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    window.viewport.set_view("iso"); window.viewport.fit(); settle(qapp)
+    for side in (1, -1):                                                # the plate is drawn; the place clicked is rounded
+        window.viewport.set_section_plane((0, 0, side), side * .1)
+        for place in ((1, 1, .1), (1.3, 2.7, .1), (3.1, .7, .1)):
+            click(window, *place); settle(qapp); assert "rectangle" in callout(window)
+
+
+def test_a_location_shown_by_name_does_not_go_with_the_panel(window, qapp, held):
+    crossing(window); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    window.viewport.set_view("top"); settle(qapp)
+    click(window, 1, 2, 0); assert "rectangle" in callout(window)
+    window.viewport.show_location(EntityRef("vertex", 1))
+    window.viewport.set_section_plane((1, 0, 0), 1.5); settle(qapp)
+    assert callout(window).startswith("Point 1")
+
+
 def test_a_text_that_does_not_hold_is_never_shown(window, qapp):
     found = window.viewport.location_callout
     found.locate(EntityRef("face", 1), (1, 2, 0), "text", lambda: False)

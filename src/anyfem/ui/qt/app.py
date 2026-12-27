@@ -950,7 +950,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         from anygeometry.entities import EntityRef              # geometry.entity_ref would name the plate: a change
         from ...presentation.panels import describe_panel,describe_plate,panel_at
         viewport=self.viewport
-        def shown(plate,point):
+        def shown(plate,point):         # within the 1e-9 of contains(): the point on a plate along a section plane is rounded
             canvas=viewport.canvas;cuts=[getattr(canvas,"section_plane",None)]
             if getattr(canvas,"backend_name",None)!="gpu":      # OpenGL draws no box; active_backend is "gpu" for WebGPU too
                 cuts.append(getattr(canvas,"section_box",None))
