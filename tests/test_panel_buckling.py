@@ -370,6 +370,22 @@ def test_one_row_of_elements_is_refused():
     assert check_panels(project, found, frames, loads, variation=False)[number][0].use < 1
 
 
+def test_every_result_says_which_beta_was_used():
+    project, _mesh, found, frames, _solution, _operator, loads = barge()
+    stiffeners, _why = panel_stiffeners(project, found, frames)
+    seen = set()
+    for own, (result, _other) in zip(stiffeners, check_panels(project, found, frames, loads, variation=False)):
+        expected = "" if result.use is None else "1.0" if own else "no stiffener"
+        assert result.beta == expected
+        seen.add(expected)
+    assert seen >= {"", "1.0"}
+    project = strip(stiff=False)
+    found = project.generate_mesh(target_size=.5)._anyfem_panels
+    frames = panel_frames(project, found)
+    results = check_panels(project, found, frames, loads_of(found, frames, 40.))
+    assert {result.beta for result, in results if result.use is not None} == {"no stiffener"}
+
+
 def test_measures_of_a_polygon():
     vector, moment = polygon_measures([(1, 0, 0), (3, 0, 0), (3, 1, 0), (1, 1, 0)], np.zeros(3))
     assert vector.tolist() == [0, 0, 2] and moment == pytest.approx([4, 1, 0])
@@ -389,10 +405,12 @@ def test_the_specified_yield_stress_is_used():
     assert specified_yield(Material("none", 2.1e11, .3), .02) is None
 
 
-# Calculated by hand from the text of RP-C201 (2010); f_ET by (7.31).  Panel 103 of the large barge and 748 of the 60 m barge:
-# neither depends on beta of the stiffener's twisting, which is about to become a choice in ANYbuckling.
+# Calculated by hand from the text of RP-C201 (2010) with beta = 1.0 and f_ET by (7.31).  Three stiffened panels, 103 and
+# 53 of the large barge and 174 of the 60 m barge with their mean stresses, and one plate alone, 748 of the 60 m barge.
 @pytest.mark.parametrize("steel, plate, section, ends, stresses, pressure, name, use", [
     (355, (700, 10, 4000), (200, 8, 100, 10), "Sniped", (130.6369073, 23.00018131, .48590251), .01809945, "Overpressure plate side", 2.5424167315739927),
+    (355, (700, 12, 3000), (200, 8, 100, 10), "Continuous", (114.4829940, 7.37790625, .04483141), .01809945, "Overpressure plate side", .7901635300286349),
+    (235, (625, 6, 2777.777999), (120, 7, 25, 7), "Continuous", (12.14154852, 2.83436336, .20245084), .01407735, "Overpressure plate side", .9086088547579746),
     (235, (2000, 6, 2500), None, "", (1.13727807, 4.89517289, .13018853), 0., "Plate buckling", .14995)])
 def test_hand_calculations(steel, plate, section, ends, stresses, pressure, name, use):
     from anybuckling import FlatStru

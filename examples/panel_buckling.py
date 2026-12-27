@@ -95,7 +95,7 @@ def report(made, folder, name):
                      "usage factor": None if worst is None else worst.use, "governing check": "" if worst is None else worst.governs,
                      "load": "" if worst is None else names[worst.case], **({} if worst is None else worst.inputs),
                      "refused": "" if worst else "; ".join(refused.reasons), "notes": "" if worst is None else "; ".join(worst.notes),
-                     "edition": (worst or refused).edition})
+                     "edition": (worst or refused).edition, "beta": worst.beta if worst else ""})
     keys = list(dict.fromkeys(key for row in rows for key in row))
     folder.mkdir(parents=True, exist_ok=True)
     with open(folder / f"{name}-panels.csv", "w", newline="", encoding="utf-8") as file:
@@ -104,6 +104,7 @@ def report(made, folder, name):
         writer.writerows(rows)
     checked = [row for row in rows if row["usage factor"] is not None]
     print(rows[0]["edition"])
+    print("beta of the twisting of stiffeners:", ", ".join(f"{beta} ({count})" for beta, count in Counter(row["beta"] for row in rows if row["beta"]).most_common()))
     print(f"{len(rows)} panels: {len(checked)} checked, {len(rows) - len(checked)} refused")
     for reason, count in Counter(row["refused"] for row in rows if row["refused"]).most_common():
         print(f"  refused {count:4d}: {reason}")

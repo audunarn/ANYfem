@@ -85,6 +85,7 @@ class PanelResult:
     reasons: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
     edition: str = EDITION
+    beta: str = ""                          # of the twisting of stiffeners (RP-C201 section 7.5.2) that ANYbuckling used
 
 
 def panel_frames(project, found: MeshPanels) -> tuple:
@@ -457,7 +458,7 @@ class _Checks:
             self.notes.append("the girder itself is not checked")
 
     def result(self, loads, number, case, variation) -> PanelResult:
-        use, governs, kept, inputs, notes = -1., "", {}, {}, list(self.notes)
+        use, governs, kept, inputs, notes, betas = -1., "", {}, {}, list(self.notes), {}
         for made, item, support in self.models:
             along = item is None or item.along_length
             x1, x2, y1, y2, shear, push, spread = _turned(loads, number, case, along, variation)
@@ -470,7 +471,12 @@ class _Checks:
             if item is not None:            # no pressure on the next span is the safe side for the buckling length
                 options.update(stiffener_support=support, min_lat_press_adj_span=0.)
             made.set_buckling_parameters(**options)
-            checks = _named(made.get_buckling_results(), support if item is not None else "")
+            found = made.get_buckling_results()
+            checks = _named(found, support if item is not None else "")
+            beta = "no stiffener" if item is None else (found.get("Local buckling") or {}).get("Torsional buckling beta")
+            if not beta:
+                return PanelResult(number, case, None, reasons=("this ANYbuckling does not say which beta it used",))
+            betas[str(beta)] = None
             if item is not None:
                 local = checks.pop("limits", None)
                 if local and _too_slender(made, local):
@@ -486,7 +492,7 @@ class _Checks:
                     inputs = dict(sigma_x1=x1, sigma_x2=x2, sigma_y1=y1, sigma_y2=y2, tau_xy=shear, pressure=pressure,
                                   pressure_side=side if pressure else "", stiffener=None if item is None else item.section, support=support,
                                   spacing=item.spacing if item else made.Plate.spacing / 1e3, span=item.span if item else made.Plate.span)
-        return PanelResult(number, case, use, governs, kept, inputs, (), tuple(dict.fromkeys(notes)))
+        return PanelResult(number, case, use, governs, kept, inputs, (), tuple(dict.fromkeys(notes)), beta="; ".join(betas))
 
 
 def _named(results, support):
