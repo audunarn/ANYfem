@@ -2855,7 +2855,8 @@ class Project:
         from .._meshing_runtime import collect_geometry_runtime, merge_geometry_runtime
 
         if not cache_hit:
-            preparation_runtime = {}
+            from ..panel_mesh import PanelListener
+            preparation_runtime, panel_listener = {}, PanelListener(self, closure)
             try:
                 with collect_geometry_runtime() as preparation_runtime:
                     preparation = prepare_structural_connectivity(
@@ -2865,10 +2866,12 @@ class Project:
                         member_ids=working_member_ids,
                         cancellation_check=cancellation_check,
                         seam_policy=seam_policy,
+                        plan_listener=panel_listener,
                         **({} if _plan_handover is None else {"handover": _plan_handover}),
                     )
             except StructuralPreparationError as error:
                 raise _StructuralMeshPreparationError(error, preparation_runtime) from error
+            preparation.panels = panel_listener.prepared(working)
             preparation.source_edge_paths = source_edge_paths(closure)
             preparation.source_to_working = source_work_mapping(closure, edge_paths=preparation.source_edge_paths)
             pending_mesh_preparation_cache = (
@@ -3296,6 +3299,7 @@ class Project:
                     ).mesh
         if self.geometry is not source_geometry or source_geometry.revision != closure.source_revision:
             raise ProjectError("source geometry changed during mesh generation; stale result rejected")
+        panels = None
         owner_parallel = getattr(mesh, "hybrid_diagnostics", {}).get("parallel")
         self._last_mesh_execution["preparation_cache_hit"] = cache_hit
         if _plan_handover is not None:
@@ -3340,6 +3344,8 @@ class Project:
                     and not item.reused
                 )
             )
+            # The mesher lists the elements per prepared plate, which is one cell of the plan; the next step merges them.
+            panels = None if preparation.panels is None else preparation.panels.on_mesh(mesh)
             source_stage("source transfer", remap_mesh_to_source, mesh, closure, edge_paths=preparation.source_edge_paths,
                 source_geometry=self.geometry, cancellation_check=source_check,
                 **({'qualification': qualification} if qualification is not None else {}))
@@ -3387,6 +3393,7 @@ class Project:
             self._mesh_preparation_qualification = qualification
         self._last_mesh_preparation = preparation_payload
         mesh._anyfem_mesher_beam_offsets = dict(source_offsets)
+        mesh._anyfem_panels = panels
         return mesh
 
     def native_meshing_session(

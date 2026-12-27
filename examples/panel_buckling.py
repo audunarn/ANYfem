@@ -1,0 +1,135 @@
+"""Buckling of the plate panels of an example model: mesh, solve, panel stresses, DNV-RP-C201 checks.  Prototype.
+
+    python examples/panel_buckling.py large [--variation] [--out FOLDER]
+
+Models: ``small`` (5 m section), ``large`` (15 m barge with openings), ``60m``, ``tripod``.  Each barge has its own bending
+case; a second case has water outside to a draught and the same load on the deck, so that the pressure sides can be seen.
+The results are a demonstration of the chain, not a design check: loads are characteristic, the 2010 edition is used, and
+girders are not checked.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import time
+import warnings
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+
+DRAUGHT = {"small": 1.8, "large": 1.8, "60m": 1.4}
+COMBINATIONS = {"Bending": (1., 0.), "Bending reversed": (-1., 0.), "Water and deck load": (0., 1.),
+                "Bending + water": (1., 1.), "Bending reversed + water": (-1., 1.)}
+
+
+def model(name):
+    """The project, and the load cases to solve."""
+    from anyfem.application import examples, tripod_example
+    if name == "tripod":
+        return tripod_example.floating_tripod(), None
+    project = {"small": examples.floating_barge_section, "large": examples.floating_barge_large, "60m": examples.drawing_barge_60m}[name]()
+    from anygeometry import EntityRef
+    from anyfem.model.attributes import LoadCase, Pressure
+    depth = 1025. * 9.81 * DRAUGHT[name]
+    faces = {project.geometry.sheets[sheet].name: [project.geometry.face_uses[use].face_id for use in project.geometry.sheets[sheet].face_use_ids]
+             for sheet in project.geometry.sheets}
+    case = LoadCase("Water and deck load")
+    for plate, up in (("Bottom", 1.), ("Deck", -1.)):
+        for face in faces[plate]:
+            normal = float(project.geometry.faces[face].surface.normal[2])
+            case.pressures.append(Pressure(EntityRef("face", face), up * normal * depth))
+    project.load_cases[case.name] = case
+    return project, (next(iter(project.load_cases)), case.name)
+
+
+class Clock:
+    def __init__(self):
+        self.times, self._start = {}, time.process_time()
+
+    def __call__(self, name):
+        now = time.process_time()
+        self.times[name], self._start = round(now - self._start, 3), now
+        print(f"  {name:44s}{self.times[name]:9.2f} s", flush=True)
+
+
+def run(name, *, variation=False, solve=True):
+    from anyfem.panel_buckling import MembraneOperator, check_panels, combined, panel_frames, panel_loads
+    from anyfem.solve.run import solve_linear_static_many
+    clock = Clock()
+    project, cases = model(name)
+    clock("model")
+    mesh = project.generate_mesh()
+    clock("mesh, with panels")
+    found, frames = mesh._anyfem_panels, None
+    if found is None or found.problem:
+        raise SystemExit(f"no panels: {found and found.problem}")
+    frames = panel_frames(project, found)
+    made = dict(project=project, mesh=mesh, found=found, frames=frames, clock=clock)
+    if not solve or cases is None:
+        return made
+    solution = solve_linear_static_many(project, mesh=mesh, load_cases=cases, load_tolerance=None)
+    clock(f"solve, {len(cases)} load cases")
+    operator = MembraneOperator(solution.built, found, frames)
+    clock("membrane operator, once per solve")
+    displacements = np.column_stack([shape.displacements for shape in solution.shapes])
+    loads = panel_loads(operator, found, frames, displacements, [shape.built.load_case for shape in solution.shapes], mesh)
+    clock(f"panel stresses, {len(cases)} load cases")
+    together = combined(loads, list(COMBINATIONS.values()))
+    results = check_panels(project, found, frames, together, variation=variation)
+    clock(f"checks, {len(COMBINATIONS)} combinations")
+    return made | dict(solution=solution, operator=operator, loads=loads, combined=together, results=results)
+
+
+def report(made, folder, name):
+    project, found, names = made["project"], made["found"], list(COMBINATIONS)
+    rows = []
+    for number, (panel, results) in enumerate(zip(found.panels, made["results"])):
+        checked = [item for item in results if item.use is not None]
+        worst = max(checked, key=lambda item: item.use) if len(checked) == len(results) else None
+        refused = next((item for item in results if item.use is None), None)
+        plate = panel.cells[0]
+        rows.append({"panel": number, "plate": plate[0], "cell": plate[1], "length m": panel.length, "width m": panel.width,
+                     "thickness mm": None if panel.thickness is None else panel.thickness * 1e3, "elements": len(found.elements[number]),
+                     "usage factor": None if worst is None else worst.use, "governing check": "" if worst is None else worst.governs,
+                     "load": "" if worst is None else names[worst.case], **({} if worst is None else worst.inputs),
+                     "refused": "" if worst else "; ".join(refused.reasons), "notes": "" if worst is None else "; ".join(worst.notes)})
+    keys = list(dict.fromkeys(key for row in rows for key in row))
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / f"{name}-panels.csv", "w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, keys)
+        writer.writeheader()
+        writer.writerows(rows)
+    checked = [row for row in rows if row["usage factor"] is not None]
+    print(f"{len(rows)} panels: {len(checked)} checked, {len(rows) - len(checked)} refused")
+    for reason, count in Counter(row["refused"] for row in rows if row["refused"]).most_common():
+        print(f"  refused {count:4d}: {reason}")
+    if checked:
+        use = np.array([row["usage factor"] for row in checked])
+        print(f"usage factor: highest {use.max():.3f}, median {np.median(use):.3f}, above 1: {(use > 1).sum()}")
+        for row in sorted(checked, key=lambda row: -row["usage factor"])[:5]:
+            print(f"  panel {row['panel']:4d} on plate {row['plate']}: {row['usage factor']:.3f}  {row['governing check']}  ({row['load']})")
+    (folder / f"{name}-times.json").write_text(json.dumps(made["clock"].times, indent=1), encoding="utf-8")
+    return rows
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("model", choices=("small", "large", "60m", "tripod"))
+    parser.add_argument("--variation", action="store_true", help="use the linear variation of the stresses, not only the mean")
+    parser.add_argument("--out", type=Path, default=Path("panel-buckling-results"))
+    options = parser.parse_args()
+    warnings.simplefilter("ignore")
+    print(f"{options.model} (processor time)")
+    made = run(options.model, variation=options.variation)
+    if "results" in made:
+        report(made, options.out, options.model)
+    else:
+        reasons = Counter((panel.unclear + panel.refused or ("ready",))[0] for panel in made["found"].panels)
+        print(f"{len(made['found'].panels)} panels:", *(f"\n  {count:4d}: {reason}" for reason, count in reasons.most_common()))
+        print("elements not proved:", Counter(filter(None, made["found"].reasons)))
+
+
+if __name__ == "__main__":
+    main()
