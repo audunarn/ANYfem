@@ -19,12 +19,12 @@
   Of 1195 plates compared, 249 change by more than 1 %. A plate whose area cannot be determined is refused. Meshing and solving in ANYfem
   do not use these values. A script that selects or sorts faces by area with the automation of ANYgeometry or ANYmesher does, and may
   now get other faces.
-  Finding the crossings of one flat plate with one free-form shell is no longer refused because of the size of the model. In the nine
+  Finding the crossings of one flat plate with one NURBS shell is no longer refused because of the size of the model. In the nine
   setups tried where the plate ends inside the shell, the mesh is still refused, now after 20-150 s instead of about 1 s.
   After an edit, unchanged crossings on cones and extruded faces are reused as well. The first calculation of a model after the update is
   a full one. Lines of the Intersections view saved with a project by an earlier version are shown until they are calculated again; with
   automatic calculation off, press Calculate now. The meshes of saved projects stay valid (353 project files compared), except where a
-  script gave the quadric of a cut curve in whole numbers: such a model has to be meshed again.
+  script gave the quadric of a cut curve in whole numbers: such a model has to be meshed, and its saved lines calculated, again.
 - Pin ANYmesher 64f9b57 (ANYmesher #60-#62). In a model with a curved free-form (NURBS or extruded) face, every mesh job now generates
   the mesh with its own cancel signal instead of a progress callback; before, only linear Automatic without beams did. Quad-first, and
   Native with frontal point placement, are then 5-10 times faster on such a face up to the final check of the mesh, which takes as
