@@ -380,6 +380,7 @@ class InternalIntersections(QObject):
         self._key = self._current = self._saved = None
         self._done = self._asked = self._failed = False
         self._failure = self._shared = None
+        self._seen = None, None, 0.                 # it holds the geometry too
         if not getattr(self.app, "_closing", False):
             self._report()
 

@@ -10,6 +10,12 @@
 - Panels view in Model, before meshing: the plate panels between the lines where plates and beams meet a plate, coloured by whether a
   check of a simple rectangular panel could use them (ready, refused or unclear). Click a panel for its size, sides and reasons. The
   panels come from the calculation of the Intersections view and follow its switch and button. No buckling is calculated.
+- Pin ANYgeometry 791d282 (ANYgeometry #155). The Intersections view now also draws where a warped four-point plate crosses a flat plate
+  or a straight beam, and where a NURBS plate crosses a flat plate; before, such a pair was only named as not calculated. These lines
+  and points are approximate and can be incomplete: the legend names every such pair that may meet, also one for which nothing was found.
+  A crossing that cannot be decided is still named as not calculated and outlined in orange. The Panels view still calls these plates unclear.
+  Lines saved with a project by an earlier version are shown until they are calculated again. Meshing is unchanged: it does not use
+  these lines, and a model that was refused is still refused.
 - Pin ANYgeometry f776494 (ANYgeometry #150-#154). The final check of the mesh of a curved free-form (NURBS) plate is faster. Two
   complete mesh jobs on 12 x 6 m panels, with Quad-first on a busy PC: 31 s instead of 256 s (5 x 4 control points, 1 m elements) and
   5-6 s instead of 26-27 s (4 x 4 control points, 3 m elements). In 29 model setups compared, the 10 that give a mesh, the barges and

@@ -593,6 +593,11 @@ def test_a_closed_project_does_not_stay_in_memory(window, qapp, ahead, held, tmp
     assert old() is None
 
 
+def test_a_cancelled_view_holds_no_model(window, qapp, ahead, held):
+    crossing(window); wait(qapp, lambda: ahead._seen[0] is not None, 5); ahead._watch.stop()
+    ahead.cancel(); assert ahead._seen == (None, None, 0.)
+
+
 def test_a_real_calculation_ahead_leaves_no_waiting_worker(window, qapp, ahead):
     crossing(window); wait(qapp, lambda: ahead._done)
     assert not ahead._failed and ahead._next is None and not ahead._prepare_timer.isActive()
