@@ -101,6 +101,52 @@ def test_a_plate_that_nothing_meets_is_one_panel():
     assert one(found).openings == 1 and area(found, 0) == pytest.approx(8 - np.pi / 4, rel=2e-3)
 
 
+@pytest.mark.parametrize("held, ready", [("long", True), ("long and one end", True), ("long and part of an end", True), ("short", False),
+                                         ("one long", False), ("long but for a part", False)])
+def test_a_free_short_side_is_an_end_of_the_panel(held, ready):
+    long, ends = [((0, 0, 0), (4, 0, 0)), ((4, 2, 0), (0, 2, 0))], [((4, 0, 0), (4, 2, 0)), ((0, 2, 0), (0, 0, 0))]
+    p = model(); face = plate(p, DECK)
+    for a, b in {"long": long, "long and one end": long + ends[:1], "long and part of an end": long + [((4, 0, 0), (4, 1, 0))], "short": ends,
+                 "one long": long[:1] + ends, "long but for a part": long[:1] + [((4, 2, 0), (1, 2, 0))] + ends}[held]:
+        plate(p, (a, b, (*b[:2], -1), (*a[:2], -1)))
+    panel, = of(panels(p), face)
+    assert (panel.length, panel.width, panel.unclear) == (4., 2., ()) and panel.refused == (() if ready else ("a free edge",))
+    assert any("free" in side.kinds for side in panel.sides)
+    assert held != "long and part of an end" or ("free", "plate") in {side.kinds for side in panel.sides}
+
+
+@pytest.mark.parametrize("more, ready", [(0., False), (1.8e-6, False), (1.96e-6, True), (1e-5, True)])
+def test_a_nearly_square_panel_does_not_depend_on_the_order_of_its_corners(more, ready):
+    """Opposite sides differ by 1e-7, as after rounding; the sides held are the longer ones, and the others are free."""
+    corners, found = ((0, 0, 0), (2 + more, 0, 0), (2 + more + 1e-7, 2, 0), (0, 2, 0)), set()
+    for order in (1, -1):
+        for start in range(4):
+            p = model(); ring = (corners[start:] + corners[:start])[::order]; face = plate(p, ring)
+            for a, b in (corners[:2], corners[2:]):
+                plate(p, (a, b, (*b[:2], -1), (*a[:2], -1)))
+            panel, = of(panels(p), face); assert panel.shape == "rectangle"; found.add(panel.refused)
+    assert found == {() if ready else ("a free edge",)}
+
+
+def test_a_free_side_of_a_square_and_of_an_opening_is_no_end():
+    square = ((0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0)); p = model(); face = plate(p, square)
+    for a, b in zip(square, square[1:]):
+        plate(p, (a, b, (*b[:2], -1), (*a[:2], -1)))
+    panel, = of(panels(p), face); assert panel.refused == ("a free edge",) and panel.length == panel.width
+    p = model(); face = plate(p, DECK); supported(p); NeutralTrimHole(face, (2, 1, 0), .5).do(p)
+    panel, = of(panels(p), face); assert "a free edge" in panel.refused
+
+
+def test_a_strip_between_stiffeners_ends_at_a_free_edge():
+    """The 4 x 2 m plate with a stiffener along it: both strips have a free long side.  Three make a middle strip that has none."""
+    p = model(); plate(p, DECK)
+    for y in (.5, 1., 1.5):
+        beam(p, (0, y, 0), (4, y, 0))
+    found = panels(p).panels; assert sorted(panel.status for panel in found) == ["ready", "ready", "refused", "refused"]
+    for panel in found:
+        assert (panel.status == "ready") == (sum(side.kinds == ("beam",) for side in panel.sides) == 2)
+
+
 def test_a_lone_pipe_keeps_its_outline():
     p = model(); pipe(p); found = panels(p); panel = one(found)
     assert panel.refused == ("a curved plate", "a free edge") and area(found, 0) == pytest.approx(4 * np.pi, rel=.01)
@@ -542,7 +588,8 @@ def test_a_warped_plate_that_stands_on_one_corner(height, touches, survey):
     if survey:                                                              # two plates that overlap have no plan
         plate(p, tuple((x + 20, y, z) for x, y, z in DECK)); plate(p, tuple((x + 21, y, z) for x, y, z in DECK))
     panel, = of(panels(p), deck)
-    assert panel.refused == (("a plate that touches it in a point",) if touches else ()) and not panel.unclear
+    assert panel.refused == (("a plate that touches it in a point",) if touches else ())
+    assert panel.unclear == (("crossings of this plate that are only approximate",) if touches and survey else ())
 
 
 @pytest.mark.parametrize("bow", [.04, -.04, 1.])
@@ -655,7 +702,7 @@ def test_no_plate_with_an_approximate_crossing_is_ready(monkeypatch):
 
     def approximate(*args, **options):
         found = survey(*args, **options); names = {name: getattr(found, name) for name in found.__dataclass_fields__}
-        return SimpleNamespace(**names, approximate=(SimpleNamespace(operands=(("face", face), ("face", 99)), reason="NURBS"),))
+        return SimpleNamespace(**names | {"approximate": (SimpleNamespace(operands=(("face", face), ("face", 99)), reason="NURBS"),)})
     assert {panel.status for panel in of(geometry_intersections(p).panels, face)} == {"ready"}
     monkeypatch.setattr(anygeometry, "survey_intersections", approximate); found = geometry_intersections(p).panels
     assert {panel.unclear for panel in of(found, face)} == {("crossings of this plate that are only approximate",)}
@@ -753,7 +800,7 @@ def test_the_text_names_the_sides_and_the_reasons():
 
 
 # ---------------------------------------------------------------------- the examples of the study
-@pytest.mark.parametrize("name, count, ready", [("floating_barge_large", 254, 208), ("drawing_barge_60m", 768, 766)])
+@pytest.mark.parametrize("name, count, ready", [("floating_barge_large", 254, 248), ("drawing_barge_60m", 768, 768)])
 def test_the_barges_have_the_panels_of_the_study(name, count, ready):
     from anyfem.application import examples
     p = getattr(examples, name)()

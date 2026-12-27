@@ -853,6 +853,9 @@ def sagging(geometry, up=0.):
         surface, NurbsCurve(1, (0., 0., 1., 1.), (chart[i - 1], chart[i])))) for i in (1, 2, 3, 0)], surface=surface)
 
 
+APPROXIMATE = "Crossings that are approximate, and may be incomplete: "
+
+
 @pytest.mark.parametrize("more", ["nothing", "beam", "plates"])
 def test_a_crossing_with_a_nurbs_plate_is_never_missing_without_a_word(more):
     made = Project("bulge"); geometry = made.geometry; patch = sagging(geometry)
@@ -863,10 +866,29 @@ def test_a_crossing_with_a_nurbs_plate_is_never_missing_without_a_word(more):
         for points in (((4, 0, 0), (6, 0, 0), (6, 2, 0), (4, 2, 0)), ((5, 0, -1), (5, 2, -1), (5, 2, 1), (5, 0, 1))):
             plate(made, points)
     for found in (geometry_intersections(made), intersect_snapshot_project(project=made, plan_request=PlanShelf().request(made)).lines):
-        assert not found.complete and f"face {patch} with face {deck}" in found.note and found.unknown_edges
-        assert len(found.plate_lines) == (more == "plates")
+        assert not found.complete and found.note == APPROXIMATE + f"face {patch} with face {deck}" and not found.unknown_edges
+        assert len(found.plate_lines) == (more == "plates") and all(line[:, 0].min() > 3 for line in found.plate_lines)
+        x, y, z = np.concatenate(found.approximate_plate_lines).T
+        # The plate is z = 1 - 2 (1 - x^2) (1 - y^2): it meets the deck in one closed line around the middle.
+        assert np.abs(z).max() < 2e-4 and np.abs((1 - x * x) * (1 - y * y) - .5).max() < 4e-4
+        around = np.sort(np.arctan2(y, x)); assert np.diff(around, append=around[0] + 2 * np.pi).max() < .3
     far = Project("far"); sagging(far.geometry, 50.); plate(far, ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)))
     assert geometry_intersections(far).complete
+
+
+def test_a_warped_plate_shows_where_a_plate_and_a_beam_cross_it():
+    made = Project("warped"); geometry = made.geometry
+    corners = geometry.add_points(((0, 0, 0), (2, 0, 0), (2, 2, .5), (0, 2, 0)))         # z = x y / 8
+    warped = geometry.add_face([geometry.add_line(corners[i - 1], corners[i]) for i in (1, 2, 3, 0)])
+    wall = plate(made, ((1, -1, -1), (1, 3, -1), (1, 3, 1), (1, -1, 1)))
+    beam = geometry.add_line(*geometry.add_points(((1.5, 1.5, -1), (1.5, 1.5, 1)))); geometry.add_member([beam])
+    for found in (geometry_intersections(made), intersect_snapshot_project(project=made, plan_request=PlanShelf().request(made)).lines):
+        assert not found.complete and found.note.startswith(APPROXIMATE) and not found.unknown_edges
+        assert set(found.note[len(APPROXIMATE):].split("; ")) == {f"face {warped} with face {wall}", f"beam on edge {beam} with face {warped}"}
+        assert not found.plate_lines and not len(found.points)
+        (line,), (point,) = found.approximate_plate_lines, found.approximate_points
+        x, y, z = line.T; assert np.abs(x - 1).max() < 2e-4 and np.abs(z - x * y / 8).max() < 2e-4
+        assert np.sort(y[[0, -1]]) == pytest.approx([0, 2], abs=3e-4) and point == pytest.approx([1.5, 1.5, .28125], abs=3e-4)
 
 
 def test_approximate_crossings_are_named_and_not_outlined(monkeypatch):
@@ -882,7 +904,7 @@ def test_approximate_crossings_are_named_and_not_outlined(monkeypatch):
             return SimpleNamespace(**names | {"approximate": (item,) * count, "refused": (item,) * refused})
         monkeypatch.setattr(anygeometry, "survey_intersections", found)
         return geometry_intersections(made)
-    words = "Crossings that are approximate, and may be incomplete: "; pair = f"face {first} with face {second}"
+    words = APPROXIMATE; pair = f"face {first} with face {second}"
     found = approximate(1, 0); assert found.note == words + pair and not found.complete and not found.unknown_edges
     found = approximate(5, 1); assert found.note == f"Crossings not calculated: {pair} (NURBS). {words}{pair}; {pair}; {pair}; and 2 more"
     assert found.unknown_edges and not approximate(0, 0).note

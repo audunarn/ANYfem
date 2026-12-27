@@ -281,7 +281,9 @@ class InternalIntersections(QObject):
     def _without_result(self):
         note = ("Only shared edges are shown. The other crossings could not be calculated" if self._saved is None else
                 "Lines saved with the project. They could not be calculated again")
-        return replace(self._current, complete=False, panels=PanelView(error=self._failure), note=f"{note}: {self._failure}")
+        known = None if self._saved is None else self._saved.note               # such as which of the lines are approximate
+        return replace(self._current, complete=False, panels=PanelView(error=self._failure),
+                       note=". ".join(filter(None, (f"{note}: {self._failure}", known))))
 
     def _beside_project(self, shared):
         """The lines saved with the project, if they are those of the present model."""
@@ -380,6 +382,7 @@ class InternalIntersections(QObject):
         self._key = self._current = self._saved = None
         self._done = self._asked = self._failed = False
         self._failure = self._shared = None
+        self._seen = None, None, 0.                 # it holds the geometry too
         if not getattr(self.app, "_closing", False):
             self._report()
 
