@@ -261,13 +261,15 @@ SHAPE_REASONS = {"triangle": "a triangle", "quadrilateral": "four sides, but not
                  "polygon": "more than four sides", "curved outline": "a curved side"}
 UNCLEAR_SIDES = {"knuckle": "a knuckle of less than 20 degrees", "smooth": "a flat plate continues as a curved one",
                  "unknown": "a side that could not be judged"}
-#: ANYgeometry's codes for what is not known about a field.
+#: ANYgeometry's codes for what is not known about a field. An unknown angle to one plate at a line matters only where nothing
+#: else holds the panel; the kinds of its sides tell that.
 DOUBTS = {"refused_crossing": "crossings of this plate that could not be calculated",
           "approximate_crossing": "crossings of this plate that are only approximate",
           "not_compared": "a beam or plate of which no crossing could be calculated",
           "special_contact": "a contact with a curved plate that does not divide this one",
           "freeform_plates": "crossings with the freely curved plates of the model may be missing",
           "members_at_freeform": "crossings with beams are not certain on a freely curved plate",
+          "unknown_relation": None,
           "not_one_plane": "plates that are not quite in one plane", "seam_mismatch": "a seam that differs between its two plates",
           "open_outline": "an outline that does not close or touches itself"}
 
@@ -277,6 +279,8 @@ def _doubts(field):
     plates, whole = {}, []
     for doubt in field.undecided:
         reason = DOUBTS.get(doubt.code, "crossings that are not certain")
+        if reason is None:
+            continue
         if doubt.face is None:
             whole.append(reason)
         else:
