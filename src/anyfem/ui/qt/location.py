@@ -15,6 +15,7 @@ class LocationCallout(QWidget):
         self.text = ''
         self._geometry = None
         self._revision = None
+        self._still = None
         self.setObjectName('GeometryLocationCallout')
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WA_TranslucentBackground)
@@ -23,11 +24,14 @@ class LocationCallout(QWidget):
         self._timer.timeout.connect(self.refresh)
         self.hide()
 
-    def locate(self, reference, world, text):
-        self.reference, self.world, self.text = reference, tuple(world), text
+    def locate(self, reference, world, text, still=None):
+        """Show ``text`` at a place, as long as the model stays the same and ``still()``, if given, holds."""
+        self.reference, self.world, self.text, self._still = reference, tuple(world), text, still
         self._geometry = self.viewport._window.project.geometry
         self._revision = self._geometry.revision
         self.refresh()
+        if self.reference is None:
+            return
         self.show()
         self.raise_()
         self._timer.start()
@@ -36,13 +40,14 @@ class LocationCallout(QWidget):
         self._timer.stop()
         self.reference = self.world = None
         self.text = ''
-        self._geometry = self._revision = None
+        self._geometry = self._revision = self._still = None
         self.hide()
 
     def refresh(self):
         geometry = self.viewport._window.project.geometry
         if self.reference is not None and (geometry is not self._geometry or
-                                          geometry.revision != self._revision):
+                                          geometry.revision != self._revision or
+                                          (self._still is not None and not self._still())):
             self.dismiss()
             return
         self.setGeometry(self.parentWidget().rect())

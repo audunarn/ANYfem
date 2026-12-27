@@ -10,6 +10,8 @@ if os.environ.get("ANYFEM_RUN_QT_TESTS") != "1":
 
 from test_qt_geometry_actions import qapp, window
 from test_qt_internal_intersections import crossing, held, note, settle, wait
+import numpy as np
+from any3dview.clipping import SectionBox
 from anygeometry.entities import EntityRef
 from anyfem import commands as cmd, steel
 from anyfem.model.sections import PlateSection
@@ -235,6 +237,130 @@ def test_a_click_tells_about_the_panel_under_it(window, qapp, held):
     click(window, 1, 2, 0); assert callout(window)
     window.set_model_colour_mode("default"); assert not callout(window)
     click(window, 1, 2, 0); assert not callout(window)
+
+
+HIDDEN_BY = {
+    "hide": lambda window: (window.selection.set_mode("face"), window.selection.select(EntityRef("face", 1)), window.set_selection_hidden(True)),
+    "tree": lambda window: (window.viewport.visibility.set_hidden([EntityRef("face", 1)]), window.viewport.refresh_visibility()),
+    "plane": lambda window: window.viewport.set_section_plane((1, 0, 0), 1.5),
+    "box": lambda window: window.viewport.canvas.set_section_box((3, 2, 0), (1, 5, 5))}
+
+
+@pytest.mark.parametrize("way", HIDDEN_BY)
+def test_the_text_of_a_panel_goes_when_its_place_is_no_longer_shown(window, qapp, held, way):
+    crossing(window); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    window.viewport.set_view("top"); settle(qapp)
+    click(window, 1, 2, 0); settle(qapp); assert "rectangle" in callout(window)
+    HIDDEN_BY[way](window)
+    wait(qapp, lambda: not callout(window), 5)
+    click(window, 1, 2, 0); assert not callout(window)                  # nothing is shown there
+    for reference in (EntityRef("face", 1), EntityRef("vertex", 1)):    # a location asked for by name stays; the point is at 0, 0, 0
+        window.viewport.show_location(reference)
+        settle(qapp); assert "x, y, z" in callout(window)
+
+
+@pytest.mark.parametrize("backend, cuts", (("software", True), ("webgpu", True), ("gpu", False)))
+def test_a_section_box_hides_a_panel_only_where_it_is_drawn(window, qapp, held, monkeypatch, backend, cuts):
+    crossing(window); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    window.viewport.set_view("top"); window.viewport.canvas.set_section_box((3, 2, 0), (1, 5, 5)); settle(qapp)
+    canvas = type(window.viewport.canvas)
+    monkeypatch.setattr(canvas, "backend_name", property(lambda self: backend))                    # "gpu" is OpenGL
+    monkeypatch.setattr(canvas, "capabilities", property(lambda self: SimpleNamespace(gpu=backend != "software")))
+    assert window.viewport.active_backend == ("software" if backend == "software" else "gpu")      # it does not tell them apart
+    click(window, 1, 2, 0); settle(qapp); assert ("rectangle" not in callout(window)) == cuts
+
+
+def test_the_text_follows_the_canvas_that_is_drawn_now(window, qapp, held, monkeypatch):
+    crossing(window); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    window.viewport.set_view("top"); old = window.viewport.canvas
+    monkeypatch.setattr(type(old), "backend_name", property(lambda self: "gpu" if self is old else "software"))
+    old.set_section_box((3, 2, 0), (1, 5, 5)); settle(qapp)
+    click(window, 1, 2, 0); settle(qapp); assert "rectangle" in callout(window)
+    window.viewport.switch_backend("software"); assert window.viewport.canvas is not old
+    wait(qapp, lambda: not callout(window), 5)
+
+
+@pytest.mark.parametrize("way", ("fitted box", "plane"))
+def test_a_plate_that_a_rounded_cut_removes_keeps_no_text(window, qapp, held, way):
+    """The viewer draws nothing of a plate whose corners are all outside, by however little."""
+    rings = [[(x + at, y, z) for x, y in ((0, 0), (4, 0), (4, 4), (0, 4))] for at, z in ((0, .1), (5, 3.2))]
+    for ring in rings: window.run(cmd.AddPlate([window.run(cmd.AddPoint(*point)) for point in ring]))
+    window.show_geometry(); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    window.viewport.set_view("top"); window.viewport.fit(); settle(qapp)
+    click(window, 1, 2, .1); assert "Plate 1," in callout(window)
+    if way == "plane":
+        window.viewport.set_section_plane((0, 0, 1), .1 + 5e-10)
+    else:                                                               # what Fit Box gives: the low side is 0.10000000000000009
+        low, high = np.array(rings)[0, 0], np.array(rings)[1, 2]
+        window.viewport.canvas.set_section_box((low + high) / 2, (high - low) / 2)
+        assert window.viewport.canvas.section_box.planes[4].offset > .1
+    cut = window.viewport.canvas._effective_section
+    assert not len(cut.clip_polygon(rings[0])) and len(cut.clip_polygon(rings[1]))
+    wait(qapp, lambda: not callout(window), 5)
+    click(window, 1, 2, .1); assert not callout(window)
+    click(window, 6, 2, 3.2); assert "Plate 2," in callout(window)
+
+
+@pytest.mark.parametrize("way", ("box", "plane"))
+@pytest.mark.parametrize("rise", (8e-10, 1e-3, 1))
+def test_the_text_goes_from_the_side_that_is_cut_away_however_shallow_the_cut(window, qapp, held, way, rise):
+    ring = [(0, 0, 0), (4, 0, rise), (4, 4, rise), (0, 4, 0)]
+    window.run(cmd.AddPlate([window.run(cmd.AddPoint(*point)) for point in ring]))
+    window.show_geometry(); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    window.viewport.set_view("top"); window.viewport.fit(); settle(qapp)
+    click(window, 1, 2, rise / 4); assert "Plate 1," in callout(window)
+    if way == "plane": window.viewport.set_section_plane((0, 0, 1), rise / 2)
+    else: window.viewport.canvas.set_section_box((2, 2, rise / 2 + 5), (9, 9, 5))
+    drawn = np.array([tuple(p) if not hasattr(p, "to_tuple") else p.to_tuple()
+                      for p in window.viewport.canvas._effective_section.clip_polygon(ring)])
+    assert drawn[:, 0].min() == pytest.approx(2, abs=1e-5) and drawn[:, 0].max() == 4
+    wait(qapp, lambda: not callout(window), 5)
+    for x in (.3, 1, 1.9): click(window, x, 2, rise * x / 4); assert not callout(window)
+    for x in (2.1, 3, 3.7): click(window, x, 2, rise * x / 4); settle(qapp); assert "Plate 1," in callout(window)
+
+
+def test_a_section_box_without_usable_sides_shows_no_panel(window, qapp, held):
+    crossing(window); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    window.viewport.set_view("top"); settle(qapp)
+    click(window, 1, 2, 0); assert callout(window); canvas = window.viewport.canvas
+    canvas._section_box = SectionBox((1e308, 0, 0), (1e308, 1, 1))      # finite numbers, but a side overflows; not drawn
+    window.viewport.location_callout.refresh(); assert not callout(window)
+    click(window, 1, 2, 0); assert not callout(window)
+    canvas._section_box = None
+
+
+def test_a_section_plane_along_a_plate_keeps_its_text(window, qapp, held):
+    window.run(cmd.AddPlate([window.run(cmd.AddPoint(*point)) for point in ((0, 0, .1), (4, 0, .1), (4, 4, .1), (0, 4, .1))]))
+    window.show_geometry(); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    window.viewport.set_view("iso"); window.viewport.fit(); settle(qapp)
+    for side in (1, -1):                                                # the plate is drawn; the place clicked is rounded
+        window.viewport.set_section_plane((0, 0, side), side * .1)
+        for place in ((1, 1, .1), (1.3, 2.7, .1), (3.1, .7, .1)):
+            click(window, *place); settle(qapp); assert "rectangle" in callout(window)
+
+
+def test_a_location_shown_by_name_does_not_go_with_the_panel(window, qapp, held):
+    crossing(window); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    window.viewport.set_view("top"); settle(qapp)
+    click(window, 1, 2, 0); assert "rectangle" in callout(window)
+    window.viewport.show_location(EntityRef("vertex", 1))
+    window.viewport.set_section_plane((1, 0, 0), 1.5); settle(qapp)
+    assert callout(window).startswith("Point 1")
+
+
+def test_a_text_that_does_not_hold_is_never_shown(window, qapp):
+    found = window.viewport.location_callout
+    found.locate(EntityRef("face", 1), (1, 2, 0), "text", lambda: False)
+    assert not callout(window) and not found._timer.isActive()
+
+
+def test_the_text_of_a_panel_stays_when_something_else_is_hidden(window, qapp, held):
+    crossing(window); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    window.viewport.set_view("top"); settle(qapp)
+    click(window, 1, 2, 0); text = callout(window); assert text
+    window.viewport.visibility.set_hidden([EntityRef("face", 2)]); window.viewport.refresh_visibility()
+    window.viewport.set_section_plane((1, 0, 0), .5); window.viewport.canvas.set_section_box((1, 2, 0), (5, 5, 5))
+    settle(qapp); assert callout(window) == text
 
 
 def test_a_plate_without_panels_hides_those_behind_it(window, qapp, held):
