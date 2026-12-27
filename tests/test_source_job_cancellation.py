@@ -159,34 +159,68 @@ def test_a_token_without_a_signal_still_gives_the_mesher_the_stage_callback(monk
     assert "own stage" in token.stages
 
 
-def test_flat_plates_keep_the_stage_callback(monkeypatch):
-    from anyfem.model.project import Project
-    from anygeometry import GeometryModel
+@pytest.mark.parametrize("spline_edge", [False, True])
+def test_flat_plates_keep_the_stage_callback(monkeypatch, spline_edge):
+    """Also one whose edge is a spline: its transfer to the source is the curved one, its face is flat."""
+    from anyfem.model.project import Project, has_curved_free_form_face, source_publication_required
+    from anyfem.native_meshing import NativeMeshSettings
+    from anygeometry import GeometryModel, Plane
+    from anygeometry.nurbs import NurbsSurface
+    from anygeometry.support_curves import PlaneNurbsCurve
 
     model = GeometryModel()
-    model.add_plate([model.add_point(*point) for point in ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0))])
-    assert not is_cancellation_signal(
-        _generation_check(monkeypatch, Project(geometry=model), "native", _cancellation_token()))
+    points = [model.add_point(*point) for point in ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0))]
+    if spline_edge:
+        plane = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+        wall = NurbsSurface(2, 1, (0., 0., 0., 1., 1., 1.), (0., 0., 1., 1.), tuple(
+            ((x, y, -1.), (x, y, 1.)) for x, y in ((0., 1.), (.5, 1.2), (1., 1.))))
+        edges = [model.add_line(points[i], points[(i + 1) % 4]) for i in (0, 1, 3)]
+        edges.insert(2, model.add_curve(points[3], points[2], PlaneNurbsCurve.from_plane(plane, wall)))
+        model.add_sheet((model.add_face(edges, surface=plane),))
+    else:
+        model.add_plate(points)
+    assert source_publication_required(model) is spline_edge
+    assert not has_curved_free_form_face(model)
+    project = Project(geometry=model)
+    project.native_mesh_settings = NativeMeshSettings(
+        target_size=.5, element_order="linear", parameters=(("geometry_approximation_error", .025),))
+    assert not is_cancellation_signal(_generation_check(monkeypatch, project, "native", _cancellation_token()))
 
 
-@pytest.mark.parametrize("beam, strategy", [(True, "auto"), (True, "native"), (False, "quad_first")])
-def test_cancelling_while_a_curved_plate_is_meshed_ends_the_job(monkeypatch, beam, strategy):
+@pytest.mark.parametrize("beam, strategy", [(False, "auto"), (True, "auto"), (True, "native"), (False, "quad_first")])
+def test_cancelling_while_a_curved_plate_is_meshed_ends_the_job_with_its_reason(monkeypatch, beam, strategy):
     import anymesher.hybrid as hybrid
+    from anyfem.native_meshing import NativeMeshCancelled
 
     token = _cancellation_token()
     attempts = hybrid._mesh_native_face_attempts
+    calls = []
 
     def cancel_first(*args, **kwargs):
-        token.cancel("cancelled inside the face")
+        calls.append(args[2])
+        token.cancel("the user pressed Cancel")
         return attempts(*args, **kwargs)
 
     monkeypatch.setattr(hybrid, "_mesh_native_face_attempts", cancel_first)
     project = _nurbs_plate(beam)
-    with pytest.raises(Exception, match="cancelled"):
+    with pytest.raises(NativeMeshCancelled, match="the user pressed Cancel"):
         project.mesh_session().generate_mesh(
             _window_settings(strategy), cancellation=token, progress=lambda *args: None)
-    assert token.is_cancelled
+    assert len(calls) == 1
     assert not project.mesh_records
+
+
+def test_a_refusal_without_cancellation_keeps_its_own_error(monkeypatch):
+    import anymesher
+    from anymesher.errors import MeshError
+
+    def refused(*args, **kwargs):
+        raise MeshError("no mesh for this plate")
+
+    monkeypatch.setattr(anymesher, "generate_automatic_mesh_result", refused)
+    with pytest.raises(MeshError, match="no mesh for this plate"):
+        _nurbs_plate(False).mesh_session().generate_mesh(
+            _window_settings("quad_first"), cancellation=_cancellation_token(), progress=lambda *args: None)
 
 
 def test_process_mesh_entry_forwards_cancellation_to_a_polling_source():

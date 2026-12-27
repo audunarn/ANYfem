@@ -13,6 +13,7 @@ from time import perf_counter
 
 from collections.abc import Callable
 from copy import copy, deepcopy
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Sequence
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -136,6 +137,26 @@ def source_publication_required(geometry: Any) -> bool:
             "Shell source publication requires the ANYmesher "
             "source-transfer routing query, which is unavailable"
         ) from error
+
+
+def has_curved_free_form_face(geometry: Any) -> bool:
+    """Whether a face that is not flat is meshed on a free-form chart (a flat face with a spline edge is, too)."""
+    from anygeometry import Plane
+    from anymesher.material_source_transfer import face_requires_curvilinear
+    return any(not isinstance(face.surface, Plane) and face_requires_curvilinear(geometry, key)
+               for key, face in geometry.faces.items())
+
+
+@contextmanager
+def own_cancellation_error(check, cancellation_check):
+    """Generation stopped by the signal ends with the caller's own cancellation error, not the mesher's."""
+    from anygeometry import is_cancellation_signal
+    try:
+        yield
+    except Exception:
+        if cancellation_check is not None and is_cancellation_signal(check) and check.cancelled:
+            cancellation_check("mesh generation")
+        raise
 
 
 def source_publication_service(module: str, name: str) -> Callable[..., Any]:
@@ -2814,11 +2835,6 @@ class Project:
                     from anygeometry import source_tensor_chart
                     owner_tensor_layout = all(source_tensor_chart(source_geometry, fid) is not None
                                               for fid in source_geometry.faces)
-        # A curved face is meshed the same with the signal as without any check, but not with a
-        # callback, which the mesher must assume runs code. Stages were reported before this step.
-        generation_check = source_check
-        if qualification is not None and _source_cancellation is not None:
-            generation_check = _source_cancellation
         working = closure.working_model
         working_member_ids = tuple(
             sorted(
@@ -2970,6 +2986,13 @@ class Project:
 
         if cancellation_check is not None:
             cancellation_check("mesh element generation")
+        generation_check = source_check
+        if (_source_cancellation is not None and qualification is not None
+                and has_curved_free_form_face(working)):
+            # A curved face is meshed the same with the signal as without any check, but not with a
+            # callback, which the mesher must assume runs code. The callback hears no stage between
+            # the one above and the transfer to the source, so a caller cancels through its token.
+            generation_check = _source_cancellation
 
         already_structured = faces_are_untrimmed_mappable(
             working, tuple(working.faces)
@@ -3234,9 +3257,10 @@ class Project:
                         mesh = None
                 if mesh is None:
                     meshing_parameters["cancellation_check"] = generation_check
-                    mesh = source_stage("generation", call_naming_source_faces,
-                        generate_hybrid_mesh, preparation.source_to_working, source_geometry, closure.source_revision,
-                        working, **meshing_parameters)
+                    with own_cancellation_error(generation_check, cancellation_check):
+                        mesh = source_stage("generation", call_naming_source_faces,
+                            generate_hybrid_mesh, preparation.source_to_working, source_geometry,
+                            closure.source_revision, working, **meshing_parameters)
             else:
                 self._last_mesh_execution = {
                     "route": "serial",
@@ -3251,18 +3275,19 @@ class Project:
                         "with the MeshAutomationOptions owner API"
                     ) from error
                 meshing_parameters["cancellation_check"] = generation_check
-                mesh = source_stage("generation", call_naming_source_faces,
-                    generate_automatic_mesh_result, preparation.source_to_working, source_geometry,
-                    closure.source_revision,
-                    working,
-                    automation=automation,
-                    **({'curvilinear_recovery_selection': curvilinear_recovery_selection}
-                       if curvilinear_recovery_selection is not None else {}),
-                    fallback_structured_options=(
-                        None if working_refinements or owner_tensor_layout else structure_options
-                    ),
-                    **meshing_parameters,
-                ).mesh
+                with own_cancellation_error(generation_check, cancellation_check):
+                    mesh = source_stage("generation", call_naming_source_faces,
+                        generate_automatic_mesh_result, preparation.source_to_working, source_geometry,
+                        closure.source_revision,
+                        working,
+                        automation=automation,
+                        **({'curvilinear_recovery_selection': curvilinear_recovery_selection}
+                           if curvilinear_recovery_selection is not None else {}),
+                        fallback_structured_options=(
+                            None if working_refinements or owner_tensor_layout else structure_options
+                        ),
+                        **meshing_parameters,
+                    ).mesh
         if self.geometry is not source_geometry or source_geometry.revision != closure.source_revision:
             raise ProjectError("source geometry changed during mesh generation; stale result rejected")
         owner_parallel = getattr(mesh, "hybrid_diagnostics", {}).get("parallel")
