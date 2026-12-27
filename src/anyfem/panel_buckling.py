@@ -83,6 +83,7 @@ class PanelResult:
     inputs: dict = field(default_factory=dict)
     reasons: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
+    edition: str = EDITION
 
 
 def panel_frames(project, found: MeshPanels) -> tuple:

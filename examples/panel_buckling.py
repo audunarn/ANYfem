@@ -94,7 +94,8 @@ def report(made, folder, name):
                      "thickness mm": None if panel.thickness is None else panel.thickness * 1e3, "elements": len(found.elements[number]),
                      "usage factor": None if worst is None else worst.use, "governing check": "" if worst is None else worst.governs,
                      "load": "" if worst is None else names[worst.case], **({} if worst is None else worst.inputs),
-                     "refused": "" if worst else "; ".join(refused.reasons), "notes": "" if worst is None else "; ".join(worst.notes)})
+                     "refused": "" if worst else "; ".join(refused.reasons), "notes": "" if worst is None else "; ".join(worst.notes),
+                     "edition": (worst or refused).edition})
     keys = list(dict.fromkeys(key for row in rows for key in row))
     folder.mkdir(parents=True, exist_ok=True)
     with open(folder / f"{name}-panels.csv", "w", newline="", encoding="utf-8") as file:
@@ -102,6 +103,7 @@ def report(made, folder, name):
         writer.writeheader()
         writer.writerows(rows)
     checked = [row for row in rows if row["usage factor"] is not None]
+    print(rows[0]["edition"])
     print(f"{len(rows)} panels: {len(checked)} checked, {len(rows) - len(checked)} refused")
     for reason, count in Counter(row["refused"] for row in rows if row["refused"]).most_common():
         print(f"  refused {count:4d}: {reason}")

@@ -251,6 +251,7 @@ def test_refusals_say_why():
     results = check_panels(project, found, frames, loads)
     for panel, (result, _other) in zip(found.panels, results):
         assert (result.use is None) == bool(result.reasons)
+        assert result.edition == "DNV-RP-C201, 2010 edition (ANYbuckling)"      # in every result, refused or not
         if panel.status != "ready":
             assert result.reasons[0] in panel.unclear + panel.refused
     assert sum(one.use is None for one, _two in results) == 40
