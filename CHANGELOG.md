@@ -17,7 +17,7 @@
   from 128 to 132 nodes) and are now those a script gets without a cancel button.
   A recovery policy with a time limit, and jobs that take the parallel route (no recovery policy), keep the callback and its speed;
   so do Quad-first and Native in a model whose only splines are edges of flat plates. While the mesh is generated with the signal, the
-  status stays at "generating mesh elements"; a job cancelled then still ends with its own reason.
+  status stays at "generating mesh elements"; a job cancelled then still ends as cancelled.
   A free-form plate with a beam on it is still refused after meshing ("no current authenticated immediate source/clone lineage").
 - Pin ANYmesher e779d9f (ANYmesher #49-#59). Quad-first and triangle meshes are made faster; nodes, elements and reports are unchanged.
 - Pin ANYgeometry 81512e2 (ANYgeometry #137-#149). The material area of uncut pipe and cone faces is found faster. Some answers change:
