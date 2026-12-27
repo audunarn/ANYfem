@@ -15,11 +15,11 @@
   panels come from the calculation of the Intersections view and follow its switch and button. No buckling is calculated.
 - Pin ANYgeometry 791d282 (ANYgeometry #155). The Intersections view now also draws where a warped four-point plate crosses a flat plate
   or a straight beam, and where a NURBS plate crosses a flat plate; before, such a pair was only named as not calculated. These lines
-  and points are approximate and can be incomplete. Such a line is dashed and such a point is a small cross, and the legend names the pairs
+  and points are approximate and can be incomplete. Such a line is dashed and such a point is a small cross (a very short line has both), and the legend names the pairs
   that may meet, also when nothing was found (the first three, and how many more). A crossing that cannot be decided is still listed as not calculated and outlined in orange. In the
   Panels view a flat plate with an approximate crossing is unclear, never ready.
   Lines saved with a project by an earlier version are shown until they are calculated again; an earlier version does not read the lines
-  that this one saves, and calculates them. Meshing is unchanged: it does not use
+  that this one saves, and shows shared edges until they are calculated there. Meshing is unchanged: it does not use
   these lines, and a model that was refused is still refused.
 - Pin ANYgeometry f776494 (ANYgeometry #150-#154). The final check of the mesh of a curved free-form (NURBS) plate is faster. Two
   complete mesh jobs on 12 x 6 m panels, with Quad-first on a busy PC: 31 s instead of 256 s (5 x 4 control points, 1 m elements) and

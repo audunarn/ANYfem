@@ -29,6 +29,7 @@ LINES_LIMIT, POINTS_LIMIT = 10_000, 50_000
 _LINES = ("plate_lines", "beam_lines", "unknown_edges", "approximate_plate_lines", "approximate_beam_lines")
 _POINTS = ("points", "plate_points", "approximate_points", "approximate_plate_points")
 _FIELDS = {MAGIC: (_LINES, _POINTS), MAGIC_1: (_LINES[:3], _POINTS[:2])}          # version 1 had no approximate crossings
+LARGEST = 1e15                                  # of a coordinate: the viewer calculates in float32
 _START = len(MAGIC) + 32                        # what the checksum covers
 
 
@@ -83,6 +84,8 @@ def save_lines(project_path, model_hash: str, found) -> bool:
         sizes += map(len, lines)
         points += lines
         counts[name] = len(lines)
+    if min(map(len, points[:-len(_POINTS)]), default=2) < 2 or not all(np.all(np.abs(line) <= LARGEST) for line in points):   # not read
+        return False
     header = json.dumps({"model_hash": model_hash, "complete": bool(found.complete), "note": found.note,
                          **{name: counts[name] for name in _LINES}}).encode("utf-8")
     rest = b"".join((len(header).to_bytes(8, "little"), header, np.array(sizes, dtype="<i8").tobytes(),
@@ -140,7 +143,7 @@ def _read(data, model_hash):
     # Each size first: a sum of any sizes could overflow.
     if (len(points) > 3 * POINTS_LIMIT or np.any(sizes < 0) or np.any(sizes > len(points)) or np.any(sizes[:sum(counts)] < 2)
             or 3 * int(sizes.sum()) != len(points) or sum(counts) + int(sizes[-len(point_names):].sum()) > LINES_LIMIT
-            or not np.all(np.abs(points) <= 1e100)):            # also not finite; lengths are calculated from them
+            or not np.all(np.abs(points) <= LARGEST)):          # also not finite
         return None
     lines = np.split(points.astype(float).reshape(-1, 3), np.cumsum(sizes)[:-1])
     values = {"complete": header["complete"], "note": header["note"]}
