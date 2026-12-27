@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: pointing at a panel beside a seam that differs between its two plates gave an error instead of the description.
 - Panels view: a free short side of a rectangular plate panel, as where a model is cut, now counts as the end of the panel, so such a panel
   can be ready for a check. A free long side, any free side of a square and a free edge of an opening are still refused. In the 15 m
   barge, 248 of 254 panels are ready instead of 208; the other 6 have an opening. In the 60 m barge all 768 are, instead of 766.

@@ -804,3 +804,19 @@ def test_the_barges_have_the_panels_of_the_study(name, count, ready):
     found = intersect_snapshot_project(project=p, plan_request=PlanShelf().request(p)).lines.panels
     assert len(found.panels) == count and sum(panel.status == "ready" for panel in found.panels) == ready
     assert not found.undivided and not found.whole and all(not panel.unclear for panel in found.panels)
+
+
+def test_a_panel_beside_a_seam_that_differs_can_be_described():
+    from dataclasses import replace
+    from anygeometry import survey_intersections
+    from anyfem.plate_panels import find_panels
+    p = model(); plate(p, ((0, 0, 0), (4, 0, 0), (4, 2, 0), (0, 2, 0)))
+    second = plate(p, ((4, 0, 0), (7, 0, 0), (7, 2, 0), (4, 2, 0))); beam(p, (4, 1, 0), (9, 1, 0))
+    g = p.geometry
+    everything = [g.handle(kind, item) for kind, items in (("face", g.faces), ("member", g.members)) for item in items]
+    survey = survey_intersections(g, everything, policy="connect")
+    alone = tuple(item for item in survey.arrangements if item.face_id == second)       # the first plate is not divided at the beam
+    found = find_panels(p, g, replace(survey, arrangements=alone))
+    texts = [describe_panel(panel, p) for panel in of(found, second)]
+    assert len(texts) == 2 and all("m: seam that differs between its two plates\n" in text for text in texts)
+    assert all("Unclear: a seam that differs between its two plates" in text for text in texts)

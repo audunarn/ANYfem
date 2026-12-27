@@ -181,7 +181,7 @@ class _Beams:
 def _panel_line(line, beams, tolerance) -> PanelLine:
     """What lies on a line of ANYgeometry, without the role of the beams."""
     if not line.members and not line.plates:
-        return PanelLine({"boundary": "free", "unexplained": "unknown"}.get(line.kind, line.kind), line.points, plate=line.face)
+        return PanelLine("free" if line.kind == "boundary" else "unknown", line.points, plate=line.face)
     kinds = {"plate" if other.relation == "angle" and _SMALL_KNUCKLE <= other.angle <= math.pi - _SMALL_KNUCKLE else
              {"angle": "knuckle", "tangent": "smooth", "continues": "seam"}.get(other.relation, "unknown") for other in line.plates}
     kind = "plate" if "plate" in kinds else "beam" if line.members else next(

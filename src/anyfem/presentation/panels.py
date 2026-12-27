@@ -405,7 +405,8 @@ def panel_at(view, origin, direction, shown=lambda plate, place: True, scene=Non
 
 
 SIDE_NAMES = {"plate": "another plate", "beam": "beam", "free": "free edge", "knuckle": "small knuckle",
-              "smooth": "smooth change to a curved plate", "unknown": "not known"}
+              "smooth": "smooth change to a curved plate", "unknown": "not known",
+              "seam": "seam that differs between its two plates"}
 ROLE_NAMES = {"girder": "girder", "stiffener": "stiffener", "equal": "beam with unclear role"}
 
 
