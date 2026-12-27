@@ -5,7 +5,7 @@ import unittest
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
-PIN = 'e779d9f22ea34b10e47b6ca7bcaa711f29cc88e7'
+PIN = '64f9b57c561e8320a341e805ebf16104d8dfdab7'
 NODE = 'diagnostics/test_spline_mesh_ownership_acceptance.py::test_unassigned_reported_spline_mesh_has_exact_boundary_and_shared_nodes'
 
 
