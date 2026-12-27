@@ -10,15 +10,21 @@
 - Panels view in Model, before meshing: the plate panels between the lines where plates and beams meet a plate, coloured by whether a
   check of a simple rectangular panel could use them (ready, refused or unclear). Click a panel for its size, sides and reasons. The
   panels come from the calculation of the Intersections view and follow its switch and button. No buckling is calculated.
-- Pin ANYgeometry f776494 (ANYgeometry #150-#154). The final check of the mesh of a curved free-form (NURBS) plate is about 3.5 times
-  faster: with Quad-first, a complete 12 x 6 m panel at 1 m takes 31 s instead of 256 s (at 3 m 5-6 s instead of 26-27 s), measured on a
-  busy PC. The meshes of the 29 model setups compared, the large barge and the floating tripod among them, are unchanged.
+- Pin ANYgeometry f776494 (ANYgeometry #150-#154). The final check of the mesh of a curved free-form (NURBS) plate is faster. Two
+  complete mesh jobs on 12 x 6 m panels, with Quad-first on a busy PC: 31 s instead of 256 s (5 x 4 control points, 1 m elements) and
+  5-6 s instead of 26-27 s (4 x 4 control points, 3 m elements). In 29 model setups compared, the 10 that give a mesh, the barges and
+  the floating tripod among them, give the same mesh, and the 19 that are refused are refused with the same text.
   **Measure (Inspect menu) gives other areas and centroids for many plates**: of the plate as it is trimmed, with holes taken out.
   Before, a trim could be ignored: the plates of some half pipes measured 2-3 times too much, and a tripod plate of 372.8 m2 measured 1.
-  Of 1195 plates compared, 249 change by more than 1 %. A plate whose area cannot be determined is refused. Meshing and solving do not
-  use these values.
-  A flat plate against a free-form shell is no longer refused because of the size of the model. One that ends inside the shell still
-  gets no mesh, and is now refused after 20-150 s instead of about 1 s.
+  Of 1195 plates compared, 249 change by more than 1 %. A plate whose area cannot be determined is refused. Meshing and solving in ANYfem
+  do not use these values. A script that selects or sorts faces by area with the automation of ANYgeometry or ANYmesher does, and may
+  now get other faces.
+  Finding the crossings of one flat plate with one free-form shell is no longer refused because of the size of the model. In the nine
+  setups tried where the plate ends inside the shell, the mesh is still refused, now after 20-150 s instead of about 1 s.
+  After an edit, unchanged crossings on cones and extruded faces are reused as well. The first calculation of a model after the update is
+  a full one. Lines of the Intersections view saved with a project by an earlier version are shown until they are calculated again; with
+  automatic calculation off, press Calculate now. The meshes of saved projects stay valid (353 project files compared), except where a
+  script gave the quadric of a cut curve in whole numbers: such a model has to be meshed again.
 - Pin ANYmesher 64f9b57 (ANYmesher #60-#62). In a model with a curved free-form (NURBS or extruded) face, every mesh job now generates
   the mesh with its own cancel signal instead of a progress callback; before, only linear Automatic without beams did. Quad-first, and
   Native with frontal point placement, are then 5-10 times faster on such a face up to the final check of the mesh, which takes as
