@@ -106,7 +106,8 @@ def test_sizes_and_points_that_do_not_fit_do_not_count(tmp_path):
     for wrong in ([2 ** 62, 2 ** 62, 2 ** 62, 2 ** 62 + 8, 0, 0], [2, 2, 2, 1, 1, 0], [2, 2, 2, 3, -1, 0], [2, 2, 2, 4, 0, 0], [2, 2, 2, 0, 0, 2],
                   [2, 2, 2, 2, 0], [2, 2, 2, 2, 0, 0, 0]):
         rewritten(path, header, wrong + [0, 0], points); assert load_lines(path, "hash", shared) is None, wrong
-    for wrong in (points[:-1], points[:-3], np.append(points, 1.), np.where(points == 3, np.nan, points), np.where(points == 3, np.inf, points), np.where(points == 3, 1e200, points)):
+    for wrong in (points[:-1], points[:-3], np.append(points, 1.), np.where(points == 3, np.nan, points), np.where(points == 3, np.inf, points), np.where(points == 3, 1e200, points),
+                  np.where(points == 3, 1e16, points)):
         rewritten(path, header, sizes, wrong); assert load_lines(path, "hash", shared) is None
 
 

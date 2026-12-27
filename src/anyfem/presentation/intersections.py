@@ -96,6 +96,14 @@ def _flat_normal(geometry, face_id):
     return normal
 
 
+def _warped(geometry, face_id):
+    """Whether it is a four-point plate that is not flat."""
+    from anygeometry import CoonsSurface, Straight
+    face = geometry.faces[face_id]
+    return (len(face.loop) == 4 and (face.surface is None or isinstance(face.surface, CoonsSurface))
+            and all(isinstance(geometry.edges[use.edge].curve, Straight) for use in face.loop) and _flat_normal(geometry, face_id) is None)
+
+
 def _is_corner(geometry, first, second):
     """True only for two flat plates at an angle; an undecided pair is drawn, not hidden."""
     normals = [_flat_normal(geometry, face) for face in (first, second)]
@@ -148,7 +156,7 @@ class _Lines:
 
 
 GAP = .6                            # the part of a dash and its gap that is left out
-DASHES_LIMIT = 2500                 # of all lines of one type together, as each dash is a line of the viewer
+DASHES_LIMIT = 2500                 # of all lines of one type together, as each dash is a line of the viewer; but at least two of each line
 
 
 def scene_size(lines):
@@ -157,7 +165,8 @@ def scene_size(lines):
 
 
 def dashed(lines, size):
-    """The lines in dashes, one per 1/12 of ``size`` but at least two of each line, which starts and ends with one.
+    """The lines in dashes, one per 1/12 of ``size`` but at least two of each line, which starts and ends with one; a closed line
+    starts and ends in a gap.
 
     The gaps are longer than the dashes: the viewer draws the ends of a thick line half its thickness longer.
     """
@@ -168,12 +177,21 @@ def dashed(lines, size):
         wanted = np.maximum(2., np.floor(wanted * (DASHES_LIMIT / wanted.sum())))
     result = []
     for line, at, count in zip(lines, along, wanted.astype(int)):
-        starts = np.arange(count) * (at[-1] / (count - GAP))
-        for start, end in zip(starts, (*(starts[:-1] + (1 - GAP) * starts[1]), at[-1])):
+        closed = at[-1] > 0 and np.linalg.norm(line[-1] - line[0]) <= 1e-6 * at[-1]
+        step = at[-1] / (count if closed else count - GAP)
+        starts = (np.arange(count) + closed * GAP / 2) * step
+        for start, end in zip(starts, (*(starts[:-1] + (1 - GAP) * step), at[-1] - closed * step * GAP / 2)):
             inside = line[(at > start) & (at < end)]
             ends = [[np.interp(place, at, line[:, axis]) for axis in range(3)] for place in (start, end)]
             result.append(np.vstack((ends[:1], inside, ends[1:])))
     return result
+
+
+def short_middles(lines, size):
+    """The middles of lines so short that the dashes of a thick line run together on the screen; a cross marks them as well."""
+    lines = [np.asarray(line, dtype=float) for line in lines]
+    return np.array([line[len(line) // 2] if len(line) > 2 else line.mean(axis=0) for line in lines
+                     if np.linalg.norm(np.diff(line, axis=0), axis=1).sum() < size / 20]).reshape(-1, 3)
 
 
 def crosses(points, size):
@@ -305,9 +323,10 @@ def _from_plan(project, geometry, plan, shared):
     # The plan does not repeat a beam that already uses a plate's own edge, so shared edges come first.
     boundary = _face_edges(geometry)
     plates, traces = _Lines(), _Lines()
-    pairs = {frozenset(item.operands) for item in getattr(plan, "approximate", ())}
+    near, refused = ({frozenset(item.operands) for item in getattr(plan, name, ())} for name in ("approximate", "refused"))
+    loose = getattr(plan, "loose", ())
 
-    def approximate(face, kind, others):
+    def approximate(pairs, face, kind, others):
         """Whether the plate meets all of these approximately only; one exact crossing makes the place exact."""
         return bool(others) and all(frozenset((("face", face), (kind, other))) in pairs for other in others)
 
@@ -316,24 +335,29 @@ def _from_plan(project, geometry, plan, shared):
     for points in shared.beam_lines:
         traces.add(points)
     on_path = defaultdict(list)
-    for face_id, paths in (*((item.face_id, item.paths) for item in plan.arrangements), *getattr(plan, "loose", ())):
+    for display, (face_id, paths) in (*((False, (item.face_id, item.paths)) for item in plan.arrangements), *((True, item) for item in loose)):
         own = boundary[face_id]
         for path in paths:
             faces = set(path.owners)
             if path.decomposition and not path.member_ids and not faces - {face_id}:
                 continue                # a helper cut of the planner, not a joint
             points = _sample(path.curve)
-            on_path[face_id] += [points[0], points[-1]]
+            # An arrangement is exact, and so is a side of a warped plate on a flat one.  A pair that the survey gave up on keeps the
+            # approximate lines found until then; an exact calculation that is refused leaves none.
+            rough = display and path.source_edge is None and approximate(near | refused, face_id, "face", faces - {face_id})
+            if not rough:                   # a dash does not show where a beam meets the plate
+                on_path[face_id] += [points[0], points[-1]]
             inside = path.source_edge not in own
             if len(faces) > 2 or (inside and faces - {face_id}):
-                plates.add(points, approximate(face_id, "face", faces - {face_id}))
+                plates.add(points, rough)
             if path.member_ids and (inside or _internal_beam(geometry, faces)):
-                traces.add(points, approximate(face_id, "member", path.member_ids))
+                traces.add(points, rough)
     beam_points, plate_points, near_beam_points, near_plate_points = {}, {}, {}, {}
     contacts = [(contact, (contact.face_id,), near_beam_points if approximate(
-        contact.face_id, "member", {member for member, _at in contact.member_parameters}) else beam_points) for contact in plan.contacts]
+        near | refused if contact.face_id is not None and _warped(geometry, contact.face_id) else near, contact.face_id, "member",
+        {member for member, _at in contact.member_parameters}) else beam_points) for contact in plan.contacts]
     contacts += [(contact, contact.face_ids, near_plate_points if approximate(
-        contact.face_ids[0], "face", contact.face_ids[1:]) else plate_points) for contact in plan.face_contacts]
+        near, contact.face_ids[0], "face", contact.face_ids[1:]) else plate_points) for contact in plan.face_contacts]
     for contact, face_ids, found in contacts:
         # A beam-to-beam contact has no face; one on a drawn line or on the outline ends a path there.
         position = np.asarray(contact.position, dtype=float)
