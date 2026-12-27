@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ..plate_panels import Panel, PanelSet, _dot, _unit, find_panels
+from ..plate_panels import BESIDE_OPENING, Panel, PanelSet, _dot, _unit, find_panels
 
 __all__ = ["PanelView", "describe_panel", "describe_plate", "panel_at", "panel_scene", "prepare_panel_view"]
 
@@ -18,7 +18,7 @@ STATUSES = (("ready", "Ready for a check", "#8fc9a8"), ("refused", "Refused", "#
 LINE_LOOKS = (("unclear", "Unclear line (small knuckle, or not known)", "#ef6c00", 4), ("free", "Free edge", "#c62828", 4),
               ("plate", "Another plate", "#78909c", 2), ("equal", "Beam with unclear role", "#ad1457", 3),
               ("girder", "Girder", "#7e57c2", 4), ("stiffener", "Stiffener", "#1565c0", 2),
-              ("beam", "Beam that crosses no other", "#00838f", 2))
+              ("beam", "Beam that crosses no other", "#00838f", 2), ("open", "Open line beside an opening: nothing holds the plate", "#37474f", 1))
 ANGLE_STEP = np.pi / 18             # between display points round a curved plate
 
 
@@ -61,7 +61,7 @@ def prepare_panel_view(project, geometry, plan) -> PanelView:
 def _line_kind(line):
     if line.kind == "beam":
         return line.role or "beam"
-    return line.kind if line.kind in ("plate", "free") else "unclear"
+    return line.kind if line.kind in ("plate", "free", "open") else "unclear"
 
 
 def _cross(a, b):
@@ -104,7 +104,8 @@ def _pack(found: PanelSet, divisions) -> PanelView:
 
 def _fill(panel: Panel, divisions):
     """``(plate, polygons)`` for each plate of the panel; None instead of polygons when it has no chart."""
-    if panel.shape == "rectangle" and len(panel.cells) == 1 and not panel.openings:
+    beside = BESIDE_OPENING in panel.refused            # its cells are those of other panels too, and it has parts of rounded corners
+    if panel.shape == "rectangle" and len(panel.cells) == 1 and not panel.openings and not beside:
         ring = np.array([side.start for side in panel.sides])
         normal = divisions[panel.cells[0][0]].surface.normal
         return [(panel.cells[0][0], [ring if _dot(_cross(ring[1] - ring[0], ring[2] - ring[1]), normal) > 0 else ring[::-1]])]
@@ -119,7 +120,30 @@ def _fill(panel: Panel, divisions):
         item = divisions[face]
         found.append((face, _chart_polygons(item.surface, [
             _ring(item.lines[index].points[::1 if forward else -1] for index, forward in loop) for loop in item.cells[number]])))
+    if beside:
+        own = _chart_polygons(divisions[panel.cells[0][0]].surface, [_ring(line.points for line in panel.loops[0])])
+        found = [(face, [part for one in made for two in own if len(part := _common(one, two))]) for face, made in found]
     return found
+
+
+def _common(one, two):
+    """What two convex polygons in one plane have in common; no points without an area."""
+    corners = two - two[0]
+    normal = np.cross(corners[1:-1], corners[2:]).sum(axis=0)
+    for start, step in zip(two, _next(two) - two):
+        inward = np.cross(normal, step)
+        if not len(one) or not inward.any():
+            continue
+        height = (one - start) @ (inward / np.linalg.norm(inward))
+        points = []
+        for a, b, high, low in zip(one, _next(one), height, np.roll(height, -1)):
+            if high >= 0:
+                points.append(a)
+            if high * low < 0:
+                points.append(a + high / (high - low) * (b - a))
+        one = np.array(points).reshape(-1, 3)
+    size = np.linalg.norm(np.cross(one - one[:1], _next(one) - one[:1]).sum(axis=0)) if len(one) > 2 else 0.
+    return one if size > 1e-9 * np.linalg.norm(normal) else one[:0]
 
 
 def _ring(lines):
@@ -405,7 +429,7 @@ def panel_at(view, origin, direction, shown=lambda plate, place: True, scene=Non
 
 
 SIDE_NAMES = {"plate": "another plate", "beam": "beam", "free": "free edge", "knuckle": "small knuckle",
-              "smooth": "smooth change to a curved plate", "unknown": "not known",
+              "smooth": "smooth change to a curved plate", "unknown": "not known", "open": "open to the panel beside it",
               "seam": "seam that differs between its two plates"}
 ROLE_NAMES = {"girder": "girder", "stiffener": "stiffener", "equal": "beam with unclear role"}
 

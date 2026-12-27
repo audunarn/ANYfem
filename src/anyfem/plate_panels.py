@@ -9,6 +9,9 @@ long side, two thicknesses), ``unclear`` when they are not (unknown crossings, a
 ``ready``: a flat rectangle of one thickness, held on its long sides, with every crossing known.  Its short sides are held
 or free; a free one is an end of the panel, and its ``kinds`` say so.
 
+A flat rectangle with rectangular openings is divided further, into rectangles (``anygeometry.plate_openings``).  Nothing holds
+the plate along the new lines, so these panels are refused as "beside an opening".
+
 There is no local update.  The search is a few percent of the time that finding the crossings takes after an edit, so it
 is always made in full, and the panels after an edit are those of a new calculation.
 """
@@ -35,7 +38,7 @@ _SMALL_KNUCKLE = math.acos(KNUCKLE_COSINE + 1e-12)
 @dataclass(frozen=True, slots=True)
 class PanelLine:
     """One line of the plate's division as a panel sees it."""
-    kind: str                       # plate | beam | knuckle | smooth | free | unknown | seam (that differs between its plates)
+    kind: str                       # plate | beam | knuckle | smooth | free | open | unknown | seam (that differs between its plates)
     points: tuple                   # two for a straight line
     plates: tuple = ()              # the other plates that meet here at an angle
     beams: tuple = ()               # geometry edges of the beams
@@ -58,7 +61,7 @@ class PanelSide:
 
 @dataclass(frozen=True, slots=True)
 class Panel:
-    cells: tuple                    # (plate, cell of the plan) pairs, as of the plate field
+    cells: tuple                    # (plate, cell of the plan) pairs, as of the plate field; panels beside an opening may share them
     sides: tuple                    # of the outline, in order
     openings: int
     shape: str                      # rectangle | triangle | quadrilateral | polygon | curved outline | curved plate | unknown
@@ -68,7 +71,8 @@ class Panel:
     material: str | None
     refused: tuple                  # reasons, in words
     unclear: tuple
-    loops: tuple                    # PanelLine loops, the outline first; empty when it does not close
+    loops: tuple                    # PanelLine loops, the outline first; empty when it does not close.  Beside an opening with
+                                    # the plate in its rounded corners, which the sides leave out
     inside: tuple                   # PanelLines that end inside
 
     @property
@@ -236,8 +240,7 @@ def _first_role(given):
     return next((role for role in ("equal", "girder", "stiffener") if role in given), "")
 
 
-def _side(side, seen):
-    lines, place = [seen[line.face, line.number] for line in side.lines], (side.length, side.straight, side.start, side.end)
+def _side(lines, *place):
     if len(lines) == 1:                             # most sides; what lies on one line is sorted already
         line, = lines
         return PanelSide((line.kind,), line.plates, line.beams, (line.role,) if line.role else (), *place)
@@ -257,6 +260,7 @@ def _free_only_at_ends(loops, sides, shape):
     return all(both[number % 2] < both[1 - number % 2] * (1 - 1e-6) for number, side in enumerate(sides) if "free" in side.kinds)
 
 
+OPENING, BESIDE_OPENING = "an opening", "beside an opening"
 SHAPE_REASONS = {"triangle": "a triangle", "quadrilateral": "four sides, but not a rectangle",
                  "polygon": "more than four sides", "curved outline": "a curved side"}
 UNCLEAR_SIDES = {"knuckle": "a knuckle of less than 20 degrees", "smooth": "a flat plate continues as a curved one",
@@ -293,6 +297,7 @@ def find_panels(project, geometry, plan, found=None) -> PanelSet:
 
     ``found`` are the plate fields of the plan, if the caller has them already.
     """
+    from anygeometry.plate_openings import round_openings
     if found is None:
         from anygeometry.plate_fields import plate_fields
         found = plate_fields(geometry, plan)
@@ -305,18 +310,43 @@ def find_panels(project, geometry, plan, found=None) -> PanelSet:
             role = _first_role({roles.get((line.face, member)) for member in line.members}) if known.kind == "beam" else ""
             if role:
                 seen[line.face, line.number] = PanelLine("beam", known.points, known.plates, known.beams, known.plate, role)
-    return PanelSet(tuple(_panel(project, field, seen, beams) for field in found.fields), found.undivided)
+    divided = {item.field: item.parts for item in round_openings(found, least_angle=_SMALL_KNUCKLE) if item.parts}
+    panels = [panel for number, field in enumerate(found.fields) for panel in (
+        [_beside(project, part, seen, beams) for part in divided[number]] if number in divided else [_whole(project, field, seen, beams)])]
+    if divided:
+        panels.sort(key=lambda panel: panel.cells[0])
+    return PanelSet(tuple(panels), found.undivided)
 
 
-def _panel(project, field, seen, beams):
-    def drawn(line):
-        known = seen[line.face, line.number]
-        return known if line.points is known.points else PanelLine(
-            known.kind, line.points, known.plates, known.beams, known.plate, known.role)
+def _seen(line, points, seen):
+    """A line of ANYgeometry as a panel sees it, between these points."""
+    known = seen[line.face, line.number]
+    return known if points is known.points else PanelLine(known.kind, points, known.plates, known.beams, known.plate, known.role)
 
+
+def _whole(project, field, seen, beams):
+    loops = tuple(tuple(_seen(line, line.points, seen) for line in loop) for loop in field.loops)
+    sides = tuple(_side([seen[line.face, line.number] for line in side.lines], side.length, side.straight, side.start, side.end)
+                  for side in field.sides)
+    return _panel(project, field, "curved plate" if field.shape == "curved" else field.shape, sides, loops,
+                  [line for loop in loops for line in loop], seen, beams, field.curved, OPENING if len(loops) > 1 else "")
+
+
+def _beside(project, part, seen, beams):
+    """The panel of a rectangle beside an opening.  The lines on its sides decide about it, and its outline is what is drawn."""
+    def drawn(item):
+        return PanelLine("open", item.points, plate=item.face) if item.line is None else _seen(item.line, item.points, seen)
+
+    lines = [[drawn(item) for item in side.lines] for side in part.sides]
+    sides = tuple(_side(there, side.length, True, side.start, side.end) for there, side in zip(lines, part.sides))
+    return _panel(project, part, "rectangle", sides, (tuple(map(drawn, part.outline)),), [line for there in lines for line in there],
+                  seen, beams, False, BESIDE_OPENING)
+
+
+def _panel(project, field, shape, sides, loops, lines, seen, beams, curved, opening):
+    """A field, or a part of one, with its reasons."""
     faces = sorted({face for face, _number in field.cells})
-    loops, inside = tuple(tuple(map(drawn, loop)) for loop in field.loops), tuple(map(drawn, field.inside))
-    sides, curved = tuple(_side(side, seen) for side in field.sides), field.curved
+    inside = tuple(_seen(line, line.points, seen) for line in field.inside)
     refused, unclear = [], _doubts(field)
     sections = [project.plate_sections.get(project.face_sections.get(face)) for face in faces]
     thicknesses, materials = ({None if section is None else getattr(section, name) for section in sections}
@@ -331,19 +361,18 @@ def _panel(project, field, seen, beams):
         refused.append("a plate without a material")
     if curved:
         refused.append("a curved plate")
-    elif len(loops) > 1:
-        refused.append("an opening")
-    if field.shape in SHAPE_REASONS:
-        refused.append(SHAPE_REASONS[field.shape])
+    elif opening:
+        refused.append(opening)
+    if shape in SHAPE_REASONS:
+        refused.append(SHAPE_REASONS[shape])
     refused += ["a beam that ends inside" if line.kind == "beam" else "a plate that ends inside" for line in inside]
     refused += ["a beam that meets it in a point" if contact.members else "a plate that touches it in a point" for contact in field.contacts]
-    lines = [line for loop in loops for line in loop]
     kinds = {line.kind for line in lines}
-    if "free" in kinds and not _free_only_at_ends(loops, sides, field.shape):
+    if "free" in kinds and not _free_only_at_ends(loops, sides, shape):
         refused.append("a free edge")
     unclear += [reason for kind, reason in UNCLEAR_SIDES.items() if kind in kinds]
     if any(line.kind == "beam" and None in beams.sections(line.beams) for line in lines):
         unclear.append("a beam without a section")
-    return Panel(field.cells, sides, 0 if curved else max(0, len(loops) - 1), "curved plate" if field.shape == "curved" else field.shape,
+    return Panel(field.cells, sides, 0 if curved else max(0, len(loops) - 1), shape,
                  field.length, field.width, thicknesses.pop() if len(thicknesses) == 1 else None,
                  materials.pop() if len(materials) == 1 else None, tuple(dict.fromkeys(refused)), tuple(dict.fromkeys(unclear)), loops, inside)
