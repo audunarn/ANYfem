@@ -11,7 +11,7 @@ from anygeometry import EntityRef
 from anyfem.application import examples
 from anyfem.mesh_jobs import mesh_semantic_hash
 from anyfem.model.attributes import LoadCase, Pressure
-from anyfem.panel_buckling import TOO_FEW, MembraneOperator, _turned, check_panels, combined, panel_frames, panel_loads, panel_stiffeners
+from anyfem.panel_buckling import FREE_END, TOO_FEW, MembraneOperator, _turned, check_panels, combined, panel_frames, panel_loads, panel_stiffeners
 from anyfem.panel_mesh import PreparedPanels, polygon_measures
 from anyfem.post.shell_axes_record import recover_shell_axes_record
 from anyfem.solve.run import solve_linear_static, solve_linear_static_many
@@ -192,11 +192,12 @@ def test_combinations_equal_a_direct_solution():
         assert np.abs(getattr(added, name) - getattr(alone, name)).max() < 1e-6
 
 
-def strip(width=2., stiff=True, front=True):
-    """A 3 x 2 m plate with upright plates on all sides, and one stiffener in the middle."""
+def strip(width=2., stiff=True, front=True, free=()):
+    """A 3 x 2 m plate with upright plates on all sides but the free ones, and one stiffener in the middle."""
     project = model()
     plate(project, ((0, 0, 0), (3, 0, 0), (3, width, 0), (0, width, 0)))
-    for a, b in (((0, 0), (3, 0)), ((3, 0), (3, width)), ((3, width), (0, width)), ((0, width), (0, 0))):
+    walls = dict(front=((0, 0), (3, 0)), right=((3, 0), (3, width)), back=((3, width), (0, width)), left=((0, width), (0, 0)))
+    for a, b in (wall for name, wall in walls.items() if name not in free):
         plate(project, ((*a, -.5), (*b, -.5), (*b, .5), (*a, .5)))
     if stiff:
         if not front:
@@ -246,6 +247,43 @@ def test_no_stiffener_gives_the_plate_check():
     assert result.governs == "Plate: Plate buckling" and not result.notes
 
 
+def flat_results(project, **stresses):
+    """Results of the flat panels, with a free edge no reason to refuse the panel itself: the check must decide on its own."""
+    found = project.generate_mesh(target_size=.25)._anyfem_panels
+    found = replace(found, panels=tuple(replace(panel, refused=tuple(reason for reason in panel.refused if reason != "a free edge"))
+                                        for panel in found.panels))
+    frames = panel_frames(project, found)
+    results = check_panels(project, found, frames, loads_of(found, frames, **stresses))
+    return [results[number][0] for number, frame in enumerate(frames) if frame is not None and abs(frame.normal[2]) > .5]
+
+
+@pytest.mark.parametrize("stiff", [True, False])
+def test_a_free_short_side_is_an_end_of_the_panel(stiff):
+    loads = dict(along=50., across=5., shear=3., pressure=.01)
+    held, free = (flat_results(strip(stiff=stiff, free=sides), **loads) for sides in ((), ("right",)))
+    assert len(held) == len(free) == (2 if stiff else 1)
+    for one, other in zip(held, free):
+        assert other.use == one.use > 0 and other.checks == one.checks
+        assert FREE_END in other.notes and FREE_END not in one.notes
+        if stiff:                                           # not known to go on: also calculated as cut short
+            assert any(note.startswith("a stiffener that ends at a support") for note in other.notes)
+
+
+@pytest.mark.parametrize("stiff, free, reason", [
+    (False, ("front",), "a free long side"),
+    (False, ("front", "right"), "a free long side"),
+    (True, ("left", "right"), "a stiffener that is free at both ends"),
+])
+def test_other_free_sides_are_refused(stiff, free, reason):
+    for result in flat_results(strip(stiff=stiff, free=free), along=50.):
+        assert result.use is None and result.reasons == (reason,)
+
+
+def test_no_side_of_a_square_is_its_short_one():
+    (result,) = flat_results(strip(width=3., stiff=False, free=("right",)), along=50.)
+    assert result.use is None and result.reasons == ("a free long side",)
+
+
 def test_refusals_say_why():
     project, _mesh, found, frames, _solution, operator, loads = barge()
     results = check_panels(project, found, frames, loads)
@@ -258,8 +296,10 @@ def test_refusals_say_why():
             place = operator.place[operator.panel == number].round(6)
             assert (result.use is None) == (min(len(set(place[:, 0])), len(set(place[:, 1]))) < 2)
             assert result.reasons in ((), (TOO_FEW,))
-    assert sum(one.use is None for one, _two in results) == 40 + 68
-    assert sum(one.use is None for one, _two in check_panels(project, found, frames, loads, variation=False)) == 40
+    # 13 panels have two rows each way.  Whether the 40 with a free end are ready is for the search of the panels to say.
+    ready = sum(panel.status == "ready" for panel in found.panels)
+    assert ready in (81, 121) and sum(one.use is not None for one, _two in results) == 13
+    assert sum(one.use is not None for one, _two in check_panels(project, found, frames, loads, variation=False)) == ready
     # What is not proved about the elements or the loads refuses the panel as well.
     number = next(number for number, (one, _two) in enumerate(results) if one.use is not None)
     known = list(loads.reasons)
@@ -375,7 +415,7 @@ def test_every_result_says_which_beta_was_used():
     project, _mesh, found, frames, _solution, _operator, loads = barge()
     stiffeners, _why = panel_stiffeners(project, found, frames)
     seen = set()
-    for own, (result, _other) in zip(stiffeners, check_panels(project, found, frames, loads, variation=False)):
+    for own, (result, _other) in zip(stiffeners, check_panels(project, found, frames, loads)):
         expected = "" if result.use is None else "1.0" if own else "no stiffener"
         assert result.beta == expected
         seen.add(expected)

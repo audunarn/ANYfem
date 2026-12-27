@@ -40,6 +40,7 @@ STIFFENER_TYPES = {"T-bar": "T", "Angle": "L", "L-bulb": "L-bulb", "Flatbar": "F
 UPRIGHT = math.cos(math.radians(5.))        # of a web on its plate
 SAME_PLACE = 1e-6                           # m, for the ends of two beams
 CONSTANT_STRAIN = 1e-6                      # relative error allowed in an element's response to a constant strain
+FREE_END = "a free end of the panel: calculated as held there, which is not safe where the structure really ends"
 
 
 @dataclass(frozen=True)
@@ -298,8 +299,8 @@ def panel_stiffeners(project, found: MeshPanels, frames):
     for number, (panel, frame) in enumerate(zip(panels, frames)):
         own, why = [], []
         if frame is not None and panel.status == "ready":
-            kinds = [_side_kind(side) for side in panel.sides]
-            why += [kind for kind in kinds if kind not in ("support", "stiffener")]
+            kinds = [_side_kind(side, panel) for side in panel.sides]
+            why += [kind for kind in kinds if kind not in ("support", "stiffener", "free end")]
             for side, kind in enumerate(kinds):
                 if kind != "stiffener":
                     continue
@@ -334,9 +335,11 @@ def specified_yield(material, *thicknesses):
     return float(entered)
 
 
-def _side_kind(side):
+def _side_kind(side, panel):
     if side.kinds == ("plate",):
         return "support"
+    if side.kinds == ("free",):                 # an end of the panel, as where the model is cut; in a square neither side is the short one
+        return "free end" if side.length < (panel.length + panel.width) / 2 and panel.width < panel.length * (1 - 1e-6) else "a free long side"
     if side.kinds != ("beam",) or len(side.roles) > 1:
         return "a side that is held in different ways"
     role = side.roles[0] if side.roles else ""
@@ -346,7 +349,10 @@ def _side_kind(side):
 
 def _stiffener(project, panels, frames, users, ends, number, index, kinds):
     panel, frame, side = panels[number], frames[number], panels[number].sides[index]
-    if kinds[index - 1] != "support" or kinds[(index + 1) % 4] != "support":
+    at_ends = [kinds[index - 1], kinds[(index + 1) % 4]]
+    if at_ends == ["free end"] * 2:             # nothing says how long it is
+        return "a stiffener that is free at both ends"
+    if not set(at_ends) <= {"support", "free end"}:
         return "a stiffener that no girder or plate carries at its ends"
     names = {project.edge_sections.get(beam) for beam in side.beams}
     section = project.beam_sections.get(names.pop()) if len(names) == 1 else None
@@ -455,6 +461,8 @@ class _Checks:
                 self.models.append((made, item, support))
             if not item.continuous:
                 self.notes.append("a stiffener that ends at a support: calculated as continuous and as sniped, the higher counts")
+        if any(side.kinds == ("free",) for side in panel.sides):
+            self.notes.append(FREE_END)
         if any("girder" in side.roles for side in panel.sides):
             self.notes.append("the girder itself is not checked")
 

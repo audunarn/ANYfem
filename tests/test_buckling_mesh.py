@@ -55,11 +55,12 @@ def test_off_is_the_mesh_of_before_and_on_gives_two_rows(order):
     usual = project.generate_mesh()
     assert "mesh_for_buckling" not in project._last_mesh_execution
     assert mesh_semantic_hash(project.generate_mesh(mesh_for_buckling=False)) == mesh_semantic_hash(usual)
-    assert len(one_row(project, usual)) == 68
+    ready = sum(panel.status == "ready" for panel in usual._anyfem_panels.panels)       # with or without the 40 that have a free end
+    assert ready in (81, 121) and len(one_row(project, usual)) == ready - 13
     finer = project.generate_mesh(mesh_for_buckling=True)
     assert not one_row(project, finer)
     record = project._last_mesh_execution["mesh_for_buckling"]
-    assert record["checkable"] == 81 and record["edges"] and not record["problem"] and not record["kept_by_user"]
+    assert record["checkable"] == ready and record["edges"] and not record["problem"] and not record["kept_by_user"]
     assert len(usual.quads) < len(finer.quads) < 3 * len(usual.quads)
     assert mesh_semantic_hash(project.generate_mesh()) == mesh_semantic_hash(usual)     # and nothing stays behind
 
