@@ -115,6 +115,7 @@ def test_lines_that_would_not_be_read_are_not_saved(tmp_path):
     path = tmp_path / "m.anyfem"; line = np.arange(6.).reshape(2, 3)
     for wrong in (1e16, np.nan):
         assert not save_lines(path, "hash", IntersectionSet((line, np.where(line == 3, wrong, line))))
+    assert not save_lines(path, "hash", IntersectionSet((line, line[:1])))
     assert not lines_file(path).exists() and save_lines(path, "hash", IntersectionSet((line,)))
 
 

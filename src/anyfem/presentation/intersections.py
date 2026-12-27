@@ -324,7 +324,7 @@ def _from_plan(project, geometry, plan, shared):
     boundary = _face_edges(geometry)
     plates, traces = _Lines(), _Lines()
     near, refused = ({frozenset(item.operands) for item in getattr(plan, name, ())} for name in ("approximate", "refused"))
-    loose = getattr(plan, "loose", ())
+    loose, unproved = getattr(plan, "loose", ()), near | refused
 
     def approximate(pairs, face, kind, others):
         """Whether the plate meets all of these approximately only; one exact crossing makes the place exact."""
@@ -344,7 +344,7 @@ def _from_plan(project, geometry, plan, shared):
             points = _sample(path.curve)
             # An arrangement is exact, and so is a side of a warped plate on a flat one.  A pair that the survey gave up on keeps the
             # approximate lines found until then; an exact calculation that is refused leaves none.
-            rough = display and path.source_edge is None and approximate(near | refused, face_id, "face", faces - {face_id})
+            rough = display and path.source_edge is None and approximate(unproved, face_id, "face", faces - {face_id})
             if not rough:                   # a dash does not show where a beam meets the plate
                 on_path[face_id] += [points[0], points[-1]]
             inside = path.source_edge not in own
@@ -354,7 +354,7 @@ def _from_plan(project, geometry, plan, shared):
                 traces.add(points, rough)
     beam_points, plate_points, near_beam_points, near_plate_points = {}, {}, {}, {}
     contacts = [(contact, (contact.face_id,), near_beam_points if approximate(
-        near | refused if contact.face_id is not None and _warped(geometry, contact.face_id) else near, contact.face_id, "member",
+        unproved if contact.face_id is not None and _warped(geometry, contact.face_id) else near, contact.face_id, "member",
         {member for member, _at in contact.member_parameters}) else beam_points) for contact in plan.contacts]
     contacts += [(contact, contact.face_ids, near_plate_points if approximate(
         near, contact.face_ids[0], "face", contact.face_ids[1:]) else plate_points) for contact in plan.face_contacts]

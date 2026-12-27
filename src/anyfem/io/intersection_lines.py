@@ -84,7 +84,7 @@ def save_lines(project_path, model_hash: str, found) -> bool:
         sizes += map(len, lines)
         points += lines
         counts[name] = len(lines)
-    if not all(np.all(np.abs(line) <= LARGEST) for line in points):          # it would not be read
+    if min(map(len, points[:-len(_POINTS)]), default=2) < 2 or not all(np.all(np.abs(line) <= LARGEST) for line in points):   # not read
         return False
     header = json.dumps({"model_hash": model_hash, "complete": bool(found.complete), "note": found.note,
                          **{name: counts[name] for name in _LINES}}).encode("utf-8")
