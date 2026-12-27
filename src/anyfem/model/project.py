@@ -2749,11 +2749,12 @@ class Project:
         source_geometry = self.geometry
         auto_source = self.automatic_source_mesh_candidate(requested_curvilinear_strategy, resolved_order)
         source_check = cancellation_check
-        if auto_source and _source_cancellation is not None:
+        if _source_cancellation is not None:
             from anygeometry import is_cancellation_signal
             if not is_cancellation_signal(_source_cancellation):
                 raise ProjectError("source cancellation requires an owner-issued signal")
-            source_check = _source_cancellation
+            if auto_source:
+                source_check = _source_cancellation
         source_members = self.mesh_members()
         cache_key = (
             id(source_geometry), str(source_geometry.model_id),
@@ -2813,6 +2814,11 @@ class Project:
                     from anygeometry import source_tensor_chart
                     owner_tensor_layout = all(source_tensor_chart(source_geometry, fid) is not None
                                               for fid in source_geometry.faces)
+        # A curved face is meshed the same with the signal as without any check, but not with a
+        # callback, which the mesher must assume runs code. Stages were reported before this step.
+        generation_check = source_check
+        if qualification is not None and _source_cancellation is not None:
+            generation_check = _source_cancellation
         working = closure.working_model
         working_member_ids = tuple(
             sorted(
@@ -3227,7 +3233,7 @@ class Project:
                         }
                         mesh = None
                 if mesh is None:
-                    meshing_parameters["cancellation_check"] = source_check
+                    meshing_parameters["cancellation_check"] = generation_check
                     mesh = source_stage("generation", call_naming_source_faces,
                         generate_hybrid_mesh, preparation.source_to_working, source_geometry, closure.source_revision,
                         working, **meshing_parameters)
@@ -3244,7 +3250,7 @@ class Project:
                         "automatic mesh recovery requires an ANYmesher installation "
                         "with the MeshAutomationOptions owner API"
                     ) from error
-                meshing_parameters["cancellation_check"] = source_check
+                meshing_parameters["cancellation_check"] = generation_check
                 mesh = source_stage("generation", call_naming_source_faces,
                     generate_automatic_mesh_result, preparation.source_to_working, source_geometry,
                     closure.source_revision,

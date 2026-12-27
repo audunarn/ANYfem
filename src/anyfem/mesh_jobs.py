@@ -1115,7 +1115,7 @@ def run_mesh_job(
         automation=settings.automation,
         cancellation_check=check_and_report,
         **({"_source_cancellation": native_token.geometry_cancellation}
-           if native_token is not None and auto_source else {}),
+           if native_token is not None else {}),
         **({} if handover is None else {"_plan_handover": handover}),
         execution_policy=settings.execution_policy,
     )
