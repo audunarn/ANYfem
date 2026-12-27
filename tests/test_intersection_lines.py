@@ -111,6 +111,13 @@ def test_sizes_and_points_that_do_not_fit_do_not_count(tmp_path):
         rewritten(path, header, sizes, wrong); assert load_lines(path, "hash", shared) is None
 
 
+def test_lines_that_would_not_be_read_are_not_saved(tmp_path):
+    path = tmp_path / "m.anyfem"; line = np.arange(6.).reshape(2, 3)
+    for wrong in (1e16, np.nan):
+        assert not save_lines(path, "hash", IntersectionSet((line, np.where(line == 3, wrong, line))))
+    assert not lines_file(path).exists() and save_lines(path, "hash", IntersectionSet((line,)))
+
+
 def test_a_damaged_or_huge_file_does_not_count(model, tmp_path):
     path = tmp_path / "m.anyfem"; shared = topology_intersections(model); save_lines(path, "hash", geometry_intersections(model))
     file = lines_file(path); good = file.read_bytes()

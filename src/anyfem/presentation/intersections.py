@@ -373,12 +373,12 @@ def _from_plan(project, geometry, plan, shared):
         "interior_contacts", "cone_interior_contacts", "coincident_contacts", "skew_contacts"))
     note = f"{special} curved contact(s) may not be drawn" if special else ""
 
-    def positions(found, exact=()):
-        return np.array([position for key, position in found.items() if key not in exact], dtype=float).reshape(-1, 3)
+    def positions(found):                       # a cross also where a dot is: the beam meets another plate there
+        return np.array(list(found.values()), dtype=float).reshape(-1, 3)
     return IntersectionSet(plates.result(), traces.result(), positions(beam_points), positions(plate_points),
                            approximate_plate_lines=plates.approximate(), approximate_beam_lines=traces.approximate(),
-                           approximate_points=positions(near_beam_points, beam_points),
-                           approximate_plate_points=positions(near_plate_points, plate_points), complete=not special, note=note,
+                           approximate_points=positions(near_beam_points),
+                           approximate_plate_points=positions(near_plate_points), complete=not special, note=note,
                            plate_edges=shared.plate_edges, edge_ids=shared.edge_ids, edge_seams=shared.edge_seams,
                            panels=prepare_panel_view(project, geometry, plan))
 

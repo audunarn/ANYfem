@@ -81,7 +81,8 @@ def _intersection_scene(scene, found, style, parts):
                                   role='unknown') for points in found.unknown_edges]
         if found.unknown_edges:
             entries.append(('Plates not fully calculated', UNKNOWN_CROSSINGS))
-        size = scene_size((*found.plate_edges, *found.approximate_plate_lines, *found.approximate_beam_lines))
+        # Plates that share all their edges have joints only.
+        size = scene_size((*(found.plate_edges or found.plate_lines), *found.approximate_plate_lines, *found.approximate_beam_lines))
         marked = {name: (lines, np.concatenate((points, short_middles(lines, size)))) for name, lines, points in (
             ('plate_intersection', found.approximate_plate_lines, found.approximate_plate_points),
             ('beam_intersection', found.approximate_beam_lines, found.approximate_points))}

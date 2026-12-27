@@ -454,6 +454,15 @@ def test_a_beam_that_meets_a_warped_plate_at_the_end_of_their_line_has_a_cross()
     assert min(np.linalg.norm(line[[0, -1]] - point, axis=1)) < 1e-6 and not len(found.points)
 
 
+def test_a_beam_through_a_flat_and_a_warped_plate_at_one_point_has_a_dot_and_a_cross():
+    p = Project("one point"); plate(p, ((0, 0, .125), (4, 0, .125), (4, 4, .125), (0, 4, .125)))
+    warped_plate(p, ((0, 0, 0), (2, 0, .25), (2, 2, 0), (0, 2, .25)))
+    p.geometry.add_member((p.geometry.add_line(*p.geometry.add_points(((1, 1, -1), (1, 1, 1)))),))
+    found = geometry_intersections(p)
+    for (point,) in (found.points, found.approximate_points):
+        assert np.allclose(point, (1, 1, .125))
+
+
 def test_a_line_that_is_also_found_exactly_is_exact():
     from anyfem.presentation.intersections import _Lines
     near, exact = np.array(((3., 0, 0), (3, 4, 0))), np.array(((1., 0, 0), (1, 4, 0)))
@@ -497,5 +506,7 @@ def test_approximate_crossings_are_dashed_and_crossed_without_the_legend():
     assert [text for text, _colour in near.legend["entries"]][-2:] == ["Approximate (dashed line)", "Approximate (cross)"]
     beam = view(approximate_beam_lines=(line,), approximate_plate_points=point, approximate_points=point); assert not beam.points
     assert [text for text, _colour in beam.legend["entries"]][-2:] == ["Approximate (cross)", "Approximate (dashed line or cross)"]
+    joints = view(plate_edges=(), edge_ids=(), edge_seams=(), plate_lines=found.plate_edges, approximate_points=point)
+    assert all(np.ptp(item.points, axis=0).min() > 0 for item in joints.lines if item.role == "beam_intersection")
     short = view(approximate_plate_lines=(np.array(((1., 1, 0), (1.01, 1, 0))),)); assert roles(short) == ["plate_intersection"] * 5     # and a cross
     assert short.legend["entries"][-1][0] == "Approximate (dashed line or cross)"
