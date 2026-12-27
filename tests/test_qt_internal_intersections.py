@@ -435,12 +435,13 @@ def test_a_mesh_record_deleted_while_it_runs_keeps_no_submission(window, qapp):
     assert record.id not in window.project.mesh_records
 
 
-def saved_crossing(window, held, qapp, path):
+def saved_crossing(window, held, qapp, path, **changed):
     """A project saved with its lines, and opened again."""
+    from dataclasses import replace
     from anyfem.presentation.intersections import geometry_intersections
     crossing(window); window._intersection_controller().calculate(); window.set_model_colour_mode("intersections")
     wait(qapp, lambda: held, 5)
-    window._intersection_view._received(held[0], geometry_intersections(window.project)); assert len(joints(window)) == 1
+    window._intersection_view._received(held[0], replace(geometry_intersections(window.project), **changed)); assert len(joints(window)) == 1
     window.save_project(path=str(path)); window.set_model_colour_mode("default"); window.new_project(); assert not joints(window)
     held.clear(); window.open_project(str(path))
 
@@ -763,6 +764,16 @@ def test_a_calculation_ahead_that_fails_leaves_the_saved_lines(window, qapp, ahe
     window.save_project(path=str(tmp_path / "b.anyfem")); assert list(tmp_path.glob("b*/intersections.lines"))
     window.set_model_colour_mode("intersections"); assert len(joints(window)) == 1 and "could not be calculated again: it broke" in note(window)
     idle(qapp); assert len(held) == 1
+
+
+@pytest.mark.parametrize("shown", [True, False])
+def test_saved_lines_stay_marked_as_approximate_after_a_failure(window, qapp, ahead, held, tmp_path, shown):
+    words = "Crossings that are approximate, and may be incomplete: face 1 with face 2"
+    saved_crossing(window, held, qapp, tmp_path / "a.anyfem", complete=False, note=words); del held[:]
+    if shown:
+        window.set_model_colour_mode("intersections"); assert words in note(window)
+    wait(qapp, lambda: held, 5); ahead._received(held[0], "it broke"); window.set_model_colour_mode("intersections")
+    assert len(joints(window)) == 1 and "could not be calculated again: it broke" in note(window) and note(window).count(words) == 1
 
 
 @pytest.mark.parametrize("file_is", ["damaged", "locked"])
