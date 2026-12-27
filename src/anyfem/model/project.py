@@ -2819,6 +2819,8 @@ class Project:
                     cached[1].working_model.clone(preserve_identity=True)),
             )
             preparation = deepcopy(cached[2])
+            if preparation.panels is not None:
+                preparation.panels = preparation.panels.current(self)
             preparation_runtime = {}
         else:
             closure = self.extract_mesh_closure(**({} if _plan_handover is None else _plan_handover.closure_options))

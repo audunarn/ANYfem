@@ -26,19 +26,20 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .panel_mesh import MeshPanels, element_corners, polygon_measures
+from .panel_mesh import MeshPanels, attributes, element_corners, polygon_measures
 
 __all__ = ["MembraneOperator", "PanelFrame", "PanelLoads", "PanelResult", "PanelStiffener", "check_panels", "combined", "panel_frames",
            "panel_loads", "panel_stiffeners"]
 
 METHOD = "DNV-RP-C201 - prescriptive"
 TOO_FEW = ("too few elements to know how the stress varies over the panel: the mesh needs at least two rows each way, "
-           "which the mesh setting \"mesh for buckling\" gives")
+           "which smaller elements give, and in most panels the mesh setting \"mesh for buckling\"")
 C208_LIMITS = (.016, .04, .063, .1)      # thickness classes of the steel table [m]
 EDITION = "DNV-RP-C201, 2010 edition (ANYbuckling)"
 STIFFENER_TYPES = {"T-bar": "T", "Angle": "L", "L-bulb": "L-bulb", "Flatbar": "FB"}
 UPRIGHT = math.cos(math.radians(5.))        # of a web on its plate
 SAME_PLACE = 1e-6                           # m, for the ends of two beams
+EDITED = "plates, beams or materials were changed after the mesh was made: make a new mesh"
 CONSTANT_STRAIN = 1e-6                      # relative error allowed in an element's response to a constant strain
 FREE_END = "a free end of the panel: calculated as held there, which is not safe where the structure really ends"
 
@@ -73,7 +74,9 @@ class PanelLoads:
     shear: np.ndarray
     pressure: np.ndarray                    # positive along the frame's normal
     slopes: np.ndarray                      # (4 quantities, 2 directions, panels, cases): change from side to side; NaN unknown
-    reasons: tuple[tuple[str, ...], ...]    # per panel: what is not known about its loads
+    reasons: tuple[tuple[str, ...], ...]    # per panel: what is not known about its loads in any case
+    case_reasons: dict = field(default_factory=dict)        # (panel, case) -> what is not known in that case only
+    beyond: np.ndarray | None = None        # (panels, cases): the most that the pressure on an element differs from mean and variation
 
 
 @dataclass(frozen=True)
@@ -127,7 +130,7 @@ class MembraneOperator:
         for number, (frame, elements, wrong) in enumerate(zip(frames, found.elements, found.reasons)):
             if frame is None or wrong:
                 continue
-            made = [self._element(model, built.mesh, frame, element) for element in elements]
+            made = [self._element(model, built.mesh, frame, element, found.panels[number]) for element in elements]
             reason = next((item for item in made if isinstance(item, str)), None)
             if reason:
                 self.reasons[number] = reason
@@ -143,16 +146,32 @@ class MembraneOperator:
         self.panel, self.element = np.array(self.panel, dtype=int), np.array(self.element, dtype=int)
         self.area, self.thickness = np.array(area), np.array(thickness)
         self.place, self.normal = np.array(place).reshape(-1, 2), np.array(normal)      # +1: element normal along the panel's
+        self._rows = self._two_rows(built.mesh, found, frames)
         wide = max((len(dofs) for _work, dofs in rows), default=0)
         self._work, self._dofs = np.zeros((len(rows), 3, wide)), np.zeros((len(rows), wide), dtype=int)
         for row, (work, dofs) in enumerate(rows):
             self._work[row, :, :len(dofs)], self._dofs[row, :len(dofs)] = work, dofs
 
     @staticmethod
-    def _element(model, mesh, frame, element):
+    def _two_rows(mesh, found, frames) -> set:
+        """The panels in which no element reaches from one side to the opposite one."""
+        kept = set()
+        for number, (frame, elements) in enumerate(zip(frames, found.elements)):
+            if frame is None or not elements:
+                continue
+            axes, size = np.array([frame.along, frame.across]).T, np.array([frame.length, frame.width])
+            places = [(element_corners(mesh, element) - frame.origin) @ axes / size for element in elements]
+            if not any(((place.min(axis=0) < 1e-6) & (place.max(axis=0) > 1 - 1e-6)).any() for place in places):
+                kept.add(number)
+        return kept
+
+    @staticmethod
+    def _element(model, mesh, frame, element, panel=None):
         shell = model.mesh.elements.get(element)
         if shell is None:
             return "an element that the solver does not have"
+        if panel is not None and panel.thickness is not None and abs(float(shell.thickness) - panel.thickness) > 1e-9 * panel.thickness:
+            return "a panel that was solved with another thickness"
         material = model.materials[shell.material_name]
         elastic, poisson = (getattr(material, name, None) for name in ("E", "nu"))
         if elastic is None or poisson is None:
@@ -197,23 +216,47 @@ def _pressures(operator, solver_cases):
 
 
 def _other_loads(found, frames, solver_cases, mesh):
-    """Panels with a force across the plate that is no pressure: panel -> reason."""
-    reasons = {}
-    for case in solver_cases:
+    """Loads across a plate or its stiffeners that are no pressure: (panel, case) -> reasons."""
+    reasons, nodes, held = defaultdict(list), {}, {}
+    for column, case in enumerate(solver_cases):
         if getattr(case, "element_loads", None):
-            return {number: "a load on elements that is not a pressure" for number in range(len(found.panels))}
-        loaded = {node: np.asarray(load, dtype=float)[:3] for node, load in case.nodal_loads.items() if np.any(np.asarray(load)[:3])}
-        if not loaded:
-            continue
+            for number in range(len(found.panels)):
+                reasons[number, column].append("a load on elements that is not a pressure")
+        gravity = np.zeros(3) if getattr(case, "gravity", None) is None else np.asarray(case.gravity, dtype=float)
+        loaded = {node: np.asarray(load, dtype=float) for node, load in case.nodal_loads.items() if np.any(np.asarray(load))}
         for number, (frame, elements) in enumerate(zip(frames, found.elements)):
-            if frame is None or number in reasons:
+            if frame is None:
                 continue
-            nodes = {node for element in elements for node in (mesh.quads.get(element) or mesh.tris[element])}
-            inside = [node for node in nodes if _inside(frame, mesh.nodes[node])]
-            # Without a node inside, a force on the plate shows on its outline only.
-            if any(abs(loaded[node] @ frame.normal) > 0 for node in (inside or nodes) if node in loaded):
-                reasons[number] = "a force across the plate that is not a pressure"
-    return reasons
+            if not abs(gravity @ frame.normal) <= 1e-9 * np.linalg.norm(gravity):
+                reasons[number, column].append("weight across the plate, which the check does not have yet")
+            if not loaded:
+                continue
+            if number not in nodes:
+                nodes[number] = {node for element in elements for node in (mesh.quads.get(element) or mesh.tris[element])}
+                inside = any(_inside(frame, mesh.nodes[node]) for node in nodes[number])
+                # Without a node inside, a force on the plate shows on its outline only.
+                held[number] = _on_supports(found.panels[number], nodes[number], mesh) if inside else set()
+            for node in nodes[number] & loaded.keys() - held[number]:
+                load = loaded[node]
+                # A moment about the normal turns no plate out of its plane.
+                if abs(load[:3] @ frame.normal) > 0 or (len(load) > 3 and np.linalg.norm(np.cross(load[3:6], frame.normal)) > 0):
+                    reasons[number, column].append("a force across the plate that is not a pressure")
+                    break
+    return {key: tuple(value) for key, value in reasons.items()}
+
+
+def _on_supports(panel, nodes, mesh) -> set:
+    """The nodes on the sides that girders or plates hold: what acts there does not bend the panel."""
+    held, names = set(), sorted(nodes)
+    places = np.array([mesh.nodes[node] for node in names], dtype=float)
+    for side in panel.sides:
+        if _side_kind(side, panel) != "support":
+            continue
+        start, step = np.array(side.start, dtype=float), np.subtract(side.end, side.start)
+        offset = places - start
+        away = np.linalg.norm(offset - np.outer(offset @ step / (step @ step), step), axis=1)
+        held |= {name for name, distance in zip(names, away) if distance <= SAME_PLACE}
+    return held
 
 
 def _inside(frame, point):
@@ -232,6 +275,7 @@ def panel_loads(operator: MembraneOperator, found: MeshPanels, frames, displacem
         for case in range(cases):
             mean[kind, :, case] = np.divide(np.bincount(operator.panel, operator.area * values[kind, :, case], count), total,
                                             out=np.full(count, np.nan), where=total > 0)
+    beyond = np.zeros((count, cases))
     order = np.argsort(operator.panel, kind="stable")
     bounds = np.searchsorted(operator.panel[order], np.arange(count + 1))
     for number, frame in enumerate(frames):
@@ -239,22 +283,39 @@ def panel_loads(operator: MembraneOperator, found: MeshPanels, frames, displacem
         if frame is None or not len(own):
             continue
         place = operator.place[own] / (frame.length, frame.width) - .5
-        if np.linalg.matrix_rank(np.column_stack([np.ones(len(own)), place]), tol=1e-6) < 3:
+        plane = np.column_stack([np.ones(len(own)), place])
+        if number not in operator._rows or np.linalg.matrix_rank(plane, tol=1e-6) < 3:
+            beyond[number] = np.abs(values[3, own] - mean[3, number]).max(axis=0)
             continue                        # one row of elements does not show how the stress varies across it
         root = np.sqrt(operator.area[own])
-        matrix = np.linalg.pinv(np.column_stack([np.ones(len(own)), place]) * root[:, None])
+        matrix = np.linalg.pinv(plane * root[:, None])
         slopes[:, :, number] = np.einsum("ie,ke,kec->kic", matrix[1:], np.broadcast_to(root, (4, len(own))), values[:, own])
-    others = _other_loads(found, frames, solver_cases, mesh)
-    reasons = tuple(tuple(filter(None, (found.reasons[number], operator.reasons.get(number), others.get(number))))
-                    for number in range(count))
-    return PanelLoads(*mean, slopes, reasons)
+        # A pressure on a part of the panel only does not follow a plane; the largest difference is added to it.
+        followed = mean[3, number] + (place - operator.area[own] @ place / total[number]) @ slopes[3, :, number]
+        rest = np.abs(values[3, own] - followed).max(axis=0)
+        beyond[number] = np.where(rest > 1e-12 * np.abs(values[3, own]).max(axis=0), rest, 0.)
+    reasons = tuple(tuple(filter(None, (found.reasons[number], operator.reasons.get(number)))) for number in range(count))
+    return PanelLoads(*mean, slopes, reasons, _other_loads(found, frames, solver_cases, mesh), beyond)
 
 
 def combined(loads: PanelLoads, factors) -> PanelLoads:
     """Load combinations of linear results: ``factors[combination][case]``.  No new solution is needed."""
     factors = np.atleast_2d(np.asarray(factors, dtype=float)).T
-    return PanelLoads(loads.along @ factors, loads.across @ factors, loads.shear @ factors, loads.pressure @ factors,
-                      loads.slopes @ factors, loads.reasons)
+    reasons = defaultdict(list)
+    for (number, case), why in loads.case_reasons.items():
+        for column in np.flatnonzero(factors[case]).tolist():
+            reasons[number, column] += why
+    return PanelLoads(*(_sum(values, factors) for values in (loads.along, loads.across, loads.shear, loads.pressure, loads.slopes)), loads.reasons,
+                      {key: tuple(dict.fromkeys(why)) for key, why in reasons.items()},
+                      None if loads.beyond is None else _sum(loads.beyond, np.abs(factors)))
+
+
+def _sum(values, factors):
+    """``values @ factors``; a case that is not in a combination cannot spoil it."""
+    lost = ~np.isfinite(values)
+    if not lost.any():
+        return values @ factors
+    return np.where(lost.astype(float) @ (factors != 0).astype(float) > 0, np.nan, np.where(lost, 0., values) @ factors)
 
 
 class _Ends:
@@ -367,6 +428,8 @@ def _stiffener(project, panels, frames, users, ends, number, index, kinds):
     lean = {round(float(np.asarray(project.beam_section_frame(beam)[2]) @ frame.normal), 9) for beam in side.beams}
     if len(lean) != 1 or abs(next(iter(lean))) < UPRIGHT:
         return "a stiffener that does not stand upright on its plate"
+    if not all(_on_its_plate(project, beam, section, panel.thickness) for beam in side.beams):
+        return "a stiffener that is modelled away from its plate"
     others = [(other, place) for other, place in users[frozenset((side.start, side.end))]
               if other != number and panels[other].cells[0][0] == panel.cells[0][0]]
     if len(others) != 1:
@@ -388,16 +451,31 @@ def _stiffener(project, panels, frames, users, ends, number, index, kinds):
     return PanelStiffener(section.name, bool(along), next(iter(lean)) > 0, side.length, max(widths), continuous)
 
 
-def _turned(loads, number, case, along, variation):
-    """Loads with x along (or across) the panel's length: x at both sides, y at both ends, shear, pressure along the normal."""
+def _on_its_plate(project, beam, section, thickness) -> bool:
+    """Whether the beam's neutral axis lies between the plate's middle and where the profile stands on the plate."""
+    _axis, sideways, up = (np.asarray(item, dtype=float) for item in project.beam_section_frame(beam))
+    offset = np.asarray(project.beam_offset_vector(beam), dtype=float)
+    beside, above = section.centroid_from_attachment()
+    side, height = offset @ sideways, offset @ up
+    return (-SAME_PLACE <= height <= above + thickness / 2 + SAME_PLACE
+            and min(beside, 0.) - SAME_PLACE <= side <= max(beside, 0.) + SAME_PLACE)
+
+
+def _turned(loads, number, case, along, variation, ends=(1, 1)):
+    """Loads with x along (or across) the panel's length: x at both sides, y at both ends, shear, pressure along the normal.
+
+    ``ends``: for x and y, whether the most compressive (1) or the most tensile (-1) end counts for the change that the
+    standard has no term for.
+    """
     mean = [float(item[number, case]) for item in (loads.along, loads.across, loads.shear, loads.pressure)]
     slopes = loads.slopes[:, :, number, case] if variation else np.zeros((4, 2))
     (x, y), (one, two) = ((0, 1), (0, 1)) if along else ((1, 0), (1, 0))        # quantity, and direction of its slope
-    # The most compressive end counts for the change that the standard has no term for.
-    x1, x2 = (mean[x] + sign * slopes[x][two] / 2 + abs(slopes[x][one]) / 2 for sign in (-1, 1))
-    y1, y2 = (mean[y] + sign * slopes[y][one] / 2 + abs(slopes[y][two]) / 2 for sign in (-1, 1))
+    x1, x2 = (mean[x] + sign * slopes[x][two] / 2 + ends[0] * abs(slopes[x][one]) / 2 for sign in (-1, 1))
+    y1, y2 = (mean[y] + sign * slopes[y][one] / 2 + ends[1] * abs(slopes[y][two]) / 2 for sign in (-1, 1))
     shear = abs(mean[2]) + np.abs(slopes[2]).sum() / 2
     spread = float(np.abs(slopes[3]).sum() / 2)
+    if variation and loads.beyond is not None:
+        spread += float(loads.beyond[number, case])
     return x1, x2, y1, y2, float(shear), mean[3], spread
 
 
@@ -410,22 +488,28 @@ def check_panels(project, found: MeshPanels, frames, loads: PanelLoads, *, mater
     """
     stiffeners, unclear = panel_stiffeners(project, found, frames)
     cases = loads.along.shape[1]
-    results = []
+    results, edited = [], (EDITED,) if found.attributes != attributes(project) else ()
     for number, panel in enumerate(found.panels):
-        reasons = (*panel.unclear, *panel.refused, *unclear[number], *loads.reasons[number])
+        reasons = (*edited, *panel.unclear, *panel.refused, *unclear[number], *loads.reasons[number])
         if not reasons and frames[number] is None:
             reasons = ("a panel that is not a rectangle",)
         strength = None if reasons else specified_yield(project.materials[panel.material], panel.thickness, *(
             part for item in stiffeners[number] for part in _parts(project.beam_sections[item.section])))
         if not reasons and strength is None:
             reasons = ("a material without a known yield stress for this thickness",)
-        if not reasons and variation and np.isnan(loads.slopes[:, :, number]).any():
-            reasons = (TOO_FEW,)
         if reasons:
             results.append(tuple(PanelResult(number, case, None, reasons=tuple(dict.fromkeys(reasons))) for case in range(cases)))
             continue
         checks = _Checks(project, panel, frames[number], stiffeners[number], material_factor, strength)
-        results.append(tuple(checks.result(loads, number, case, variation) for case in range(cases)))
+        own = []
+        for case in range(cases):
+            why = loads.case_reasons.get((number, case), ())
+            if not why and not all(math.isfinite(item[number, case]) for item in (loads.along, loads.across, loads.shear, loads.pressure)):
+                why = ("a load case without valid stresses or pressure",)
+            if not why and variation and not np.isfinite(loads.slopes[:, :, number, case]).all():
+                why = (TOO_FEW,)
+            own.append(PanelResult(number, case, None, reasons=why) if why else checks.result(loads, number, case, variation))
+        results.append(tuple(own))
     return tuple(results)
 
 
@@ -466,11 +550,20 @@ class _Checks:
         if any("girder" in side.roles for side in panel.sides):
             self.notes.append("the girder itself is not checked")
 
+    def _turns(self, varies):
+        """The models, each with the most compressive and the most tensile end where the stress changes from end to end."""
+        for made, item, support in self.models:
+            x, y = (0, 1) if item is None or item.along_length else (1, 0)
+            for one in (1, -1) if varies[x][x] else (1,):
+                for two in (1, -1) if varies[y][y] else (1,):
+                    yield made, item, support, (one, two)
+
     def result(self, loads, number, case, variation) -> PanelResult:
         use, governs, kept, inputs, notes, betas = -1., "", {}, {}, list(self.notes), {}
-        for made, item, support in self.models:
+        varies = loads.slopes[:, :, number, case] if variation else np.zeros((4, 2))
+        for made, item, support, ends in self._turns(varies):
             along = item is None or item.along_length
-            x1, x2, y1, y2, shear, push, spread = _turned(loads, number, case, along, variation)
+            x1, x2, y1, y2, shear, push, spread = _turned(loads, number, case, along, variation, ends)
             pressure, front = abs(push) + spread, item is None or item.front
             side = "plate side" if (push >= 0) == front else "stiffener side"
             if spread > abs(push):

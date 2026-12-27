@@ -332,7 +332,7 @@ def test_a_force_across_the_plate_that_is_no_pressure_is_refused():
     node = inside[0] if inside else node
     pushed.nodal_loads[node] = np.array([0., 0., 1., 0., 0., 0.])
     made = panel_loads(operator, found, frames, solution.shapes[0].displacements, [pushed], mesh)
-    assert made.reasons[number] == ("a force across the plate that is not a pressure",)
+    assert made.case_reasons[number, 0] == ("a force across the plate that is not a pressure",)
 
 
 def test_an_element_that_breaks_the_principle_is_refused():
@@ -407,7 +407,7 @@ def test_one_row_of_elements_is_refused():
     result = check_panels(project, found, frames, loads)[number][0]
     assert result.use is None and result.reasons == (
         "too few elements to know how the stress varies over the panel: the mesh needs at least two rows each way, "
-        "which the mesh setting \"mesh for buckling\" gives",)
+        "which smaller elements give, and in most panels the mesh setting \"mesh for buckling\"",)
     assert check_panels(project, found, frames, loads, variation=False)[number][0].use < 1
 
 

@@ -46,9 +46,9 @@ def checkable_panels(project, panels):
     The very check is asked, so that both always agree.  A reason that comes from the loads is not known here.
     """
     from .panel_buckling import PanelLoads, check_panels, panel_frames
-    from .panel_mesh import MeshPanels
+    from .panel_mesh import MeshPanels, attributes
     count = len(panels)
-    found = MeshPanels(tuple(panels), ((),) * count, ("",) * count)
+    found = MeshPanels(tuple(panels), ((),) * count, ("",) * count, attributes=attributes(project))
     frames = panel_frames(project, found)
     nothing = np.zeros((count, 1))
     results = check_panels(project, found, frames, PanelLoads(nothing, nothing, nothing, nothing, np.zeros((4, 2, count, 1)), ((),) * count))
