@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- ANYfem no longer crashes at startup when the saved window layout is from before the View toolbar was added (seen with a
+  maximized window). Such a layout is not restored: panels and toolbars start in their default places once, and the window keeps
+  its saved size.
 - The lines of the Intersections view are saved with the project and shown at once when it is opened again, until the calculation has
   confirmed or replaced them. They are for display only, and only for the model state they were saved with.
 - The crossings are calculated in the background in every view, about two seconds after the last change of the model, so that the

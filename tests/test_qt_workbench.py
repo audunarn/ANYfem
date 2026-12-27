@@ -2446,13 +2446,14 @@ def test_qt_attribute_visibility_and_viewport_keys_preserve_document(window,qapp
 
 def test_layout_saved_before_the_view_toolbar_keeps_every_view_button(qapp,tmp_path,monkeypatch):
     from PySide6.QtCore import QSettings
-    from PySide6.QtWidgets import QToolBar
+    from PySide6.QtWidgets import QDockWidget,QToolBar
     from anyfem.ui.qt import app as qt_app
     settings=QSettings(str(tmp_path/"layout.ini"),QSettings.IniFormat)
     monkeypatch.setattr(qt_app,"QSettings",lambda *_:settings)
     old=QtFemWindow(viewer_backend="software");new=None
     try:
         old.show();qapp.processEvents()
+        old.findChild(QDockWidget,"Model").hide()
         old.removeToolBar(old.findChild(QToolBar,"View"));state=old.saveState()
         old.session.mark_saved();old.close();qapp.processEvents()
         settings.setValue("docks",state);settings.remove("view_toolbar")
@@ -2460,6 +2461,8 @@ def test_layout_saved_before_the_view_toolbar_keeps_every_view_button(qapp,tmp_p
         bars={bar.objectName():bar for bar in new.findChildren(QToolBar)}
         assert bars["View"].y()==bars["Workbench"].y()<bars["Workspaces"].y()
         assert bars["Workbench"].x()<bars["View"].x()
+        # The old layout is not restored at all: restoring it and moving the toolbar crashed Qt.
+        assert not new.findChild(QDockWidget,"Model").isHidden()
         for action in (*new._view_mode_actions.values(),*new._model_colour_actions.values()):
             assert bars["View"].widgetForAction(action).isVisible(),action.text()
     finally:
