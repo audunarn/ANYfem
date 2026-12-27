@@ -48,6 +48,7 @@ def _intersection_scene(scene, found, style, parts):
     ``parts`` are the faces of each generated part shown as one: a seam where its
     surface merely continues is not drawn until the part is exploded.
     """
+    from .intersections import crosses, dashed, scene_size, short_middles
     from ..ui.scene import PointMarker, Polyline
     from ..ui.visualization import LINE_TYPES, VisualizationStyle
     style = VisualizationStyle() if style is None else style
@@ -80,7 +81,13 @@ def _intersection_scene(scene, found, style, parts):
                                   role='unknown') for points in found.unknown_edges]
         if found.unknown_edges:
             entries.append(('Plates not fully calculated', UNKNOWN_CROSSINGS))
-        inside = [('plate_intersection', found.plate_lines), ('beam_intersection', found.beam_lines)]
+        # Plates that share all their edges have joints only.
+        size = scene_size((*(found.plate_edges or found.plate_lines), *found.approximate_plate_lines, *found.approximate_beam_lines))
+        marked = {name: (lines, np.concatenate((points, short_middles(lines, size)))) for name, lines, points in (
+            ('plate_intersection', found.approximate_plate_lines, found.approximate_plate_points),
+            ('beam_intersection', found.approximate_beam_lines, found.approximate_points))}
+        inside = [(name, [*lines, *dashed(marked[name][0], size), *crosses(marked[name][1], size)]) for name, lines in (
+            ('plate_intersection', found.plate_lines), ('beam_intersection', found.beam_lines))]
         for name, lines in sorted(inside, key=lambda item: -look[item[0]][1]):  # thinner on top: both stay visible
             draw(name, lines)
         for name, points, label in (('beam_intersection', found.points, 'Beam ends or passes through (point)'),
@@ -88,6 +95,10 @@ def _intersection_scene(scene, found, style, parts):
             result.points += [PointMarker(None, point, color=look[name][0]) for point in points]
             if len(points):
                 entries.append((label, look[name][0]))
+        for name, (lines, points) in marked.items():
+            shapes = [text for text, there in (('dashed line', lines), ('cross', points)) if len(there)]
+            if shapes:
+                entries.append((f"Approximate ({' or '.join(shapes)})", look[name][0]))
         note = found.note or ('' if found.complete else 'Not complete')
         if not result.faces:
             note = 'No plates to show'

@@ -38,6 +38,8 @@ class IntersectionSet:
     ``edge_ids`` names their geometry edges, and is empty for a mesh.  ``edge_seams`` holds the two
     faces of an edge where one surface simply continues, and None for every other edge.
     ``points`` are beams that end in or pass through a plate, ``plate_points`` plates that only touch.
+    The four ``approximate_`` fields are the same for crossings with a warped or NURBS plate that are calculated for display
+    only; such a line is in no other field, and the view draws it dashed, a point as a cross.
     ``unknown_edges`` outline the plates of which some crossings could not be calculated.
     ``panels`` is the same plan for the Panels view (:class:`anyfem.presentation.panels.PanelView`), None without a plan.
     ``refusal`` is the reason alone when there are only shared edges because the crossings could not be calculated.
@@ -55,6 +57,10 @@ class IntersectionSet:
     unknown_edges: tuple = ()
     panels: object = None
     refusal: str = ""
+    approximate_plate_lines: tuple = ()
+    approximate_beam_lines: tuple = ()
+    approximate_points: np.ndarray = field(default_factory=_no_points)
+    approximate_plate_points: np.ndarray = field(default_factory=_no_points)
 
 
 def _face_edges(geometry):
@@ -90,6 +96,14 @@ def _flat_normal(geometry, face_id):
     return normal
 
 
+def _warped(geometry, face_id):
+    """Whether it is a four-point plate that is not flat."""
+    from anygeometry import CoonsSurface, Straight
+    face = geometry.faces[face_id]
+    return (len(face.loop) == 4 and (face.surface is None or isinstance(face.surface, CoonsSurface))
+            and all(isinstance(geometry.edges[use.edge].curve, Straight) for use in face.loop) and _flat_normal(geometry, face_id) is None)
+
+
 def _is_corner(geometry, first, second):
     """True only for two flat plates at an angle; an undecided pair is drawn, not hidden."""
     normals = [_flat_normal(geometry, face) for face in (first, second)]
@@ -123,19 +137,67 @@ def _sample(curve):
 
 
 class _Lines:
-    """Lines once each: both plates of a joint report it, possibly reversed."""
+    """Lines once each: both plates of a joint report it, possibly reversed.  A line that is also found exactly is exact."""
 
     def __init__(self):
-        self._items = {}
+        self._items, self._approximate = {}, {}
 
-    def add(self, points):
+    def add(self, points, approximate=False):
         rounded = np.round(points, 7) + 0.
         ends = sorted((tuple(rounded[0]), tuple(rounded[-1])))
         middle = tuple(np.round(points[len(points) // 2], 5) + 0.) if len(points) > 2 else ()
-        self._items.setdefault((*ends, middle), points)
+        (self._approximate if approximate else self._items).setdefault((*ends, middle), points)
 
     def result(self):
         return tuple(self._items.values())
+
+    def approximate(self):
+        return tuple(points for key, points in self._approximate.items() if key not in self._items)
+
+
+GAP = .6                            # the part of a dash and its gap that is left out
+DASHES_LIMIT = 2500                 # of all lines of one type together, as each dash is a line of the viewer; but at least two of each line
+
+
+def scene_size(lines):
+    """The diagonal of the box around the lines."""
+    return float(np.linalg.norm(np.ptp(np.vstack(lines), axis=0))) if lines else 0.
+
+
+def dashed(lines, size):
+    """The lines in dashes, one per 1/12 of ``size`` but at least two of each line, which starts and ends with one; a closed line
+    starts and ends in a gap.
+
+    The gaps are longer than the dashes: the viewer draws the ends of a thick line half its thickness longer.
+    """
+    lines = [np.asarray(line, dtype=float) for line in lines]
+    along = [np.concatenate(((0.,), np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1)))) for line in lines]
+    wanted = np.array([max(2., np.round(at[-1] / size * 12 + GAP)) if size > 0 and at[-1] > 0 else 2. for at in along])
+    if wanted.sum() > DASHES_LIMIT:
+        wanted = np.maximum(2., np.floor(wanted * (DASHES_LIMIT / wanted.sum())))
+    result = []
+    for line, at, count in zip(lines, along, wanted.astype(int)):
+        closed = at[-1] > 0 and np.linalg.norm(line[-1] - line[0]) <= 1e-6 * at[-1]
+        step = at[-1] / (count if closed else count - GAP)
+        starts = (np.arange(count) + closed * GAP / 2) * step
+        for start, end in zip(starts, (*(starts[:-1] + (1 - GAP) * step), at[-1] - closed * step * GAP / 2)):
+            inside = line[(at > start) & (at < end)]
+            ends = [[np.interp(place, at, line[:, axis]) for axis in range(3)] for place in (start, end)]
+            result.append(np.vstack((ends[:1], inside, ends[1:])))
+    return result
+
+
+def short_middles(lines, size):
+    """The middles of lines so short that the dashes of a thick line run together on the screen; a cross marks them as well."""
+    lines = [np.asarray(line, dtype=float) for line in lines]
+    return np.array([line[len(line) // 2] if len(line) > 2 else line.mean(axis=0) for line in lines
+                     if np.linalg.norm(np.diff(line, axis=0), axis=1).sum() < size / 20]).reshape(-1, 3)
+
+
+def crosses(points, size):
+    """Three short lines through each point, not along the axes, which plates and beams often follow."""
+    arms = size / 80 * np.array(((1., 1., 1.), (1., -1., 1.), (1., 1., -1.))) / np.sqrt(3.)
+    return [np.array((point - arm, point + arm)) for point in points for arm in arms]
 
 
 def topology_intersections(project) -> IntersectionSet:
@@ -261,27 +323,41 @@ def _from_plan(project, geometry, plan, shared):
     # The plan does not repeat a beam that already uses a plate's own edge, so shared edges come first.
     boundary = _face_edges(geometry)
     plates, traces = _Lines(), _Lines()
+    near, refused = ({frozenset(item.operands) for item in getattr(plan, name, ())} for name in ("approximate", "refused"))
+    loose, unproved = getattr(plan, "loose", ()), near | refused
+
+    def approximate(pairs, face, kind, others):
+        """Whether the plate meets all of these approximately only; one exact crossing makes the place exact."""
+        return bool(others) and all(frozenset((("face", face), (kind, other))) in pairs for other in others)
+
     for points in shared.plate_lines:
         plates.add(points)
     for points in shared.beam_lines:
         traces.add(points)
     on_path = defaultdict(list)
-    for face_id, paths in (*((item.face_id, item.paths) for item in plan.arrangements), *getattr(plan, "loose", ())):
+    for display, (face_id, paths) in (*((False, (item.face_id, item.paths)) for item in plan.arrangements), *((True, item) for item in loose)):
         own = boundary[face_id]
         for path in paths:
             faces = set(path.owners)
             if path.decomposition and not path.member_ids and not faces - {face_id}:
                 continue                # a helper cut of the planner, not a joint
             points = _sample(path.curve)
-            on_path[face_id] += [points[0], points[-1]]
+            # An arrangement is exact, and so is a side of a warped plate on a flat one.  A pair that the survey gave up on keeps the
+            # approximate lines found until then; an exact calculation that is refused leaves none.
+            rough = display and path.source_edge is None and approximate(unproved, face_id, "face", faces - {face_id})
+            if not rough:                   # a dash does not show where a beam meets the plate
+                on_path[face_id] += [points[0], points[-1]]
             inside = path.source_edge not in own
             if len(faces) > 2 or (inside and faces - {face_id}):
-                plates.add(points)
+                plates.add(points, rough)
             if path.member_ids and (inside or _internal_beam(geometry, faces)):
-                traces.add(points)
-    beam_points, plate_points = {}, {}
-    contacts = [(contact, (contact.face_id,), beam_points) for contact in plan.contacts]
-    contacts += [(contact, contact.face_ids, plate_points) for contact in plan.face_contacts]
+                traces.add(points, rough)
+    beam_points, plate_points, near_beam_points, near_plate_points = {}, {}, {}, {}
+    contacts = [(contact, (contact.face_id,), near_beam_points if approximate(
+        unproved if contact.face_id is not None and _warped(geometry, contact.face_id) else near, contact.face_id, "member",
+        {member for member, _at in contact.member_parameters}) else beam_points) for contact in plan.contacts]
+    contacts += [(contact, contact.face_ids, near_plate_points if approximate(
+        near, contact.face_ids[0], "face", contact.face_ids[1:]) else plate_points) for contact in plan.face_contacts]
     for contact, face_ids, found in contacts:
         # A beam-to-beam contact has no face; one on a drawn line or on the outline ends a path there.
         position = np.asarray(contact.position, dtype=float)
@@ -296,9 +372,13 @@ def _from_plan(project, geometry, plan, shared):
     special = sum(len(getattr(plan, name, ())) for name in (
         "interior_contacts", "cone_interior_contacts", "coincident_contacts", "skew_contacts"))
     note = f"{special} curved contact(s) may not be drawn" if special else ""
-    return IntersectionSet(plates.result(), traces.result(),
-                           *(np.array(list(found.values()), dtype=float).reshape(-1, 3)
-                             for found in (beam_points, plate_points)), complete=not special, note=note,
+
+    def positions(found):                       # a cross also where a dot is: the beam meets another plate there
+        return np.array(list(found.values()), dtype=float).reshape(-1, 3)
+    return IntersectionSet(plates.result(), traces.result(), positions(beam_points), positions(plate_points),
+                           approximate_plate_lines=plates.approximate(), approximate_beam_lines=traces.approximate(),
+                           approximate_points=positions(near_beam_points),
+                           approximate_plate_points=positions(near_plate_points), complete=not special, note=note,
                            plate_edges=shared.plate_edges, edge_ids=shared.edge_ids, edge_seams=shared.edge_seams,
                            panels=prepare_panel_view(project, geometry, plan))
 
