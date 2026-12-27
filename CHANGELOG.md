@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- ANYfem no longer crashes at startup when the saved window layout is from before the View toolbar was added (seen with a
+  maximized window). Such a layout is not restored: panels and toolbars start in their default places once, and the window keeps
+  its saved size.
 - Panels view: a free short side of a rectangular plate panel, as where a model is cut, now counts as the end of the panel, so such a panel
   can be ready for a check. A free long side, any free side of a square and a free edge of an opening are still refused. In the 15 m
   barge, 248 of 254 panels are ready instead of 208; the other 6 have an opening. In the 60 m barge all 768 are, instead of 766.
