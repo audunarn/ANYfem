@@ -262,7 +262,10 @@ def test_the_text_of_a_panel_goes_when_its_place_is_no_longer_shown(window, qapp
 def test_a_section_box_hides_a_panel_only_where_it_is_drawn(window, qapp, held, monkeypatch, backend, cuts):
     crossing(window); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
     window.viewport.set_view("top"); window.viewport.canvas.set_section_box((3, 2, 0), (1, 5, 5)); settle(qapp)
-    monkeypatch.setattr(type(window.viewport.canvas), "backend_name", property(lambda self: backend))  # "gpu" is OpenGL
+    canvas = type(window.viewport.canvas)
+    monkeypatch.setattr(canvas, "backend_name", property(lambda self: backend))                    # "gpu" is OpenGL
+    monkeypatch.setattr(canvas, "capabilities", property(lambda self: SimpleNamespace(gpu=backend != "software")))
+    assert window.viewport.active_backend == ("software" if backend == "software" else "gpu")      # it does not tell them apart
     click(window, 1, 2, 0); settle(qapp); assert ("rectangle" not in callout(window)) == cuts
 
 
