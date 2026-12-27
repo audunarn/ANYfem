@@ -327,7 +327,11 @@ def _note(found, view, ready, plates):
 
 
 def _met(points, sizes, origin, direction):
-    """``(distance, polygon)`` of the plane polygons that a ray meets, nearest first."""
+    """``(distance, polygon, its triangle, u, v)`` of the plane polygons that a ray meets, nearest first.
+
+    The triangle is given by its second point: it has the first point of the polygon, this one and the next, and the
+    ray meets it at the first point + u (second - first) + v (next - first).
+    """
     starts = np.cumsum(sizes) - sizes
     fans = sizes - 2                            # triangles that share the first point of the polygon
     owner = np.repeat(np.arange(len(fans)), fans)
@@ -337,39 +341,44 @@ def _met(points, sizes, origin, direction):
     across, away = np.cross(direction, two), origin - corner
     size = np.einsum("ij,ij->i", one, across)
     met = np.abs(size) > 0                      # not a ray along the plate, nor a triangle without area
-    owner, one, two, across, away, size = owner[met], one[met], two[met], across[met], away[met], size[met]
+    owner, second = owner[met], second[met]
+    one, two, across, away, size = one[met], two[met], across[met], away[met], size[met]
     u = np.einsum("ij,ij->i", away, across) / size
     turned = np.cross(away, one)
     v = turned @ direction / size
     distance = np.einsum("ij,ij->i", two, turned) / size
     met = np.flatnonzero((u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9) & (distance > 0))
-    return sorted((float(distance[item]), int(owner[item])) for item in met)
+    return sorted((float(distance[item]), int(owner[item]), int(second[item]), float(u[item]), float(v[item]))
+                  for item in met)
 
 
-def kept(planes, corners, point) -> bool:
-    """Whether section planes leave ``point`` of a drawn polygon.
+def _place(points, sizes, polygon, second, u, v):
+    """The corners of the triangle that a ray meets, and their shares in the place where it does."""
+    first = int(np.sum(sizes[:polygon]))
+    return points[[first, second, second + 1]], np.maximum((1 - u - v, u, v), 0)
 
-    The viewer cuts by the corners.  So do we where all are on one side: ``point`` is rounded, which decides nothing
-    about a plate along the plane.
+
+def kept(planes, place) -> bool:
+    """Whether section planes leave a place of a drawn polygon (see :func:`_place`).
+
+    Like the viewer, from the distances of the corners: those of the place itself are lost in rounding for a plate
+    along or nearly along the plane.
     """
-    for plane in planes:
-        distances = [plane.signed_distance(corner) for corner in corners]
-        if max(distances) < 0 or (min(distances) < 0 and not plane.contains(tuple(point))):
-            return False
-    return True
+    corners, shares = place
+    return all(sum(share * plane.signed_distance(corner) for share, corner in zip(shares, corners)) >= 0
+               for plane in planes)
 
 
-def panel_at(view, origin, direction, shown=lambda plate, point, corners: True, scene=None):
-    """``(plate, panel, point, corners of the polygon drawn there)`` where a ray first meets a plate, or None.
+def panel_at(view, origin, direction, shown=lambda plate, place: True, scene=None):
+    """``(plate, panel, point, place)`` where a ray first meets a plate, or None; for the place see :func:`_place`.
 
     ``shown`` says what is not hidden or cut away.  The panel is None on a plate that ``scene`` draws without its panels.
     """
     origin, direction = np.asarray(origin, dtype=float), np.asarray(direction, dtype=float)
-    ends = [] if not len(view.fill_sizes) else np.cumsum(view.fill_sizes)
     met = [] if not len(view.fill_sizes) else [
         (distance, int(view.fill_plates[item]), int(view.fill_panels[item]),
-         view.fill_points[ends[item] - view.fill_sizes[item]:ends[item]])
-        for distance, item in _met(view.fill_points, view.fill_sizes, origin, direction)]
+         (view.fill_points, view.fill_sizes, item, *where))
+        for distance, item, *where in _met(view.fill_points, view.fill_sizes, origin, direction)]
     plain = {*view.undivided, *(plate for plate, _panels in view.whole)}
     if plain and scene is not None:
         polygons, plates = [], []
@@ -382,12 +391,13 @@ def panel_at(view, origin, direction, shown=lambda plate, point, corners: True, 
                     polygons.append(np.asarray(polygon, dtype=float)); plates.append(plate)
         if polygons:
             sizes = np.array([len(polygon) for polygon in polygons])
-            met += [(distance, plates[item], None, polygons[item]) for distance, item in
-                    _met(np.concatenate(polygons), sizes, origin, direction)]
-    for distance, plate, panel, corners in sorted(met, key=lambda item: item[0]):
-        point = origin + distance * direction
-        if shown(plate, point, corners):
-            return plate, panel, point, corners
+            points = np.concatenate(polygons)
+            met += [(distance, plates[item], None, (points, sizes, item, *where)) for distance, item, *where in
+                    _met(points, sizes, origin, direction)]
+    for distance, plate, panel, where in sorted(met, key=lambda item: item[0]):
+        place = _place(*where)
+        if shown(plate, place):
+            return plate, panel, origin + distance * direction, place
     return None
 
 

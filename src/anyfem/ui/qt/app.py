@@ -950,20 +950,20 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         from anygeometry.entities import EntityRef              # geometry.entity_ref would name the plate: a change
         from ...presentation.panels import describe_panel,describe_plate,kept,panel_at
         viewport=self.viewport
-        def shown(plate,point,corners):
+        def shown(plate,place):
             canvas=viewport.canvas;plane=getattr(canvas,"section_plane",None);box=getattr(canvas,"section_box",None)
             planes=[] if plane is None or not plane.enabled else [plane]
             try:
                 if box is not None and box.enabled and getattr(canvas,"backend_name",None)!="gpu":
                     planes.extend(box.planes)   # OpenGL draws no box; active_backend is "gpu" for WebGPU too
-                return not viewport.visibility.is_hidden(EntityRef("face",plate)) and kept(planes,corners,point)
+                return not viewport.visibility.is_hidden(EntityRef("face",plate)) and kept(planes,place)
             except ValueError:return False      # a box so large that its sides are no numbers
         # Not from the selection's hits: points or lines may be what a click selects.
         found=panel_at(view,*(end.to_tuple() for end in viewport.canvas.screen_ray(*event.end)),shown,viewport._scene)
         if found is None:return
-        plate,panel,place,corners=found
+        plate,panel,point,place=found
         text=describe_plate(view,plate) if panel is None else describe_panel(view.panels[panel],self.project)
-        viewport.location_callout.locate(EntityRef("face",plate),place,text,lambda:shown(plate,place,corners))
+        viewport.location_callout.locate(EntityRef("face",plate),point,text,lambda:shown(plate,place))
         self._panel_text=view,text
 
     def _drop_panel_text(self,always=False):

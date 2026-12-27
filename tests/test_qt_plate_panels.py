@@ -301,6 +301,24 @@ def test_a_plate_that_a_rounded_cut_removes_keeps_no_text(window, qapp, held, wa
     click(window, 6, 2, 3.2); assert "Plate 2," in callout(window)
 
 
+@pytest.mark.parametrize("way", ("box", "plane"))
+@pytest.mark.parametrize("rise", (8e-10, 1e-3, 1))
+def test_the_text_goes_from_the_side_that_is_cut_away_however_shallow_the_cut(window, qapp, held, way, rise):
+    ring = [(0, 0, 0), (4, 0, rise), (4, 4, rise), (0, 4, 0)]
+    window.run(cmd.AddPlate([window.run(cmd.AddPoint(*point)) for point in ring]))
+    window.show_geometry(); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    window.viewport.set_view("top"); window.viewport.fit(); settle(qapp)
+    click(window, 1, 2, rise / 4); assert "Plate 1," in callout(window)
+    if way == "plane": window.viewport.set_section_plane((0, 0, 1), rise / 2)
+    else: window.viewport.canvas.set_section_box((2, 2, rise / 2 + 5), (9, 9, 5))
+    drawn = np.array([tuple(p) if not hasattr(p, "to_tuple") else p.to_tuple()
+                      for p in window.viewport.canvas._effective_section.clip_polygon(ring)])
+    assert drawn[:, 0].min() == pytest.approx(2, abs=1e-5) and drawn[:, 0].max() == 4
+    wait(qapp, lambda: not callout(window), 5)
+    for x in (.3, 1, 1.9): click(window, x, 2, rise * x / 4); assert not callout(window)
+    for x in (2.1, 3, 3.7): click(window, x, 2, rise * x / 4); settle(qapp); assert "Plate 1," in callout(window)
+
+
 def test_a_section_box_without_usable_sides_shows_no_panel(window, qapp, held):
     crossing(window); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
     window.viewport.set_view("top"); settle(qapp)
