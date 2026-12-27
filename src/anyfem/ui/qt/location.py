@@ -30,6 +30,8 @@ class LocationCallout(QWidget):
         self._geometry = self.viewport._window.project.geometry
         self._revision = self._geometry.revision
         self.refresh()
+        if self.reference is None:
+            return
         self.show()
         self.raise_()
         self._timer.start()

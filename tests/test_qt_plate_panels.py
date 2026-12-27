@@ -10,6 +10,7 @@ if os.environ.get("ANYFEM_RUN_QT_TESTS") != "1":
 
 from test_qt_geometry_actions import qapp, window
 from test_qt_internal_intersections import crossing, held, note, settle, wait
+from any3dview.clipping import SectionBox
 from anygeometry.entities import EntityRef
 from anyfem import commands as cmd, steel
 from anyfem.model.sections import PlateSection
@@ -252,8 +253,33 @@ def test_the_text_of_a_panel_goes_when_its_place_is_no_longer_shown(window, qapp
     HIDDEN_BY[way](window)
     wait(qapp, lambda: not callout(window), 5)
     click(window, 1, 2, 0); assert not callout(window)                  # nothing is shown there
-    window.viewport.location_callout.locate(EntityRef("face", 1), (1, 2, 0), "from the tree")
-    settle(qapp); assert callout(window) == "from the tree"             # a location asked for by name stays
+    for reference in (EntityRef("face", 1), EntityRef("vertex", 1)):    # a location asked for by name stays; the point is at 0, 0, 0
+        window.viewport.show_location(reference)
+        settle(qapp); assert "x, y, z" in callout(window)
+
+
+@pytest.mark.parametrize("backend, cuts", (("software", True), ("webgpu", True), ("gpu", False)))
+def test_a_section_box_hides_a_panel_only_where_it_is_drawn(window, qapp, held, monkeypatch, backend, cuts):
+    crossing(window); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    window.viewport.set_view("top"); window.viewport.canvas.set_section_box((3, 2, 0), (1, 5, 5)); settle(qapp)
+    monkeypatch.setattr(type(window.viewport.canvas), "backend_name", property(lambda self: backend))  # "gpu" is OpenGL
+    click(window, 1, 2, 0); settle(qapp); assert ("rectangle" not in callout(window)) == cuts
+
+
+def test_a_section_box_without_usable_sides_shows_no_panel(window, qapp, held):
+    crossing(window); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    window.viewport.set_view("top"); settle(qapp)
+    click(window, 1, 2, 0); assert callout(window); canvas = window.viewport.canvas
+    canvas._section_box = SectionBox((1e308, 0, 0), (1e308, 1, 1))      # finite numbers, but a side overflows; not drawn
+    window.viewport.location_callout.refresh(); assert not callout(window)
+    click(window, 1, 2, 0); assert not callout(window)
+    canvas._section_box = None
+
+
+def test_a_text_that_does_not_hold_is_never_shown(window, qapp):
+    found = window.viewport.location_callout
+    found.locate(EntityRef("face", 1), (1, 2, 0), "text", lambda: False)
+    assert not callout(window) and not found._timer.isActive()
 
 
 def test_the_text_of_a_panel_stays_when_something_else_is_hidden(window, qapp, held):

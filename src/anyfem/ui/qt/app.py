@@ -951,9 +951,13 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         from ...presentation.panels import describe_panel,describe_plate,panel_at
         viewport=self.viewport
         def shown(plate,point):
-            cuts=(getattr(viewport.canvas,name,None) for name in ("section_plane","section_box"))
-            return (not viewport.visibility.is_hidden(EntityRef("face",plate))
-                    and all(cut is None or not cut.enabled or cut.contains(tuple(point)) for cut in cuts))
+            canvas=viewport.canvas;cuts=[getattr(canvas,"section_plane",None)]
+            if getattr(canvas,"backend_name",None)!="gpu":      # OpenGL draws no box; active_backend is "gpu" for WebGPU too
+                cuts.append(getattr(canvas,"section_box",None))
+            try:
+                return (not viewport.visibility.is_hidden(EntityRef("face",plate))
+                        and all(cut is None or not cut.enabled or cut.contains(tuple(point)) for cut in cuts))
+            except ValueError:return False      # a box so large that its sides are no numbers
         # Not from the selection's hits: points or lines may be what a click selects.
         found=panel_at(view,*(end.to_tuple() for end in viewport.canvas.screen_ray(*event.end)),shown,viewport._scene)
         if found is None:return
