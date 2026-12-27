@@ -489,14 +489,15 @@ def _shape(sides):
     return {3: "triangle", 4: "quadrilateral"}.get(len(sides), "polygon"), None, None
 
 
-def _free_only_at_ends(loops, sides, length, width):
+def _free_only_at_ends(loops, sides, shape):
     """Whether only short sides of a rectangle are free, or parts of them: such a side is an end of the panel, as where a model is cut.
 
-    A free long side is no support for the plate, and in a square neither side is the short one.
+    A free long side is no support for the plate, and in a square (to 1e-6) neither side is the short one.
     """
-    if length is None or not width < length * (1 - 1e-6) or any(line.kind == "free" for loop in loops[1:] for line in loop):
+    if shape != "rectangle" or any(line.kind == "free" for loop in loops[1:] for line in loop):
         return False
-    return all(side.length < (length + width) / 2 for side in sides if "free" in side.kinds)
+    both = [sides[number].length + sides[number + 2].length for number in (0, 1)]       # the same from whichever side one starts
+    return all(both[number % 2] < both[1 - number % 2] * (1 - 1e-6) for number, side in enumerate(sides) if "free" in side.kinds)
 
 
 SHAPE_REASONS = {"triangle": "a triangle", "quadrilateral": "four sides, but not a rectangle",
@@ -763,7 +764,7 @@ def _panel(project, cells, cell_paths, parts, joined, unmatched, surfaces, unkno
                 refused.append("a beam that meets it in a point" if by_beam else "a plate that touches it in a point")
     lines = [line for loop in loops for line in loop]
     kinds = {line.kind for line in lines}
-    if "free" in kinds and not _free_only_at_ends(loops, sides, length, width):
+    if "free" in kinds and not _free_only_at_ends(loops, sides, shape):
         refused.append("a free edge")
     unclear += [reason for kind, reason in UNCLEAR_SIDES.items() if kind in kinds]
     if any(line.kind == "beam" and None in beams.sections(line.beams) for line in lines):

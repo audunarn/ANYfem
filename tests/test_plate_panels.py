@@ -112,6 +112,20 @@ def test_a_free_short_side_is_an_end_of_the_panel(held, ready):
     panel, = of(panels(p), face)
     assert (panel.length, panel.width, panel.unclear) == (4., 2., ()) and panel.refused == (() if ready else ("a free edge",))
     assert any("free" in side.kinds for side in panel.sides)
+    assert held != "long and part of an end" or ("free", "plate") in {side.kinds for side in panel.sides}
+
+
+@pytest.mark.parametrize("more, ready", [(0., False), (1.8e-6, False), (1.96e-6, True), (1e-5, True)])
+def test_a_nearly_square_panel_does_not_depend_on_the_order_of_its_corners(more, ready):
+    """Opposite sides differ by 1e-7, as after rounding; the sides held are the longer ones, and the others are free."""
+    corners, found = ((0, 0, 0), (2 + more, 0, 0), (2 + more + 1e-7, 2, 0), (0, 2, 0)), set()
+    for order in (1, -1):
+        for start in range(4):
+            p = model(); ring = (corners[start:] + corners[:start])[::order]; face = plate(p, ring)
+            for a, b in (corners[:2], corners[2:]):
+                plate(p, (a, b, (*b[:2], -1), (*a[:2], -1)))
+            panel, = of(panels(p), face); assert panel.shape == "rectangle"; found.add(panel.refused)
+    assert found == {() if ready else ("a free edge",)}
 
 
 def test_a_free_side_of_a_square_and_of_an_opening_is_no_end():
