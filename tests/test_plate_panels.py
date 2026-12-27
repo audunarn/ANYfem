@@ -182,7 +182,7 @@ def test_an_opening_is_refused_and_not_filled():
     assert panel.openings == 1 and set(panel.refused) == {"an opening", "a free edge"}
     index = found.panels.index(panel)
     assert area(found, index) == pytest.approx(8 - np.pi / 4, rel=2e-3)
-    assert panel_at(found, (2, 1, 5), (0, 0, -1), lambda number, _point: number == face) is None
+    assert panel_at(found, (2, 1, 5), (0, 0, -1), lambda number, *_place: number == face) is None
     assert panel_at(found, (.5, 1, 5), (0, 0, -1))[:2] == (face, index)
 
 

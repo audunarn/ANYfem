@@ -10,6 +10,7 @@ if os.environ.get("ANYFEM_RUN_QT_TESTS") != "1":
 
 from test_qt_geometry_actions import qapp, window
 from test_qt_internal_intersections import crossing, held, note, settle, wait
+import numpy as np
 from any3dview.clipping import SectionBox
 from anygeometry.entities import EntityRef
 from anyfem import commands as cmd, steel
@@ -267,6 +268,37 @@ def test_a_section_box_hides_a_panel_only_where_it_is_drawn(window, qapp, held, 
     monkeypatch.setattr(canvas, "capabilities", property(lambda self: SimpleNamespace(gpu=backend != "software")))
     assert window.viewport.active_backend == ("software" if backend == "software" else "gpu")      # it does not tell them apart
     click(window, 1, 2, 0); settle(qapp); assert ("rectangle" not in callout(window)) == cuts
+
+
+def test_the_text_follows_the_canvas_that_is_drawn_now(window, qapp, held, monkeypatch):
+    crossing(window); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    window.viewport.set_view("top"); old = window.viewport.canvas
+    monkeypatch.setattr(type(old), "backend_name", property(lambda self: "gpu" if self is old else "software"))
+    old.set_section_box((3, 2, 0), (1, 5, 5)); settle(qapp)
+    click(window, 1, 2, 0); settle(qapp); assert "rectangle" in callout(window)
+    window.viewport.switch_backend("software"); assert window.viewport.canvas is not old
+    wait(qapp, lambda: not callout(window), 5)
+
+
+@pytest.mark.parametrize("way", ("fitted box", "plane"))
+def test_a_plate_that_a_rounded_cut_removes_keeps_no_text(window, qapp, held, way):
+    """The viewer draws nothing of a plate whose corners are all outside, by however little."""
+    rings = [[(x + at, y, z) for x, y in ((0, 0), (4, 0), (4, 4), (0, 4))] for at, z in ((0, .1), (5, 3.2))]
+    for ring in rings: window.run(cmd.AddPlate([window.run(cmd.AddPoint(*point)) for point in ring]))
+    window.show_geometry(); window.set_model_colour_mode("panels"); wait(qapp, lambda: held, 5); deliver(window, held[0])
+    window.viewport.set_view("top"); window.viewport.fit(); settle(qapp)
+    click(window, 1, 2, .1); assert "Plate 1," in callout(window)
+    if way == "plane":
+        window.viewport.set_section_plane((0, 0, 1), .1 + 5e-10)
+    else:                                                               # what Fit Box gives: the low side is 0.10000000000000009
+        low, high = np.array(rings)[0, 0], np.array(rings)[1, 2]
+        window.viewport.canvas.set_section_box((low + high) / 2, (high - low) / 2)
+        assert window.viewport.canvas.section_box.planes[4].offset > .1
+    cut = window.viewport.canvas._effective_section
+    assert not len(cut.clip_polygon(rings[0])) and len(cut.clip_polygon(rings[1]))
+    wait(qapp, lambda: not callout(window), 5)
+    click(window, 1, 2, .1); assert not callout(window)
+    click(window, 6, 2, 3.2); assert "Plate 2," in callout(window)
 
 
 def test_a_section_box_without_usable_sides_shows_no_panel(window, qapp, held):

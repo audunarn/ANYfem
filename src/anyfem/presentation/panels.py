@@ -346,14 +346,29 @@ def _met(points, sizes, origin, direction):
     return sorted((float(distance[item]), int(owner[item])) for item in met)
 
 
-def panel_at(view, origin, direction, shown=lambda plate, point: True, scene=None):
-    """``(plate, panel, point)`` where a ray first meets a plate, or None.
+def kept(planes, corners, point) -> bool:
+    """Whether section planes leave ``point`` of a drawn polygon.
+
+    The viewer cuts by the corners.  So do we where all are on one side: ``point`` is rounded, which decides nothing
+    about a plate along the plane.
+    """
+    for plane in planes:
+        distances = [plane.signed_distance(corner) for corner in corners]
+        if max(distances) < 0 or (min(distances) < 0 and not plane.contains(tuple(point))):
+            return False
+    return True
+
+
+def panel_at(view, origin, direction, shown=lambda plate, point, corners: True, scene=None):
+    """``(plate, panel, point, corners of the polygon drawn there)`` where a ray first meets a plate, or None.
 
     ``shown`` says what is not hidden or cut away.  The panel is None on a plate that ``scene`` draws without its panels.
     """
     origin, direction = np.asarray(origin, dtype=float), np.asarray(direction, dtype=float)
+    ends = [] if not len(view.fill_sizes) else np.cumsum(view.fill_sizes)
     met = [] if not len(view.fill_sizes) else [
-        (distance, int(view.fill_plates[item]), int(view.fill_panels[item]))
+        (distance, int(view.fill_plates[item]), int(view.fill_panels[item]),
+         view.fill_points[ends[item] - view.fill_sizes[item]:ends[item]])
         for distance, item in _met(view.fill_points, view.fill_sizes, origin, direction)]
     plain = {*view.undivided, *(plate for plate, _panels in view.whole)}
     if plain and scene is not None:
@@ -367,12 +382,12 @@ def panel_at(view, origin, direction, shown=lambda plate, point: True, scene=Non
                     polygons.append(np.asarray(polygon, dtype=float)); plates.append(plate)
         if polygons:
             sizes = np.array([len(polygon) for polygon in polygons])
-            met += [(distance, plates[item], None) for distance, item in
+            met += [(distance, plates[item], None, polygons[item]) for distance, item in
                     _met(np.concatenate(polygons), sizes, origin, direction)]
-    for distance, plate, panel in sorted(met, key=lambda item: item[0]):
+    for distance, plate, panel, corners in sorted(met, key=lambda item: item[0]):
         point = origin + distance * direction
-        if shown(plate, point):
-            return plate, panel, point
+        if shown(plate, point, corners):
+            return plate, panel, point, corners
     return None
 
 
