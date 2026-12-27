@@ -149,10 +149,16 @@ def has_curved_free_form_face(geometry: Any) -> bool:
 
 @contextmanager
 def own_cancellation_error(check, cancellation_check):
-    """Generation stopped by the signal ends with the caller's own cancellation error, not the mesher's."""
+    """Generation stopped by the signal ends with the caller's own cancellation error, not the mesher's.
+
+    A spent time budget is no cancellation and keeps its error, whatever the signal says by then.
+    """
     from anygeometry import is_cancellation_signal
+    from anymesher.recovery import MeshRecoveryIncomplete
     try:
         yield
+    except MeshRecoveryIncomplete:
+        raise
     except Exception:
         if cancellation_check is not None and is_cancellation_signal(check) and check.cancelled:
             cancellation_check("mesh generation")

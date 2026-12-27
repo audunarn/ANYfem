@@ -210,17 +210,25 @@ def test_cancelling_while_a_curved_plate_is_meshed_ends_the_job_with_its_reason(
     assert not project.mesh_records
 
 
-def test_a_refusal_without_cancellation_keeps_its_own_error(monkeypatch):
+@pytest.mark.parametrize("timeout", [False, True])
+def test_a_refusal_or_a_timeout_keeps_its_own_error(monkeypatch, timeout):
+    """A refusal without a cancellation, and a spent time budget even when Cancel came at the same moment."""
     import anymesher
     from anymesher.errors import MeshError
+    from anymesher.recovery import MeshRecoveryIncomplete
+
+    token = _cancellation_token()
+    error = MeshRecoveryIncomplete if timeout else MeshError
 
     def refused(*args, **kwargs):
-        raise MeshError("no mesh for this plate")
+        if timeout:
+            token.cancel("the user pressed Cancel")
+        raise error("no mesh for this plate")
 
     monkeypatch.setattr(anymesher, "generate_automatic_mesh_result", refused)
-    with pytest.raises(MeshError, match="no mesh for this plate"):
+    with pytest.raises(error, match="no mesh for this plate"):
         _nurbs_plate(False).mesh_session().generate_mesh(
-            _window_settings("quad_first"), cancellation=_cancellation_token(), progress=lambda *args: None)
+            _window_settings("quad_first"), cancellation=token, progress=lambda *args: None)
 
 
 def test_process_mesh_entry_forwards_cancellation_to_a_polling_source():

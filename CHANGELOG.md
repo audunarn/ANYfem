@@ -10,13 +10,14 @@
 - Panels view in Model, before meshing: the plate panels between the lines where plates and beams meet a plate, coloured by whether a
   check of a simple rectangular panel could use them (ready, refused or unclear). Click a panel for its size, sides and reasons. The
   panels come from the calculation of the Intersections view and follow its switch and button. No buckling is calculated.
-- Pin ANYmesher 64f9b57 (ANYmesher #60-#62). In a model with a curved free-form (NURBS or extruded) face, the mesh is generated with
-  the job's own cancel signal instead of a progress callback. Quad-first, and Native with frontal point placement, are then 5-10
-  times faster on such a face up to the final check of the mesh, which takes as long as before; a stretched panel that was refused
-  may now be meshed. **The meshes of curved free-form faces change** (a 5 x 4 m panel from 128 to 132 nodes) and are now those a
-  script gets without a cancel button. A recovery policy with a time limit, and jobs that take the parallel route (no recovery
-  policy), keep the callback and its speed; so do models whose only splines are edges of flat plates. While a model with a curved
-  free-form face is meshed, the status stays at "generating mesh elements". A cancelled job still ends with its own reason.
+- Pin ANYmesher 64f9b57 (ANYmesher #60-#62). In a model with a curved free-form (NURBS or extruded) face, every mesh job now generates
+  the mesh with its own cancel signal instead of a progress callback; before, only linear Automatic without beams did. Quad-first, and
+  Native with frontal point placement, are then 5-10 times faster on such a face up to the final check of the mesh, which takes as
+  long as before; a stretched panel that was refused may now be meshed. **The meshes of free-form faces change** (a 5 x 4 m panel
+  from 128 to 132 nodes) and are now those a script gets without a cancel button.
+  A recovery policy with a time limit, and jobs that take the parallel route (no recovery policy), keep the callback and its speed;
+  so do Quad-first and Native in a model whose only splines are edges of flat plates. While the mesh is generated with the signal, the
+  status stays at "generating mesh elements"; a job cancelled then still ends with its own reason.
   A free-form plate with a beam on it is still refused after meshing ("no current authenticated immediate source/clone lineage").
 - Pin ANYmesher e779d9f (ANYmesher #49-#59). Quad-first and triangle meshes are made faster; nodes, elements and reports are unchanged.
 - Pin ANYgeometry 81512e2 (ANYgeometry #137-#149). The material area of uncut pipe and cone faces is found faster. Some answers change:
