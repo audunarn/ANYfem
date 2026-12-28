@@ -324,6 +324,34 @@ def test_a_curved_bar_takes_the_plate_that_it_follows_farthest_if_the_one_betwee
         np.testing.assert_allclose(np.abs(_web(project, line)), (0., 1., 0.) if best == "shell" else (0., 0., 1.), atol=1e-9)
 
 
+def test_a_bar_through_a_curved_plate_takes_the_direction_at_its_own_middle_if_the_plate_is_there():
+    """Half an ellipse between two points of the cylinder at 20 degrees, that comes back to it only at its middle, at 90 degrees."""
+    project, _face, _edges = _half_cylinder()
+    g = project.geometry
+    foot, top = np.array(_at(20., .5 * HEIGHT)), np.array(_at(90., .5 * HEIGHT))
+    line = g.add_curve(g.add_point(*(foot - (0., 0., 1.))), g.add_point(*(foot + (0., 0., 1.))),
+                       EllipticArc(tuple(foot), (0., 0., -1.), tuple(top - foot), 0., math.pi))
+    project.assign_beam(line, "bar")
+    np.testing.assert_allclose(np.abs(_web(project, line)), (0., 1., 0.), atol=1e-9)
+
+
+def test_a_nurbs_plate_at_the_middle_of_a_curved_bar_does_not_stop_the_search():
+    """Such a plate cannot tell whether it holds a point. With the plates near a point given, as in the Panels view, it was not asked."""
+    project = _project()
+    g = project.geometry
+    corners = ((-.25, .8, -.1), (.25, .8, .1), (.25, 1.2, -.15), (-.25, 1.2, .15))
+    surface = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), ((corners[0], corners[3]), (corners[1], corners[2])))
+    chart = ((0., 0.), (1., 0.), (1., 1.), (0., 1.))
+    points = [g.add_point(*map(float, surface.exact_point(*at))) for at in chart]
+    face = g.add_face([g.add_curve(points[i], points[(i + 1) % 4], CurveOnSurface(
+        surface, NurbsCurve(1, (0., 0., 1., 1.), (chart[i], chart[(i + 1) % 4])))) for i in range(4)], surface=surface)
+    line = g.add_curve(g.add_point(1., 0., 0.), g.add_point(-1., 0., 0.),
+                       EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 0., math.pi))
+    project.assign_beam(line, "bar")
+    axes = project.beam_section_frame(line, near=lambda point: [face] if point[1] > .5 else [])
+    np.testing.assert_allclose(np.abs(axes[2]), (0., 0., 1.), atol=1e-12)             # that of a free beam, as before
+
+
 def test_a_plate_crossed_three_times_is_not_the_plate_of_the_bar():
     """x(t) = (t - .2)(t - .5)(t - .65), y(t) = 2 t - 1, z(t) = 4 t (1 - t): the bar crosses x = 0 at those three places."""
     project = _project()
