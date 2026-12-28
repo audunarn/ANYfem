@@ -1,0 +1,99 @@
+"""Warnings beside a result that passes (owner, 2026-12-28): close to the limit with one row of elements, and stress concentration."""
+from __future__ import annotations
+
+from dataclasses import replace
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from anyfem.panel_buckling import PanelFrame, PanelLoads, _warnings, check_panels, combined, stress_breaks
+from test_panel_buckling import bent_plate
+
+NEAR, CONCENTRATION = "close to the limit with one element between stiffeners", "stress concentration"
+
+
+def side_by_side(seed, turned=False, thickness=(.01, .01), step=0., gap=0., shift=0.):
+    """Two panels with a common long side, somewhere in space, under one linear stress field; ``step`` is added in the second panel to the
+    stress across the side.  The field is given as force per width."""
+    rng = np.random.default_rng(seed)
+    one, two, up = np.linalg.qr(rng.normal(size=(3, 3)))[0].T
+    up = np.cross(one, two)
+    start, constant, gradient = rng.normal(size=3), rng.normal(size=(2, 2)), rng.normal(size=(2, 2, 2))
+    constant, gradient = constant + constant.T, gradient + gradient.transpose(1, 0, 2)
+    first = PanelFrame(start, one, two, up, 3., .7)
+    corner = start + one * shift + two * (.7 + gap)
+    second = PanelFrame(corner + one * 3, two, -one, up, .9, 3.) if turned else PanelFrame(corner + one * 3 + two * .9, -one, -two, up, 3., .9)
+    stress, slopes = np.zeros((3, 2, 1)), np.zeros((4, 2, 2, 1))
+    for number, (frame, thick) in enumerate(zip((first, second), thickness)):
+        axes = np.array([[frame.along @ one, frame.along @ two], [frame.across @ one, frame.across @ two]])
+        middle = frame.origin + frame.along * frame.length / 2 + frame.across * frame.width / 2 - start
+        place = np.array([middle @ one, middle @ two])
+        extra = np.array([[0, 0], [0, step * number * thick]])
+        for at, target in ((constant + gradient @ place + extra, stress[:, number, 0]),
+                           (gradient @ axes[0] * frame.length, slopes[:3, 0, number, 0]), (gradient @ axes[1] * frame.width, slopes[:3, 1, number, 0])):
+            own = axes @ at @ axes.T / thick
+            target[:] = own[0, 0], own[1, 1], own[0, 1]
+    loads = PanelLoads(*stress, np.zeros((2, 1)), slopes, ((), ()))
+    return SimpleNamespace(panels=tuple(SimpleNamespace(thickness=thick) for thick in thickness)), (first, second), loads
+
+
+def own_stress(loads, number):
+    one, two, shear = loads.along[number, 0], loads.across[number, 0], loads.shear[number, 0]
+    return np.sqrt(one ** 2 - one * two + two ** 2 + 3 * shear ** 2)
+
+
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("thickness", [(.01, .01), (.01, .016)])
+@pytest.mark.parametrize("seed", range(4))
+def test_a_stress_that_goes_on_has_no_break(seed, turned, thickness):
+    assert stress_breaks(*side_by_side(seed, turned, thickness)) == pytest.approx(np.zeros((2, 1)), abs=1e-9)
+    found, frames, loads = side_by_side(seed, turned, thickness, step=3.)
+    second = 0. if turned else 3. / own_stress(loads, 1)                         # the side is an end of the panel that is turned
+    assert stress_breaks(found, frames, loads)[:, 0] == pytest.approx([3. * thickness[1] / thickness[0] / own_stress(loads, 0), second])
+
+
+@pytest.mark.parametrize("change", [dict(gap=.1), dict(shift=3.), dict(shift=-3.)])
+def test_panels_that_do_not_share_a_side_do_not_count(change):
+    assert not stress_breaks(*side_by_side(1, step=3., **change)).any()
+
+
+def test_part_of_a_side_is_enough():
+    assert (stress_breaks(*side_by_side(1, step=3., shift=1.)) > 0).all()
+
+
+def test_a_neighbour_that_is_not_known_gives_no_break():
+    found, frames, loads = side_by_side(1, step=3.)
+    assert not stress_breaks(found, (frames[0], None), loads).any()
+    loads.along[1] = np.nan
+    assert not stress_breaks(found, frames, loads).any()
+
+
+def test_a_panel_in_another_plane_is_no_neighbour():
+    found, (one, two), loads = side_by_side(1, step=3.)
+    up = two.normal
+    assert not stress_breaks(found, (one, replace(two, origin=two.origin + .01 * up)), loads).any()
+
+
+@pytest.mark.parametrize("use, one_row, linear, broken, expected", [
+    (.949, True, True, 0., ()), (.95, True, True, 0., (NEAR,)), (1., True, True, 0., (NEAR,)), (1.001, True, True, 5., ()),
+    (.969, True, False, 0., ()), (.97, True, False, 0., (NEAR,)), (.99, False, False, 0., ()), (.99, False, True, 0., ()),
+    (.8, True, True, .24, ()), (.8, True, True, .26, (CONCENTRATION,)), (.8, False, False, .26, (CONCENTRATION,)),
+    (.98, True, False, .1, (NEAR, CONCENTRATION)), (0., True, True, 1e9, ()), (float("inf"), True, True, 1., ())])
+def test_when_there_is_a_warning(use, one_row, linear, broken, expected):
+    made = _warnings(use, one_row, linear, broken)
+    assert len(made) == len(expected) and all(text.startswith(start) for text, start in zip(made, expected))
+
+
+@pytest.mark.parametrize("linear, first", [(True, .95), (False, .97)])
+def test_a_warning_changes_nothing_in_the_result(linear, first):
+    project, found, frames, loads, number = bent_plate(1., width=.6)
+    assert loads.one_row >= {number} and number not in loads.linear
+    loads = replace(loads, linear=frozenset({number} if linear else ()))
+    factors = np.linspace(.1, 3., 150)
+    results = check_panels(project, found, frames, combined(loads, factors[:, None]))[number]
+    plain = check_panels(project, found, frames, replace(combined(loads, factors[:, None]), one_row=frozenset()))[number]
+    assert [replace(item, warnings=()) for item in results] == [replace(item, warnings=()) for item in plain]
+    near = [any(text.startswith(NEAR) for text in item.warnings) for item in results]
+    assert near == [first <= item.use <= 1 for item in results] and any(near) and not all(near)
+    assert not any(text.startswith(NEAR) for item in plain for text in item.warnings)

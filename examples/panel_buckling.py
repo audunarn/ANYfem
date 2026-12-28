@@ -96,6 +96,7 @@ def report(made, folder, name):
                      "usage factor": None if worst is None else worst.use, "governing check": "" if worst is None else worst.governs,
                      "load": "" if worst is None else names[worst.case], **({} if worst is None else worst.inputs),
                      "refused": "" if refused is None else ("" if worst is None else f"{names[refused.case]}: ") + "; ".join(refused.reasons), "notes": "" if worst is None else "; ".join(worst.notes),
+                     "warnings": "" if worst is None else "; ".join(worst.warnings), "warned in other loads": sum(bool(item.warnings) for item in checked if item is not worst),
                      "edition": (worst or refused).edition, "beta": worst.beta if worst else ""})
     keys = list(dict.fromkeys(key for row in rows for key in row))
     folder.mkdir(parents=True, exist_ok=True)
@@ -110,6 +111,10 @@ def report(made, folder, name):
           f"{len(rows) - len(checked)} refused")
     for reason, count in Counter(row["refused"] for row in rows if row["refused"]).most_common():
         print(f"  refused {count:4d}: {reason}")
+    print(f"warnings: {sum(bool(row['warnings'] or row['warned in other loads']) for row in rows)} panels")
+    for text, count in Counter(text.split(":")[0] for results in made["results"] for text in
+                               {text.split(":")[0] for item in results for text in item.warnings}).most_common():
+        print(f"  warned {count:4d}: {text}")
     if checked:
         use = np.array([row["usage factor"] for row in checked])
         print(f"usage factor: highest {use.max():.3f}, median {np.median(use):.3f}, above 1: {(use > 1).sum()}")

@@ -35,6 +35,7 @@ __all__ = ["MembraneOperator", "PanelFrame", "PanelLoads", "PanelResult", "Panel
 TOO_FEW = ("one row of elements with triangles, which do not show how the stress varies over the panel: at least two rows each way "
            "are needed, which smaller elements give, and in most panels the mesh setting \"mesh for buckling\"")
 ONE_ROW_LINEAR = .10                        # added to the usage factor with one row of linear elements (owner, 2026-12-28)
+NEAR_LIMIT = {"linear": .95, "8-node": .97}   # one row: a warning from here to 1, the addition included
 C208_LIMITS = (.016, .04, .063, .1)      # thickness classes of the steel table [m]
 STIFFENER_TYPES = {"T-bar": "T", "Angle": "L", "L-bulb": "L-bulb", "Flatbar": "FB"}
 STRESSES = {"sigma_x1", "sigma_x2", "sigma_y1", "sigma_y2", "tau_xy", "pressure"}
@@ -91,6 +92,7 @@ class PanelLoads:
     beyond: np.ndarray | None = None        # (panels, cases): the most that the pressure on an element differs from mean and variation
     attributes: tuple | None = field(default=None, compare=False, repr=False)       # of the project, as in ``MeshPanels``
     linear: frozenset = frozenset()         # panels with one row of linear elements, to whose usage factor 10 % is added
+    one_row: frozenset = frozenset()        # panels with one row of elements, linear or not
 
 
 @dataclass(frozen=True)
@@ -107,6 +109,7 @@ class PanelResult:
     beta: str = ""                          # of the twisting of stiffeners (RP-C201 section 7.5.2) that ANYbuckling used
     clause: str = ""                        # of the check that governs
     before: float | None = None             # usage factor before the addition for one row of linear elements
+    warnings: tuple[str, ...] = ()          # the result stands, but the mesh may be too coarse for it
 
 
 def panel_frames(project, found: MeshPanels) -> tuple:
@@ -623,7 +626,8 @@ def panel_loads(operator: MembraneOperator, found: MeshPanels, frames, displacem
         if operator.connected and any(load.any() for node, load in _nodal(case, operator.model) if node not in attached):
             for number in operator.connected:
                 others[number, column] = (*others.get((number, column), ()), "a load that reaches a side through a connection")
-    return PanelLoads(*mean, slopes, reasons, others, operator.moved, frozenset(coarse), beyond, found.attributes, frozenset(linear))
+    return PanelLoads(*mean, slopes, reasons, others, operator.moved, frozenset(coarse), beyond, found.attributes, frozenset(linear),
+                      frozenset(one_row))
 
 
 def _pressures_of_loads(operator, mesh, frames, solver_cases, one_row, mean, slopes, beyond):
@@ -705,7 +709,62 @@ def combined(loads: PanelLoads, factors) -> PanelLoads:
                 reasons[number, column].append("a combination whose factors do not add to 1, with a given movement of a support")
     return PanelLoads(*(_sum(values, factors) for values in (loads.along, loads.across, loads.shear, loads.pressure, loads.slopes)), loads.reasons,
                       {key: tuple(dict.fromkeys(why)) for key, why in reasons.items()}, loads.moved, loads.coarse,
-                      None if loads.beyond is None else _sum(loads.beyond, np.abs(factors)), loads.attributes, loads.linear)
+                      None if loads.beyond is None else _sum(loads.beyond, np.abs(factors)), loads.attributes, loads.linear,
+                      loads.one_row)
+
+
+def stress_breaks(found: MeshPanels, frames, loads: PanelLoads) -> np.ndarray:
+    """How much the stress breaks at the long sides of each panel (rows) in each case (columns), over the panel's own stress.
+
+    The stress across a stiffener or a plate at an angle goes on in the next panel, because those carry forces along their own line
+    only.  Where the linear stresses of two panels do not meet at their shared side, the mesh does not show the stress as it is.  At
+    the ends of a panel there is a break with fine meshes too, so they do not count.  A side without a known panel next to it gives 0.
+    """
+    stress = np.stack([loads.along, loads.across, loads.shear])
+    known = np.isfinite(stress).all(axis=(0, 2)) & np.isfinite(loads.slopes[:3]).all(axis=(0, 1, 3))
+    use = [number for number, frame in enumerate(frames) if frame is not None and known[number] and found.panels[number].thickness]
+    breaks = np.zeros(loads.along.shape)
+    if not use:
+        return breaks
+    corners = np.array([[frames[at].origin + frames[at].along * (frames[at].length * x) + frames[at].across * (frames[at].width * y)
+                         for x in (0, 1) for y in (0, 1)] for at in use])
+    normals = np.array([frames[at].normal for at in use])
+
+    def at_point(number, point, direction):
+        """Normal stress in a direction, times the thickness."""
+        frame, offset = frames[number], point - frames[number].origin
+        one, two, shear = (stress[:, number] + loads.slopes[:3, 0, number] * (offset @ frame.along / frame.length - .5)
+                           + loads.slopes[:3, 1, number] * (offset @ frame.across / frame.width - .5))
+        x, y = direction @ frame.along, direction @ frame.across
+        return (x * x * one + y * y * two + 2 * x * y * shear) * found.panels[number].thickness
+
+    for number in use:
+        frame = frames[number]
+        offsets, tolerance = corners - frame.origin, 1e-4 * frame.width
+        same = (np.abs(offsets @ frame.normal).max(axis=1) < tolerance) & (np.abs(np.abs(normals @ frame.normal) - 1) < 1e-6)
+        along, across = offsets @ frame.along, offsets @ frame.across
+        low, high = np.maximum(along.min(axis=1), 0), np.minimum(along.max(axis=1), frame.length)
+        for side, touch in ((0., across.max(axis=1)), (frame.width, across.min(axis=1))):
+            for other in np.flatnonzero(same & (np.abs(touch - side) < tolerance) & (high - low > tolerance)).tolist():
+                point = frame.origin + frame.along * ((low[other] + high[other]) / 2) + frame.across * side
+                step = at_point(use[other], point, frame.across) - at_point(number, point, frame.across)
+                breaks[number] = np.maximum(breaks[number], np.abs(step) / found.panels[number].thickness)
+    own = np.sqrt(stress[0] ** 2 - stress[0] * stress[1] + stress[1] ** 2 + 3 * stress[2] ** 2)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(breaks > 1e-6, breaks / own, 0.)         # MPa
+
+
+def _warnings(use, one_row, linear, broken) -> tuple:
+    """What to look at in a panel that passes; a panel that fails needs no warning."""
+    if not use <= 1:
+        return ()
+    made = ()
+    if one_row and use >= NEAR_LIMIT["linear" if linear else "8-node"]:
+        made += ("close to the limit with one element between stiffeners: check with a finer mesh",)
+    if use * (1 + broken) > 1:
+        made += (f"stress concentration: at the edge to the next panel the stress changes at once by {broken:.0%} of the stress in this panel; "
+                 "smaller elements are needed here",)
+    return made
 
 
 def _sum(values, factors):
@@ -891,6 +950,7 @@ def check_panels(project, found: MeshPanels, frames, loads: PanelLoads, *, mater
     if found.attributes != now or loads.attributes not in (None, now):              # nothing else can be asked of another model
         return tuple(tuple(refused(number, case, EDITED) for case in cases) for number in range(len(found.panels)))
     edges, unclear = panel_edges(project, found, frames)
+    broken = stress_breaks(found, frames, loads) if variation else np.zeros(loads.along.shape)
     results = []
     for number, panel in enumerate(found.panels):
         reasons, made = (*panel.unclear, *panel.refused, *unclear[number], *loads.reasons[number]), None
@@ -933,7 +993,8 @@ def check_panels(project, found: MeshPanels, frames, loads: PanelLoads, *, mater
         except ValueError as refusal:
             own.update((case, refused(number, case, f"ANYbuckling does not take these values: {refusal}")) for case in given)
         else:
-            own.update((case, _result(number, case, result, names, number in loads.linear)) for case, result in zip(given, checked))
+            own.update((case, _result(number, case, result, names, number in loads.linear, number in loads.one_row,
+                                                  float(broken[number, case]))) for case, result in zip(given, checked))
         results.append(tuple(own[case] for case in cases))
     return tuple(results)
 
@@ -971,7 +1032,7 @@ def _described(project, panel, frame, edges, strength):
     return Panel(*_extent(panel, frame), panel.thickness, ends, sides, E=material.elastic_modulus, nu=material.poisson_ratio, fy=strength), names
 
 
-def _result(number, case, made, names, linear=False) -> PanelResult:
+def _result(number, case, made, names, linear=False, one_row=False, broken=0.) -> PanelResult:
     if made.status != "calculated":
         return PanelResult(number, case, None, reasons=tuple(item.text for item in made.refusals), edition=made.edition)
     inputs = {name: value / 1e6 if name in STRESSES else value for name, value in made.inputs.items()}
@@ -983,7 +1044,8 @@ def _result(number, case, made, names, linear=False) -> PanelResult:
         notes += (f"{ONE_ROW_LINEAR:.0%} is added to the usage factor, from {before:.3f} to {use:.3f}: with one row of linear elements over "
                   "the panel the calculated stresses can be too low",)
     return PanelResult(number, case, use, made.governing, made.checks, inputs, (), notes, made.edition,
-                       made.readings.get("torsional buckling beta (7.5.2)", "no stiffener"), made.clause, before)
+                       made.readings.get("torsional buckling beta (7.5.2)", "no stiffener"), made.clause, before,
+                       _warnings(use, one_row, linear, broken))
 
 
 def _parts(section):
