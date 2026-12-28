@@ -1570,11 +1570,12 @@ class Project:
         for a point: all that can hold it, so that the answer, where the full
         search has one, is the same.
 
-        A curved line takes the faces it follows at its own middle: those that
-        also hold a point of it close by, on one side at least (a joint
-        between two faces may be there). A face that only touches or crosses
-        the line there is not one of them. If there are none, the middle of
-        the straight line between its ends decides, and is returned.
+        A curved line takes the faces it follows at its own middle, the one
+        that it follows farthest first: from the middle outwards, on the
+        better side (a joint between two faces may be there). A face that
+        crosses the line there loses it at the first step, and one that
+        touches it soon. If there are none, the middle of the straight line
+        between its ends decides, and is returned.
         """
 
         import numpy as np
@@ -1612,12 +1613,20 @@ class Project:
         midpoint = 0.5 * (samples[0] + samples[-1])
         if type(self.geometry.edges[int(edge_id)].curve) is Straight:
             return tuple(held(midpoint, nearby(midpoint))), None
-        middle, before, after = np.asarray(
-            self.geometry.sample_edge(int(edge_id), np.asarray((0.5, 0.495, 0.505))), dtype=float)
+        steps = np.asarray((0.0004, 0.002, 0.01, 0.05, 0.2))
+        middle, *points = np.asarray(
+            self.geometry.sample_edge(int(edge_id), np.concatenate(((0.5,), 0.5 - steps, 0.5 + steps))), dtype=float)
         faces = held(middle, nearby(middle))
-        followed = {*held(before, faces), *held(after, faces)} if faces else ()
-        if followed:
-            return tuple(sorted(followed)), None
+        reach: dict[int, int] = {}
+        for side in (points[:len(steps)], points[len(steps):]):
+            follow = faces
+            for count, point in enumerate(side, 1):
+                follow = held(point, follow) if follow else follow
+                reach.update((face_id, max(count, reach.get(face_id, 0))) for face_id in follow)
+                if len(faces) == 1:          # nothing to choose between
+                    break
+        if reach:
+            return tuple(sorted(reach, key=lambda face_id: (-reach[face_id], face_id))), None
         return tuple(held(midpoint, nearby(midpoint))), midpoint
 
     def _beam_middle(self, edge_id: int, samples: Any) -> Any:

@@ -221,7 +221,7 @@ def _flat(g, points):
                       surface=Plane(points[0], points[1] - points[0], points[3] - points[0]))
 
 
-@pytest.mark.parametrize("cuts", [(-2., -.2, .2, 2.), (-2., 0., 2.), (-2., -.02, .02, 2.)])
+@pytest.mark.parametrize("cuts", [(-2., -.2, .2, 2.), (-2., 0., 2.), (-2., -.02, .02, 2.), (-2., -.01, .01, 2.), (-2., -.003, .003, 2.)])
 def test_a_curved_bar_over_joints_between_plates_finds_the_plate_at_its_middle(cuts):
     project = _project()
     g = project.geometry
@@ -231,6 +231,20 @@ def test_a_curved_bar_over_joints_between_plates_finds_the_plate_at_its_middle(c
         _flat(g, [(low, y, 0.), (high, y, 0.), (high, 2., 0.), (low, 2., 0.)])
     line = g.add_curve(g.add_point(1., 0., 0.), g.add_point(-1., 0., 0.),
                        EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 0., math.pi))
+    project.assign_beam(line, "bar")
+    np.testing.assert_allclose(np.abs(_web(project, line)), (0., 0., 1.), atol=1e-12)
+
+
+@pytest.mark.parametrize("half", [.25, 2., 30.])
+@pytest.mark.parametrize("touching_first", [True, False])
+def test_a_short_curved_bar_takes_the_plate_it_lies_in_and_not_one_that_touches_it(half, touching_first):
+    """Half a degree of arc is 52 mm long and leaves the plate that touches it by 0.06 mm only."""
+    project = _project()
+    g = project.geometry
+    plates = [[(-7., R, -2.), (7., R, -2.), (7., R, 2.), (-7., R, 2.)], [(-7., -7., 0.), (7., -7., 0.), (7., 7., 0.), (-7., 7., 0.)]]
+    for points in plates if touching_first else plates[::-1]:
+        _flat(g, points)
+    line = _arc(g, g.add_point(*_at(90. - half)), g.add_point(*_at(90. + half)), 90. - half, 90. + half, 0.)
     project.assign_beam(line, "bar")
     np.testing.assert_allclose(np.abs(_web(project, line)), (0., 0., 1.), atol=1e-12)
 
