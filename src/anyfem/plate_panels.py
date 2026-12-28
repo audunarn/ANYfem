@@ -277,6 +277,7 @@ DOUBTS = {"refused_crossing": "crossings of this plate that could not be calcula
           "unknown_relation": None,
           "not_one_plane": "plates that are not quite in one plane", "seam_mismatch": "a seam that differs between its two plates",
           "contact_field": "a point contact on a curved plate of which the field is not known",
+          "straight_side": "a side of which it is not certain that it is straight",
           "open_outline": "an outline that does not close or touches itself"}
 
 
