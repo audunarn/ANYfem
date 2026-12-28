@@ -185,6 +185,19 @@ def test_the_edge_of_a_nurbs_plate_cut_by_a_plane_gives_the_direction_there():
     np.testing.assert_allclose(_web(project, edges[2]), across / float(np.linalg.norm(across)), atol=1e-9)
 
 
+def test_a_curved_bar_stands_on_the_plate_it_lies_in_and_not_on_one_that_crosses_between_its_ends():
+    project = _project()
+    g = project.geometry
+    crossing = [(-2., 0., -2.), (2., 0., -2.), (2., 0., 2.), (-2., 0., 2.)]          # the first plate, so it won before
+    under = [(-2., -2., 0.), (2., -2., 0.), (2., 2., 0.), (-2., 2., 0.)]
+    faces = [g.add_face(g.add_polyline(g.add_points(points), close=True), surface=Plane(
+        points[0], tuple(np.subtract(points[1], points[0])), tuple(np.subtract(points[3], points[0])))) for points in (crossing, under)]
+    line = g.add_curve(g.add_point(1., 0., 0.), g.add_point(-1., 0., 0.),
+                       EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 0., math.pi))
+    project.assign_beam(line, "bar")
+    np.testing.assert_allclose(_web(project, line), g.face_normal(faces[1], .5, .5), atol=1e-12)
+
+
 def test_a_flat_plate_needs_no_search_for_the_place_of_the_beam(monkeypatch):
     """The mesh drawing asks for the direction once per beam element, so flat plates must stay quick."""
     project = _project()
@@ -224,8 +237,9 @@ def test_a_saved_mesh_with_the_old_offsets_is_out_of_date_although_the_model_is_
     assert not beam_offsets_changed(project, record)                    # rounding of another version
     record.summary["beam_offsets"][str(line)] = [.15, 0., 0.]
     assert beam_offsets_changed(project, record)
-    record.summary["beam_offsets"][str(line)] = .15
-    assert beam_offsets_changed(project, record)
+    for damaged in (.15, [], offsets[str(line)][:2]):
+        record.summary["beam_offsets"][str(line)] = damaged
+        assert beam_offsets_changed(project, record)
     record.summary["beam_offsets_rule"] = BEAM_OFFSETS_RULE             # of this version: the model decides
     assert not beam_offsets_changed(project, record)
 

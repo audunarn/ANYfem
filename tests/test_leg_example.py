@@ -62,9 +62,9 @@ def test_the_pieces_of_a_ring_and_of_a_stiffener_meet():
         for node in stood:
             assert math.hypot(*mesh.nodes[node][:2]) == pytest.approx(6. - .011 - section.centroid_from_attachment()[1], abs=2e-3)
         for base, node in ((mesh.nodes_of_edge[edge][0], stood[0]), (mesh.nodes_of_edge[edge][-1], stood[-1])):
-            ends.setdefault((name, base), []).append(mesh.nodes[node])
-    assert {len(points) for points in ends.values()} == {1, 2}
-    assert max(float(np.linalg.norm(points[0] - points[-1])) for points in ends.values()) < 1e-9
+            ends.setdefault((name, base), []).append(node)
+    assert {len(nodes) for nodes in ends.values()} == {1, 2}
+    assert {len(set(nodes)) for nodes in ends.values()} == {1}          # one node, not two at the same place
 
 
 def test_every_panel_is_found_between_stiffeners_and_ring_girders():

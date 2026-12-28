@@ -119,6 +119,8 @@ def _same_offsets(one, two):
     def same(a, b):
         if isinstance(a, (list, tuple)) != isinstance(b, (list, tuple)):
             return False
+        if isinstance(a, (list, tuple)) and len(a) != len(b):
+            return False
         pairs = zip(a, b) if isinstance(a, (list, tuple)) else ((a, b),)
         return all(abs(float(x) - float(y)) <= 1.0e-9 for x, y in pairs)
     return one.keys() == two.keys() and all(same(one[edge], two[edge]) for edge in one)
