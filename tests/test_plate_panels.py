@@ -1068,3 +1068,17 @@ def test_a_panel_beside_a_seam_that_differs_can_be_described():
     texts = [describe_panel(panel, p) for panel in of(found, second)]
     assert len(texts) == 2 and all("m: seam that differs between its two plates\n" in text for text in texts)
     assert all("Unclear: a seam that differs between its two plates" in text for text in texts)
+
+
+def test_a_large_plate_far_away_takes_no_line_of_a_small_one():
+    """The openings are 4 mm apart. A place on the large plate is 10 mm wide, on the other one about 1 mm."""
+    from anygeometry import GeometryModel
+    drawn = []
+    for far in (False, True):
+        p = model(); p.geometry = GeometryModel(tolerance=replace(p.geometry.tolerance, relative_length=1e-5))
+        face = plate(p, ((0, 0, 0), (12, 0, 0), (12, 8, 0), (0, 8, 0))); cut(p, face, (1, .5, 1, 1, 0.), (1, 1.504, 1, 1, 0.))
+        if far:
+            plate(p, ((0, 0, 50), (100, 0, 50), (100, 100, 50), (0, 100, 50)))
+        view = geometry_intersections(p).panels; assert not view.error
+        drawn.append(sorted(tuple(sorted(tuple(np.round(point, 6)) for point in line)) for line in view.lines() if np.max(line[:, 2]) < 1))
+    assert drawn[0] == drawn[1] and sum(all(abs(point[1] - 1.504) < 1e-6 for point in line) for line in drawn[0]) >= 3

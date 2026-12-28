@@ -74,7 +74,8 @@ def _pack(found: PanelSet, divisions) -> PanelView:
     lines, polygons, owners, plates, whole = {}, [], [], [], {}
     drawn = [[*(line for loop in panel.loops for line in loop), *panel.inside] for panel in found.panels]
     places = iter(same_places([point for items in drawn for line in items for point in (
-        line.points[0], line.points[-1], line.points[len(line.points) // 2])], max((plate.tolerance for plate in divisions.values()), default=0.)))
+        line.points[0], line.points[-1], line.points[len(line.points) // 2])],
+        [divisions[line.plate].tolerance for items in drawn for line in items for _point in range(3)]))      # each with that of its plate
     for index, panel in enumerate(found.panels):
         for line in drawn[index]:
             points, kind = line.points, _line_kind(line)
