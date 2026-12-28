@@ -1577,9 +1577,10 @@ class Project:
         face was found, the curve takes the face that it follows farthest
         from its own middle outwards, counted in steps, on the better side
         (a joint between two faces may be there). A face that crosses or
-        touches the curve there is as a rule lost at the first step; one
-        that cannot tell whether it holds a point is left out. If there is
-        none, the first answer stands. The point where a face was found is
+        touches the curve there is as a rule lost at the first step. In this
+        second search, a face that cannot tell whether it holds a point is
+        left out; in the first it is an error, as for a straight line. If
+        there is none, the first answer stands. The point where a face was found is
         returned if the middle of the curve is not on it.
         """
 
@@ -1656,6 +1657,8 @@ class Project:
         """Unit normal of a plate at the middle of a beam line on it, or at a point of the plate.
 
         Where it is that of the middle of the plate's surface, as on every flat plate, the answer is that one, to the last bit.
+        The point is given for a beam whose own middle is not on the plate. If there is no normal at the point, as at the tip of a
+        cone, that of the middle of the surface is taken.
         """
 
         import numpy as np
@@ -1670,19 +1673,20 @@ class Project:
             if point is None:
                 normal = self._plate_normal_at_line(face_id, edge_id, None)
             else:
-                try:
-                    uv = geometry.face_local_uv(face_id, point)
-                    normal = np.asarray(geometry.face_normal_many(face_id, [uv])[0], dtype=float)
-                except (GeometryError, AttributeError, TypeError, ValueError) as error:
-                    raise ProjectError(str(error)) from error
+                uv = geometry.face_local_uv(face_id, point)
+                normal = np.asarray(geometry.face_normal_many(face_id, [uv])[0], dtype=float)
+                if not np.all(np.isfinite(normal)):
+                    raise GeometryError("no finite normal")
             # The centre has rounding of its own, so the two are compared as calculated in one way.
             same = np.asarray(geometry.face_normal_many(face_id, [(0.5, 0.5)])[0], dtype=float)
-        except ProjectError:
+        except (GeometryError, AttributeError, TypeError, ValueError):
             try:        # a surface without local coordinates of a point can still have a nearest one
                 _point, uv, _distance = geometry.project_to_face(
                     face_id, self._beam_middle(edge_id, samples) if point is None else point)
                 normal, same = np.asarray(geometry.face_normal(face_id, *uv), dtype=float), centre
             except (GeometryError, AttributeError, TypeError, ValueError) as error:
+                if point is not None:
+                    return centre
                 raise ProjectError(
                     f"beam line {edge_id}: cannot evaluate the normal of plate face {face_id} at the line ({error}); "
                     "give the section a web direction"

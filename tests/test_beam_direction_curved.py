@@ -335,6 +335,23 @@ def test_a_bar_through_a_curved_plate_takes_the_direction_at_its_own_middle_if_t
     np.testing.assert_allclose(np.abs(_web(project, line)), (0., 1., 0.), atol=1e-9)
 
 
+def test_a_curved_bar_around_the_tip_of_a_cone_keeps_a_direction():
+    """The tip lies between the ends of the bar, and a cone has no normal there."""
+    project = _project()
+    g = project.geometry
+    sweep = math.radians(60.)
+    tip, a, b = g.add_point(0., 0., 0.), g.add_point(2., 0., 2.), g.add_point(2. * math.cos(sweep), 2. * math.sin(sweep), 2.)
+    arc = g.add_curve(a, b, EllipticArc((0., 0., 2.), (2., 0., 0.), (0., 2., 0.), 0., sweep))
+    face = g.add_face([g.add_line(tip, a), arc, g.add_line(b, tip)], surface=Cone(
+        (0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 0., 2., 2., start_angle=0., sweep_angle=sweep))
+    line = g.add_curve(g.add_point(1., 0., 0.), g.add_point(-1., 0., 0.),
+                       EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 0., math.pi))
+    project.assign_beam(line, "bar")
+    normal = g.face_normal(face, .5, .5)
+    across = normal - normal[0] * np.array([1., 0., 0.])
+    np.testing.assert_allclose(_web(project, line), across / float(np.linalg.norm(across)), atol=1e-12)
+
+
 def test_a_nurbs_plate_at_the_middle_of_a_curved_bar_does_not_stop_the_search():
     """Such a plate cannot tell whether it holds a point. With the plates near a point given, as in the Panels view, it was not asked."""
     project = _project()
