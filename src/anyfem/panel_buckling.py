@@ -27,7 +27,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from .panel_mesh import MeshPanels, attributes, element_corners, polygon_measures
-from .panel_pressure import PER_ELEMENT, pressure_over, sources
+from .panel_pressure import PER_ELEMENT, known_for_each_element, pressure_over, sources
 
 __all__ = ["MembraneOperator", "PanelFrame", "PanelLoads", "PanelResult", "PanelStiffener", "check_panels", "combined", "panel_edges",
            "panel_frames", "solution_loads"]
@@ -654,11 +654,11 @@ def _pressures_of_loads(operator, mesh, frames, solver_cases, one_row, mean, slo
     for case, item in enumerate(solver_cases):
         if not one_row or not (item.pressure_loads or sources(item)):
             continue                        # zero, as put there already
-        found = pressure_over(operator.project, mesh, item, corners)
+        found, each = pressure_over(operator.project, mesh, item, corners), known_for_each_element(item)
         for number, own in one_row.items():
             names, frame = operator.element[own].tolist(), frames[number]
             why, estimate = next((found[name] for name in names if isinstance(found[name], str)), None), None
-            if not why and any(found[name][2] is not None for name in names):
+            if each and not why:            # also beside a panel that has no such part itself
                 beside = _Beside(mesh) if beside is None else beside
                 estimate, why = _part_for_each_element(operator, mesh, item, beside, frame, names, found, [operator.area[index[name]] for name in names])
             if why:
@@ -680,12 +680,14 @@ def _pressures_of_loads(operator, mesh, frames, solver_cases, one_row, mean, slo
 
 
 def _part_for_each_element(operator, mesh, case, beside, frame, names, found, areas):
-    """``((mean, most by which it differs) in MPa, why not)`` of the part of the pressure that is known for each element only."""
+    """``((mean, most by which it differs) in MPa, why not)`` of the part of the pressure that is known for each element only; both ``None``: no such part here."""
     near = sorted({other for name in names for others in beside.sides(name, frame) for other, *_rest in others} - set(names))
-    around = pressure_over(operator.project, mesh, case, {name: element_corners(mesh, name) for name in near})
+    around = pressure_over(operator.project, mesh, case, {name: element_corners(mesh, name) for name in near}, middle=True)
     why = next((around[name] for name in near if isinstance(around[name], str)), None)
     if why:
         return None, why
+    if all(item[2] is None for item in (*(found[name] for name in names), *around.values())):
+        return None, None
     rest = {name: item[2] or 0. for name, item in (*around.items(), *((name, found[name]) for name in names))}
     mean = float(np.average([rest[name] * beside.turned(name, frame) for name in names], weights=areas)) / 1e6
     most = _estimated_pressure(rest, beside, frame, names, mean)
@@ -710,7 +712,9 @@ class _Beside:
     def place(self, name, frame):
         """The corners along the length and the width of the panel, or None out of its plane."""
         offsets = element_corners(self.mesh, name) - frame.origin
-        return None if np.abs(offsets @ frame.normal).max() > 1e-4 * frame.width else offsets @ np.column_stack([frame.along, frame.across])
+        flat, out = offsets @ np.column_stack([frame.along, frame.across]), offsets @ frame.normal
+        far = np.abs(out).max() > 1e-4 * frame.width or np.ptp(out) > 1e-4 * np.ptp(flat, axis=0).min()      # beside it, or at an angle
+        return None if far else flat
 
     def turned(self, name, frame):
         """1, or -1 with the normal the other way than the panel."""
@@ -727,8 +731,9 @@ def _estimated_pressure(rest, beside, frame, names, mean):
 
     ``rest`` has the pressure on each element along its own normal, Pa.  The highest and the lowest value of the panel's elements and of
     those beside them count (owner, 2026-12-28).  The value beside a side is taken as far from it as the middle of the panel's element
-    at least, and without an element there from the change on the other side.  So a pressure that varies evenly is never more in a corner
-    of the panel, which is halfway between two of these places.  ``None``: nothing shows the change in one of the two directions.
+    at least, and without an element there from the change on the other side; a corner of a rectangular element is halfway between two of
+    these places.  The corners themselves count too, with an even change, for elements of other shapes.  So a pressure that varies evenly
+    is never more in a corner of the panel.  ``None``: nothing shows the change in one of the two directions.
     """
     value = lambda name: rest[name] * beside.turned(name, frame) / 1e6
     values, own = [], set(names)
@@ -761,7 +766,7 @@ def _estimated_pressure(rest, beside, frame, names, mean):
                 if other not in own:
                     values.append(value(other))
             beyond.append((changes, any(other in own for other, _place in others)))
-        values.append(level)
+        values += [level, *(level + (corners - middle) @ gradient)]
         for at, (changes, inside) in enumerate(beyond):
             if inside:
                 continue

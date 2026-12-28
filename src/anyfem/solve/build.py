@@ -56,7 +56,7 @@ from ..model import wetfield as _wetfield
 from ..model.formulations import ShellFormulationPolicy
 from ..model.project import Project, ProjectError
 from ..model.regions import ElementFaceRef, MeshEntityRef, RegionRef
-from ..panel_pressure import note_plate_pressure, note_wet_pressures
+from ..panel_pressure import note_complete, note_plate_pressure, note_wet_pressures
 
 __all__ = ["BuiltModel", "ResolvedConnection", "build_fe_model"]
 
@@ -269,6 +269,7 @@ def _build_combination(
             "configuration, not both; split the combination."
         )
     folded.follower_pressure = follower
+    note_complete(folded)
 
     if _register:
         fe_model.add_load_case(folded)
@@ -1338,6 +1339,7 @@ def _build_load_case(
 ) -> SolverLoadCase:
     solver_case = SolverLoadCase(name=case.name)
     _accumulate_case(project, mesh, case, 1.0, solver_case, _load_context=_load_context)
+    note_complete(solver_case)
     solver_case.follower_pressure = bool(project.resolve_case(case).follower_pressure)
     return solver_case
 

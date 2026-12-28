@@ -11,11 +11,14 @@ import numpy as np
 import pytest
 from anygeometry import EntityRef
 
-from anyfem.model.attributes import Envelope, LoadCase, Pressure, Support, WetPressure, WetSurface
+from anyfem.model.attributes import Combination, Envelope, LoadCase, Pressure, Support, WetPressure, WetSurface
+from anyfem.model.regions import RegionRef
 from anyfem.panel_buckling import ESTIMATED, TOO_FEW, MembraneOperator, PanelFrame, PanelLoads, _Beside, _estimated_pressure, _unknown_load, check_panels, combined, panel_frames, panel_loads
 from anyfem.panel_mesh import element_corners, polygon_measures
 from anyfem.panel_pressure import CHANGED, NOT_NOTED, PER_ELEMENT, sources
-from anyfem.solve.build import _build_load_case, build_fe_model
+from anyfem.presentation.definitions import region_from_selection
+from anyfem.selection import MeshEntityRef
+from anyfem.solve.build import _build_combination, _build_load_case, build_fe_model
 from test_panel_buckling import bent_plate, strip
 from test_panel_own_bending import Strips
 
@@ -580,4 +583,76 @@ def test_the_note_of_the_estimate_needs_the_estimate():
 def test_the_fields_of_the_loads_keep_their_order():
     """Earlier ones stay in place, because they can be given by position."""
     assert [item.name for item in fields(PanelLoads)][-5:] == ["linear", "one_row", "own", "four_nodes", "estimated"]
+
+
+@pytest.mark.parametrize("ends", [(-1, 3), ()])
+@pytest.mark.parametrize("outer", [(1.75, .25), (.25, 1.75), (1, 1)])
+@pytest.mark.parametrize("along, across", [(1, 2), (1, -2), (-1, 2), (-3, .5), (0, 1), (1, 0)])
+def test_the_estimate_reaches_the_corners_of_skewed_elements(along, across, outer, ends):
+    """Two in the panel, and the side between them runs from 1.75 m to .25 m."""
+    lines = {-1: outer[0], 0: 1.75, 1: .25, 2: outer[1]}
+    nodes = {100 * (row + 1) + at: np.array([x, float(row), 0.]) for row, seam in lines.items() for at, x in enumerate(sorted((*ends, 0, seam, 2)))}
+    count, first = 2 + len(ends), len(ends) // 2
+    quads = {count * row + at: (100 * row + at, 100 * row + at + 1, 100 * row + at + 101, 100 * row + at + 100) for row in range(3) for at in range(count)}
+    mesh = SimpleNamespace(nodes=nodes, quads=quads, tris={})
+    frame, own = PanelFrame(np.zeros(3), *np.eye(3), 2., 1.), (count + first, count + first + 1)
+    value = lambda x, y: 1e4 * (4 + along * x + across * y)
+    rest = {name: value(*element_corners(mesh, name).mean(axis=0)[:2]) for name in quads}
+    areas = [np.linalg.norm(polygon_measures(element_corners(mesh, name), np.zeros(3))[0]) for name in own]
+    mean = np.average([rest[name] for name in own], weights=areas)
+    corners = [value(x, y) for x in (0, 2) for y in (0, 1)]
+    assert _estimated_pressure(rest, _Beside(mesh), frame, own, mean / 1e6) * 1e6 >= max(max(corners) - mean, mean - min(corners)) * (1 - 1e-9)
+
+
+def test_a_narrow_plate_at_a_small_angle_does_not_show_the_pressure():
+    mesh = flat_mesh((0, 1, 2, 3), (0, .6, .65))
+    for node in range(200, 204):
+        mesh.nodes[node][2] = .05 * np.sin(np.radians(.05))
+    frame, values = PanelFrame(np.zeros(3), *np.eye(3), 3., .6), {name: 1e4 + 1e3 * name for name in mesh.quads}
+    assert _estimated_pressure(values, _Beside(mesh), frame, (0, 1, 2), .011) is None
+    for node in range(200, 204):
+        mesh.nodes[node][2] = 1e-9                                                              # as rounded coordinates
+    assert _estimated_pressure(values, _Beside(mesh), frame, (0, 1, 2), .011) is not None
+
+
+def test_a_pressure_for_each_element_beside_a_panel_counts_whether_the_panel_is_in_its_scope_or_not():
+    """The solver gets the same pressures."""
+    project, mesh, found, frames, number, make = strips()
+    own = set(found.elements[number])
+    whole = by_element(project, mesh, lambda x, y, z: 14e3)
+    mapping = whole.wet_pressures[0].mapping
+    zero = LoadCase("zero", wet_pressures=[replace(whole.wet_pressures[0], surfaces=(project.wet_surfaces[0].id,), mapping={name: 0. if name in own else value for name, value in mapping.items()})])
+    rest = {name: value for name, value in mapping.items() if name not in own}
+    project.mesh_numbering = replace(project.mesh_numbering, active_mesh_id="this")
+    region = region_from_selection(project, "others", tuple(MeshEntityRef("element", name) for name in rest), "element", mesh_id="this")
+    project.regions.add(region)
+    project.add_wet_surface(replace(project.wet_surfaces[0], id="others", name="others", region=RegionRef(region.id)))
+    part = LoadCase("part", wet_pressures=[replace(whole.wet_pressures[0], mapping=rest, surfaces=("others",))])
+    one, two = check_panels(project, found, frames, make(zero, part))[number]
+    assert one.use > 0 and ESTIMATED in one.notes and two.use == pytest.approx(one.use, rel=1e-9) and ESTIMATED in two.notes
+
+
+@pytest.mark.parametrize("names", [("map", "field"), ("field", "map")])
+def test_a_combination_with_a_pressure_for_each_element_in_any_order(names):
+    project, mesh, found, frames, number, _make = strips()
+    each = by_element(project, mesh, lambda x, y, z: 1e4 + 1e3 * y)
+    for name, case in (("map", each), ("field", wet("5000"))):
+        project.load_cases[name] = replace(case, name=name)
+    project.combinations["both"] = Combination("both", {name: 1. for name in names})
+    built = build_fe_model(project, mesh)
+    made = _build_combination(project, mesh, built.fe_model, "both", _register=False)
+    loads = panel_loads(MembraneOperator(built, found, frames), found, frames, np.zeros((6 * len(mesh.nodes), 1)), [made], mesh)
+    assert check_panels(project, found, frames, loads)[number][0].use is not None
+
+
+def test_a_field_is_needed_beside_the_panel_only_in_the_middle_of_an_element():
+    """It has no value at the far side of the elements beside it, and the solver does not need one there."""
+    project, mesh, found, frames, number, make = strips()
+    axis, frame = int(np.argmax(np.abs(frames[number].across))), frames[number]
+    near = [element_corners(mesh, name)[:, axis] for at in range(len(found.panels)) if at != number for name in found.elements[at]]
+    side = max(float((frame.origin + frame.across * frame.width)[axis]), float(frame.origin[axis]))
+    far = float(min(corners.max() for corners in near if corners.min() > side - 1e-6))
+    parts = [wet(f"1000/({'xyz'[axis]} - {far!r})**2").wet_pressures[0], by_element(project, mesh, lambda x, y, z: 1e4).wet_pressures[0]]
+    result = check_panels(project, found, frames, make(LoadCase("both", wet_pressures=parts)))[number][0]
+    assert result.use is not None and ESTIMATED in result.notes
 
