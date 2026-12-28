@@ -13,7 +13,7 @@ one value for each element, does not see such a peak either.
 from __future__ import annotations
 
 import weakref
-from copy import copy, deepcopy
+from copy import deepcopy
 from dataclasses import dataclass
 
 import numpy as np
@@ -36,23 +36,41 @@ class _Plate:
 
 
 @dataclass(frozen=True)
+class _Surface:
+    """What the pressure needs of a wet surface, as it was when the case was built."""
+    ref: object
+    region: object
+    fluid_side: str
+    interior_point: tuple | None
+    name: str
+    id: str
+
+
+@dataclass(frozen=True)
 class _Wet:
-    """A pressure field on wet surfaces, or a pressure for each plate."""
-    surfaces: tuple                         # copies, as they were when the case was built
+    """A pressure field on wet surfaces, or a pressure for each plate; the project can be edited afterwards."""
+    surfaces: tuple                         # of _Surface
     context: object
-    load: object
+    field: object                           # None with by_face
+    by_face: dict | None                    # face -> Pa
     factor: float
 
 
 @dataclass(frozen=True)
 class _Each:
     """A wet pressure that is known for each element of its surfaces only; also one without pressure can have some at its sides."""
-    surfaces: tuple                         # copies, as they were when the case was built
+    surfaces: tuple                         # of _Surface
+
+
+@dataclass(frozen=True)
+class _Lost:
+    """Wet pressures that could not be noted, on any element."""
+    reason: str
 
 
 # The notes are not put on the solver's load case, because it assembles the loads of an untouched load case only by its fast route.
-# They are kept beside it, by identity, as long as it lives; a copy of it has none.  They have copies of the wet surfaces and do not keep those
-# alive: a surface that was replaced since must not refuse the panels that it does not touch.
+# They are kept beside it, by identity, as long as it lives; a copy of it has none.  They keep plain values of the project, not its records:
+# those can be edited or replaced, and must not change a result or refuse panels that they do not touch.
 _SOURCES: dict = {}
 
 
@@ -74,16 +92,33 @@ def note_plate_pressure(target, elements, value) -> None:
 
 
 def note_wet_pressures(project, case, factor, target, envelope) -> None:
-    """``envelope(case, load)`` is what the load's envelope makes of it in the case."""
+    """``envelope(case, load)`` is what the load's envelope makes of it in the case.  Never stops the build of the model."""
+    try:
+        made = _wet_notes(project, case, factor, envelope)
+    except Exception as error:              # any record that ANYfem can solve with, also a class of its own
+        made = [_Lost(f"a pressure that cannot be evaluated again: {error}")]
+    if made:
+        _noted(target).extend(made)
+
+
+def _surface(item) -> _Surface:
+    point = item.interior_point
+    return _Surface(item.ref, item.region, str(item.fluid_side), None if point is None else tuple(float(value) for value in point), str(item.name), str(item.id))
+
+
+def _wet_notes(project, case, factor, envelope) -> list:
+    made = []
     for load in case.wet_pressures:
-        surfaces = tuple(copy(item) for item in project.wet_surfaces if not load.surfaces or item.id in load.surfaces)
+        surfaces = tuple(_surface(item) for item in project.wet_surfaces if not load.surfaces or item.id in load.surfaces)
         size = float(factor) * envelope(case, load)
         if not size or not load.scale:                          # no pressure, wherever it would be
             continue
-        if load.history is None and (load.mapping is None or load.mapping_key == "face"):
-            _noted(target).append(_Wet(surfaces, deepcopy(case.context()), load, size))
-        else:
-            _noted(target).append(_Each(surfaces))
+        if load.history is not None or (load.mapping is not None and load.mapping_key != "face"):
+            made.append(_Each(surfaces))
+            continue
+        by_face = None if load.mapping is None else {face: load.scale * value for face, value in load.mapping.items()}
+        made.append(_Wet(surfaces, deepcopy(case.context()), deepcopy(load.field) if by_face is None else None, by_face, size))
+    return made
 
 
 def _places(corners) -> np.ndarray:
@@ -113,11 +148,14 @@ def pressure_over(project, mesh, case, corners: dict) -> dict:
     noted = sources(case)
 
     def field(source, wet):
-        found = np.asarray(source.load.field.evaluate(source.context, np.vstack([points[name] for name in wet])), dtype=float)
+        found = np.asarray(source.field.evaluate(source.context, np.vstack([points[name] for name in wet])), dtype=float)
         if not np.isfinite(found).all():
             raise ValueError("not a number")
         return dict(zip(wet, np.split(found, np.cumsum([len(points[name]) for name in wet])[:-1])))
 
+    lost = next((source.reason for source in noted if isinstance(source, _Lost)), None)
+    if lost:
+        return dict.fromkeys(names, lost)
     for source in noted:
         if isinstance(source, _Plate):
             parts = {name: np.full(len(points[name]), source.value) for name in names if name in source.elements}
@@ -130,8 +168,8 @@ def pressure_over(project, mesh, case, corners: dict) -> dict:
                 if isinstance(source, _Each):
                     reasons.update(dict.fromkeys(wet, PER_ELEMENT))
                     continue
-                if source.load.mapping is not None:
-                    of = {element: source.load.scale * value for face, value in source.load.mapping.items() for element in by_face.get(face, ())}
+                if source.by_face is not None:
+                    of = {element: value for face, value in source.by_face.items() for element in by_face.get(face, ())}
                     parts = {name: np.full(len(points[name]), of.get(name, 0.)) for name in wet}
                 else:
                     try:

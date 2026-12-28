@@ -13,7 +13,7 @@ from anygeometry import EntityRef
 from anyfem.model.attributes import Envelope, LoadCase, Pressure, Support, WetPressure, WetSurface
 from anyfem.panel_buckling import ESTIMATED, TOO_FEW, MembraneOperator, _unknown_load, check_panels, combined, panel_frames, panel_loads
 from anyfem.panel_mesh import element_corners
-from anyfem.panel_pressure import NOT_NOTED, PER_ELEMENT
+from anyfem.panel_pressure import NOT_NOTED, PER_ELEMENT, sources
 from anyfem.solve.build import _build_load_case, build_fe_model
 from test_panel_buckling import bent_plate, strip
 from test_panel_own_bending import Strips
@@ -377,3 +377,54 @@ def test_something_between_the_sides_is_seen_with_one_row_too():
     number = next(number for number, frame in enumerate(frames) if frame is not None and abs(frame.normal[2]) > .5)
     result, = check_panels(project, found, frames, loads)[number]
     assert result.use is None and "between its sides" in " ".join(result.reasons)
+
+
+def lifting(project, ground, surfaces=2):
+    """Two equal fields on a floor, no pressure in the middle of the elements and 600 kPa at the sides; the fluid is above."""
+    project.wet_surfaces[:] = [WetSurface(EntityRef("face", ground), fluid_side="away_from_point", interior_point=(0, 0, 1)) for _ in range(surfaces)]
+    return LoadCase("q", wet_pressures=[WetPressure(expression="1000000*(y-0.3)", surfaces=(item.id,)) for item in project.wet_surfaces])
+
+
+def test_an_edited_wet_surface_does_not_change_a_result():
+    project, mesh, found, frames, number, _make = floor()
+    case = lifting(project, project.ground)
+    built = build_fe_model(project, mesh, load_case=case)
+    operator, results = MembraneOperator(built, found, frames), []
+    for height in (1, -1):
+        project.wet_surfaces[0].interior_point[2] = height
+        loads = panel_loads(operator, found, frames, np.zeros((6 * len(mesh.nodes), 1)), [built.load_case], mesh)
+        results.append(check_panels(project, found, frames, loads)[number][0])
+    assert results[0].use == results[1].use > 1 and results[1].inputs["pressure"] == pytest.approx(.6)
+
+
+def test_an_edited_pressure_does_not_change_a_result():
+    project, mesh, found, frames, number, make = floor()
+    project.wet_surfaces[:] = [WetSurface(EntityRef("face", project.ground)) for _ in range(2)]
+    given = {project.ground: 1e5}
+    case = LoadCase("q", wet_pressures=[WetPressure(mapping=given, surfaces=(item.id,)) for item in project.wet_surfaces])
+    built = build_fe_model(project, mesh, load_case=case)
+    before = sources(built.load_case)
+    case.wet_pressures[0].mapping[project.ground] = 9e5
+    assert sources(built.load_case) == before
+    loads = panel_loads(MembraneOperator(built, found, frames), found, frames, np.zeros((6 * len(mesh.nodes), 1)), [built.load_case], mesh)
+    result = check_panels(project, found, frames, loads)[number][0]
+    assert result.use is not None and result.inputs["pressure"] == pytest.approx(.2)
+
+
+@pytest.mark.parametrize("broken", ["__copy__", "__deepcopy__", "note"])
+def test_a_note_that_cannot_be_made_does_not_stop_the_build(broken, monkeypatch):
+    """The build of a model does not depend on the check of its panels; a pressure that was not noted refuses it."""
+    def fail(*_given):
+        raise RuntimeError("no copy")
+
+    project, mesh, found, frames, number, _make = floor()
+    surface = type("Own", (WetSurface,), {broken: fail})(EntityRef("face", project.ground))
+    project.wet_surfaces[:] = [surface]
+    case = LoadCase("q", wet_pressures=[WetPressure(value=1000., surfaces=(surface.id,))])
+    if broken == "note":
+        monkeypatch.setattr("anyfem.panel_pressure._surface", fail)
+    built = build_fe_model(project, mesh, load_case=case)
+    assert all(built.load_case.pressure_loads[element] == -1000. for element in found.elements[number])
+    loads = panel_loads(MembraneOperator(built, found, frames), found, frames, np.zeros((6 * len(mesh.nodes), 1)), [built.load_case], mesh)
+    result = check_panels(project, found, frames, loads)[number][0]
+    assert (result.use is None and "evaluated again" in result.reasons[0]) if broken == "note" else result.use is not None

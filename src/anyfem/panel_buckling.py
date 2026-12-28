@@ -124,7 +124,7 @@ class PanelResult:
     clause: str = ""                        # of the check that governs
     before: float | None = None             # usage factor before the addition for one row of linear elements
     warnings: tuple[str, ...] = ()          # the result stands, but the mesh may be too coarse for it, or a part counts twice
-    own_bending: float | None = None        # the stiffeners' own bending under the pressure that was taken out, MPa; None: not taken out
+    own_bending: float | None = None        # the stiffeners' own bending under the pressure that was taken out, mean over the panel, MPa; None: not taken out
 
 
 def panel_frames(project, found: MeshPanels) -> tuple:
@@ -610,7 +610,7 @@ def panel_loads(operator: MembraneOperator, found: MeshPanels, frames, displacem
         own = order[bounds[number]:bounds[number + 1]]
         if frame is None or not len(own):
             continue
-        if any(len(operator.model.mesh.elements[name].node_ids) < 6 for name in operator.element[own].tolist()):
+        if any(len(mesh.quads.get(name) or mesh.tris[name]) < 6 for name in operator.element[own].tolist()):
             four_nodes.add(number)
         place = operator.place[own] / (frame.length, frame.width) - .5
         plane = np.column_stack([np.ones(len(own)), place])
@@ -801,26 +801,28 @@ def _combined_bending(own: OwnBending, factors) -> OwnBending:
 
 
 def own_bending_taken_out(loads: PanelLoads):
-    """``(loads, taken out, left)``: without the stiffeners' own bending, as far as the pressure on each panel itself can cause it; MPa.
+    """``(loads, taken out, change taken out, left)``: without the stiffeners' own bending, as far as the pressure on each panel itself can cause it; MPa.
 
     RP-C201 adds the bending of that pressure.  The rest comes from pressure on other panels, and nothing else counts it: compression from
     it stays.  A mean tension from it is taken out all the same, because a stiffener with tension in its plate from bending has the more
-    compression in its flange.
+    compression in its flange.  The second is the mean over the panel, the third the most by which it differs from that in a corner.  Where
+    the change over the panel is not known, the limit is that of the mean.
     """
     own = loads.own
     if own is None:
         nothing = np.zeros(loads.along.shape)
-        return loads, nothing, nothing
+        return loads, nothing, nothing, nothing
+    change = lambda slopes: np.abs(np.nan_to_num(slopes)).sum(axis=0) / 2
     most = np.maximum(np.nan_to_num(loads.pressure) * own.most[:, None], 0.)
-    highest = own.mean + np.abs(own.slopes).sum(axis=0) / 2                         # compression, in a corner of the panel
+    highest = own.mean + change(own.slopes)                         # compression, in a corner of the panel
     share = np.where(highest > most, most / np.where(highest > most, highest, 1.), 1.)
     mean, slopes = share * own.mean + (1 - share) * np.minimum(own.mean, 0.), share * own.slopes
     along, across, all_slopes = loads.along.copy(), loads.across.copy(), loads.slopes.copy()
     for direction, (stress, rows) in enumerate(((along, ~own.across), (across, own.across))):
         stress[rows] -= mean[rows]
         all_slopes[direction][:, rows] -= slopes[:, rows]
-    left = np.abs(own.mean - mean) + np.abs(own.slopes - slopes).sum(axis=0) / 2
-    return replace(loads, along=along, across=across, slopes=all_slopes), mean, left
+    left = np.abs(own.mean - mean) + change(own.slopes - slopes)
+    return replace(loads, along=along, across=across, slopes=all_slopes), mean, change(slopes), left
 
 
 def stress_breaks(found: MeshPanels, frames, loads: PanelLoads) -> np.ndarray:
@@ -1062,7 +1064,7 @@ def check_panels(project, found: MeshPanels, frames, loads: PanelLoads, *, mater
     if found.attributes != now or loads.attributes not in (None, now):              # nothing else can be asked of another model
         return tuple(tuple(refused(number, case, EDITED) for case in cases) for number in range(len(found.panels)))
     edges, unclear = panel_edges(project, found, frames)
-    loads, taken, left = own_bending_taken_out(loads)
+    loads, *own_bending = own_bending_taken_out(loads)
     broken = stress_breaks(found, frames, loads) if variation else np.zeros(loads.along.shape)
     results = []
     for number, panel in enumerate(found.panels):
@@ -1107,23 +1109,23 @@ def check_panels(project, found: MeshPanels, frames, loads: PanelLoads, *, mater
             own.update((case, refused(number, case, f"ANYbuckling does not take these values: {refusal}")) for case in given)
         else:
             own.update((case, _result(number, case, result, names, number in loads.linear, number in loads.one_row, number in loads.four_nodes, (number, case) in loads.estimated,
-                                      float(broken[number, case]), _own_bending(loads, taken, left, number, case, names)))
+                                      float(broken[number, case]), _own_bending(loads, *own_bending, number, case, names)))
                        for case, result in zip(given, checked))
         results.append(tuple(own[case] for case in cases))
     return tuple(results)
 
 
-def _own_bending(loads, taken, left, number, case, names):
-    """The stiffeners' own bending: what was taken out (``None``: nothing could be), what stays because of other panels, MPa, and why some counts twice."""
+def _own_bending(loads, taken, change, left, number, case, names):
+    """The stiffeners' own bending: the mean taken out (``None``: nothing could be), the change over the panel taken out, what stays because of other panels, MPa, and why some counts twice."""
     if not names:
-        return 0., 0., ()
+        return 0., 0., 0., ()
     if loads.own is not None:
         why = loads.own.reasons.get((number, case), ())
-        value = float(taken[number, case])
-        return None if why and not value else value, float(left[number, case]), why
+        value, changes = float(taken[number, case]), float(change[number, case])
+        return None if why and not value and not changes else value, changes, float(left[number, case]), why
     pressed = any(np.any(item) for item in (loads.pressure[number, case], loads.slopes[3, :, number, case],
                                             0. if loads.beyond is None else loads.beyond[number, case]))
-    return (None, 0., ("this was not asked for",)) if pressed else (0., 0., ())
+    return (None, 0., 0., ("this was not asked for",)) if pressed else (0., 0., 0., ())
 
 
 def _load(loads, number, case, variation):
@@ -1159,7 +1161,7 @@ def _described(project, panel, frame, edges, strength):
     return Panel(*_extent(panel, frame), panel.thickness, ends, sides, E=material.elastic_modulus, nu=material.poisson_ratio, fy=strength), names
 
 
-def _result(number, case, made, names, linear=False, one_row=False, four_nodes=False, estimated=False, broken=0., own=(0., 0., ())) -> PanelResult:
+def _result(number, case, made, names, linear=False, one_row=False, four_nodes=False, estimated=False, broken=0., own=(0., 0., 0., ())) -> PanelResult:
     if made.status != "calculated":
         return PanelResult(number, case, None, reasons=tuple(item.text for item in made.refusals), edition=made.edition)
     inputs = {name: value / 1e6 if name in STRESSES else value for name, value in made.inputs.items()}
@@ -1173,12 +1175,13 @@ def _result(number, case, made, names, linear=False, one_row=False, four_nodes=F
     if estimated:
         notes += (ESTIMATED,)
     warnings, more = _warnings(use, one_row, linear or four_nodes, broken), ()
-    own, left, why = own
+    own, change, left, why = own
     if why:
         more = ("the stiffeners' own bending under the pressure is not all taken out of the stress and counts twice: " + "; ".join(why),)
-    if own is not None and abs(own) >= .05:
-        notes += (f"{own:+.1f} MPa of the stiffeners' own bending under the pressure is taken out of the stress along them, because RP-C201 "
-                  "adds that bending itself",)
+    if own is not None and max(abs(own), change) >= .05:
+        most = f" (mean over the panel; up to {change:.1f} MPa more or less in its corners)" if change >= .05 else ""
+        notes += (f"{own:+.1f} MPa of the stiffeners' own bending under the pressure{most} is taken out of the stress along them, because "
+                  "RP-C201 adds that bending itself",)
     if left >= .05:
         notes += (f"up to {left:.1f} MPa of the stiffeners' bending under pressure on other panels stays in the stress along them",)
     # Those of the check itself, such as a pressure close to the limit p0 of (7.8)

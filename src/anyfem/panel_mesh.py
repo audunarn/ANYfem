@@ -49,7 +49,7 @@ class PanelListener:
 
     def __init__(self, project, closure):
         self._project, self._closure = project, closure
-        self._found, self._plan, self._attributes = None, None, None
+        self._found, self._fields, self._attributes = None, None, None
         self._cells, self._problem = {}, "the mesh was made without an intersection plan"
 
     def __call__(self, geometry, plan):
@@ -58,7 +58,9 @@ class PanelListener:
             self._problem = self._unusable(geometry)
             if not self._problem:
                 self._attributes = attributes(self._project)
-                self._found, self._plan = find_panels(self._project, geometry, plan), plan
+                from anygeometry.plate_fields import plate_fields
+                self._fields = plate_fields(geometry, plan)
+                self._found = find_panels(self._project, geometry, plan, self._fields)
                 self._cells = {item.face_id: len(item.cells) for item in plan.arrangements}
         except Exception as error:          # noqa: BLE001
             self._found, self._problem = None, f"the panels could not be found: {type(error).__name__}: {error}"
@@ -84,16 +86,16 @@ class PanelListener:
             if not made and face in working.faces:
                 made = (face,)
             children[face] = made if len(made) == self._cells.get(face, 1) else ()
-        return _placed(self._found, children, self._plan, self._attributes)
+        return _placed(self._found, children, self._fields, self._attributes)
 
 
-def _placed(found, children, plan, known_attributes):
+def _placed(found, children, fields, known_attributes):
     faces, reasons = [], []
     for panel in found.panels:
         known = all(children.get(face) for face, _cell in panel.cells)
         faces.append(tuple(children[face][cell] for face, cell in panel.cells) if known else ())
         reasons.append("" if known else "the mesh divided the plate in another way than the plan")
-    return PreparedPanels(found.panels, tuple(faces), tuple(reasons), found.undivided, "", known_attributes, children, plan)
+    return PreparedPanels(found.panels, tuple(faces), tuple(reasons), found.undivided, "", known_attributes, children, fields)
 
 
 @dataclass(frozen=True)
@@ -105,20 +107,20 @@ class PreparedPanels:
     problem: str = ""
     attributes: tuple | None = field(default=None, compare=False, repr=False)
     children: dict = field(default_factory=dict, compare=False, repr=False)         # plate -> its prepared plates, one per cell
-    plan: object = field(default=None, compare=False, repr=False)
+    fields: object = field(default=None, compare=False, repr=False)               # of the plan: only that model at that revision gives them
 
     def __deepcopy__(self, memo):
         return self                         # immutable, and kept with the prepared model
 
     def current(self, project) -> PreparedPanels:
         """For the project as it is now.  The kept preparation has the right plates and cells, but sections may have changed."""
-        if self.problem or self.plan is None:
+        if self.problem or self.fields is None:
             return self
         now = attributes(project)
         if now == self.attributes:
             return self
         try:                                # the numbers of the plates are those of the project, see ``_unusable``
-            return _placed(find_panels(project, project.geometry, self.plan), self.children, self.plan, now)
+            return _placed(find_panels(project, project.geometry, None, self.fields), self.children, self.fields, now)
         except Exception as error:          # noqa: BLE001
             return PreparedPanels((), (), (), (), f"the panels could not be found again: {type(error).__name__}: {error}")
 

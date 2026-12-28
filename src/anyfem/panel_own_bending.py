@@ -18,6 +18,7 @@ A panel for which that cannot be done keeps its stress as it was solved, and its
 """
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from dataclasses import replace
 from types import SimpleNamespace
@@ -141,25 +142,51 @@ def _move(pressures, mesh, origin, span, across, holds, nodes):
     """Add the forces of the pressures at the ends of the stiffeners, and along the sides without one, to ``nodes``.
 
     The force of each triangle of an element is put in the middles of its sides, a third in each.  That gives the integral of the shares
-    exactly, because they are of the second degree.  On a side each force goes to the nodes before and after it.
+    exactly, because they are of the second degree.  On a side without a stiffener each force goes to the nodes before and after it: another
+    formula from each node to the next, so the triangle is cut there.
     """
+    cuts = np.unique(np.concatenate([held[0] for stiffener, held in holds if not stiffener] or [np.zeros(0)]))
     for element, value in pressures.items():
         corners = element_corners(mesh, element) - origin
         for at in range(1, len(corners) - 1):
-            triangle = corners[[0, at, at + 1]]
-            force = float(value) / 6 * np.cross(triangle[1] - triangle[0], triangle[2] - triangle[0])
-            middles = (triangle + triangle[[1, 2, 0]]) / 2
-            for along, beside in zip((middles @ span[0] / span[1]).tolist(), (middles @ across[0] / across[1]).tolist()):
-                for (stiffener, held), share in zip(holds, (1 - beside, beside)):
-                    if stiffener:
-                        nodes[held[0]] += share * (1 - along) * force
-                        nodes[held[1]] += share * along * force
-                        continue
-                    places, names = held
-                    next_ = min(max(int(np.searchsorted(places, along)), 1), len(names) - 1)
-                    part = (along - places[next_ - 1]) / (places[next_] - places[next_ - 1])
-                    nodes[names[next_ - 1]] += share * (1 - part) * force
-                    nodes[names[next_]] += share * part * force
+            for triangle in _cut(corners[[0, at, at + 1]], span[0] / span[1], cuts):
+                force = float(value) / 6 * np.cross(triangle[1] - triangle[0], triangle[2] - triangle[0])
+                middles = (triangle + triangle[[1, 2, 0]]) / 2
+                middle = float(triangle.mean(axis=0) @ span[0] / span[1])       # which two nodes: the same for the whole triangle
+                for along, beside in zip((middles @ span[0] / span[1]).tolist(), (middles @ across[0] / across[1]).tolist()):
+                    for (stiffener, held), share in zip(holds, (1 - beside, beside)):
+                        if stiffener:
+                            nodes[held[0]] += share * (1 - along) * force
+                            nodes[held[1]] += share * along * force
+                            continue
+                        places, names = held
+                        next_ = min(max(int(np.searchsorted(places, middle)), 1), len(names) - 1)
+                        part = (along - places[next_ - 1]) / (places[next_] - places[next_ - 1])
+                        nodes[names[next_ - 1]] += share * (1 - part) * force
+                        nodes[names[next_]] += share * part * force
+
+
+def _cut(triangle, direction, cuts):
+    """The triangle in triangles that have none of the places ``cuts`` along ``direction`` inside them."""
+    along = triangle @ direction
+    inside = cuts[(cuts > along.min() + 1e-9) & (cuts < along.max() - 1e-9)]
+    if not len(inside):
+        return [triangle]
+    rest, made = [(float(at), point) for at, point in zip(along, triangle)], []
+    for cut in (*inside.tolist(), math.inf):
+        before, after = [], []
+        for (at, point), (next_, other) in zip(rest, (*rest[1:], rest[0])):
+            if at <= cut:
+                before.append((at, point))
+            if at >= cut:
+                after.append((at, point))
+            if (at - cut) * (next_ - cut) < 0 and math.isfinite(cut):
+                between = (cut, point + (cut - at) / (next_ - at) * (other - point))
+                before.append(between)
+                after.append(between)
+        made += [np.array([before[0][1], before[at][1], before[at + 1][1]]) for at in range(1, len(before) - 1)]
+        rest = after
+    return made
 
 
 def _most(project, panel, frame, edges, direction) -> float:

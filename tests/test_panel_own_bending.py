@@ -9,7 +9,9 @@ import numpy as np
 import pytest
 from anygeometry import EntityRef
 from anyfem.model.attributes import LoadCase, Pressure, Support, WetPressure, WetSurface
-from anyfem.panel_buckling import MembraneOperator, check_panels, combined, own_bending_taken_out, panel_edges, panel_frames, solution_loads
+from anyfem.model.formulations import ShellFormulationPolicy
+from anyfem.panel_buckling import (MembraneOperator, OwnBending, check_panels, combined, own_bending_taken_out, panel_edges, panel_frames,
+                                   solution_loads)
 from anyfem.panel_mesh import element_corners, polygon_measures
 from anyfem.panel_own_bending import _move, moved_loads, stiffened_direction, without_own_bending
 from anyfem.solve.run import solve_linear_static_many
@@ -90,7 +92,7 @@ class Strips:
     def cleaned(self, operator, shapes, loads):
         """As the check uses them; ``own`` is what was taken out, ``whole`` the loads that the check gets."""
         self.whole = without_own_bending(operator, self.found, self.frames, shapes, loads, self.mesh)
-        after, self.own, self.left = own_bending_taken_out(self.whole)
+        after, self.own, self.change, self.left = own_bending_taken_out(self.whole)
         return after
 
     def strip(self, number):
@@ -203,7 +205,7 @@ def test_combinations_take_the_same_part():
     strips = Strips("simple")
     before, after = strips.without(strips.case("water", P), strips.case("more", 3 * P))
     factors = [[1., 0.], [1.5, -.5], [.25, .25]]
-    one, taken, left = own_bending_taken_out(combined(strips.whole, factors))
+    one, taken, _change, left = own_bending_taken_out(combined(strips.whole, factors))
     two = combined(before, factors)
     assert taken == pytest.approx(two.along - one.along, abs=1e-9) and taken[strips.inner, 1] == pytest.approx(0, abs=1e-6)
     assert taken[strips.inner, 0] == pytest.approx(theory(), rel=.05) and left[strips.inner].max() < 1e-9
@@ -329,3 +331,52 @@ def test_a_wet_surface_that_was_replaced_does_not_refuse_other_panels():
     after = solution_loads(operator, strips.found, strips.frames, shapes, strips.mesh)
     assert gone() is None and after.case_reasons == before.case_reasons
     assert results(strips, after)[0].use == results(strips, before)[0].use is not None
+
+
+@pytest.mark.parametrize("places", [(0., .5, 1.), (0., .1, .3, .35, 1.)])
+def test_the_share_of_a_side_has_a_new_formula_at_each_of_its_nodes(places):
+    """A triangle over several nodes of a side without a stiffener, against the sum over many points."""
+    count = len(places)
+    nodes = {0: (0, 0, 0), 1: (1, 0, 0), 2: (0, 1, 0), **{3 + at: (place, 1, 0) for at, place in enumerate(places)}}
+    found = shares(nodes, {}, {1: (0, 1, 2)}, {1: 1.}, [(True, (0, 1)), (False, (np.array(places), list(range(3, 3 + count))))])
+    x = (np.arange(200000) + .5) / 200000                                       # the strip of the triangle at x, over y from 0 to 1 - x
+    expected = [np.mean((1 - x) ** 2 / 2 * np.interp(x, places, np.eye(count)[at])) for at in range(count)]
+    assert [found[3 + at][2] for at in range(count)] == pytest.approx(expected, abs=1e-8)
+    if count == 3:
+        assert expected == pytest.approx(np.array([17, 14, 1]) / 192, abs=1e-8)
+
+
+def with_triangles(strips, number):
+    """Each element of this panel as two triangles."""
+    mesh, parts = strips.mesh, {}
+    for new, element in enumerate(strips.found.elements[number], max(mesh.quads) + 1000):
+        one, two, three, four = mesh.quads.pop(element)
+        mesh.tris[element], mesh.tris[new], parts[element] = (one, two, three), (one, three, four), new
+    all_of = lambda names: [name for element in names for name in ((element, parts[element]) if element in parts else (element,))]
+    for key in ("elements_of_face", "elements_of_sheet"):
+        setattr(mesh, key, {face: all_of(names) for face, names in getattr(mesh, key).items()})
+    strips.found = replace(strips.found, elements=tuple(tuple(all_of(names)) for names in strips.found.elements))
+
+
+def test_a_dry_panel_whose_change_of_stress_is_not_known_keeps_its_compression_too():
+    strips = Strips("simple", count=4, order="linear")
+    strips.project.shell_formulation_policy = ShellFormulationPolicy.qualified_q4_only()
+    wet, dry = strips.inner
+    with_triangles(strips, dry)
+    before, after = strips.without(of_case(strips, wet, pressure=150 * P))
+    assert before.along[dry, 0] > 50 and np.isnan(before.slopes[0, :, dry, 0]).any()
+    assert after.along[dry, 0] == pytest.approx(before.along[dry, 0], rel=1e-9) and strips.left[dry, 0] > 50
+    given, found = (check_panels(strips.project, strips.found, strips.frames, loads, variation=False)[dry][0] for loads in (before, strips.whole))
+    assert found.use == pytest.approx(given.use, rel=1e-9) and any("on other panels stays" in note for note in found.notes)
+
+
+def test_a_change_that_is_taken_out_is_reported_without_a_mean():
+    strips = Strips("simple", count=4)
+    before, _after = strips.without(strips.case("floor", P))
+    wet, nothing = strips.inner[0], np.zeros_like(before.along)
+    slopes = np.zeros_like(before.slopes)
+    slopes[0, 0, wet, 0] = 20.
+    own = OwnBending(nothing, slopes[0].copy(), np.zeros(len(nothing), bool), np.full(len(nothing), 1000.))
+    loads = replace(before, along=nothing, across=nothing, shear=nothing, beyond=nothing, slopes=slopes, own=own)
+    found = check_panels(strips.project, strips.found, strips.frames, loads)[wet][0]
+    assert found.own_bending == 0 and any("+0.0 MPa" in note and "10.0 MPa" in note and "is taken out" in note for note in found.notes)
