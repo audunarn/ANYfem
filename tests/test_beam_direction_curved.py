@@ -215,6 +215,62 @@ def test_a_curved_bar_that_lies_on_no_plate_is_as_before(y, on_plate):
     np.testing.assert_allclose(_web(project, line), g.face_normal(face, .5, .5) if on_plate else (0., 1., 0.), atol=1e-12)
 
 
+def _flat(g, points):
+    points = [np.asarray(point, dtype=float) for point in points]
+    return g.add_face(g.add_polyline(g.add_points(points), close=True),
+                      surface=Plane(points[0], points[1] - points[0], points[3] - points[0]))
+
+
+@pytest.mark.parametrize("cuts", [(-2., -.2, .2, 2.), (-2., 0., 2.), (-2., -.02, .02, 2.)])
+def test_a_curved_bar_over_joints_between_plates_finds_the_plate_at_its_middle(cuts):
+    project = _project()
+    g = project.geometry
+    _flat(g, [(-2., 0., -2.), (2., 0., -2.), (2., 0., 2.), (-2., 0., 2.)])          # through the middle between the ends
+    for low, high in zip(cuts, cuts[1:]):
+        y = .85 if low < 0. < high else -.1                                          # not under the middle between the ends
+        _flat(g, [(low, y, 0.), (high, y, 0.), (high, 2., 0.), (low, 2., 0.)])
+    line = g.add_curve(g.add_point(1., 0., 0.), g.add_point(-1., 0., 0.),
+                       EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 0., math.pi))
+    project.assign_beam(line, "bar")
+    np.testing.assert_allclose(np.abs(_web(project, line)), (0., 0., 1.), atol=1e-12)
+
+
+def test_a_plate_crossed_three_times_is_not_the_plate_of_the_bar():
+    """x(t) = (t - .2)(t - .5)(t - .65), y(t) = 2 t - 1, z(t) = 4 t (1 - t): the bar crosses x = 0 at those three places."""
+    project = _project()
+    g = project.geometry
+    _flat(g, [(0., -2., -2.), (0., 2., -2.), (0., 2., 2.), (0., -2., 2.)])
+    under = _flat(g, [(-2., -2., 0.), (2., -2., 0.), (2., 2., 0.), (-2., 2., 0.)])
+
+    def x(t):
+        return (t - .2) * (t - .5) * (t - .65)
+
+    ends, slopes = (x(0.), x(1.)), (.2 * .5 + .2 * .65 + .5 * .65, .8 * .5 + .8 * .35 + .5 * .35)
+    controls = ((ends[0], -1., 0.), (ends[0] + slopes[0] / 3., -1. / 3., 4. / 3.), (ends[1] - slopes[1] / 3., 1. / 3., 4. / 3.),
+                (ends[1], 1., 0.))
+    line = g.add_curve(g.add_point(*controls[0]), g.add_point(*controls[-1]), NurbsCurve(3, (0.,) * 4 + (1.,) * 4, controls))
+    np.testing.assert_allclose(g.sample_edge(line, np.array([.2, .5, .65]))[:, 0], 0., atol=1e-12)
+    project.assign_beam(line, "bar")
+    normal, axis = g.face_normal(under, .5, .5), np.subtract(controls[-1], controls[0])
+    across = normal - float(normal @ axis) / float(axis @ axis) * axis
+    np.testing.assert_allclose(_web(project, line), across / float(np.linalg.norm(across)), atol=1e-9)
+
+
+@pytest.mark.parametrize("angle", [60., 90.])
+def test_a_curved_bar_that_leaves_a_curved_plate_takes_the_direction_where_that_plate_was_found(angle):
+    """The bar bulges out of the cylinder between two points above each other; its own middle is beside the plate."""
+    project, _face, _edges = _half_cylinder()
+    g = project.geometry
+    out = np.array([math.cos(math.radians(angle)), math.sin(math.radians(angle)), 0.])
+    side = .3 * out + np.array([-out[1], out[0], 0.])
+    middle = R * out + np.array([0., 0., .5 * HEIGHT])
+    ends = [middle - np.array([0., 0., 1.]), middle + np.array([0., 0., 1.])]
+    line = g.add_curve(g.add_point(*ends[0]), g.add_point(*ends[1]), EllipticArc(tuple(middle), (0., 0., -1.), tuple(side), 0., math.pi))
+    project.assign_beam(line, "bar")
+    web = _web(project, line)
+    np.testing.assert_allclose(np.abs(web @ out), 1., atol=1e-9)
+
+
 def test_a_flat_plate_needs_no_search_for_the_place_of_the_beam(monkeypatch):
     """The mesh drawing asks for the direction once per beam element, so flat plates must stay quick."""
     project = _project()

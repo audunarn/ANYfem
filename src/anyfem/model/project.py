@@ -1559,10 +1559,10 @@ class Project:
     def beam_edges(self) -> List[int]:
         return sorted(self.edge_sections)
 
-    def _beam_attached_face_ids(
+    def _beam_attached_faces(
         self, edge_id: int, samples: Any, near: Any = None
-    ) -> tuple[int, ...]:
-        """Faces that define a beam's section frame (first one wins).
+    ) -> tuple[tuple[int, ...], Any]:
+        """Faces that define a beam's section frame (first one wins), and where they were found if not at the middle of the line.
 
         Faces that use the line come first (sorted); a line that is not part
         of any face topology takes the faces its midpoint lies on within the
@@ -1570,18 +1570,18 @@ class Project:
         for a point: all that can hold it, so that the answer, where the full
         search has one, is the same.
 
-        A curved line first takes the faces it lies on: those that hold its
-        own middle and at least half of the other points tried, the one with
-        the most points first. A face that only touches or crosses it is not
-        one of them. If there are none, the middle of the straight line
-        between its ends decides, as for a straight line.
+        A curved line takes the faces it follows at its own middle: those that
+        also hold a point of it close by, on one side at least (a joint
+        between two faces may be there). A face that only touches or crosses
+        the line there is not one of them. If there are none, the middle of
+        the straight line between its ends decides, and is returned.
         """
 
         import numpy as np
 
         face_ids = tuple(sorted(self.geometry.faces_using_edge(int(edge_id))))
         if face_ids:
-            return face_ids
+            return face_ids, None
 
         def held(point: Any, faces: Any) -> list[int]:
             attached: list[int] = []
@@ -1609,18 +1609,16 @@ class Project:
         def nearby(point: Any) -> Any:
             return self.geometry.faces if near is None else near(point)
 
-        if type(self.geometry.edges[int(edge_id)].curve) is not Straight:
-            middle, *others = np.asarray(
-                self.geometry.sample_edge(int(edge_id), np.asarray((0.5, 0.2, 0.35, 0.65, 0.8))), dtype=float)
-            count = dict.fromkeys(held(middle, nearby(middle)), 0)
-            for point in others if count else ():
-                for face_id in held(point, count):
-                    count[face_id] += 1
-            lying = [face_id for face_id in count if 2 * count[face_id] >= len(others)]
-            if lying:
-                return tuple(sorted(lying, key=lambda face_id: (-count[face_id], face_id)))
         midpoint = 0.5 * (samples[0] + samples[-1])
-        return tuple(held(midpoint, nearby(midpoint)))
+        if type(self.geometry.edges[int(edge_id)].curve) is Straight:
+            return tuple(held(midpoint, nearby(midpoint))), None
+        middle, before, after = np.asarray(
+            self.geometry.sample_edge(int(edge_id), np.asarray((0.5, 0.495, 0.505))), dtype=float)
+        faces = held(middle, nearby(middle))
+        followed = {*held(before, faces), *held(after, faces)} if faces else ()
+        if followed:
+            return tuple(sorted(followed)), None
+        return tuple(held(midpoint, nearby(midpoint))), midpoint
 
     def _beam_middle(self, edge_id: int, samples: Any) -> Any:
         """The point in the middle of a beam line; ``samples`` starts and ends with its ends."""
@@ -1631,8 +1629,8 @@ class Project:
             return 0.5 * (samples[0] + samples[-1])
         return np.asarray(self.geometry.sample_edge(edge_id, np.asarray((0.5,))), dtype=float)[0]
 
-    def _beam_plate_normal(self, face_id: int, edge_id: int, samples: Any) -> Any:
-        """Unit normal of a plate at the middle of a beam line on it.
+    def _beam_plate_normal(self, face_id: int, edge_id: int, samples: Any, point: Any = None) -> Any:
+        """Unit normal of a plate at the middle of a beam line on it, or at a point of the plate.
 
         Where it is that of the middle of the plate's surface, as on every flat plate, the answer is that one, to the last bit.
         """
@@ -1646,12 +1644,20 @@ class Project:
         if _is_flat(geometry, face, surface):
             return centre
         try:
-            normal = self._plate_normal_at_line(face_id, edge_id, None)
+            if point is None:
+                normal = self._plate_normal_at_line(face_id, edge_id, None)
+            else:
+                try:
+                    uv = geometry.face_local_uv(face_id, point)
+                    normal = np.asarray(geometry.face_normal_many(face_id, [uv])[0], dtype=float)
+                except (GeometryError, AttributeError, TypeError, ValueError) as error:
+                    raise ProjectError(str(error)) from error
             # The centre has rounding of its own, so the two are compared as calculated in one way.
             same = np.asarray(geometry.face_normal_many(face_id, [(0.5, 0.5)])[0], dtype=float)
         except ProjectError:
             try:        # a surface without local coordinates of a point can still have a nearest one
-                _point, uv, _distance = geometry.project_to_face(face_id, self._beam_middle(edge_id, samples))
+                _point, uv, _distance = geometry.project_to_face(
+                    face_id, self._beam_middle(edge_id, samples) if point is None else point)
                 normal, same = np.asarray(geometry.face_normal(face_id, *uv), dtype=float), centre
             except (GeometryError, AttributeError, TypeError, ValueError) as error:
                 raise ProjectError(
@@ -1702,9 +1708,9 @@ class Project:
         if section.web_direction is not None:
             local_z = np.asarray(section.web_direction, dtype=float)
         else:
-            face_ids = self._beam_attached_face_ids(int(edge_id), samples, near)
+            face_ids, point = self._beam_attached_faces(int(edge_id), samples, near)
             if face_ids:
-                local_z = self._beam_plate_normal(face_ids[0], int(edge_id), samples)
+                local_z = self._beam_plate_normal(face_ids[0], int(edge_id), samples, point)
             else:
                 # A free beam still needs a stable frame. Choose the global
                 # direction least parallel to its axis.

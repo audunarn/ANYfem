@@ -66,7 +66,7 @@ def test_the_pieces_of_a_ring_and_of_a_stiffener_share_their_nodes():
             skin = mesh.nodes_of_edge[edge][end]
             np.testing.assert_allclose(mesh.nodes[skin], g.vertices[vertex].position, atol=1e-9)
             joints.setdefault((name.startswith("Ring"), vertex), []).append((skin, stood[end]))
-    assert all(len(nodes) == 2 for (ring, _vertex), nodes in joints.items() if ring)
+    assert [len(nodes) for (ring, _vertex), nodes in joints.items() if ring] == [2] * 24
     assert sorted(len(nodes) for (ring, _vertex), nodes in joints.items() if not ring) == [1] * 16 + [2] * 8
     assert all(len(set(nodes)) == 1 for nodes in joints.values())
 
