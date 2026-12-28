@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Panels view: a flat rectangular field with rectangular openings (sharp or rounded corners, with or without flat bars) is now divided
+  into the rectangles around the openings, instead of being one panel that is refused with "an opening". The edges of an opening are
+  extended along the stiffeners, or else along the longer side of the field. Each new panel shows its own size, sides and reasons, and can
+  be clicked. They are all refused, as "beside an opening": there is no rule for checking them yet. A free edge of the
+  opening is named as well, on any side. A beam that lies along the side of a panel does not end inside it. In the 15 m barge, the 6 bulkhead
+  fields with an opening become 24 panels, which gives 272 panels instead of 254; 248 are ready, as before. A field with round, oblique
+  or other openings stays one panel, and now says why it is not divided.
+- Fixed (wrong answer): a panel could be ready for a check although a beam without a section lies on its side, when that beam has an edge
+  of the model of its own there, beside the edge of the plate with another beam on it, or when another plate stands on the same line. Such
+  a panel is unclear. The side of a panel names all beams there, also those along another plate.
+- Panels view: a point where both a beam and a plate touch a panel is named for both. A line beside a field with an opening is drawn once.
+- Fixed: pointing at a panel beside a seam that differs between its two plates gave an error instead of the description.
 - ANYfem no longer crashes at startup when the saved window layout is from before the View toolbar was added (seen with a
   maximized window). Such a layout is not restored: panels and toolbars start in their default places once, and the window keeps
   its saved size.
@@ -16,6 +28,19 @@
 - Panels view in Model, before meshing: the plate panels between the lines where plates and beams meet a plate, coloured by whether a
   check of a simple rectangular panel could use them (ready, refused or unclear). Click a panel for its size, sides and reasons. The
   panels come from the calculation of the Intersections view and follow its switch and button. No buckling is calculated.
+- Pin ANYmesher 44c8a87 (ANYmesher #63). A model that Automatic refuses because the repair of the triangles failed ("bounded
+  qualified-S3 repair did not satisfy the admission contract") is usually refused sooner: the direction of every plate element is then
+  not checked first. In the models tried, pipes and cones cut by plates gained most: 25 s instead of 269 s, 41 s instead of 512 s, 103 s
+  instead of 699 s and 129 s instead of 341 s (each run once with each version, on a busy PC). Quad-first still makes that check, and so
+  does Automatic with refined panels where the refusal decides whether it tries again. Where the check is left out and a plate element
+  also has a direction that cannot be determined, the refusal names the triangle repair and not that element. In 39 model setups
+  compared, the 12 that give a mesh give the same mesh, and the 27 that are refused are refused for the same reason.
+- Pin ANYgeometry 9a0c228 (ANYgeometry #156-#160). The Panels view now takes the fields of the plates, and their division around openings,
+  from ANYgeometry instead of code of its own. Some answers change in ANYgeometry: flat plates in one plane that share only a part of an
+  edge are connected along all of it, also in turned models, where a part of the joint could be missing without a message; a hole of a
+  flat plate that is cut by a NURBS plate goes to the right piece; and a NURBS plate with beams on its edges can be prepared.
+  In the three barges and the floating tripod the Intersections view is identical, and so are the panels, but for those with openings and
+  for 240 joints between curved plates of the tripod, which are straight within the tolerance and are now drawn once instead of twice.
 - Pin ANYgeometry 791d282 (ANYgeometry #155). The Intersections view now also draws where a warped four-point plate crosses a flat plate
   or a straight beam, and where a NURBS plate crosses a flat plate; before, such a pair was only named as not calculated. These lines
   and points are approximate and can be incomplete. Such a line is dashed and such a point is a small cross (a very short line has both), and the legend names the pairs

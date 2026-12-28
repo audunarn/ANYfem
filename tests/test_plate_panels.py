@@ -6,6 +6,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from anygeometry import OrientedEdge, Plane
+from anygeometry.operations import trim_face
 from anyfem import Project, steel
 from anyfem.commands import NeutralTrimHole
 from anyfem.model.sections import BeamSection, PlateSection
@@ -225,7 +227,7 @@ def test_other_shapes_are_refused(start, end, shape, reason):
 def test_an_opening_is_refused_and_not_filled():
     p = model(); face = plate(p, DECK); supported(p); NeutralTrimHole(face, (2, 1, 0), .5).do(p)
     found = panels(p); panel, = of(found, face)
-    assert panel.openings == 1 and set(panel.refused) == {"an opening", "a free edge"}
+    assert panel.openings == 1 and panel.refused == ("an opening", "an opening that is not a rectangle along its sides", "a free edge")
     index = found.panels.index(panel)
     assert area(found, index) == pytest.approx(8 - np.pi / 4, rel=2e-3)
     assert panel_at(found, (2, 1, 5), (0, 0, -1), lambda number, *_place: number == face) is None
@@ -364,16 +366,6 @@ def test_two_lines_of_the_plan_from_one_point_are_two_beams():
     assert roles(found, high) == {"girder"} and roles(found, low) == {"stiffener"}
 
 
-def test_far_points_do_not_join_near_ones():
-    from anyfem.plate_panels import same_places
-    near = [(0., 0., 0.), (4e-7, 0., 0.), (5e-8, 0., 0.)]
-    bridge = [(index * 8e-8, 50., index * 8e-8) for index in range(6)]
-    one, two, same, *_rest = same_places(near + bridge, 1e-7)
-    assert one == same != two
-    apart = [(x * 9e-8, y * 9e-8, 0.) for x, y in ((0, 1), (1, 3), (2, 0), (3, 2))]     # every two differ in x or y
-    assert len(set(same_places(apart, 1e-7))) == 4
-
-
 def test_beams_that_run_together_may_cross_elsewhere():
     p = model(); g = p.geometry; plate(p, DECK); a, b, c, d, e, f = points(
         p, ((0, 1, 0), (1, 1, 0), (2, 1.5, 0), (3, .5, 0), (2, .5, 0), (3, 1.5, 0)))
@@ -433,14 +425,23 @@ def test_a_beam_along_a_small_knuckle_holds_the_panel():
 
 
 def test_a_special_contact_concerns_only_its_own_plates():
-    from types import SimpleNamespace
+    from anygeometry import plan_intersections
+    from anygeometry.batch_intersections import _InteriorContactPlan
     from anygeometry.r4_skew_incidence import SkewContact
     from anyfem.plate_panels import find_panels
     p = model(); face, other = plate(p, DECK), plate(p, tuple((x + 9, y, z) for x, y, z in DECK)); supported(p)
     contact = SkewContact((other, 99), 0, (), (), (), ())
-    plan = SimpleNamespace(arrangements=(), contacts=(), face_contacts=(), skew_contacts=(contact,))
+    plan = plan_intersections(p.geometry, [p.geometry.handle("face", number) for number in p.geometry.faces], policy="connect")
+    plan = _InteriorContactPlan(**{name: getattr(plan, name) for name in plan.__dataclass_fields__}, skew_contacts=(contact,))
     found = find_panels(p, p.geometry, plan)
     assert [bool(panel.unclear) for panel in of(found, face) + of(found, other)] == [False, True]
+
+
+def test_every_doubt_of_anygeometry_has_a_reason():
+    import re
+    from anygeometry import plate_fields
+    from anyfem.plate_panels import DOUBTS
+    assert set(DOUBTS) == set(re.findall(r"^``(\w+)``  ", plate_fields.__doc__, re.M))
 
 
 def test_the_web_direction_of_a_beam_is_that_of_the_model():
@@ -695,14 +696,12 @@ def test_no_plate_is_ready_where_a_freely_curved_one_can_bulge_through_it(monkey
 
 def test_no_plate_with_an_approximate_crossing_is_ready(monkeypatch):
     import anygeometry
-    from types import SimpleNamespace
     survey = anygeometry.survey_intersections
     p = model(); freely_curved(p, 50.); face, other = plate(p, DECK), plate(p, tuple((x + 9, y, z) for x, y, z in DECK))
     supported(p); supported(p, tuple((x + 9, y, z) for x, y, z in DECK))
 
     def approximate(*args, **options):
-        found = survey(*args, **options); names = {name: getattr(found, name) for name in found.__dataclass_fields__}
-        return SimpleNamespace(**names | {"approximate": (SimpleNamespace(operands=(("face", face), ("face", 99)), reason="NURBS"),)})
+        return replace(survey(*args, **options), approximate=(anygeometry.RefusedIntersection((("face", face), ("face", 99)), "NURBS"),))
     assert {panel.status for panel in of(geometry_intersections(p).panels, face)} == {"ready"}
     monkeypatch.setattr(anygeometry, "survey_intersections", approximate); found = geometry_intersections(p).panels
     assert {panel.unclear for panel in of(found, face)} == {("crossings of this plate that are only approximate",)}
@@ -799,11 +798,424 @@ def test_the_text_names_the_sides_and_the_reasons():
     assert "rectangle" in text and "stiffener (stiffener)" in text and "girder (girder)" in text and "Refused: a free edge" in text
 
 
+# ---------------------------------------------------------------------- openings
+BESIDE = "beside an opening"
+WAYS = {"flat": ((0, 0, 0), (1, 0, 0), (0, 1, 0)), "vertical": ((5, -3, 1), (0, 1, 0), (0, 0, 1)),
+        "rotated": ((30.1, -7.3, 2.7), (2 / 3, 2 / 3, 1 / 3), (-2 / 3, 1 / 3, 2 / 3))}
+
+
+def on(way):
+    """Places of the drawing plane of a field in the model, square to it with ``z``."""
+    origin, one, two = (np.array(item, dtype=float) for item in WAYS[way])
+    return lambda x, y, z=0.: tuple((origin + x * one + y * two + z * np.cross(one, two)).tolist())
+
+
+def field(p, at=on("flat"), length=4., width=2., held=("plate",) * 4):
+    ring = ((0, 0), (length, 0), (length, width), (0, width)); face = plate(p, [at(*place) for place in ring])
+    for (a, b), kind in zip(zip(ring, ring[1:] + ring[:1]), held):
+        if kind == "plate":
+            plate(p, (at(*a), at(*b), at(*b, -1), at(*a, -1)))
+        elif kind:
+            beam(p, at(*a), at(*b), kind)
+    return face
+
+
+def cut(p, face, *openings, at=on("flat"), bar=None):
+    """Openings ``(x, y, width, height, radius)`` from their corner; the edges of each, first its left one and then clockwise."""
+    g, made = p.geometry, []
+    for x, y, wide, high, r in openings:
+        x2, y2, k = x + wide, y + high, r * (1 - .5 ** .5)
+        ring = (((x, y + r), (x, y2 - r)), ((x, y2 - r), (x + k, y2 - k), (x + r, y2)), ((x + r, y2), (x2 - r, y2)),
+                ((x2 - r, y2), (x2 - k, y2 - k), (x2, y2 - r)), ((x2, y2 - r), (x2, y + r)), ((x2, y + r), (x2 - k, y + k), (x2 - r, y)),
+                ((x2 - r, y), (x + r, y)), ((x + r, y), (x + k, y + k), (x, y + r)))
+        made.append([(g.add_line if len(step) == 2 else g.add_arc)(*points(p, [at(*place) for place in step]))
+                     for step in ring if r or len(step) == 2])
+    trim_face(g, face, [[OrientedEdge(edge, True) for edge in loop] for loop in made])
+    for edge in (edge for loop in made for edge in loop if bar):
+        g.add_member((edge,)); p.edge_sections[edge] = bar
+    return made
+
+
+def beside(found, face, void):
+    """The parts of a field round its openings, after what holds for every such field."""
+    parts = of(found, face)
+    for panel in parts:
+        assert panel.shape == "rectangle" and panel.openings == 0 and panel.status != "ready" and BESIDE in panel.refused
+        assert len(panel.sides) == 4 and "an opening" not in panel.refused and any("open" in side.kinds for side in panel.sides)
+        assert sorted(round(side.length, 9) for side in panel.sides) == sorted([round(panel.length, 9), round(panel.width, 9)] * 2)
+        assert all(np.allclose(a.end, b.start, rtol=0., atol=1e-9) for a, b in zip(panel.sides, panel.sides[1:] + panel.sides[:1]))
+    whole = sum(area(found, index) for index, panel in enumerate(found.panels) if panel in parts)
+    assert whole == pytest.approx(void, rel=1e-3)
+    return parts
+
+
+def pairs(parts):
+    return sorted((round(panel.length, 9), round(panel.width, 9)) for panel in parts)
+
+
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("radius", [0., .25])
+@pytest.mark.parametrize("bar", [None, "flat"])
+def test_a_field_with_an_opening_is_four_rectangles(way, radius, bar):
+    p, at = model(), on(way); face = field(p, at); edges, = cut(p, face, (1, .5, 1.5, .8, radius), at=at, bar=bar)
+    found = panels(p); parts = beside(found, face, 8 - 1.5 * .8 + (4 - np.pi) * radius ** 2)
+    assert pairs(parts) == [(1., .8), (1.5, .8), (4., .5), (4., .7)]
+    for panel in parts:
+        assert (panel.thickness, panel.material, panel.unclear) == (.012, "S355", ())
+        assert panel.refused == ((BESIDE,) if bar else (BESIDE, "a free edge"))
+        long, short = ([side for side in panel.sides if abs(side.length - size) < 1e-9] for size in (panel.length, panel.width))
+        if panel.length == pytest.approx(4.):
+            kinds = sorted(side.kinds for side in long)
+            assert kinds == ([("beam", "open"), ("plate",)] if bar else [("free", "open"), ("plate",)])
+            mine, = (side for side in long if "open" in side.kinds)
+            assert len(mine.beams) == ((3 if radius else 1) if bar else 0)          # with the bars round the corners
+        else:                                               # the edge of the opening is a short side, but no end of the plate
+            assert [side.kinds for side in long] == [("open",)] * 2
+            assert sorted(side.kinds for side in short) == [("beam",) if bar else ("free",), ("plate",)]
+            assert {edge for side in panel.sides for edge in side.beams} <= set(edges)
+
+
+def test_each_part_is_picked_and_filled_on_its_own():
+    p = model(); face = field(p); cut(p, face, (1, .5, 1.5, .8, .25)); found = panels(p)
+    pick = lambda x, y: panel_at(found, (x, y, 5), (0, 0, -1), lambda number, *_place: number == face)      # noqa: E731
+    size = lambda x, y: tuple(round(value, 9) for value in (                                                # noqa: E731
+        found.panels[pick(x, y)[1]].length, found.panels[pick(x, y)[1]].width))
+    for x, beyond in ((.5, (1., .8)), (3, (1.5, .8))):                      # both sides of both lines, left and right of the opening
+        assert (size(x, .499), size(x, .501), size(x, 1.299), size(x, 1.301)) == ((4., .5), beyond, beyond, (4., .7))
+    assert pick(1.75, .9) is None and pick(1.1, .6) is None and pick(1.75, .501) is None and pick(1.001, .9) is None
+    for x, y, strip in ((1.02, .52, .5), (2.48, .52, .5), (1.02, 1.28, .7), (2.48, 1.28, .7)):
+        assert size(x, y) == (4., strip)                                    # the plate in a rounded corner is drawn with the strip
+
+
+def test_a_new_line_is_drawn_and_named():
+    from anyfem.presentation.panels import LINE_LOOKS
+    p = model(); face = field(p); cut(p, face, (1, .5, 1.5, .8, .25), bar="flat"); found = panels(p)
+    lines = [line for line, kind in zip(found.lines(), found.line_kinds) if kind == "open"]
+    along = [line for line in lines if abs(line[0, 1] - line[-1, 1]) < 1e-9]
+    assert "open" in dict((kind, text) for kind, text, *_ in LINE_LOOKS) and "unclear" not in found.line_kinds
+    assert sum(np.ptp(line[:, 0]) for line in along) == pytest.approx(2 * (4 - 1.5))       # and across, over the corners:
+    assert sum(np.ptp(line[:, 1]) for line in lines) == pytest.approx(4 * .25) and len(lines) == 8
+    assert sum(kind == "stiffener" or kind == "beam" for kind in found.line_kinds) == 8     # the bars, where they are
+    panel = next(panel for panel in of(found, face) if panel.length > 3 and panel.width > .6); text = describe_panel(panel, p)
+    assert "rectangle 4 m x 0.7 m" in text and "beam (flat), open to the panel beside it" in text and "Refused: beside an opening" in text
+    panel = next(panel for panel in of(found, face) if panel.width > .75); assert ", 1 m: open to the panel beside it" in describe_panel(panel, p)
+
+
+@pytest.mark.parametrize("lean, wanted", [(.5, [(1.5, .5), (1.5, .7), (2., 1.), (2., 1.5)]), (.2, [(1., .8), (1.5, .8), (4., .5), (4., .7)])])
+def test_the_lines_go_along_the_beams_only_between_real_plates(lean, wanted):
+    """The other two sides are knuckles of 27 and of 11 degrees; with small ones the lines go along the longer side."""
+    p = model(); face = field(p, held=(None, "stiffener", None, "stiffener")); cut(p, face, (1, .5, 1.5, .8, 0.))
+    for y, out in ((0, -1), (2, 3)):
+        plate(p, ((0, y, 0), (4, y, 0), (4, out, -lean), (0, out, -lean)))
+    assert pairs(beside(panels(p), face, 8 - 1.2)) == wanted
+
+
+def test_a_part_between_two_openings_has_the_edges_of_both():
+    p = model(); face = field(p); _bare, edges = cut(p, face, (.5, .5, 1, .5, 0.), (2.5, .3, 1, 1.4, .2))
+    for edge in edges:
+        p.geometry.add_member((edge,)); p.edge_sections[edge] = "flat"
+    middle, = (panel for panel in of(panels(p), face) if pairs([panel]) == [(1., .5)])
+    assert sorted(side.kinds for side in middle.sides) == [("beam",), ("free",), ("open",), ("open",)] and middle.refused == (BESIDE, "a free edge")
+
+
+@pytest.mark.parametrize("bar", [None, "flat"])
+def test_a_plate_that_fills_an_opening_leaves_none_unless_there_is_a_beam_round_it(bar):
+    """In the same plane and of one thickness: a bare seam is no dividing line."""
+    p = model(); face = field(p); edges, = cut(p, face, (1, .5, 1.5, .8, 0.), bar=bar); insert = p.geometry.add_face(edges)
+    p.face_sections[insert] = p.face_sections[face]; found = panels(p); parts = of(found, face)
+    if bar is None:
+        panel, = parts; assert (panel.status, panel.openings, pairs(parts)) == ("ready", 0, [(4., 2.)])
+        assert {owner for owner, _cell in panel.cells} == {face, insert}
+    else:
+        beside(found, face, 8 - 1.2); assert pairs(parts) == [(1., .8), (1.5, .8), (4., .5), (4., .7)] and pairs(of(found, insert)) == [(1.5, .8)]
+
+
+def test_a_free_end_of_the_plate_is_still_an_end_beside_an_opening():
+    p = model(); face = field(p, held=("plate", None, "plate", "plate")); cut(p, face, (1, .5, 1.5, .8, 0.), bar="flat")
+    parts = beside(panels(p), face, 8 - 1.2); right, = (panel for panel in parts if pairs([panel]) == [(1.5, .8)])
+    assert sorted(side.kinds for side in right.sides) == [("beam",), ("free",), ("open",), ("open",)] and right.refused == (BESIDE,)
+
+
+def round_opening(p, face):
+    NeutralTrimHole(face, (2, 1, 0), .5).do(p)
+
+
+def with_a_beam(*ends):
+    def made(p, face):
+        cut(p, face, (1, .5, 1.5, .8, .25)); beam(p, *ends)
+    return made
+
+
+@pytest.mark.parametrize("opening", [round_opening, with_a_beam((2.5, .9, 0), (3.5, .9, 0))])
+def test_any_other_opening_stays_one_panel(opening):
+    """Which openings that are is for ``anygeometry.plate_openings``, and tested there."""
+    p = model(); face = field(p); opening(p, face); found = panels(p); panel, = of(found, face)
+    assert panel.openings >= 1 and "an opening" in panel.refused and BESIDE not in panel.refused and panel.shape == "rectangle"
+    assert "open" not in found.line_kinds and "open" not in {kind for side in panel.sides for kind in side.kinds}
+
+
+@pytest.mark.parametrize("start, end, sizes_there", [
+    ((3, 1, 0), (3.5, 1.1, 0), [(1.5, .8)]), ((3, 1, 0), (3.5, 1.6, 0), [(1.5, .8), (4., .7)]),        # within one, and over a line
+    ((3, 1.3, 0), (3.5, 1.3, 0), []), ((3, 0, 0), (3, .3, 0), [(4., .5)])])                              # on a new line; from the outline
+def test_a_beam_that_ends_inside_is_reported_where_it_lies(start, end, sizes_there):
+    p = model(); face = field(p); cut(p, face, (1, .5, 1.5, .8, .25)); beam(p, start, end)
+    parts = beside(panels(p), face, 8 - 1.2 + (4 - np.pi) * .0625)
+    assert len(parts) == 4 and pairs([panel for panel in parts if "a beam that ends inside" in panel.refused]) == sizes_there
+    on_a_side = [panel for panel in parts if any({"beam", "open"} <= set(side.kinds) for side in panel.sides)]
+    assert pairs(on_a_side) == ([] if sizes_there else [(1.5, .8), (4., .7)])                           # it lies on their side, in neither
+
+
+@pytest.mark.parametrize("place, radius, sizes_there", [
+    ((3, 1), .25, [(1.5, .8)]), ((3, .5), 0., [(1.5, .8), (4., .5)]), ((1.03, .53), .25, [(4., .5)])])  # the last in a rounded corner
+def test_a_point_inside_is_reported_where_it_lies(place, radius, sizes_there):
+    p = model(); face = field(p); cut(p, face, (1, .5, 1.5, .8, radius)); beam(p, (*place, 0), (*place, -.5))
+    parts = beside(panels(p), face, 8 - 1.2 + (4 - np.pi) * radius ** 2)
+    assert len(parts) == 4 and pairs([panel for panel in parts if "a beam that meets it in a point" in panel.refused]) == sizes_there
+
+
+def halves(p, seam, section):
+    """The 4 x 2 m field with the opening (1, .5) to (2.5, 1.3), corners of .25 m, of two plates that meet at ``x = seam``."""
+    g, edges, faces = p.geometry, {}, []
+    def edge(*step):
+        ends = points(p, [(*place, 0) for place in step]); key = frozenset((ends[0], ends[-1]))
+        if key not in edges:
+            edges[key] = (g.add_line if len(ends) == 2 else g.add_arc)(*ends)
+        return edges[key]
+    k = .25 * (1 - .5 ** .5); deep = .25 - (.0625 - (1.25 - seam) ** 2) ** .5 if seam < 1.25 else 0.     # of the corner, at the seam
+    low, high = (seam, .5 + deep), (seam, 1.3 - deep)
+    mid = lambda angle, y: (1.25 + .25 * np.cos(angle), y + .25 * np.sin(angle))                             # noqa: E731
+    if deep:                                                                # the seam ends in both corners on the left
+        a = np.arctan2(.25 - deep, seam - 1.25)                             # angle of the end of the seam, from the middle of the upper one
+        left = [((1, .75), (1, 1.05)), ((1, 1.05), mid((np.pi + a) / 2, 1.05), high)], [(low, mid(-(np.pi + a) / 2, .75), (1, .75))]
+        right = [(high, mid((a + np.pi / 2) / 2, 1.05), (1.25, 1.3)), ((1.25, 1.3), (2.25, 1.3))], [
+            ((2.25, .5), (1.25, .5)), ((1.25, .5), mid(-(a + np.pi / 2) / 2, .75), low)]
+    else:
+        left = [((1, .75), (1, 1.05)), ((1, 1.05), (1 + k, 1.3 - k), (1.25, 1.3)), ((1.25, 1.3), high)], [
+            (low, (1.25, .5)), ((1.25, .5), (1 + k, .5 + k), (1, .75))]
+        right = [(high, (2.25, 1.3))], [((2.25, .5), low)]
+    end = [((2.25, 1.3), (2.5 - k, 1.3 - k), (2.5, 1.05)), ((2.5, 1.05), (2.5, .75)), ((2.5, .75), (2.5 - k, .5 + k), (2.25, .5))]
+    top, foot = (seam, 2), (seam, 0)
+    for steps, name in (((((0, 0), foot), (foot, low), *left[1], *left[0], (high, top), (top, (0, 2)), ((0, 2), (0, 0))), "P"),
+                        (((foot, (4, 0)), ((4, 0), (4, 2)), ((4, 2), top), (top, high), *right[0], *end, *right[1], (low, foot)), section)):
+        faces.append(g.add_face([edge(*step) for step in steps], surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))))
+        p.face_sections[faces[-1]] = name
+    return faces
+
+
+@pytest.mark.parametrize("section", ["P", "Q"])
+@pytest.mark.parametrize("seam", [3.3, 1.7, 1.1])                           # beside the opening, through it and through its corners
+def test_a_field_of_two_plates_with_an_opening(seam, section):
+    p = model()
+    if seam > 2.5:
+        left = plate(p, ((0, 0, 0), (seam, 0, 0), (seam, 2, 0), (0, 2, 0)))
+        right = plate(p, ((seam, 0, 0), (4, 0, 0), (4, 2, 0), (seam, 2, 0)), section)
+        cut(p, left, (1, .5, 1.5, .8, .25))
+    else:
+        left, right = halves(p, seam, section)
+    supported(p, tuple((x, y, 0) for x, y in ((0, 0), (4, 0), (4, 2), (0, 2)))); found = panels(p)
+    parts = [panel for panel in found.panels if BESIDE in panel.refused]; assert len(parts) == 4 and not {left, right} - {
+        face for panel in parts for face, _cell in panel.cells}
+    for panel in parts:
+        pair, there = pairs([panel])[0], {face for face, _cell in panel.cells}
+        assert there == {(4., .5): {left, right}, (4., .7): {left, right}, (1., .8): {left},
+                         (1.5, .8): {left, right} if seam > 2.5 else {right}}[pair]
+        thick = {left: .012, right: .02 if section == "Q" else .012}; mine = {thick[face] for face in there}
+        assert ("two thicknesses" in panel.refused) == (len(mine) == 2) and panel.thickness == (mine.pop() if len(mine) == 1 else None)
+    corner = (4 - np.pi) * .0625
+    assert sum(area(found, index) for index, panel in enumerate(found.panels) if panel in parts) == pytest.approx(8 - 1.2 + corner, rel=1e-3)
+    for polygon, owner in zip(found.fills(), found.fill_plates):            # each part is drawn on the plate where it lies
+        assert owner not in (left, right) or np.all((polygon[:, 0] - seam) * (1 if owner == right else -1) > -1e-9)
+    for line, kind, faces in zip(found.lines(), found.line_kinds, found.line_plates):
+        if kind == "open" and np.ptp(line[:, 0]) > 1e-6:
+            assert faces == ((left,) if line[:, 0].mean() < seam else (right,)) and not line[:, 0].min() + 1e-9 < seam < line[:, 0].max() - 1e-9
+
+
+def test_an_approximate_crossing_leaves_every_part_unclear(monkeypatch):
+    import anygeometry
+    survey = anygeometry.survey_intersections
+    p = model(); freely_curved(p, 50.); face = field(p); cut(p, face, (1, .5, 1.5, .8, .25))
+
+    def approximate(*args, **options):
+        return replace(survey(*args, **options), approximate=(anygeometry.RefusedIntersection((("face", face), ("face", 99)), "NURBS"),))
+    assert {panel.status for panel in of(geometry_intersections(p).panels, face)} == {"refused"}
+    monkeypatch.setattr(anygeometry, "survey_intersections", approximate); parts = of(geometry_intersections(p).panels, face)
+    assert len(parts) == 4 and {panel.status for panel in parts} == {"unclear"} and all(BESIDE in panel.refused for panel in parts)
+
+
 # ---------------------------------------------------------------------- the examples of the study
-@pytest.mark.parametrize("name, count, ready", [("floating_barge_large", 254, 248), ("drawing_barge_60m", 768, 768)])
+@pytest.mark.parametrize("name, count, ready", [("floating_barge_large", 272, 248), ("drawing_barge_60m", 768, 768)])
 def test_the_barges_have_the_panels_of_the_study(name, count, ready):
     from anyfem.application import examples
     p = getattr(examples, name)()
     found = intersect_snapshot_project(project=p, plan_request=PlanShelf().request(p)).lines.panels
     assert len(found.panels) == count and sum(panel.status == "ready" for panel in found.panels) == ready
     assert not found.undivided and not found.whole and all(not panel.unclear for panel in found.panels)
+    others = [panel for panel in found.panels if panel.status != "ready"]
+    assert all(panel.refused == (BESIDE,) for panel in others) and pairs(others) == sorted([(2.5, .7), (1.4, .7)] * ((count - ready) // 2))
+
+
+def test_a_panel_beside_a_seam_that_differs_can_be_described():
+    from dataclasses import replace
+    from anygeometry import survey_intersections
+    from anyfem.plate_panels import find_panels
+    p = model(); plate(p, ((0, 0, 0), (4, 0, 0), (4, 2, 0), (0, 2, 0)))
+    second = plate(p, ((4, 0, 0), (7, 0, 0), (7, 2, 0), (4, 2, 0))); beam(p, (4, 1, 0), (9, 1, 0))
+    g = p.geometry
+    everything = [g.handle(kind, item) for kind, items in (("face", g.faces), ("member", g.members)) for item in items]
+    survey = survey_intersections(g, everything, policy="connect")
+    alone = tuple(item for item in survey.arrangements if item.face_id == second)       # the first plate is not divided at the beam
+    found = find_panels(p, g, replace(survey, arrangements=alone))
+    texts = [describe_panel(panel, p) for panel in of(found, second)]
+    assert len(texts) == 2 and all("m: seam that differs between its two plates\n" in text for text in texts)
+    assert all("Unclear: a seam that differs between its two plates" in text for text in texts)
+
+
+def test_a_large_plate_far_away_takes_no_line_of_a_small_one():
+    """The openings are 4 mm apart. A place on the large plate is 10 mm wide, on the other one about 1 mm."""
+    from anygeometry import GeometryModel
+    drawn = []
+    for far in (False, True):
+        p = model(); p.geometry = GeometryModel(tolerance=replace(p.geometry.tolerance, relative_length=1e-5))
+        face = plate(p, ((0, 0, 0), (12, 0, 0), (12, 8, 0), (0, 8, 0))); cut(p, face, (1, .5, 1, 1, 0.), (1, 1.504, 1, 1, 0.))
+        if far:
+            plate(p, ((0, 0, 50), (100, 0, 50), (100, 100, 50), (0, 100, 50)))
+        view = geometry_intersections(p).panels; assert not view.error
+        drawn.append(sorted(tuple(sorted(tuple(np.round(point, 6)) for point in line)) for line in view.lines() if np.max(line[:, 2]) < 1))
+    assert drawn[0] == drawn[1] and sum(all(abs(point[1] - 1.504) < 1e-6 for point in line) for line in drawn[0]) >= 3
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_two_edges_are_both_drawn_whichever_plate_comes_first(order):
+    """They are 4 mm apart: one place on the large plate, two on the small one."""
+    from anygeometry import GeometryModel
+    p = model(); p.geometry = GeometryModel(tolerance=replace(p.geometry.tolerance, relative_length=1e-5))
+    for low, high in ((0., 8.), (8.004, 108.))[::order]:
+        plate(p, ((0, low, 0), (12, low, 0), (12, high, 0), (0, high, 0)))
+    view = geometry_intersections(p).panels; assert not view.error
+    assert sorted({round(float(line[0][1]), 6) for line in view.lines() if line[0][1] == line[-1][1]}) == [0., 8., 8.004, 108.]
+
+
+@pytest.mark.parametrize("length", [1., 100., 900., 9000.])
+def test_a_little_recess_of_a_long_plate_is_not_filled(length):
+    from anyfem.presentation.panels import _convex
+    a, b, step, near = .45 * length, .45 * length + .005, .005, .0005
+    recess = [(b, 20.), (b, 20. - step + near), (b, 20. - step), (b - near, 20. - step), (a + near, 20. - step), (a, 20. - step),
+              (a, 20. - step + near), (a, 20.)]
+    outline = [(0., 0.), (length, 0.), (length, 20.)]
+    assert not _convex(np.array([*outline, *recess, (0., 20.)])) and _convex(np.array([*outline, (b, 20.), (a, 20.), (0., 20.)]))
+
+
+@pytest.mark.parametrize("turn", [False, True])
+@pytest.mark.parametrize("first", [5e-8, 1e-8, 0.])
+def test_an_almost_upright_line_is_not_drawn_beyond_its_ends(first, turn):
+    """The second point is too close to the first one, along the first axis, for a slab of its own."""
+    corners = np.array([(200., 15.), (200. + first, 20.), (200. + 5e-7, 550.), (310., 650.), (200., 660.)])
+    corners = corners[::-1] if turn else corners
+    made = _slabs([corners]); low, high = corners.min(axis=0), corners.max(axis=0)
+    assert made and all(np.all(item >= low - 1e-6) and np.all(item <= high + 1e-6) for item in made)
+    x, y = corners.T; size = abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))) / 2
+    assert sum(np.trapezoid(item[[3, 2], 1] - item[[0, 1], 1], item[[0, 1], 0]) for item in made) == pytest.approx(size, abs=1e-3)
+
+
+# ---------------------------------------------------------------------- what must not be left out
+@pytest.mark.parametrize("bar, together", [("stiffener", False), (None, False), (None, True)])
+def test_every_beam_on_a_line_counts_also_one_with_an_edge_of_its_own(bar, together):
+    """A beam along a part of the edge of the plate, on another edge of the model than the beam of the whole side; or one that turns back."""
+    p = model(); face = field(p, held=(None, "plate", None, "plate")); g = p.geometry
+    low, high = sorted((use.edge for use in g.faces[face].loop if g.edges[use.edge].start + 1 == g.edges[use.edge].end and
+                        g.vertex_position(g.edges[use.edge].start)[1] == g.vertex_position(g.edges[use.edge].end)[1]),
+                       key=lambda edge: g.vertex_position(g.edges[edge].start)[1])
+    extra = g.add_line(*points(p, ((4, 0, 0), (1, 0, 0)))) if together else beam(p, (1, 0, 0), (3, 0, 0), bar)
+    for chain in ((low, extra) if together else (low,), (high,)):
+        g.add_member(chain); p.edge_sections[chain[0]] = "stiffener"
+    panel, = of(panels(p), face); assert extra in {edge for side in panel.sides for edge in side.beams}
+    assert (panel.status, panel.unclear) == (("ready", ()) if bar else ("unclear", ("a beam without a section",)))
+
+
+def test_a_beam_that_turns_back_square_to_its_far_end_is_seen():
+    p = model(); face = field(p, held=(None, "plate", "plate", "plate")); g = p.geometry
+    a, b, c, d = points(p, ((0, 0, 0), (4, 0, 0), (3, 0, 0), (0, -5, 0)))
+    low = next(use.edge for use in g.faces[face].loop if {g.edges[use.edge].start, g.edges[use.edge].end} == {a, b})
+    chain = low, g.add_line(b, c), g.add_line(c, d); g.add_member(chain)
+    for edge in chain[::2]:
+        p.edge_sections[edge] = "stiffener"
+    panel, = of(panels(p), face); assert (panel.status, panel.unclear) == ("unclear", ("a beam without a section",))
+
+
+@pytest.mark.parametrize("section", [None, "flat"])
+def test_a_beam_along_a_plate_that_holds_the_panel_is_named_and_needs_a_section(section):
+    p = model(); face = field(p); beam(p, (1, 0, 0), (2, 0, 0), section); panel, = of(panels(p), face)
+    assert (panel.status, panel.unclear) == (("ready", ()) if section else ("unclear", ("a beam without a section",)))
+    assert f"another plate, with beam ({section})" in describe_panel(panel, p)
+
+
+def test_a_beam_that_touches_an_end_of_the_panel_is_not_inside_it():
+    """A free short side is an end like one that is held: what meets the plate in a point there is no reason, as the guide says."""
+    p = model(); face = field(p, held=("plate", None, "plate", None)); beam(p, (4, 1, 0), (4, 1, 1)); panel, = of(panels(p), face)
+    assert (panel.status, [side.kinds for side in panel.sides].count(("free",))) == ("ready", 2)
+
+
+def test_a_field_that_is_nearly_a_rectangle_says_so():
+    p = model(); face = plate(p, ((0, 0, 0), (4, 0, 0), (4.000000306, 3.4, 0), (.000000306, 3.40000072, 0)))
+    cut(p, face, (1, 1, 1, 1, 0.))
+    panel, = of(panels(p), face); assert panel.shape == "rectangle"
+    assert panel.refused[:2] == ("an opening", "an outline that is not quite a rectangle")
+
+
+def oblique(p, face):
+    trim_face(p.geometry, face, [[OrientedEdge(p.geometry.add_line(a, b), True) for a, b in zip(ring, ring[1:] + ring[:1])]
+                                 for ring in [points(p, ((1, .6, 0), (1.1, 1.3, 0), (2, 1.2, 0), (1.9, .5, 0)))]])
+
+
+@pytest.mark.parametrize("opening, reason", [
+    (lambda p, face: cut(p, face, (1, .3, 1, .7, .2), (2, 1, 1, .7, .2)), "openings with rectangles round them that touch each other or the edge of the plate"),
+    (with_a_beam((2.5, .9, 0), (3.5, .9, 0)), "a line that ends at an opening or in a rounded corner of it"),
+    (oblique, "an opening that is not a rectangle along its sides")])
+def test_why_a_field_is_not_divided_round_its_openings_is_said(opening, reason):
+    p = model(); face = field(p); opening(p, face); panel, = of(panels(p), face)
+    assert panel.refused[:2] == ("an opening", reason) and reason in describe_panel(panel, p)
+
+
+def test_no_reason_of_the_geometry_kernel_is_left_out(monkeypatch):
+    import re
+    import anygeometry.plate_openings as kernel
+    from anyfem.plate_panels import NOT_DIVIDED
+    table = kernel.__doc__.split("====\n")[1]; codes = set(re.findall(r"^``(\w+)``", table, re.M))
+    assert len(codes) >= 8 and codes == set(NOT_DIVIDED)
+    real = kernel.round_openings
+    monkeypatch.setattr(kernel, "round_openings", lambda *args, **more: tuple(replace(item, parts=(), reason="new") for item in real(*args, **more)))
+    p = model(); face = field(p); cut(p, face, (1, .5, 1.5, .8, 0.)); panel, = of(panels(p), face)
+    assert panel.refused[:2] == ("an opening", "an opening that the plate could not be divided around")
+
+
+def drawn_twice(found):
+    """Lengths that two straight lines of the view have in common, with their kinds."""
+    lines = [(line[0], line[-1], kind) for line, kind in zip(found.lines(), found.line_kinds) if len(line) == 2]; twice = []
+    for number, (a, b, kind) in enumerate(lines):
+        long = np.linalg.norm(b - a); along = (b - a) / long
+        for c, d, other in lines[number + 1:]:
+            if max(np.linalg.norm(q - a - (q - a) @ along * along) for q in (c, d)) < 1e-6:
+                low, high = sorted(((c - a) @ along, (d - a) @ along))
+                if min(high, long) - max(low, 0.) > 1e-6:
+                    twice.append((round(float(min(high, long) - max(low, 0.)), 6), kind, other))
+    return twice
+
+
+def test_an_open_line_is_drawn_once_where_the_panels_on_its_sides_have_other_plates():
+    p = model(); small = plate(p, ((0, 0, 0), (.75, 0, 0), (.75, .5, 0), (0, .5, 0)))
+    face = plate(p, ((.75, 0, 0), (4, 0, 0), (4, 2, 0), (0, 2, 0), (0, .5, 0), (.75, .5, 0))); cut(p, face, (1, .5, 1.5, .8, 0.))
+    found = panels(p); assert len(of(found, face)) == 4 and len(of(found, small)) == 1 and not drawn_twice(found)
+    along = [line for line, kind in zip(found.lines(), found.line_kinds) if kind == "open" and np.allclose(line[:, 1], .5)]
+    assert sum(np.ptp(line[:, 0]) for line in along) == pytest.approx(2.5)
+
+
+def test_a_line_of_the_model_is_drawn_once_beside_a_field_with_an_opening():
+    """The panel beyond the bar has it in one piece, the parts have a piece each; the bar has one colour."""
+    p = model(); face = field(p, held=("plate", "plate", "stiffener", "plate")); cut(p, face, (1, .5, 1.5, .8, .25))
+    beyond = plate(p, ((0, 2, 0), (4, 2, 0), (4, 3, 0), (0, 3, 0))); found = panels(p)
+    assert len(of(found, face)) == 4 and len(of(found, beyond)) == 1 and not drawn_twice(found)
+
+
+def test_a_beam_and_a_plate_that_touch_in_one_point_are_both_named():
+    p = model(); face = field(p); beam(p, (2, 1, 0), (2, 1, 1)); plate(p, ((2, 1, 0), (2.5, 1, -1), (1.5, 1, -1)))
+    panel, = of(panels(p), face); assert panel.refused == ("a beam that meets it in a point", "a plate that touches it in a point")
