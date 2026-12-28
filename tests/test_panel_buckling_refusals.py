@@ -466,7 +466,8 @@ def test_a_given_movement_at_a_side_counts_when_it_bends_the_panel(name, value, 
     assert (number in MembraneOperator(SimpleNamespace(fe_model=changed, mesh=mesh), found, frames).reasons) == refused
 
 
-@pytest.mark.parametrize("kind", ["linear", "nonlinear", "inertia relief", "another model"])
+@pytest.mark.parametrize("kind", ["linear", "nonlinear", "inertia relief", "another model", "failed", "failed in a batch", "without a status",
+                                  "nullspace", "modal", "panels of another mesh"])
 def test_only_a_linear_static_result_of_this_model_is_taken(kind):
     from anyfem.panel_buckling import solution_loads
     from anyfem.post.results import NonlinearSolution
@@ -481,9 +482,25 @@ def test_only_a_linear_static_result_of_this_model_is_taken(kind):
         result = replace(result, info={**result.info, "inertia_relief": {}})
     elif kind == "another model":
         built = build_fe_model(project, mesh)
+    elif kind.startswith("failed"):         # the solver then returns the given movements only
+        result = replace(result, displacements=np.zeros_like(result.displacements),
+                         info={"status": "failed"} if "batch" in kind else {"convergence_info": {"status": "failed"}})
+    elif kind == "without a status":
+        result = replace(result, info={})
+    elif kind == "nullspace":
+        result = replace(result, info={**result.info, "constraint_mode": "nullspace"})
+    elif kind == "modal":
+        from anyfem.post.results import ShapeView
+        result = ShapeView(displacements=result.displacements, built=replace(built, load_case=None))
     found = mesh._anyfem_panels
+    if kind == "panels of another mesh":
+        found = project.generate_mesh(target_size=.5)._anyfem_panels
     frames = panel_frames(project, found)
-    loads = solution_loads(MembraneOperator(built, found, frames), found, frames, [result], mesh)
+    if kind == "panels of another mesh":
+        operator = MembraneOperator(built, mesh._anyfem_panels, frames)
+    else:
+        operator = MembraneOperator(built, found, frames)
+    loads = solution_loads(operator, found, frames, [result], mesh)
     results = check_panels(project, found, frames, loads)
     assert any(own.use is not None for own, in results) == (kind == "linear")
 
@@ -509,3 +526,83 @@ def test_a_value_that_the_formulas_do_not_take_is_a_refusal():
     found = project.generate_mesh(target_size=.25, mesh_for_buckling=True)._anyfem_panels
     frames = panel_frames(project, found)
     assert all(result.use is None and result.reasons for result, in check_panels(project, found, frames, loads_of(found, frames, along=50.)))
+
+
+# --- fourth review ---------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("dofs, refused", [(("ry",), True), (None, True)])
+def test_a_load_that_reaches_a_side_through_a_connection_is_seen(dofs, refused):
+    from anygeometry import EntityRef
+    from anyfem.model import Connection
+    from anyfem.panel_buckling import solution_loads
+    from anyfem.solve.run import solve_linear_static
+    project = shortened(0.)
+    edge = next(edge for edge in project.geometry.edges if np.allclose(project.geometry.sample_edge(edge, np.array([0., 1.]))[:, 0], 3.)
+                and np.allclose(project.geometry.sample_edge(edge, np.array([0., 1.]))[:, 2], 0.))
+    link = project.add_connection(Connection(EntityRef("edge", edge), "end", **({} if dofs is None else {"dofs": dofs})))
+    project.load_cases["default"].add_connection_load(link.id, moment=(0., 2e3, 0.))
+    project.supports[:] = [item for item in project.supports if item.name == "held"]
+    mesh = project.generate_mesh(target_size=.25)
+    solution = solve_linear_static(project, mesh=mesh)
+    found = mesh._anyfem_panels
+    frames = panel_frames(project, found)
+    loads = solution_loads(MembraneOperator(solution.built, found, frames), found, frames, [solution], mesh)
+    results = check_panels(project, found, frames, loads)
+    touching = [number for number, frame in enumerate(frames) if frame is not None and abs(frame.normal[2]) > .5]
+    assert touching and all((results[number][0].use is None) == refused for number in touching)
+
+
+def test_loads_of_a_plate_before_an_edit_are_not_used_after_it():
+    made = solved(strip())
+    project, _mesh, _built, found, frames, flat, _operator = made
+    loads, before = with_loads(made)
+    assert all(before[number][0].use is not None for number in flat)
+    project.plate_sections["P"] = replace(project.plate_sections["P"], thickness=.006)
+    again = project.generate_mesh(target_size=.25)._anyfem_panels
+    results = check_panels(project, again, panel_frames(project, again), loads)
+    assert all(result.use is None for result, in results)
+    assert all(result.use is None for result, in check_panels(project, again, panel_frames(project, again), combined(loads, [[1.]])))
+
+
+def test_a_given_movement_is_seen_with_one_row_of_elements_too():
+    from types import SimpleNamespace
+    project, mesh, built, found, frames, (number,), _operator = solved(strip(width=.6, stiff=False), size=1.)
+    node = next(node for node, point in mesh.nodes.items() if np.allclose(point, (1., 0., 0.), atol=1e-9))
+    model = built.fe_model
+    held = SimpleNamespace(node_ids=[node], dof_constraints={"uz": .01})
+    changed = SimpleNamespace(mesh=model.mesh, materials=model.materials, boundary_conditions=[held], constraint_equations=[])
+    assert number in MembraneOperator(SimpleNamespace(fe_model=changed, mesh=mesh), found, frames).reasons
+
+
+def test_a_plate_that_lost_its_surface_is_a_refusal_and_no_error():
+    project = strip()
+    found = project.generate_mesh(target_size=.25)._anyfem_panels
+    loads = loads_of(found, panel_frames(project, found), along=50.)
+    project.geometry.set_face_surface(found.panels[0].cells[0][0], None)
+    assert all(result.use is None for result, in check_panels(project, found, panel_frames(project, found), loads))
+
+
+@pytest.mark.parametrize("direction, value, refused", [
+    ((1., 0., 1.), .001, False), ((1., 0., -1.), .001, True), ((1., 0., -1.), 0., False)])
+def test_a_movement_in_an_inclined_plate_is_judged_by_its_direction(direction, value, refused):
+    """The plate lies along (1, 0, 1); one equation moves a node on its side along it, or across it."""
+    from types import SimpleNamespace
+    from test_plate_panels import model as empty, plate
+    project = empty()
+    c = np.sqrt(.5)
+    place = lambda x, y, z: (c * (x - z), y, c * (x + z))
+    plate(project, [place(*point) for point in ((0, 0, 0), (3, 0, 0), (3, 2, 0), (0, 2, 0))])
+    for (a, b), (d, e) in (((0, 0), (3, 0)), ((3, 0), (3, 2)), ((3, 2), (0, 2)), ((0, 2), (0, 0))):
+        plate(project, [place(*point) for point in ((a, b, -.5), (d, e, -.5), (d, e, .5), (a, b, .5))])
+    mesh = project.generate_mesh(target_size=.5)
+    found = mesh._anyfem_panels
+    frames = panel_frames(project, found)
+    number = next(number for number, frame in enumerate(frames) if abs(frame.normal @ (-c, 0., c)) > .9 and abs(frame.origin @ (-c, 0., c)) < 1e-9)
+    node = next(node for node, point in mesh.nodes.items() if np.allclose(point, place(3., 1., 0.), atol=1e-6))
+    project.plate_sections.pop("lost", None)
+    built = build_fe_model(project, mesh, require_loads=False, require_supports=False)
+    model = built.fe_model
+    dofs = model.mesh.nodes[node].dofs
+    tie = SimpleNamespace(terms=tuple((dofs[axis], part * c) for axis, part in enumerate(direction) if part), rhs=value)
+    changed = SimpleNamespace(mesh=model.mesh, materials=model.materials, boundary_conditions=[], constraint_equations=[tie])
+    assert (number in MembraneOperator(SimpleNamespace(fe_model=changed, mesh=mesh), found, frames).reasons) == refused
