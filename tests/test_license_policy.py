@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from tools.check_licenses import _license_from_metadata,_declared_requirements
+from tools.check_licenses import INSTALLED_LICENSE_ALIASES, _license_from_metadata,_declared_requirements
 import pytest
 
 
@@ -20,11 +20,14 @@ def test_separate_extras_record_each_requirement_without_losing_source_pins():
     with pytest.raises(SystemExit,match="duplicate"):_declared_requirements(metadata)
 
 
-def test_numpy_spdx_expression_is_preserved() -> None:
-    expression = "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0"
+@pytest.mark.parametrize("expression", [
+    "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0", "BSD-3-Clause AND 0BSD AND MIT AND CC0-1.0"])
+def test_numpy_spdx_expression_is_preserved_and_accepted(expression) -> None:
     distribution = _Distribution({"License-Expression": expression})
 
     assert _license_from_metadata(distribution, name="numpy") == expression
+    assert expression in INSTALLED_LICENSE_ALIASES["numpy"]
+    assert expression.replace("CC0-1.0", "GPL-3.0-only") not in INSTALLED_LICENSE_ALIASES["numpy"]
 
 
 def test_reviewed_scipy_legacy_notice_is_normalized() -> None:
