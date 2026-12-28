@@ -229,3 +229,182 @@ def test_a_case_without_numbers_refuses_only_itself():
         assert good.use == check_panels(project, found, frames, one)[number][0].use and bad.use is None and bad.reasons
         good, bad = check_panels(project, found, frames, combined(both, [[1., 0.], [1., 1.]]))[number]
         assert good.use == check_panels(project, found, frames, one)[number][0].use and bad.use is None
+
+
+# --- second review ---------------------------------------------------------------------------------------------------
+
+def standing(project):
+    """With stiffeners that stand on the plate and so have nodes of their own."""
+    project.beam_sections["stiffener"] = replace(project.beam_sections["stiffener"], offset_mode="automatic")
+    return project
+
+
+@pytest.mark.parametrize("load, refused", [
+    ([0, 0, 1e3, 0, 0, 0], True), ([0, 0, 0, 0, 1e3, 0], True),
+    ([1e3, 0, 0, 0, 0, 0], True)])                          # along the stiffener, above the plate: bends it
+def test_a_load_on_a_stiffener_with_its_own_nodes_is_seen(load, refused):
+    made = solved(standing(strip()))
+    project, mesh, *_ = made
+    node, = [link.beam_node if hasattr(link, "beam_node") else link[0] for link in mesh.couplings.values()
+             if np.allclose(mesh.nodes[link.beam_node if hasattr(link, "beam_node") else link[0]][:2], (1.5, 1.), atol=1e-9)][:1]
+    assert all(with_loads(made)[1][number][0].use is not None for number in made[5])
+    results = with_loads(made, nodal_loads={node: np.array(load, dtype=float)})[1]
+    assert all((results[number][0].use is None) == refused for number in made[5])
+
+
+@pytest.mark.parametrize("place, load, refused", [
+    ((3., .5, 0.), [0, 0, 0, 0, 1e3, 0], True),             # about the side: bends the plate that is held there
+    ((3., .5, 0.), [0, 0, 0, 1e3, 0, 0], False),            # in the plane of the upright plate
+    ((3., .5, 0.), [0, 0, 0, 0, 0, 1e3], False),            # about the normal
+    ((3., 0., 0.), [0, 0, 0, 1e3, 1e3, 0], False)])         # in a corner each upright plate takes one of the two
+def test_a_moment_at_a_support_counts_when_it_bends_the_panel(place, load, refused):
+    made = solved(strip(stiff=False))
+    node = next(node for node, point in made[1].nodes.items() if np.allclose(point, place, atol=1e-9))
+    results = with_loads(made, nodal_loads={node: np.array(load, dtype=float)})[1]
+    assert (results[made[5][0]][0].use is None) == refused
+
+
+@pytest.mark.parametrize("kind, refused", [("pillar", True), ("pillar at a corner", False), ("support", True), ("support in the plane", False),
+                                           ("support at the side", False), ("connection", True)])
+def test_what_stands_on_a_plate_between_its_sides_is_seen(kind, refused):
+    """None of these is a load, and still each pushes on the plate."""
+    project = strip(stiff=False)
+    if kind.startswith("pillar"):
+        x, y = (3., 2.) if "corner" in kind else (1.5, 1.)
+        beam(project, (x, y, 0), (x, y, 2), "girder")
+    made = solved(project, size=.25)
+    project, mesh, _built, found, frames, flat, operator = made
+    if not kind.startswith("pillar"):
+        from types import SimpleNamespace
+        place = (1.5, 0., 0.) if "side" in kind else (1.5, 1., 0.)
+        node = next(node for node, point in mesh.nodes.items() if np.allclose(point, place, atol=1e-9))
+        model = made[2].fe_model
+        held = SimpleNamespace(node_ids=[node], dof_constraints={"ux" if "plane" in kind else "uz": 0.})
+        tie = SimpleNamespace(terms=((model.mesh.nodes[node].dofs[2], 1.),))
+        changed = SimpleNamespace(mesh=model.mesh, materials=model.materials, boundary_conditions=[held] if kind != "connection" else [],
+                                  constraint_equations=[tie] if kind == "connection" else [])
+        operator = MembraneOperator(SimpleNamespace(fe_model=changed, mesh=mesh), found, frames)
+    number, = flat
+    assert (number in operator.reasons or found.panels[number].status != "ready") == refused        # the pillar is seen when the panels are found
+
+
+def test_a_material_changed_in_place_is_noticed():
+    project = strip()
+    found = project.generate_mesh(target_size=.25)._anyfem_panels
+    frames = panel_frames(project, found)
+    project.materials["S355"].yield_stress = 460e6
+    assert all(result.use is None for result, in check_panels(project, found, frames, loads_of(found, frames, along=50.)))
+
+
+def test_other_elements_on_the_same_place_do_not_replace_missing_ones():
+    project = strip(stiff=False)
+    mesh = project.generate_mesh(target_size=.5)
+    found = mesh._anyfem_panels
+    frames = panel_frames(project, found)
+    number = next(number for number, frame in enumerate(frames) if frame is not None and abs(frame.normal[2]) > .5)
+    at = {tuple(int(value) for value in np.floor(np.mean([mesh.nodes[node] for node in mesh.quads[element]], axis=0)[:2] / .5)): element
+          for element in found.elements[number]}
+    assert len(at) == 24
+    twice = copy(mesh)
+    twice.quads = dict(mesh.quads)
+    kept = [element for (x, y), element in at.items() if (x + y) % 2 == 0]
+    for index, element in enumerate(kept):
+        twice.quads[10 ** 6 + index] = mesh.quads[element]
+    lists = replace_lists(twice, {0: [*kept, *(10 ** 6 + index for index in range(len(kept)))]})
+    assert PreparedPanels((found.panels[number],), ((0,),), ("",), ()).on_mesh(lists).reasons[0]
+
+
+def test_elements_with_a_curved_side_are_refused():
+    project = strip(stiff=False)
+    project.set_element_order("quadratic")
+    mesh = project.generate_mesh(target_size=1.)
+    found = mesh._anyfem_panels
+    assert not any(found.reasons)
+    frames = panel_frames(project, found)
+    number = next(number for number, frame in enumerate(frames) if frame is not None and abs(frame.normal[2]) > .5)
+    moved = replace_lists(mesh, {0: list(found.elements[number])})
+    moved.nodes = dict(mesh.nodes)
+    for element in found.elements[number]:
+        nodes = mesh.quads[element]
+        for one, two, middle in zip(nodes[:4], (*nodes[1:4], nodes[0]), nodes[4:]):
+            if abs(mesh.nodes[one][1] - mesh.nodes[two][1]) < 1e-9:
+                moved.nodes[middle] = mesh.nodes[middle] + np.array([0., .1, 0.])
+    assert PreparedPanels((found.panels[number],), ((0,),), ("",), ()).on_mesh(moved).reasons[0]
+
+
+def test_a_stiffener_of_another_stiffness_is_refused():
+    from anyfem import Material
+    project = strip()
+    project.materials["S355"] = Material("S355", 2.1e11, .3, yield_stress=300e6)
+    project.materials["light"] = Material("light", 7e10, .3, yield_stress=300e6)
+    project.beam_sections["stiffener"] = replace(project.beam_sections["stiffener"], material="light")
+    found = project.generate_mesh(target_size=.25)._anyfem_panels
+    frames = panel_frames(project, found)
+    results = check_panels(project, found, frames, loads_of(found, frames, along=50.))
+    assert all(results[number][0].use is None for number, frame in enumerate(frames) if frame is not None and abs(frame.normal[2]) > .5)
+
+
+def test_an_orthotropic_plate_is_refused_and_does_not_stop_the_mesh():
+    from anyfem import Material
+    project = strip()
+    project.materials["S355"] = Material("S355", symmetry="orthotropic", yield_stress=300e6, constants=dict(
+        **{f"elastic_modulus_{axis}": 2e11 / axis for axis in (1, 2, 3)}, **{f"poisson_ratio_{plane}": .1 for plane in (12, 13, 23)},
+        **{f"shear_modulus_{plane}": 6e10 for plane in (12, 13, 23)}))
+    found = project.generate_mesh(target_size=.25, mesh_for_buckling=True)._anyfem_panels
+    frames = panel_frames(project, found)
+    assert all(result.use is None for result, in check_panels(project, found, frames, loads_of(found, frames, along=50.)))
+
+
+def test_a_combination_does_not_repair_the_mesh():
+    made = solved(strip(width=.6, stiff=False), size=1.)
+    project, _mesh, _built, found, frames, (number,), _operator = made
+    loads, results = with_loads(made)
+    assert results[number][0].use is None
+    for factors in ([[0.]], [[1.]]):
+        assert check_panels(project, found, frames, combined(loads, factors))[number][0].use is None
+
+
+def test_an_invalid_rest_of_the_pressure_refuses_only_its_case():
+    project = strip()
+    found = project.generate_mesh(target_size=.25)._anyfem_panels
+    frames = panel_frames(project, found)
+    number = next(number for number, frame in enumerate(frames) if frame is not None and abs(frame.normal[2]) > .5)
+    loads = combined(loads_of(found, frames, along=40.), [[1.], [1.]])
+    beyond = np.zeros((len(frames), 2))
+    beyond[:, 0] = np.nan
+    bad, good = check_panels(project, found, frames, replace(loads, beyond=beyond))[number]
+    assert bad.use is None and bad.reasons and good.use > 0
+
+
+def test_the_report_keeps_a_value_beside_a_refusal(tmp_path):
+    import sys
+    from pathlib import Path
+    from types import SimpleNamespace
+    sys.path.insert(0, str(Path(__file__).parents[1] / "examples"))
+    try:
+        import panel_buckling as example
+    finally:
+        sys.path.pop(0)
+    from anyfem.panel_buckling import PanelResult
+    found = strip(stiff=False).generate_mesh(target_size=.5)._anyfem_panels
+    names = list(example.COMBINATIONS)
+    results = [[PanelResult(0, case, 1.2 if case == 1 else None, "x", reasons=() if case == 1 else ("no",)) for case in range(len(names))]]
+    made = dict(project=None, found=replace(found, panels=found.panels[:1], elements=found.elements[:1]), results=results, clock=SimpleNamespace(times={}))
+    row, = example.report(made, tmp_path, "t")
+    assert row["usage factor"] == 1.2 and row["load"] == names[1] and row["refused"]
+
+
+def test_a_link_names_only_the_nodes_that_carry():
+    """Links across a plate element name all its corners, most of them with the weight nothing (large barge)."""
+    from types import SimpleNamespace
+    from anymesher import Coupling
+    from anyfem.panel_buckling import _links
+    nodes = {1: np.zeros(3), 2: np.array([1., 0, 0]), 3: np.array([1., 1, 0]), 4: np.array([0., 1, 0]), 9: np.array([.25, 0, .4])}
+    link = Coupling(beam_node=9, plate_nodes=(1, 2, 3, 4), weights=(.75, .25, 1e-17, 0.), eccentricity=(0., 0., .4))
+    (foot, carriers), = _links(SimpleNamespace(couplings={7: link}, nodes=nodes)).values()
+    assert carriers == (1, 2) and foot == pytest.approx([.25, 0, 0])
+
+
+def test_nothing_on_an_ordinary_barge_counts_as_standing_on_its_plates():
+    from test_panel_buckling import barge
+    assert not barge()[5].reasons

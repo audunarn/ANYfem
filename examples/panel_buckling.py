@@ -89,14 +89,14 @@ def report(made, folder, name):
     rows = []
     for number, (panel, results) in enumerate(zip(found.panels, made["results"])):
         checked = [item for item in results if item.use is not None]
-        worst = max(checked, key=lambda item: item.use) if len(checked) == len(results) else None
+        worst = max(checked, key=lambda item: item.use) if checked else None      # of the combinations that could be checked
         refused = next((item for item in results if item.use is None), None)
         plate = panel.cells[0]
         rows.append({"panel": number, "plate": plate[0], "cell": plate[1], "length m": panel.length, "width m": panel.width,
                      "thickness mm": None if panel.thickness is None else panel.thickness * 1e3, "elements": len(found.elements[number]),
                      "usage factor": None if worst is None else worst.use, "governing check": "" if worst is None else worst.governs,
                      "load": "" if worst is None else names[worst.case], **({} if worst is None else worst.inputs),
-                     "refused": "" if worst else "; ".join(refused.reasons), "notes": "" if worst is None else "; ".join(worst.notes),
+                     "refused": "" if refused is None else ("" if worst is None else f"{names[refused.case]}: ") + "; ".join(refused.reasons), "notes": "" if worst is None else "; ".join(worst.notes),
                      "edition": (worst or refused).edition, "beta": worst.beta if worst else ""})
     keys = list(dict.fromkeys(key for row in rows for key in row))
     folder.mkdir(parents=True, exist_ok=True)
@@ -107,7 +107,8 @@ def report(made, folder, name):
     checked = [row for row in rows if row["usage factor"] is not None]
     print(rows[0]["edition"])
     print("beta of the twisting of stiffeners:", ", ".join(f"{beta} ({count})" for beta, count in Counter(row["beta"] for row in rows if row["beta"]).most_common()))
-    print(f"{len(rows)} panels: {len(checked)} checked, {len(rows) - len(checked)} refused")
+    print(f"{len(rows)} panels: {len(checked)} checked ({sum(bool(row['refused']) for row in checked)} not in every combination), "
+          f"{len(rows) - len(checked)} refused")
     for reason, count in Counter(row["refused"] for row in rows if row["refused"]).most_common():
         print(f"  refused {count:4d}: {reason}")
     if checked:

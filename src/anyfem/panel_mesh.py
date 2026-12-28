@@ -10,6 +10,7 @@ Nothing here changes the mesh, its hash or the project.
 from __future__ import annotations
 
 from collections import Counter
+from copy import deepcopy
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -28,7 +29,8 @@ ON_LINE = 1e-7
 def attributes(project) -> tuple:
     """What the panels take from the project beside the plan.  With another answer than when they were found, they are out of date."""
     return (str(project.geometry.model_id), int(project.geometry.revision),
-            *(dict(getattr(project, name)) for name in ("face_sections", "plate_sections", "edge_sections", "beam_sections", "materials")))
+            *(dict(getattr(project, name)) for name in ("face_sections", "plate_sections", "edge_sections", "beam_sections")),
+            deepcopy(dict(project.materials)))          # the only ones that can be changed in place
 
 
 @dataclass(frozen=True)
@@ -180,18 +182,42 @@ def _differs(panel, elements, mesh) -> str:
         return f"elements with another area than the panel ({total:.9g} and {area:.9g} m2)"
     if np.linalg.norm(first - moment) > CENTRE_TOLERANCE * area * size:
         return "elements in another place than the panel"
-    # Area and place alone cannot tell a missing element from two that are there twice.
-    if len(set(elements)) != len(elements):
-        return "elements that are counted twice"
-    nodes = {element: (mesh.quads.get(element) or mesh.tris[element][:3])[:4] for element in elements}
-    uses = Counter(frozenset(pair) for own in nodes.values() for pair in zip(own, (*own[1:], own[0])))
-    if max(uses.values()) > 2:
+    # Area and place alone cannot tell a missing element from two that are there twice.  All elements turned the same way
+    # round, an edge inside the panel is used once in each direction, and the others lie on the outline.  Then every place
+    # of the panel is covered equally often, and with the area right that is once.
+    normal = polygon_measures([point for line in panel.loops[0] for point in line.points[:-1]], origin)[0]
+    uses = Counter()
+    for element in elements:
+        own, corners = _nodes(mesh, element)
+        if polygon_measures(corners, origin)[0] @ normal < 0:
+            own = own[::-1]
+        uses.update(zip(own, (*own[1:], own[0])))
+        if not _straight(mesh, element):
+            return "elements with a curved side"
+    if max(uses.values()) > 1:
         return "elements that lie over each other"
-    border = [np.array([mesh.nodes[node] for node in edge], dtype=float) for edge, count in uses.items() if count == 1]
+    border = [np.array([mesh.nodes[node] for node in edge], dtype=float) for edge in uses if edge[::-1] not in uses]
     lines = [np.array((line.points[0], line.points[-1]), dtype=float) for loop in panel.loops for line in loop]
     if not all(any(_on_line(edge, line, ON_LINE * max(size, 1.)) for line in lines) for edge in border):
         return "elements that leave a gap"
     return ""
+
+
+def _nodes(mesh, element):
+    """Corner nodes, and their places."""
+    nodes = (mesh.quads.get(element) or mesh.tris[element][:3])[:4]
+    return tuple(nodes), [mesh.nodes[node] for node in nodes]
+
+
+def _straight(mesh, element) -> bool:
+    """Whether the nodes on the sides of an 8- or 6-node element lie on the lines between its corners."""
+    nodes = mesh.quads.get(element) or mesh.tris[element]
+    count = 4 if element in mesh.quads else 3
+    for number, middle in enumerate(nodes[count:2 * count]):
+        line = np.array([mesh.nodes[nodes[number]], mesh.nodes[nodes[(number + 1) % count]]], dtype=float)
+        if not _on_line(np.array([mesh.nodes[middle]], dtype=float), line, ON_LINE * float(np.linalg.norm(line[1] - line[0]))):
+            return False
+    return True
 
 
 def _on_line(points, line, tolerance) -> bool:
