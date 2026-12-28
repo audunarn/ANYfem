@@ -249,6 +249,32 @@ def test_a_short_curved_bar_takes_the_plate_it_lies_in_and_not_one_that_touches_
     np.testing.assert_allclose(np.abs(_web(project, line)), (0., 0., 1.), atol=1e-12)
 
 
+def test_a_slightly_curved_bar_keeps_its_narrow_plate_beside_one_that_touches_it():
+    """10 m long, radius 1000 m: both plates hold only a short part of the bar."""
+    project = _project()
+    g = project.geometry
+    _flat(g, [(-7., 0., -2.), (7., 0., -2.), (7., 0., 2.), (-7., 0., 2.)])
+    _flat(g, [(-.015, -.02, 0.), (.015, -.02, 0.), (.015, .005, 0.), (-.015, .005, 0.)])
+    radius, half = 1000., math.asin(5. / 1000.)
+    start, end = (g.add_point(radius * math.cos(a), radius * math.sin(a) - radius, 0.) for a in (.5 * math.pi - half, .5 * math.pi + half))
+    line = g.add_curve(start, end, EllipticArc((0., -radius, 0.), (radius, 0., 0.), (0., radius, 0.), .5 * math.pi - half, 2. * half))
+    project.assign_beam(line, "bar")
+    np.testing.assert_allclose(np.abs(_web(project, line)), (0., 0., 1.), atol=1e-12)
+
+
+def test_a_curved_bar_on_a_deck_keeps_the_deck_where_a_shell_follows_it_too():
+    project = _project()
+    g = project.geometry
+    a, b, c, d = (g.add_point(*_at(angle, z)) for angle, z in ((65., 0.), (115., 0.), (115., HEIGHT), (65., HEIGHT)))
+    edges = [_arc(g, a, b, 65., 115., 0.), g.add_line(b, c), _arc(g, d, c, 65., 115., HEIGHT), g.add_line(d, a)]
+    g.add_face(edges, corners=(0, 1, 2, 3), surface=Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), R, HEIGHT,
+                                                             start_angle=math.radians(65.), sweep_angle=math.radians(50.)))
+    _flat(g, [(-7., -7., 0.), (7., -7., 0.), (7., 7., 0.), (-7., 7., 0.)])
+    line = _arc(g, g.add_point(*_at(40.)), g.add_point(*_at(140.)), 40., 140., 0.)
+    project.assign_beam(line, "bar")
+    np.testing.assert_allclose(np.abs(_web(project, line)), (0., 0., 1.), atol=1e-12)
+
+
 def test_a_plate_crossed_three_times_is_not_the_plate_of_the_bar():
     """x(t) = (t - .2)(t - .5)(t - .65), y(t) = 2 t - 1, z(t) = 4 t (1 - t): the bar crosses x = 0 at those three places."""
     project = _project()

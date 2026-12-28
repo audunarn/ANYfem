@@ -1570,12 +1570,13 @@ class Project:
         for a point: all that can hold it, so that the answer, where the full
         search has one, is the same.
 
-        A curved line takes the faces it follows at its own middle, the one
-        that it follows farthest first: from the middle outwards, on the
-        better side (a joint between two faces may be there). A face that
-        crosses the line there loses it at the first step, and one that
-        touches it soon. If there are none, the middle of the straight line
-        between its ends decides, and is returned.
+        A curved line takes the faces it follows at its own middle. First
+        those that also hold the middle of the straight line between its
+        ends, as for a straight line; then the one that it follows farthest:
+        from the middle outwards, on the better side (a joint between two
+        faces may be there). A face that crosses the line there loses it at
+        the first step, and one that touches it soon. If there are none, the
+        middle of the straight line alone decides, and is returned.
         """
 
         import numpy as np
@@ -1626,7 +1627,9 @@ class Project:
                 if len(faces) == 1:          # nothing to choose between
                     break
         if reach:
-            return tuple(sorted(reach, key=lambda face_id: (-reach[face_id], face_id))), None
+            first = held(midpoint, reach)
+            rest = sorted(reach.keys() - set(first), key=lambda face_id: (-reach[face_id], face_id))
+            return (*first, *rest), None
         return tuple(held(midpoint, nearby(midpoint))), midpoint
 
     def _beam_middle(self, edge_id: int, samples: Any) -> Any:
