@@ -275,6 +275,55 @@ def test_a_curved_bar_on_a_deck_keeps_the_deck_where_a_shell_follows_it_too():
     np.testing.assert_allclose(np.abs(_web(project, line)), (0., 0., 1.), atol=1e-12)
 
 
+def test_a_bar_over_a_notch_keeps_its_deck_and_not_a_plate_that_touches_it_in_the_notch():
+    """The notch is 100 mm wide and 4 mm deep; the deck holds the other 99 % of the bar, but not its middle."""
+    project = _project()
+    g = project.geometry
+    radius, half = 1000., math.asin(5. / 1000.)
+    deck = [(-7., -2., 0.), (7., -2., 0.), (7., 1., 0.), (.05, 1., 0.), (.05, -.004, 0.), (-.05, -.004, 0.), (-.05, 1., 0.), (-7., 1., 0.)]
+    g.add_face(g.add_polyline(g.add_points(deck), close=True), surface=Plane((-7., -2., 0.), (14., 0., 0.), (0., 3., 0.)))
+    _flat(g, [(-.05, 0., -1.), (.05, 0., -1.), (.05, 0., 1.), (-.05, 0., 1.)])
+    start, end = (g.add_point(radius * math.cos(a), radius * math.sin(a) - radius, 0.) for a in (.5 * math.pi - half, .5 * math.pi + half))
+    line = g.add_curve(start, end, EllipticArc((0., -radius, 0.), (radius, 0., 0.), (0., radius, 0.), .5 * math.pi - half, 2. * half))
+    project.assign_beam(line, "bar")
+    np.testing.assert_allclose(np.abs(_web(project, line)), (0., 0., 1.), atol=1e-12)
+
+
+@pytest.mark.parametrize("bulkhead", ["through the ends", "through the middle"])
+def test_a_half_ring_inside_a_cylinder_takes_the_shell_and_not_a_bulkhead(bulkhead):
+    project = _project()
+    g = project.geometry
+    x, y = ((7., 0.), (0., 7.))[bulkhead == "through the middle"]
+    _flat(g, [(-x, -y, -1.), (x, y, -1.), (x, y, HEIGHT + 1.), (-x, -y, HEIGHT + 1.)])
+    a, b, c, d = (g.add_point(*_at(angle, z)) for angle, z in ((-10., 0.), (190., 0.), (190., HEIGHT), (-10., HEIGHT)))
+    edges = [_arc(g, a, b, -10., 190., 0.), g.add_line(b, c), _arc(g, d, c, -10., 190., HEIGHT), g.add_line(d, a)]
+    g.add_face(edges, corners=(0, 1, 2, 3), surface=Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), R, HEIGHT,
+                                                             start_angle=math.radians(-10.), sweep_angle=math.radians(200.)))
+    z = .5 * HEIGHT
+    line = _arc(g, g.add_point(*_at(0., z)), g.add_point(*_at(180., z)), 0., 180., z)
+    project.assign_beam(line, "bar")
+    np.testing.assert_allclose(np.abs(_web(project, line)), (0., 1., 0.), atol=1e-9)
+
+
+def test_a_curved_bar_takes_the_plate_that_it_follows_farthest_if_the_one_between_its_ends_is_not_its_own():
+    """In the order of their numbers: an inclined plate between the ends, a narrow strip there, a shell for half the bar, a wide deck."""
+    for deck, best in ((False, "shell"), (True, "deck")):
+        project = _project()
+        g = project.geometry
+        low = R * math.sin(math.radians(40.))
+        _flat(g, [(-7., low - .5, -.5), (7., low - .5, -.5), (7., low + .5, .5), (-7., low + .5, .5)])
+        _flat(g, [(-.05, 3., 0.), (.05, 3., 0.), (.05, 7., 0.), (-.05, 7., 0.)])
+        a, b, c, d = (g.add_point(*_at(angle, z)) for angle, z in ((65., 0.), (115., 0.), (115., HEIGHT), (65., HEIGHT)))
+        edges = [_arc(g, a, b, 65., 115., 0.), g.add_line(b, c), _arc(g, d, c, 65., 115., HEIGHT), g.add_line(d, a)]
+        g.add_face(edges, corners=(0, 1, 2, 3), surface=Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), R, HEIGHT,
+                                                                 start_angle=math.radians(65.), sweep_angle=math.radians(50.)))
+        if deck:
+            _flat(g, [(-7., 4., 0.), (7., 4., 0.), (7., 7., 0.), (-7., 7., 0.)])
+        line = _arc(g, g.add_point(*_at(40.)), g.add_point(*_at(140.)), 40., 140., 0.)
+        project.assign_beam(line, "bar")
+        np.testing.assert_allclose(np.abs(_web(project, line)), (0., 1., 0.) if best == "shell" else (0., 0., 1.), atol=1e-9)
+
+
 def test_a_plate_crossed_three_times_is_not_the_plate_of_the_bar():
     """x(t) = (t - .2)(t - .5)(t - .65), y(t) = 2 t - 1, z(t) = 4 t (1 - t): the bar crosses x = 0 at those three places."""
     project = _project()

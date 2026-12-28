@@ -1570,13 +1570,16 @@ class Project:
         for a point: all that can hold it, so that the answer, where the full
         search has one, is the same.
 
-        A curved line takes the faces it follows at its own middle. First
-        those that also hold the middle of the straight line between its
-        ends, as for a straight line; then the one that it follows farthest:
-        from the middle outwards, on the better side (a joint between two
-        faces may be there). A face that crosses the line there loses it at
-        the first step, and one that touches it soon. If there are none, the
-        middle of the straight line alone decides, and is returned.
+        For a curved line that is the middle of the straight line between its
+        ends. The face found there stands if it holds any other part of the
+        curve: a point between the ends that is not the exact middle, where
+        a face often only crosses. If it holds none, or no face was found,
+        the curve takes the face that it follows farthest from its own
+        middle outwards, on the better side (a joint between two faces may
+        be there). A face that crosses or touches the curve there is as a
+        rule lost at the first step. If there is none, the first answer
+        stands. The point where a face was found is returned if the middle
+        of the curve is not on it.
         """
 
         import numpy as np
@@ -1612,14 +1615,17 @@ class Project:
             return self.geometry.faces if near is None else near(point)
 
         midpoint = 0.5 * (samples[0] + samples[-1])
+        found = tuple(held(midpoint, nearby(midpoint)))
         if type(self.geometry.edges[int(edge_id)].curve) is Straight:
-            return tuple(held(midpoint, nearby(midpoint))), None
-        steps = np.asarray((0.0004, 0.002, 0.01, 0.05, 0.2))
-        middle, *points = np.asarray(
-            self.geometry.sample_edge(int(edge_id), np.concatenate(((0.5,), 0.5 - steps, 0.5 + steps))), dtype=float)
+            return found, None
+        steps = (0.0004, 0.002, 0.01, 0.05, 0.2, 0.35, 0.45)
+        middle, *points = np.asarray(self.geometry.sample_edge(int(edge_id), np.asarray(
+            (0.5, *(0.5 - step for step in steps), *(0.5 + step for step in steps), 0.08, 0.23, 0.39, 0.58, 0.74, 0.91))), dtype=float)
+        if found and any(held(point, found[:1]) for point in points):
+            return found, None if held(middle, found[:1]) else midpoint
         faces = held(middle, nearby(middle))
         reach: dict[int, int] = {}
-        for side in (points[:len(steps)], points[len(steps):]):
+        for side in (points[:len(steps)], points[len(steps):2 * len(steps)]):
             follow = faces
             for count, point in enumerate(side, 1):
                 follow = held(point, follow) if follow else follow
@@ -1627,10 +1633,8 @@ class Project:
                 if len(faces) == 1:          # nothing to choose between
                     break
         if reach:
-            first = held(midpoint, reach)
-            rest = sorted(reach.keys() - set(first), key=lambda face_id: (-reach[face_id], face_id))
-            return (*first, *rest), None
-        return tuple(held(midpoint, nearby(midpoint))), midpoint
+            return tuple(sorted(reach, key=lambda face_id: (-reach[face_id], face_id))), None
+        return found, midpoint
 
     def _beam_middle(self, edge_id: int, samples: Any) -> Any:
         """The point in the middle of a beam line; ``samples`` starts and ends with its ends."""

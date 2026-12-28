@@ -8,14 +8,13 @@
 - Fixed (wrong answer): a beam on a curved plate, with a section that gives no web direction, now stands at right angles to the plate where
   the beam is. Before, it took the direction in the middle of the plate's surface. For a plate cut from a whole cylinder that place can be
   on the other side of the cylinder, so that webs pointed sideways or outwards: in the picture, the mesh offset, the stiffness and the
-  results. A curved beam inside a curved plate did not find its plate at all. **Results change** for such models; mesh and solve them
-  again. A saved mesh with other offsets than the corrected ones is out of date and is not solved, also when the model is unchanged.
-  Sections with a web direction, and straight beams on flat plates, give the same as before to the last bit. A curved beam that lies on a
-  plate without being its edge now finds that plate. Before, the plate at the middle of the straight line between its ends was taken:
-  none, as around an opening, or another one that crosses there. Curved beams that follow no plate at their middle still take the one
-  between their ends. A line inside a freely curved (NURBS) plate still needs a web direction. Where the normal at the edge of such a
-  plate cannot be calculated, a section without a web direction is now refused. A line still has one direction, so divide a ring into
-  short lines.
+  results. A curved beam inside a curved plate did not find its plate at all. **Results change** for such models; mesh and solve them again.
+  A saved mesh with other offsets than the corrected ones is out of date and is not solved, also when the model is unchanged. Sections with
+  a web direction, and straight beams on flat plates, give the same as before to the last bit. A curved beam that is not the edge of a plate
+  still takes the plate at the middle of the straight line between its ends, if it lies on any part of that plate. If not, as around an
+  opening or where another plate crosses there, it now takes the plate that it follows at its own middle, if any. A line inside a freely
+  curved (NURBS) plate still needs a web direction. Where the normal at the edge of such a plate cannot be calculated, a section without a
+  web direction is now refused. A line still has one direction, so divide a ring into short lines.
 - Panels view: a flat rectangular field with rectangular openings (sharp or rounded corners, with or without flat bars) is now divided
   into the rectangles around the openings, instead of being one panel that is refused with "an opening". The edges of an opening are
   extended along the stiffeners, or else along the longer side of the field. Each new panel shows its own size, sides and reasons, and can
