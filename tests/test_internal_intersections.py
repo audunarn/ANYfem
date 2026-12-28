@@ -422,13 +422,13 @@ def flat_and_warped():
 def test_only_crossings_with_the_warped_plate_are_approximate(monkeypatch, given_up):
     """Also what the survey keeps of a pair that it gives up on, which it names in ``refused`` alone."""
     import anygeometry
-    from types import SimpleNamespace
+    from dataclasses import replace
     survey = anygeometry.survey_intersections
 
     def refuse(*args, **options):
-        found = survey(*args, **options); names = {name: getattr(found, name) for name in found.__dataclass_fields__}
+        found = survey(*args, **options)
         assert found.approximate and not found.refused
-        return SimpleNamespace(**names | {"approximate": (), "refused": found.approximate})
+        return replace(found, approximate=(), refused=found.approximate)
     if given_up:
         monkeypatch.setattr(anygeometry, "survey_intersections", refuse)
     p, _deck, _warped = flat_and_warped(); found = geometry_intersections(p)

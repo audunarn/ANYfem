@@ -70,7 +70,7 @@ permissions:
 env:
   # The ANYgeometry source pinned in pyproject.toml (the route tests were last run
   # locally against an earlier pin, 5f68177).
-  ANYGEOMETRY_REF: 791d282c446041e05621cd4e4a0a2c81e5a268f5
+  ANYGEOMETRY_REF: 9a0c228ce31cadc36e2c8f76826d3b13a54ee966
 # Superseded pull-request runs are cancelled.  A re-run attempt and every other run (main pushes, tags, schedules,
 # dispatches) gets a group of its own, so it is never cancelled or replaced by a newer run.
 concurrency:

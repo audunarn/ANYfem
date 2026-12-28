@@ -7,8 +7,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ..plate_panels import (CURVE_POINTS, Panel, PanelSet, _cross, _dot, _unit, curve_points, divided_plates, find_panels,
-                            place_tolerance, same_places)
+from ..plate_panels import Panel, PanelSet, _dot, _unit, find_panels
 
 __all__ = ["PanelView", "describe_panel", "describe_plate", "panel_at", "panel_scene", "prepare_panel_view"]
 
@@ -19,7 +18,7 @@ STATUSES = (("ready", "Ready for a check", "#8fc9a8"), ("refused", "Refused", "#
 LINE_LOOKS = (("unclear", "Unclear line (small knuckle, or not known)", "#ef6c00", 4), ("free", "Free edge", "#c62828", 4),
               ("plate", "Another plate", "#78909c", 2), ("equal", "Beam with unclear role", "#ad1457", 3),
               ("girder", "Girder", "#7e57c2", 4), ("stiffener", "Stiffener", "#1565c0", 2),
-              ("beam", "Beam that crosses no other", "#00838f", 2))
+              ("beam", "Beam that crosses no other", "#00838f", 2), ("open", "Open line beside an opening: nothing holds the plate", "#37474f", 1))
 ANGLE_STEP = np.pi / 18             # between display points round a curved plate
 
 
@@ -52,8 +51,9 @@ class PanelView:
 def prepare_panel_view(project, geometry, plan) -> PanelView:
     """Never raises: the lines of the Intersections view, which come along, do not depend on it."""
     try:
-        divided = divided_plates(geometry, plan)
-        return _pack(find_panels(project, geometry, plan, divided), divided)
+        from anygeometry.plate_fields import plate_fields
+        fields = plate_fields(geometry, plan)
+        return _pack(find_panels(project, geometry, plan, fields), {plate.face: plate for plate in fields.plates})
     except Exception as error:                  # noqa: BLE001 - shown to the user, with no panels
         return PanelView(error=f"{type(error).__name__}: {error}")
 
@@ -61,34 +61,62 @@ def prepare_panel_view(project, geometry, plan) -> PanelView:
 def _line_kind(line):
     if line.kind == "beam":
         return line.role or "beam"
-    return line.kind if line.kind in ("plate", "free") else "unclear"
+    return line.kind if line.kind in ("plate", "free", "open") else "unclear"
 
 
-def _pack(found: PanelSet, arrangements) -> PanelView:
+def _cross(a, b):
+    return a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]
+
+
+def _match_open_lines(lines, single):
+    """Cut the open lines that only one panel has at the ends of the others: the panels on the two sides can have them in other pieces."""
+    ends = {place: point for _key, places, line, _size in single for place, point in zip(places, line)}
+    names, points = list(ends), np.array(list(ends.values()))
+    for key, (first, last), (start, end), size in single:
+        kind, _points, plates = lines.pop(key)
+        step = np.subtract(end, start)
+        long = float(np.linalg.norm(step))
+        along = (points - start) @ step / long
+        away = np.linalg.norm(points - start - along[:, None] * step / long, axis=1)
+        stops = [(0., first, start), *sorted((float(along[row]), names[row], ends[names[row]]) for row in np.flatnonzero(
+            (away <= size) & (along > size) & (along < long - size)).tolist()), (long, last, end)]
+        for (_at, one, a), (_to, two, b) in zip(stops, stops[1:]):
+            if one != two:
+                lines.setdefault((min(one, two), max(one, two), None), (kind, (a, b), set()))[2].update(plates)
+
+
+def _pack(found: PanelSet, divisions) -> PanelView:
+    from anygeometry.plate_fields import same_places
     rank = {kind: index for index, (kind, *_rest) in enumerate(LINE_LOOKS)}
     lines, polygons, owners, plates, whole = {}, [], [], [], {}
-    drawn = [[*(line for loop in panel.loops for line in loop), *panel.inside] for panel in found.panels]
-    places = iter(same_places([point for items in drawn for line in items for point in (
-        line.points[0], line.points[-1], line.points[len(line.points) // 2])], place_tolerance(arrangements)))
+    drawn = [[(line, line.whole or line.points) for line in (*(line for loop in panel.loops for line in loop), *panel.inside)]
+             for panel in found.panels]
+    single = {}                                         # the open lines that only one panel has, else None
+    places = iter(same_places([point for items in drawn for _line, points in items for point in (
+        points[0], points[-1], points[len(points) // 2])],
+        [divisions[line.plate].tolerance for items in drawn for line, _points in items for _point in range(3)]))     # each with that of its plate
     for index, panel in enumerate(found.panels):
-        for line in drawn[index]:
-            points, kind = line.points, _line_kind(line)
+        for line, points in drawn[index]:
+            kind = _line_kind(line)
             one, two, middle = next(places), next(places), next(places)
             key = min(one, two), max(one, two), middle if len(points) > 2 else None
             known = lines.get(key)
             if known is None or rank[kind] < rank[known[0]]:
                 lines[key] = kind, _thinned(points), known[2] if known else set()
             lines[key][2].add(line.plate)
-        for plate, made in _fill(panel, arrangements):
+            if kind == "open" and one != two:
+                single[key] = None if key in single else (key, (one, two), points, divisions[line.plate].tolerance)
+        for plate, made in _fill(panel, divisions):
             if made is None:
                 whole.setdefault(plate, []).append(index)
                 continue
             polygons += made
             owners += [index] * len(made)
             plates += [plate] * len(made)
+    _match_open_lines(lines, [item for key, item in single.items() if item and lines[key][0] == "open"])
     drawn = [points for _kind, points, _plates in lines.values()]
     return PanelView(
-        tuple(replace(panel, loops=(), inside=()) for panel in found.panels), found.undivided,
+        tuple(replace(panel, loops=(), inside=(), regions=()) for panel in found.panels), found.undivided,
         np.concatenate(polygons) if polygons else np.empty((0, 3)), np.array([len(item) for item in polygons], dtype=np.int64),
         np.array(owners, dtype=np.int64), np.array(plates, dtype=np.int64),
         tuple((plate, tuple(items)) for plate, items in sorted(whole.items())),
@@ -97,25 +125,25 @@ def _pack(found: PanelSet, arrangements) -> PanelView:
         tuple(tuple(sorted(faces)) for _kind, _points, faces in lines.values()))
 
 
-def _fill(panel: Panel, arrangements):
+def _fill(panel: Panel, divisions):
     """``(plate, polygons)`` for each plate of the panel; None instead of polygons when it has no chart."""
-    if panel.shape == "rectangle" and len(panel.cells) == 1 and not panel.openings:
+    if panel.shape == "rectangle" and len(panel.cells) == 1 and not panel.openings and not panel.regions:
         ring = np.array([side.start for side in panel.sides])
-        normal = arrangements[panel.cells[0][0]].support.normal
+        normal = divisions[panel.cells[0][0]].surface.normal
         return [(panel.cells[0][0], [ring if _dot(_cross(ring[1] - ring[0], ring[2] - ring[1]), normal) > 0 else ring[::-1]])]
     faces = {face for face, _number in panel.cells}
     if len(faces) == 1 and panel.loops:
         face = next(iter(faces))
-        made = _chart_polygons(arrangements[face].support, [_ring(line.points for line in loop) for loop in panel.loops])
+        made = _chart_polygons(divisions[face].surface, [_ring(line.points for line in loop) for loop in panel.loops])
         if made is not None:
             return [(face, made)]
+    if panel.regions:                                   # its cells are those of other panels too
+        return [(face, _chart_polygons(divisions[face].surface, [np.array(ring) for ring in rings])) for face, rings in panel.regions]
     found = []
     for face, number in panel.cells:
-        item = arrangements[face]
-        rings = []
-        for loop in (item.cells[number].outer, *item.cells[number].holes):
-            rings.append(_ring(curve_points(item.paths[index].curve)[::1 if forward else -1] for index, forward in loop))
-        found.append((face, _chart_polygons(item.support, rings)))
+        item = divisions[face]
+        found.append((face, _chart_polygons(item.surface, [
+            _ring(item.lines[index].points[::1 if forward else -1] for index, forward in loop) for loop in item.cells[number]])))
     return found
 
 
@@ -129,7 +157,7 @@ def _thinned(points):
     No point that is left out is further than .2 % of the length of the curve from the polyline: over ``n`` steps a chord
     is at most ``n * n / 8`` times the largest second difference away.
     """
-    if len(points) != CURVE_POINTS:
+    if len(points) == 2:
         return points
     steps = [tuple(b - a for a, b in zip(*pair)) for pair in zip(points[:-4:4], points[4::4])]
     lengths, bend = [math.hypot(*step) for step in steps], 0.
@@ -214,7 +242,8 @@ def _convex(ring):
     step = _next(ring) - ring
     after = _next(step)
     turn = step[:, 0] * after[:, 1] - step[:, 1] * after[:, 0]
-    small = 1e-12 * max(1e-300, float(np.max(np.abs(step))) ** 2)
+    size = np.abs(step).max(axis=1)
+    small = 1e-12 * max(1e-300, float(size.max())) * (size + _next(size))       # rounding; a little recess of a long plate is more
     return len(ring) < 4 or bool(np.all(turn >= -small) or np.all(turn <= small))
 
 
@@ -231,7 +260,8 @@ def _slabs(rings, stations=()):
         a, b = (item[(low < middle) & (high > middle)] for item in (begin, end))
         slope = (b[:, 1] - a[:, 1]) / (b[:, 0] - a[:, 0])
         order = np.argsort(a[:, 1] + slope * (middle - a[:, 0]))
-        at = [(a[:, 1] + slope * (x - a[:, 0]))[order] for x in (left, right)]
+        ends = np.minimum(a[:, 1], b[:, 1]), np.maximum(a[:, 1], b[:, 1])       # a line can end a little before the slab does
+        at = [np.clip(a[:, 1] + slope * (x - a[:, 0]), *ends)[order] for x in (left, right)]
         for one in range(0, len(order) - 1, 2):
             polygons.append(np.array(((left, at[0][one]), (right, at[1][one]), (right, at[1][one + 1]), (left, at[0][one + 1]))))
     return polygons
@@ -402,7 +432,8 @@ def panel_at(view, origin, direction, shown=lambda plate, place: True, scene=Non
 
 
 SIDE_NAMES = {"plate": "another plate", "beam": "beam", "free": "free edge", "knuckle": "small knuckle",
-              "smooth": "smooth change to a curved plate", "unknown": "not known"}
+              "smooth": "smooth change to a curved plate", "unknown": "not known", "open": "open to the panel beside it",
+              "seam": "seam that differs between its two plates"}
 ROLE_NAMES = {"girder": "girder", "stiffener": "stiffener", "equal": "beam with unclear role"}
 
 
@@ -429,11 +460,11 @@ def describe_panel(panel, project) -> str:
     for number, side in enumerate(panel.sides[:6], 1):
         names = []
         for kind in side.kinds:
-            name = SIDE_NAMES[kind]
+            name, sections = SIDE_NAMES[kind], ", ".join(sorted({str(project.edge_sections.get(edge)) for edge in side.beams}))
             if kind == "beam":
-                name = " and ".join(ROLE_NAMES[role] for role in side.roles) or name
-                sections = sorted({str(project.edge_sections.get(edge)) for edge in side.beams})
-                name += f" ({', '.join(sections)})"
+                name = f"{' and '.join(ROLE_NAMES[role] for role in side.roles) or name} ({sections})"
+            elif kind == "plate" and side.beams and "beam" not in side.kinds:
+                name += f", with beam ({sections})"
             names.append(name)
         text.append(f"Side {number}, {project.units.format(side.length, 'length')}: {', '.join(names)}")
     if len(panel.sides) > 6:
