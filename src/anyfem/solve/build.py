@@ -56,6 +56,7 @@ from ..model import wetfield as _wetfield
 from ..model.formulations import ShellFormulationPolicy
 from ..model.project import Project, ProjectError
 from ..model.regions import ElementFaceRef, MeshEntityRef, RegionRef
+from ..panel_pressure import note_plate_pressure, note_wet_pressures
 
 __all__ = ["BuiltModel", "ResolvedConnection", "build_fe_model"]
 
@@ -1442,11 +1443,13 @@ def _accumulate_case(
             target.pressure_loads[element_id] = (
                 target.pressure_loads.get(element_id, 0.0) + factor * load.value
             )
+        note_plate_pressure(target, element_ids, factor * load.value)
 
     if case.wet_pressures:
         _accumulate_wet_pressures(
             project, mesh, case, case_factor, target, _load_context=_load_context
         )
+        note_wet_pressures(project, case, case_factor, target, _envelope_factor)
 
     if case.connection_loads:
         _accumulate_connection_loads(

@@ -12,7 +12,7 @@ from anyfem.application import examples
 from anyfem.mesh_jobs import mesh_semantic_hash
 from anyfem.model.attributes import LoadCase, Pressure
 from anybuckling.panels import FREE_END
-from anyfem.panel_buckling import TOO_FEW, MembraneOperator, PanelStiffener, check_panels, combined, panel_edges, panel_frames, panel_loads
+from anyfem.panel_buckling import MembraneOperator, PanelStiffener, check_panels, combined, panel_edges, panel_frames, panel_loads
 from anyfem.panel_mesh import PreparedPanels, polygon_measures
 from anyfem.post.shell_axes_record import recover_shell_axes_record
 from anyfem.solve.run import solve_linear_static, solve_linear_static_many
@@ -295,13 +295,14 @@ def test_refusals_say_why():
         assert result.edition == "DNV-RP-C201, October 2010"      # in every result, refused or not
         if panel.status != "ready":
             assert result.reasons[0] in panel.unclear + panel.refused
-        else:                                               # refused exactly when the elements are in one row
+        else:                                               # 10 % is added exactly when the (linear) elements are in one row
             place = operator.place[operator.panel == number].round(6)
-            assert (result.use is None) == (min(len(set(place[:, 0])), len(set(place[:, 1]))) < 2)
-            assert result.reasons in ((), (TOO_FEW,))
+            assert (result.before is not None) == (min(len(set(place[:, 0])), len(set(place[:, 1]))) < 2)
+            assert result.use is not None
     # 13 panels have two rows each way.  Whether the 40 with a free end are ready is for the search of the panels to say.
     ready = sum(panel.status == "ready" for panel in found.panels)
-    assert ready in (81, 121) and sum(one.use is not None for one, _two in results) == 13
+    assert ready in (81, 121) and sum(one.use is not None and one.before is None for one, _two in results) == 13
+    assert sum(one.use is not None for one, _two in results) == ready
     assert sum(one.use is not None for one, _two in check_panels(project, found, frames, loads, variation=False)) == ready
     # What is not proved about the elements or the loads refuses the panel as well.
     number = next(number for number, (one, _two) in enumerate(results) if one.use is not None)
@@ -430,16 +431,6 @@ def test_a_plate_that_only_the_variation_fails():
     assert result.use == pytest.approx(1.137435709 ** 2, abs=1e-6)
 
 
-def test_one_row_of_elements_is_refused():
-    project, found, frames, loads, number = bent_plate(1., width=.6)
-    assert len(found.elements[number]) == 3                                     # one row of three
-    result = check_panels(project, found, frames, loads)[number][0]
-    assert result.use is None and result.reasons == (
-        "too few elements to know how the stress varies over the panel: the mesh needs at least two rows each way, "
-        "which smaller elements give, and in most panels the mesh setting \"mesh for buckling\"",)
-    assert check_panels(project, found, frames, loads, variation=False)[number][0].use < 1
-
-
 def test_every_result_says_which_beta_was_used():
     project, _mesh, found, frames, _solution, _operator, loads = barge()
     edges, _why = panel_edges(project, found, frames)
@@ -449,7 +440,9 @@ def test_every_result_says_which_beta_was_used():
         expected = "" if result.use is None else "1.0" if stiff else "no stiffener"
         assert result.beta == expected
         seen.add(expected)
-    assert seen >= {"", "1.0"}
+    assert seen >= {"1.0", "no stiffener"}
+    refused = replace(loads, reasons=(("something",),) * len(found.panels))
+    assert {result.beta for own in check_panels(project, found, frames, refused) for result in own} == {""}
     project = strip(stiff=False)
     found = project.generate_mesh(target_size=.5)._anyfem_panels
     frames = panel_frames(project, found)

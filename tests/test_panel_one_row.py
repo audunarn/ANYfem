@@ -1,0 +1,221 @@
+"""One row of elements between two stiffeners (owner, 2026-12-28): stresses from the elements' own nodal forces, pressure from the
+loads themselves, and 10 % added to the usage factor for linear elements."""
+from __future__ import annotations
+
+from copy import copy
+
+import numpy as np
+import pytest
+from anygeometry import EntityRef
+
+from anyfem.model.attributes import Envelope, LoadCase, Pressure, Support, WetPressure, WetSurface
+from anyfem.panel_buckling import TOO_FEW, MembraneOperator, _unknown_load, check_panels, combined, panel_frames, panel_loads
+from anyfem.panel_pressure import PER_ELEMENT
+from anyfem.solve.build import _build_load_case, build_fe_model
+from test_panel_buckling import bent_plate, strip
+
+WIDTH = .6
+
+
+def test_the_change_of_the_stresses_is_exact_with_elements_of_8_nodes():
+    project, found, frames, loads, number = bent_plate(1., width=WIDTH)
+    assert len(found.elements[number]) == 3                                     # one row of three
+    assert number not in loads.coarse and number not in loads.linear
+    frame, mean, slopes = frames[number], loads.along[number, 0], loads.slopes[:, :, number, 0]
+    assert mean == pytest.approx(75., abs=1e-6)
+    assert abs(slopes[0, 1]) == pytest.approx(70., abs=1e-6) and np.sign(slopes[0, 1]) == -np.sign(frame.across[1])
+    slopes[0, 1] = 0
+    assert slopes == pytest.approx(np.zeros((4, 2)), abs=1e-6)
+
+
+def test_one_row_gives_the_result_of_more_rows():
+    fine, coarse = ([check_panels(project, found, frames, loads)[number][0] for project, found, frames, loads, number in (bent_plate(size, width=WIDTH),)][0]
+                    for size in (.2, 1.))
+    assert coarse.use == pytest.approx(fine.use, rel=1e-6) and coarse.before is None and coarse.governs == fine.governs
+    assert not any("added" in note for note in coarse.notes)
+
+
+def bent_elements(seed, order):
+    """The stresses of a panel with one row under any displacements, against each element's own forces put together by hand."""
+    project, mesh, found, frames, number, make = floor(order=order)
+    built = build_fe_model(project, mesh)
+    operator = MembraneOperator(built, found, frames)
+    moved = np.random.default_rng(seed).normal(size=(6 * len(mesh.nodes), 2)) * 1e-4
+    return built, mesh, found, frames[number], number, panel_loads(operator, found, frames, moved, [built.load_case] * 2, mesh), moved
+
+
+@pytest.mark.parametrize("order, nodes", [("linear", 4), ("quadratic", 8)])
+def test_the_change_is_the_work_of_the_nodal_forces(order, nodes):
+    """Force of the panel on a field with the strain x, y or both, about the middle of the panel: one sum over all nodal forces."""
+    built, mesh, found, frame, number, loads, moved = bent_elements(1, order)
+    middle = frame.origin + frame.along * frame.length / 2 + frame.across * frame.width / 2
+    force = np.zeros((6 * len(mesh.nodes), 2))
+    for name in found.elements[number]:
+        shell = built.fe_model.mesh.elements[name]
+        assert len(shell.node_ids) == nodes
+        dofs = list(shell.get_dof_mapping(built.fe_model.mesh))
+        force[dofs] += np.asarray(shell.compute_stiffness_matrix(built.fe_model.mesh, built.fe_model.materials[shell.material_name])) @ moved[dofs]
+    up = np.cross(frame.along, frame.across)
+    for row, by, field in ((0, 0, lambda x, y: (x * x / 2, 0, 0)), (0, 1, lambda x, y: (x * y, -x * x / 2, -x)), (1, 0, lambda x, y: (-y * y / 2, x * y, y)),
+                           (1, 1, lambda x, y: (0, y * y / 2, 0)), (2, 0, lambda x, y: (0, x * x / 2, x / 2)), (2, 1, lambda x, y: (y * y / 2, 0, -y / 2))):
+        work = np.zeros(2)
+        for name, place in mesh.nodes.items():
+            x, y = (np.array(place) - middle) @ np.array([frame.along, frame.across]).T
+            u, v, turn = field(x, y)
+            dofs = built.node_dofs(name)
+            work += (u * frame.along + v * frame.across) @ force[dofs[:3]] + turn * up @ force[dofs[3:]]
+        side = (frame.length, frame.width)[by]
+        assert loads.slopes[row, by, number] == pytest.approx(-12 * work / (frame.length * frame.width * side * .012) / 1e6, rel=1e-6)
+
+
+def floor(size=1., width=WIDTH, order="quadratic", side="positive_normal"):
+    """A 3 x 0.6 m plate held by upright plates, with one row of elements; ``make`` gives its loads for a load case."""
+    project = strip(width, stiff=False)
+    del project.plate_sections["lost"]
+    faces = project.geometry.faces
+    ground = next(face for face in faces if abs(faces[face].surface.normal[2]) > .5)
+    upright = [face for face in faces if face != ground]
+    project.add_support(Support("held", EntityRef("face", upright[0]), {"ux": 0., "uy": 0., "uz": 0.}))
+    project.load_cases["default"] = LoadCase("default", pressures=[Pressure(EntityRef("face", upright[1]), 1.)])
+    project.ground = ground
+    project.add_wet_surface(WetSurface(ref=EntityRef("face", ground), name="floor", fluid_side=side))
+    project.set_element_order(order)
+    mesh = project.generate_mesh(target_size=size)
+    found = mesh._anyfem_panels
+    frames = panel_frames(project, found)
+    number = next(number for number, frame in enumerate(frames) if frame is not None and abs(frame.normal[2]) > .5)
+
+    def make(*cases):
+        built = build_fe_model(project, mesh)
+        made = [_build_load_case(project, mesh, case) for case in cases]
+        assert not any(_unknown_load(case) for case in made)
+        return panel_loads(MembraneOperator(built, found, frames), found, frames, np.zeros((6 * len(mesh.nodes), len(cases))), made, mesh)
+    return project, mesh, found, frames, number, make
+
+
+def edges(loads, number, case=0):
+    """Pressure at the two long sides, kPa, the first at the frame's start; and what does not follow the plane."""
+    mean, change = loads.pressure[number, case] * 1e3, loads.slopes[3, 1, number, case] * 1e3
+    return mean - change / 2, mean + change / 2, loads.beyond[number, case] * 1e3
+
+
+def wet(expression="10000 + 5000*y", **options):
+    return LoadCase("water", wet_pressures=[WetPressure(expression=expression, **options)])
+
+
+@pytest.mark.parametrize("order", ["linear", "quadratic"])
+@pytest.mark.parametrize("side, sign", [("positive_normal", -1), ("negative_normal", 1)])
+def test_the_pressure_over_the_panel_comes_from_the_load(order, side, sign):
+    project, mesh, found, frames, number, make = floor(order=order, side=side)
+    assert len(found.elements[number]) == 3
+    one, other, beyond = edges(make(wet()), number)
+    first, last = (10., 13.) if frames[number].across[1] > 0 else (13., 10.)        # kPa at y = 0 and 0.6
+    assert (one, other) == pytest.approx((sign * first, sign * last), rel=1e-9) and beyond == 0
+
+
+def test_every_part_of_the_pressure_counts():
+    """A plate pressure, one for each plate, and two fields with a scale and an envelope in one case."""
+    project, mesh, found, frames, number, make = floor()
+    plate = EntityRef("face", project.ground)
+    case = LoadCase("all", time=1., pressures=[Pressure(plate, 2e3), Pressure(plate, -500.)], wet_pressures=[
+        WetPressure(expression="1000*y", scale=5.), WetPressure(mapping={project.ground: 7e3}, scale=2.),
+        WetPressure(expression="4000*y", envelope=Envelope(0., 2.))])
+    loads = make(case)
+    ends = sorted(edges(loads, number)[:2])
+    acting = -14. + 1.5                     # kPa, against the normal of the plate, on which the fluid lies
+    factor = case.envelope_factor(case.wet_pressures[-1].envelope)
+    assert ends == pytest.approx(sorted((acting, acting - .6 * (5. + 4. * factor))), rel=1e-9)
+    twice = combined(loads, [[2.]])
+    assert sorted(edges(twice, number)[:2]) == pytest.approx([2 * value for value in ends], rel=1e-9)
+
+
+def test_a_waterline_within_the_panel():
+    """Dry in the middle of the element, which the solver sees as no pressure, but not at the side."""
+    project, mesh, found, frames, number, make = floor()
+    loads = make(wet("1e5*max(0, y - 0.4)"))
+    one, other, beyond = edges(loads, number)
+    highest = max(abs(one), abs(other)) + beyond
+    assert highest >= 20. * (1 - 1e-9) and highest < 30.                                     # 20 kPa at the side
+    assert check_panels(project, found, frames, loads)[number][0].use > check_panels(project, found, frames, make(LoadCase("none")))[number][0].use
+
+
+def test_a_pressure_for_each_element_does_not_show_it():
+    project, mesh, found, frames, number, make = floor()
+    names = found.elements[number]
+    given = LoadCase("given", wet_pressures=[WetPressure(mapping={name: 1e4 for name in names}, mapping_key="element")])
+    loads = make(given, wet())
+    refused, checked = check_panels(project, found, frames, loads)[number]
+    assert refused.use is None and refused.reasons == (PER_ELEMENT,) and checked.use is not None
+    assert check_panels(project, found, frames, combined(loads, [[1., 1.], [0., 1.]]))[number][0].use is None
+
+
+def test_a_pressure_that_was_changed_is_refused():
+    project, mesh, found, frames, number, _make = floor()
+    built, case = build_fe_model(project, mesh), _build_load_case(project, mesh, wet())
+    operator = MembraneOperator(built, found, frames)
+    result = lambda item: check_panels(project, found, frames, panel_loads(operator, found, frames, np.zeros((6 * len(mesh.nodes), 1)), [item], mesh))[number][0]
+    assert result(case).use is not None
+    for change in (1.0001, float("nan")):
+        other = copy(case)
+        other.pressure_loads = {**case.pressure_loads, found.elements[number][1]: case.pressure_loads[found.elements[number][1]] * change}
+        assert result(other).use is None
+    project.wet_surfaces.clear()                                # what was noted does not change with the project
+    assert result(case).use is not None
+
+
+def test_more_rows_do_not_read_the_loads_again(monkeypatch):
+    project, mesh, found, frames, number, make = floor(size=.2)
+    monkeypatch.setattr("anyfem.panel_buckling.pressure_over", lambda *_args: pytest.fail("not for more than one row"))
+    ends = sorted(edges(make(wet()), number)[:2])
+    assert ends == pytest.approx([-13., -10.], rel=1e-9)
+
+
+@pytest.mark.parametrize("load, along", [(wet(), 0.), (LoadCase("none"), 60.)])
+def test_10_percent_is_added_for_linear_elements_and_said(load, along):
+    results = {}
+    for order in ("linear", "quadratic"):
+        project, _mesh, found, frames, number, make = floor(order=order)
+        loads = make(load)
+        loads.along[number] = along
+        assert (number in loads.linear) == (order == "linear")
+        results[order], = check_panels(project, found, frames, loads)[number]
+        for factor in (1., 2.):             # a combination keeps it
+            assert (number in combined(loads, [[factor]]).linear) == (order == "linear")
+    linear, quadratic = results["linear"], results["quadratic"]
+    assert quadratic.before is None and linear.before == pytest.approx(quadratic.use, rel=1e-9) and linear.use == linear.before * 1.1
+    assert max(linear.checks.values()) == linear.before                         # the checks keep their own values
+    note, = (note for note in linear.notes if "added" in note)
+    assert note == (f"10% is added to the usage factor, from {linear.before:.3f} to {linear.use:.3f}: with one row of linear elements over the "
+                    "panel the calculated stresses can be too low")
+
+
+def test_more_rows_of_linear_elements_add_nothing():
+    project, _mesh, found, frames, number, make = floor(size=.2, order="linear")
+    result, = check_panels(project, found, frames, make(wet()))[number]
+    assert result.use > 0 and result.before is None and not any("added" in note for note in result.notes)
+
+
+def test_one_row_with_triangles_is_refused():
+    """Not measured yet; each quadrilateral of the panel is said to be a triangle, which is all that the check looks at."""
+    project, mesh, found, frames, number, _make = floor()
+    built = build_fe_model(project, mesh)
+    operator = MembraneOperator(built, found, frames)
+    other = copy(mesh)
+    one = found.elements[number][1]
+    other.tris = {**mesh.tris, one: mesh.quads[one][:3]}
+    loads = panel_loads(operator, found, frames, np.zeros((6 * len(mesh.nodes), 1)), [built.load_case], other)
+    assert loads.coarse == {number} and check_panels(project, found, frames, loads)[number][0].reasons == (TOO_FEW,)
+
+
+def test_something_between_the_sides_is_seen_with_one_row_too():
+    """A support on the whole plate: the nodes in the middle of the elements' sides are between the panel's sides."""
+    project = floor()[0]
+    project.add_support(Support("pillar", EntityRef("face", project.ground), {"uz": 0.}))
+    project.set_element_order("quadratic")
+    mesh = project.generate_mesh(target_size=1.)
+    found, built = mesh._anyfem_panels, build_fe_model(project, mesh)
+    frames = panel_frames(project, found)
+    loads = panel_loads(MembraneOperator(built, found, frames), found, frames, np.zeros((6 * len(mesh.nodes), 1)), [built.load_case], mesh)
+    number = next(number for number, frame in enumerate(frames) if frame is not None and abs(frame.normal[2]) > .5)
+    result, = check_panels(project, found, frames, loads)[number]
+    assert result.use is None and "between its sides" in " ".join(result.reasons)

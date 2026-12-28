@@ -358,8 +358,8 @@ def test_an_orthotropic_plate_is_refused_and_does_not_stop_the_mesh():
 def test_a_combination_does_not_repair_the_mesh():
     made = solved(strip(width=.6, stiff=False), size=1.)
     project, _mesh, _built, found, frames, (number,), _operator = made
-    loads, results = with_loads(made)
-    assert results[number][0].use is None
+    loads, _results = with_loads(made)
+    loads = replace(loads, coarse=frozenset({number}))
     for factors in ([[0.]], [[1.]]):
         assert check_panels(project, found, frames, combined(loads, factors))[number][0].use is None
 
