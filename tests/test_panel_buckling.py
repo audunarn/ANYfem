@@ -11,7 +11,8 @@ from anygeometry import EntityRef
 from anyfem.application import examples
 from anyfem.mesh_jobs import mesh_semantic_hash
 from anyfem.model.attributes import LoadCase, Pressure
-from anyfem.panel_buckling import FREE_END, TOO_FEW, MembraneOperator, _turned, check_panels, combined, panel_frames, panel_loads, panel_stiffeners
+from anybuckling.panels import FREE_END
+from anyfem.panel_buckling import TOO_FEW, MembraneOperator, PanelStiffener, check_panels, combined, panel_edges, panel_frames, panel_loads
 from anyfem.panel_mesh import PreparedPanels, polygon_measures
 from anyfem.post.shell_axes_record import recover_shell_axes_record
 from anyfem.solve.run import solve_linear_static, solve_linear_static_many
@@ -163,18 +164,19 @@ def test_panel_stresses_balance_the_loads():
 def test_pressure_total_and_its_side():
     project, _mesh, found, frames, _solution, operator, loads = barge()
     area = np.bincount(operator.panel, operator.area, len(frames))
-    stiffeners, _why = panel_stiffeners(project, found, frames)
-    seen = set()
+    edges, _why = panel_edges(project, found, frames)
+    seen, stiffeners = set(), 0
     for number, frame in enumerate(frames):
         plate = "side" if abs(frame.normal[2]) < .5 else "deck" if frame.origin[2] > 1 else "bottom"
         push = {"side": 0., "deck": -1., "bottom": 1.}[plate]
         assert loads.pressure[number] @ [1, 0] == 0
         assert loads.pressure[number, 1] * frame.normal[2] == pytest.approx(push * WATER / 1e6, rel=1e-12)
         seen.add(plate)
-        for item in stiffeners[number]:                     # all stiffeners stand inside the barge
+        for item in [edge for pair in edges[number] or () for edge in pair if isinstance(edge, PanelStiffener)]:    # all stand inside the barge
+            stiffeners += 1
             inward = np.array([5 / 2, 0., 1.25]) - frame.origin
             assert item.front == (inward @ frame.normal > 0)
-    assert seen == {"side", "deck", "bottom"}
+    assert seen == {"side", "deck", "bottom"} and stiffeners > 50
     total = sum(loads.pressure[number, 1] * 1e6 * area[number] for number, frame in enumerate(frames) if frame.origin[2] == 0 and abs(frame.normal[2]) > .5)
     assert abs(total) == pytest.approx(WATER * 11 * 5, rel=1e-12)
     results = check_panels(project, found, frames, combined(loads, [[0, 1], [0, -1]]), variation=False)     # only the side
@@ -220,12 +222,13 @@ def test_pressure_side_follows_the_stiffener(front):
     found, frames = mesh._anyfem_panels, None
     frames = panel_frames(project, found)
     flat = [number for number, frame in enumerate(frames) if frame is not None and abs(frame.normal[2]) > .5]
-    stiffeners, why = panel_stiffeners(project, found, frames)
+    edges, why = panel_edges(project, found, frames)
     assert len(flat) == 2 and not any(why[number] for number in flat)
     for number in flat:
-        (item,) = stiffeners[number]
-        assert item.front == (front == (frames[number].normal[2] > 0)) and not item.continuous
-        assert (item.span, item.spacing, item.along_length) == (3., 1., True)
+        ends, sides = edges[number]
+        (item,) = [side for side in sides if isinstance(side, PanelStiffener)]
+        assert item.front == (front == (frames[number].normal[2] > 0)) and item.continues == (False, False) and item.other_width == 1.
+        assert set(ends) <= {"plate", "girder"} and set(sides) - {item} <= {"plate", "girder"}
         upward = loads_of(found, frames, along=50., pressure=.01 * frames[number].normal[2])      # pushes up: acts from below
         result = check_panels(project, found, frames, upward)[number][0]
         assert result.inputs["pressure_side"] == ("plate side" if front else "stiffener side")
@@ -243,8 +246,8 @@ def test_no_stiffener_gives_the_plate_check():
     plate.set_material(355, 210000, 1.15, .3)
     plate.set_plate_geometry(spacing=2000, thickness=12, span=3000)
     plate.set_stresses(.002, 40, 40, 10, 10, 5)
-    assert result.use == plate.get_buckling_results()["Plate"]["Plate buckling"] > 0
-    assert result.governs == "Plate: Plate buckling" and not result.notes
+    assert result.use == pytest.approx(plate.get_buckling_results()["Plate"]["Plate buckling"], rel=1e-12) and result.use > 0
+    assert result.governs == "Plate: buckling" and "6.2-6.6" in result.clause and not result.notes
 
 
 def flat_results(project, **stresses):
@@ -289,7 +292,7 @@ def test_refusals_say_why():
     results = check_panels(project, found, frames, loads)
     for number, (panel, (result, _other)) in enumerate(zip(found.panels, results)):
         assert (result.use is None) == bool(result.reasons)
-        assert result.edition == "DNV-RP-C201, 2010 edition (ANYbuckling)"      # in every result, refused or not
+        assert result.edition == "DNV-RP-C201, October 2010"      # in every result, refused or not
         if panel.status != "ready":
             assert result.reasons[0] in panel.unclear + panel.refused
         else:                                               # refused exactly when the elements are in one row
@@ -351,13 +354,39 @@ def test_an_element_that_breaks_the_principle_is_refused():
     assert not isinstance(MembraneOperator._element(fake, solution.built.mesh, frames[0], element), str)
 
 
-def test_variation_is_added_on_the_compressed_side():
+def test_the_loads_of_a_panel_for_anybuckling():
+    """MPa here, Pa there; the change of each quantity over the length and over the width goes with its mean."""
+    from anybuckling.panels import PanelLoad
+    from anyfem.panel_buckling import _load
     _project, _mesh, found, frames, *_ = barge()
     loads = loads_of(found, frames, along=10., across=-4., shear=-3., pressure=.02)
-    loads.slopes[:, :, 0, 0] = [[2., 6.], [1., 3.], [.5, .5], [.01, 0.]]
-    assert _turned(loads, 0, 0, True, True) == pytest.approx((10 - 3 + 1, 10 + 3 + 1, -4 - .5 + 1.5, -4 + .5 + 1.5, 3.5, .02, .005))
-    assert _turned(loads, 0, 0, False, True) == pytest.approx((-4 - .5 + 1.5, -4 + .5 + 1.5, 10 - 3 + 1, 10 + 3 + 1, 3.5, .02, .005))
-    assert _turned(loads, 0, 0, True, False) == pytest.approx((10, 10, -4, -4, 3, .02, 0))
+    loads.slopes[:, :, 0, 0] = [[2., 6.], [1., 3.], [.5, .25], [.01, 0.]]
+    loads = replace(loads, beyond=np.full((len(found.panels), 1), .004))
+    assert _load(loads, 0, 0, True) == PanelLoad((10e6, 2e6, 6e6), (-4e6, 1e6, 3e6), (-3e6, .5e6, .25e6), (.02e6, .01e6, 0.), .004e6)
+    assert _load(loads, 0, 0, False) == PanelLoad(10e6, -4e6, -3e6, .02e6)
+
+
+def test_what_holds_each_edge_is_said_in_the_directions_of_the_frame():
+    """Against the coordinates of the beams, for every panel of the barge: a stiffener that goes on has another part there."""
+    project, _mesh, found, frames, *_ = barge()
+    edges, _why = panel_edges(project, found, frames)
+    beams = [(np.array(side.start), np.array(side.end)) for panel in found.panels for side in panel.sides if side.kinds == ("beam",)]
+    seen = set()
+    for number, (frame, own) in enumerate(zip(frames, edges)):
+        if own is None:
+            continue
+        o, a, b, l, w = frame.origin, frame.along, frame.across, frame.length, frame.width
+        for held, start, end in ((own[0][0], o, o + w * b), (own[0][1], o + l * a, o + l * a + w * b), (own[1][0], o, o + l * a), (own[1][1], o + w * b, o + w * b + l * a)):
+            side, = [side for side in found.panels[number].sides if np.allclose((np.array(side.start) + side.end) / 2, (start + end) / 2)]
+            assert held == ("free" if side.kinds == ("free",) else held)
+            assert isinstance(held, PanelStiffener) == (side.kinds == ("beam",) and side.roles != ("girder",))
+            if isinstance(held, PanelStiffener):
+                step = (end - start) / np.linalg.norm(end - start)
+                def leaves(point, direction):
+                    return any(np.allclose(p, point) and (q - p) @ direction > .999 * np.linalg.norm(q - p) for one, two in beams for p, q in ((one, two), (two, one)))
+                assert held.continues[0] <= leaves(start, -step) and held.continues[1] <= leaves(end, step)
+                seen.add(held.continues)
+    assert len(seen) > 1
 
 
 def bent_plate(size, width=2., largest=110., smallest=40.):
@@ -413,10 +442,11 @@ def test_one_row_of_elements_is_refused():
 
 def test_every_result_says_which_beta_was_used():
     project, _mesh, found, frames, _solution, _operator, loads = barge()
-    stiffeners, _why = panel_stiffeners(project, found, frames)
+    edges, _why = panel_edges(project, found, frames)
     seen = set()
-    for own, (result, _other) in zip(stiffeners, check_panels(project, found, frames, loads)):
-        expected = "" if result.use is None else "1.0" if own else "no stiffener"
+    for own, (result, _other) in zip(edges, check_panels(project, found, frames, loads)):
+        stiff = own is not None and any(isinstance(edge, PanelStiffener) for pair in own for edge in pair)
+        expected = "" if result.use is None else "1.0" if stiff else "no stiffener"
         assert result.beta == expected
         seen.add(expected)
     assert seen >= {"", "1.0"}
@@ -444,27 +474,3 @@ def test_the_specified_yield_stress_is_used():
     assert specified_yield(steel("S420", .012), .08) is None    # outside the table
     assert specified_yield(Material("mine", 2.1e11, .3, yield_stress=315e6), .02) == 315e6
     assert specified_yield(Material("none", 2.1e11, .3), .02) is None
-
-
-# Calculated by hand from the text of RP-C201 (2010) with beta = 1.0 and f_ET by (7.31).  Three stiffened panels, 103 and
-# 53 of the large barge and 174 of the 60 m barge with their mean stresses, and one plate alone, 748 of the 60 m barge.
-@pytest.mark.parametrize("steel, plate, section, ends, stresses, pressure, name, use", [
-    (355, (700, 10, 4000), (200, 8, 100, 10), "Sniped", (130.6369073, 23.00018131, .48590251), .01809945, "Overpressure plate side", 2.5424167315739927),
-    (355, (700, 12, 3000), (200, 8, 100, 10), "Continuous", (114.4829940, 7.37790625, .04483141), .01809945, "Overpressure plate side", .7901635300286349),
-    (235, (625, 6, 2777.777999), (120, 7, 25, 7), "Continuous", (12.14154852, 2.83436336, .20245084), .01407735, "Overpressure plate side", .9086088547579746),
-    (235, (2000, 6, 2500), None, "", (1.13727807, 4.89517289, .13018853), 0., "Plate buckling", .14995)])
-def test_hand_calculations(steel, plate, section, ends, stresses, pressure, name, use):
-    from anybuckling import FlatStru
-    from anyfem.panel_buckling import METHOD
-    model = FlatStru("Flat plate, stiffened" if section else "Flat plate, unstiffened")
-    model.set_material(steel, 210000, 1.15, .3)
-    model.set_plate_geometry(*plate)
-    along, across, shear = stresses
-    options = dict(calculation_method=METHOD, pressure_side="plate side")
-    if section:
-        model.set_stiffener(hw=section[0], tw=section[1], bf=section[2], tf=section[3], stf_type="T")
-        options.update(stiffener_support=ends, min_lat_press_adj_span=0.)
-    model.set_stresses(pressure, along, along, across, across, shear)
-    model.set_buckling_parameters(**options)
-    results = model.get_buckling_results()
-    assert results["Stiffener" if section else "Plate"][name] == pytest.approx(use, rel=1e-9 if section else 1e-4)

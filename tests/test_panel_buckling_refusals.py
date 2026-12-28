@@ -105,12 +105,12 @@ def test_a_pressure_that_a_plane_does_not_follow_still_counts(rows):
     assert len(own) == 6
     pushes = {int(operator.element[index]): 1e3 * rows[int(operator.place[index][0])] for index in own}
     loads, results = with_loads(made, pressure_loads=pushes)
-    from anyfem.panel_buckling import _turned
-    *_, mean, spread = _turned(loads, number, 0, True, True)
-    assert abs(mean) + spread >= .05 * (1 - 1e-12)
+    def largest(loads):
+        result, = check_panels(made[0], made[3], made[4], loads)[number]
+        return result.inputs["pressure"]
+    assert largest(loads) >= .05 * (1 - 1e-12)
     # A combination is no less careful.
-    *_, mean, spread = _turned(combined(loads, [[-2.]]), number, 0, True, True)
-    assert abs(mean) + spread >= .1 * (1 - 1e-12)
+    assert largest(combined(loads, [[-2.]])) >= .1 * (1 - 1e-12)
 
 
 def test_own_weight_across_the_plate_is_refused():

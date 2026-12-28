@@ -5,18 +5,18 @@ Units and signs at each step:
 =====================  =======================================================================================
 solver                 N/m membrane force, tension positive; Pa pressure, positive along the element's normal
 ``PanelLoads``         MPa, COMPRESSION positive; MPa pressure, positive when it pushes along ``PanelFrame.normal``
-ANYbuckling            mm, MPa, COMPRESSION positive; pressure without sign, with the side that it acts on
+ANYbuckling            m, Pa, COMPRESSION positive; pressure positive towards the front of the panel, which is ``PanelFrame.normal``
 =====================  =======================================================================================
 
-A pressure that pushes along the normal acts on the plate's back.  With the stiffener in front (on the normal's side)
-that is the plate side, else the stiffener side.
+How a panel is checked (end conditions, what a free edge means, limits of the formulas, names of the checks) is decided by
+:mod:`anybuckling.panels`.  This module says what holds each edge, and with which stresses.
 
 Mean membrane force of an element.  For a displacement ``v`` with the constant strain ``E`` the work of the element's
 forces is ``v . K u = E : integral N dA``.  Three such fields give the three mean forces from the stiffness matrix that
 the solve already has, exactly (:class:`MembraneOperator`).  Stresses are not recovered, and the mean over an element's
 recovery stations, which is wrong for 8-node plates without their Gauss weights, is not needed.
 
-What is not certain is refused with a reason.  Girders are not checked, and that is said (``PanelResult.notes``).
+What is not certain is refused with a reason.
 """
 from __future__ import annotations
 
@@ -28,21 +28,19 @@ import numpy as np
 
 from .panel_mesh import MeshPanels, attributes, element_corners, polygon_measures
 
-__all__ = ["MembraneOperator", "PanelFrame", "PanelLoads", "PanelResult", "PanelStiffener", "check_panels", "combined", "panel_frames",
-           "panel_stiffeners", "solution_loads"]
+__all__ = ["MembraneOperator", "PanelFrame", "PanelLoads", "PanelResult", "PanelStiffener", "check_panels", "combined", "panel_edges",
+           "panel_frames", "solution_loads"]
 
-METHOD = "DNV-RP-C201 - prescriptive"
 TOO_FEW = ("too few elements to know how the stress varies over the panel: the mesh needs at least two rows each way, "
            "which smaller elements give, and in most panels the mesh setting \"mesh for buckling\"")
 C208_LIMITS = (.016, .04, .063, .1)      # thickness classes of the steel table [m]
-EDITION = "DNV-RP-C201, 2010 edition (ANYbuckling)"
 STIFFENER_TYPES = {"T-bar": "T", "Angle": "L", "L-bulb": "L-bulb", "Flatbar": "FB"}
+STRESSES = {"sigma_x1", "sigma_x2", "sigma_y1", "sigma_y2", "tau_xy", "pressure"}
 UPRIGHT = math.cos(math.radians(5.))        # of a web on its plate
 DIRECTIONS = ("ux", "uy", "uz", "rx", "ry", "rz")
 SAME_PLACE = 1e-6                           # m, for the ends of two beams
 EDITED = "plates, beams or materials were changed after the mesh was made: make a new mesh"
 CONSTANT_STRAIN = 1e-6                      # relative error allowed in an element's response to a constant strain
-FREE_END = "a free end of the panel: calculated as held there, which is not safe where the structure really ends"
 
 # What the check knows.  Anything else in a model, a load case or a result refuses the panels, by name; ANYfem's tests list
 # what there is (test_panel_buckling_known.py).
@@ -71,11 +69,9 @@ class PanelFrame:
 class PanelStiffener:
     """A stiffener on one side of a panel, and what the check needs to know of its surroundings."""
     section: str
-    along_length: bool                      # else along the width
     front: bool                             # on the side that the normal points to
-    span: float
-    spacing: float                          # the wider of the plates on its two sides
-    continuous: bool                        # goes on past both ends
+    other_width: float                      # of the plate on its other side, measured across the stiffener
+    continues: tuple[bool, bool]            # past the start and the end of the side, in the directions of the frame
 
 
 @dataclass(frozen=True)
@@ -104,8 +100,9 @@ class PanelResult:
     inputs: dict = field(default_factory=dict)
     reasons: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
-    edition: str = EDITION
+    edition: str = ""
     beta: str = ""                          # of the twisting of stiffeners (RP-C201 section 7.5.2) that ANYbuckling used
+    clause: str = ""                        # of the check that governs
 
 
 def panel_frames(project, found: MeshPanels) -> tuple:
@@ -454,8 +451,8 @@ def _held_between(model, mesh, found, frames):
         if not inside:                      # one row of elements, refused for that
             continue
         held = _on_supports(panel, nodes, mesh)
-        ends = _on_sides([side for side in panel.sides if _side_kind(side, panel) == "free end"], nodes, mesh)
-        lines = _on_sides([side for side in panel.sides if _side_kind(side, panel) == "stiffener"], nodes, mesh)
+        ends = _on_sides([side for side in panel.sides if _side_kind(side)[0] == "free"], nodes, mesh)
+        lines = _on_sides([side for side in panel.sides if _side_kind(side)[0] == "stiffener"], nodes, mesh)
         for node in nodes:
             names = {node} | beam_nodes[node]
             if node in held:
@@ -503,7 +500,7 @@ def _belongs(frame, mesh, element, line) -> bool:
 
 def _on_supports(panel, nodes, mesh) -> dict:
     """The nodes on the sides that girders or plates hold, with the directions of those sides."""
-    return _on_sides([side for side in panel.sides if _side_kind(side, panel) == "support"], nodes, mesh)
+    return _on_sides([side for side in panel.sides if _side_kind(side)[0] in ("plate", "girder")], nodes, mesh)
 
 
 def _on_sides(sides, nodes, mesh) -> dict:
@@ -664,27 +661,38 @@ class _Ends:
         return False
 
 
-def panel_stiffeners(project, found: MeshPanels, frames):
-    """The stiffeners on the sides of each panel, and per panel the reasons why they cannot be checked."""
-    panels, ends = found.panels, _Ends(project, found.panels)
+def panel_edges(project, found: MeshPanels, frames):
+    """What holds each panel, and per panel the reasons why that cannot be said.
+
+    ``edges[panel]`` is ``(ends, sides)`` in the directions of the frame: the edges at the start and the end of the length, and
+    those at the start and the end of the width.  Each is "plate", "girder", "free" or a :class:`PanelStiffener`.
+    """
+    panels, goes_on = found.panels, _Ends(project, found.panels).goes_on
     users = defaultdict(list)
     for number, panel in enumerate(panels):
         for side, item in enumerate(panel.sides):
             users[frozenset((item.start, item.end))].append((number, side))
-    stiffeners, reasons = [], []
+    edges, reasons = [], []
     for number, (panel, frame) in enumerate(zip(panels, frames)):
-        own, why = [], []
+        own, why = {}, []
         if frame is not None and panel.status == "ready":
-            kinds = [_side_kind(side, panel) for side in panel.sides]
-            why += [kind for kind in kinds if kind not in ("support", "stiffener", "free end")]
-            for side, kind in enumerate(kinds):
-                if kind != "stiffener":
-                    continue
-                made = _stiffener(project, panels, frames, users, ends, number, side, kinds)
-                (why if isinstance(made, str) else own).append(made)
-        stiffeners.append(tuple(own))
+            for side, item in enumerate(panel.sides):
+                held, unclear = _side_kind(item)
+                if held == "stiffener":
+                    held, unclear = _stiffener(project, panels, frames, users, goes_on, number, side)
+                own[_place(frame, item)] = held
+                why += [unclear] if unclear else []
+        edges.append(((own["start"], own["end"]), (own["first"], own["last"])) if own and not why else None)
         reasons.append(tuple(dict.fromkeys(why)))
-    return tuple(stiffeners), tuple(reasons)
+    return tuple(edges), tuple(reasons)
+
+
+def _place(frame, side) -> str:
+    middle = np.add(side.start, side.end) / 2 - frame.origin
+    along, across = middle @ frame.along / frame.length, middle @ frame.across / frame.width
+    if abs(along - .5) > abs(across - .5):
+        return "start" if along < .5 else "end"
+    return "first" if across < .5 else "last"
 
 
 def _isotropic(material) -> bool:
@@ -715,62 +723,59 @@ def specified_yield(material, *thicknesses):
     return float(entered)
 
 
-def _side_kind(side, panel):
+def _side_kind(side):
+    """What holds a side, and why that is not clear."""
     if side.kinds == ("plate",):
-        return "support"
-    if side.kinds == ("free",):                 # an end of the panel, as where the model is cut; in a square neither side is the short one
-        return "free end" if side.length < (panel.length + panel.width) / 2 and panel.width < panel.length * (1 - 1e-6) else "a free long side"
+        return "girder" if "girder" in side.roles else "plate", ""
+    if side.kinds == ("free",):
+        return "free", ""
     if side.kinds != ("beam",) or len(side.roles) > 1:
-        return "a side that is held in different ways"
-    role = side.roles[0] if side.roles else ""
+        return None, "a side that is held in different ways"
     # A beam that crosses no other beam spans between the plates at its ends.
-    return {"girder": "support", "stiffener": "stiffener", "": "stiffener"}.get(role, "a beam of which it is not clear whether it is a stiffener or a girder")
+    held = {"girder": "girder", "stiffener": "stiffener", "": "stiffener"}.get(side.roles[0] if side.roles else "")
+    return held, "" if held else "a beam of which it is not clear whether it is a stiffener or a girder"
 
 
-def _stiffener(project, panels, frames, users, ends, number, index, kinds):
+def _stiffener(project, panels, frames, users, goes_on, number, index):
+    """The stiffener on a side, and why it cannot be described."""
     panel, frame, side = panels[number], frames[number], panels[number].sides[index]
-    at_ends = [kinds[index - 1], kinds[(index + 1) % 4]]
-    if at_ends == ["free end"] * 2:             # nothing says how long it is
-        return "a stiffener that is free at both ends"
-    if not set(at_ends) <= {"support", "free end"}:
-        return "a stiffener that no girder or plate carries at its ends"
     names = {project.edge_sections.get(beam) for beam in side.beams}
     section = project.beam_sections.get(names.pop()) if len(names) == 1 else None
     if section is None:
-        return "a stiffener with more than one section"
+        return None, "a stiffener with more than one section"
     if section.profile not in STIFFENER_TYPES:
-        return f"a stiffener of the type {section.profile}"
+        return None, f"a stiffener of the type {section.profile}"
     if section.material != panel.material:
         yields = {project.materials[name].yield_stress for name in (section.material, panel.material)}
         if len(yields) > 1:
-            return "a stiffener of another steel than its plate"
+            return None, "a stiffener of another steel than its plate"
         one, two = (project.materials[name] for name in (section.material, panel.material))
         if not (_isotropic(one) and _isotropic(two) and one.elastic_modulus == two.elastic_modulus and one.poisson_ratio == two.poisson_ratio):
-            return "a stiffener of another stiffness than its plate"
+            return None, "a stiffener of another stiffness than its plate"
     lean = {round(float(np.asarray(project.beam_section_frame(beam)[2]) @ frame.normal), 9) for beam in side.beams}
     if len(lean) != 1 or abs(next(iter(lean))) < UPRIGHT:
-        return "a stiffener that does not stand upright on its plate"
+        return None, "a stiffener that does not stand upright on its plate"
     if not all(_on_its_plate(project, beam, section, panel.thickness) for beam in side.beams):
-        return "a stiffener that is modelled away from its plate"
+        return None, "a stiffener that is modelled away from its plate"
     others = [(other, place) for other, place in users[frozenset((side.start, side.end))]
               if other != number and panels[other].cells[0][0] == panel.cells[0][0]]
     if len(others) != 1:
-        return "a stiffener with another division of the plate on its other side"
+        return None, "a stiffener with another division of the plate on its other side"
     other = panels[others[0][0]]
     if other.status != "ready":
-        return "the plate on the other side of a stiffener: " + (other.unclear + other.refused)[0]
-    if (other.thickness, other.material) != (panel.thickness, panel.material):
-        return "a stiffener between two thicknesses or steels"
-    direction = np.subtract(side.end, side.start) / side.length
-    along = abs(direction @ frame.along) > .5
-    widths = [frame.width if along else frame.length]
+        return None, "the plate on the other side of a stiffener: " + (other.unclear + other.refused)[0]
     neighbour = frames[others[0][0]]
-    widths.append(neighbour.width if abs(direction @ neighbour.along) > .5 else neighbour.length)
-    if side.length < max(widths) * (1 - 1e-9):
-        return "a stiffener whose span is shorter than its spacing"
+    if neighbour is None:
+        return None, "the plate on the other side of a stiffener: a panel that is not a rectangle"
+    if (other.thickness, other.material) != (panel.thickness, panel.material):
+        return None, "a stiffener between two thicknesses or steels"
+    direction, start, end = np.subtract(side.end, side.start) / side.length, side.start, side.end
+    if direction @ (frame.along + frame.across) < 0:                    # one of the two, in the direction of the frame
+        direction, start, end = -direction, end, start
+    width = neighbour.width if abs(direction @ neighbour.along) > .5 else neighbour.length
     plate = panel.cells[0][0]
-    continuous = (ends.goes_on(side.end, direction, plate, section.name) and ends.goes_on(side.start, -direction, plate, section.name))
-    return PanelStiffener(section.name, bool(along), next(iter(lean)) > 0, side.length, max(widths), continuous)
+    continues = goes_on(start, -direction, plate, section.name), goes_on(end, direction, plate, section.name)
+    return PanelStiffener(section.name, next(iter(lean)) > 0, width, continues), ""
 
 
 def _on_its_plate(project, beam, section, thickness) -> bool:
@@ -783,57 +788,45 @@ def _on_its_plate(project, beam, section, thickness) -> bool:
             and min(beside, 0.) - SAME_PLACE <= side <= max(beside, 0.) + SAME_PLACE)
 
 
-def _turned(loads, number, case, along, variation, ends=(1, 1)):
-    """Loads with x along (or across) the panel's length: x at both sides, y at both ends, shear, pressure along the normal.
-
-    ``ends``: for x and y, whether the most compressive (1) or the most tensile (-1) end counts for the change that the
-    standard has no term for.
-    """
-    mean = [float(item[number, case]) for item in (loads.along, loads.across, loads.shear, loads.pressure)]
-    slopes = loads.slopes[:, :, number, case] if variation else np.zeros((4, 2))
-    (x, y), (one, two) = ((0, 1), (0, 1)) if along else ((1, 0), (1, 0))        # quantity, and direction of its slope
-    x1, x2 = (mean[x] + sign * slopes[x][two] / 2 + ends[0] * abs(slopes[x][one]) / 2 for sign in (-1, 1))
-    y1, y2 = (mean[y] + sign * slopes[y][one] / 2 + ends[1] * abs(slopes[y][two]) / 2 for sign in (-1, 1))
-    shear = abs(mean[2]) + np.abs(slopes[2]).sum() / 2
-    spread = float(np.abs(slopes[3]).sum() / 2)
-    if variation and loads.beyond is not None:
-        spread += float(loads.beyond[number, case])
-    return x1, x2, y1, y2, float(shear), mean[3], spread
-
-
 def check_panels(project, found: MeshPanels, frames, loads: PanelLoads, *, material_factor=1.15, variation=True):
     """Results of every panel in every load case: ``results[panel][case]``.
 
     The linear variation of the stresses over a panel counts, and a panel with too few elements to know it is refused.
-    ``variation=False`` uses the mean stresses only, for comparison; that can hide an overloaded panel.  A stiffener that does not go on past both ends is calculated both as
-    continuous and as sniped, and the higher use counts.
+    ``variation=False`` uses the mean stresses only, for comparison; that can hide an overloaded panel.
     """
-    cases = loads.along.shape[1]
+    from anybuckling.panels import EDITION, check_panel, panel_refusals
+    cases = range(loads.along.shape[1])
+
+    def refused(number, case, *why):
+        return PanelResult(number, case, None, reasons=tuple(dict.fromkeys(why)), edition=EDITION)
+
     now = attributes(project)
     if found.attributes != now or loads.attributes not in (None, now):              # nothing else can be asked of another model
-        return tuple(tuple(PanelResult(number, case, None, reasons=(EDITED,)) for case in range(cases)) for number in range(len(found.panels)))
-    stiffeners, unclear = panel_stiffeners(project, found, frames)
+        return tuple(tuple(refused(number, case, EDITED) for case in cases) for number in range(len(found.panels)))
+    edges, unclear = panel_edges(project, found, frames)
     results = []
     for number, panel in enumerate(found.panels):
-        reasons = (*panel.unclear, *panel.refused, *unclear[number], *loads.reasons[number])
+        reasons, made = (*panel.unclear, *panel.refused, *unclear[number], *loads.reasons[number]), None
         if not reasons and frames[number] is None:
             reasons = ("a panel that is not a rectangle",)
-        strength = None if reasons else specified_yield(project.materials[panel.material], panel.thickness, *(
-            part for item in stiffeners[number] for part in _parts(project.beam_sections[item.section])))
-        if not reasons and strength is None:
-            reasons = ("a material without a known yield stress for this thickness",)
         if not reasons and not _isotropic(project.materials[panel.material]):
             reasons = ("a material that is not isotropic",)
+        if not reasons:
+            strength = specified_yield(project.materials[panel.material], panel.thickness, *(
+                part for pair in edges[number] for item in pair if isinstance(item, PanelStiffener) for part in _parts(project.beam_sections[item.section])))
+            if strength is None:
+                reasons = ("a material without a known yield stress for this thickness",)
+        if not reasons:
+            try:
+                made, names = _described(project, panel, frames[number], edges[number], strength)
+                reasons = tuple(item.text for item in panel_refusals(made))
+            except ValueError as refusal:           # its range of values is ANYbuckling's to say
+                reasons = (f"ANYbuckling does not take these values: {refusal}",)
         if reasons:
-            results.append(tuple(PanelResult(number, case, None, reasons=tuple(dict.fromkeys(reasons))) for case in range(cases)))
+            results.append(tuple(refused(number, case, *reasons) for case in cases))
             continue
-        try:
-            checks = _Checks(project, panel, frames[number], stiffeners[number], material_factor, strength)
-        except ValueError as refusal:               # its range of values is ANYbuckling's to say
-            results.append(tuple(PanelResult(number, case, None, reasons=(f"ANYbuckling does not take these values: {refusal}",)) for case in range(cases)))
-            continue
-        own = []
-        for case in range(cases):
+        own, given = {}, {}
+        for case in cases:
             why = loads.case_reasons.get((number, case), ())
             if not why and not all(math.isfinite(item[number, case]) for item in (loads.along, loads.across, loads.shear, loads.pressure)):
                 why = ("a load case without valid stresses or pressure",)
@@ -841,112 +834,62 @@ def check_panels(project, found: MeshPanels, frames, loads: PanelLoads, *, mater
                 why = (TOO_FEW,)
             if not why and variation and loads.beyond is not None and not math.isfinite(loads.beyond[number, case]):
                 why = ("a load case without valid stresses or pressure",)
+            if why:
+                own[case] = refused(number, case, *why)
+                continue
             try:
-                own.append(PanelResult(number, case, None, reasons=why) if why else checks.result(loads, number, case, variation))
+                given[case] = _load(loads, number, case, variation)
             except ValueError as refusal:
-                own.append(PanelResult(number, case, None, reasons=(f"ANYbuckling does not take these values: {refusal}",)))
-        results.append(tuple(own))
+                own[case] = refused(number, case, f"ANYbuckling does not take these values: {refusal}")
+        for case, result in zip(given, check_panel(made, given.values(), gamma_M=material_factor)):
+            own[case] = _result(number, case, result, names)
+        results.append(tuple(own[case] for case in cases))
     return tuple(results)
+
+
+def _load(loads, number, case, variation):
+    """One load case of a panel for ANYbuckling, in Pa."""
+    from anybuckling.panels import PanelLoad
+    changes = loads.slopes[:, :, number, case] if variation else np.zeros((4, 2))
+    values = [tuple(float(value) * 1e6 for value in (mean[number, case], *change))
+              for mean, change in zip((loads.along, loads.across, loads.shear, loads.pressure), changes)]
+    beyond = float(loads.beyond[number, case]) * 1e6 if variation and loads.beyond is not None else 0.
+    return PanelLoad(*values, pressure_spread=beyond)
+
+
+def _described(project, panel, frame, edges, strength):
+    """The panel in ANYbuckling's words, and the name of the section of each of its stiffeners."""
+    from anybuckling.panels import EdgeStiffener, Panel, StiffenerSection
+    names = {}
+
+    def edge(item):
+        if not isinstance(item, PanelStiffener):
+            return item
+        section = project.beam_sections[item.section]
+        kind = STIFFENER_TYPES[section.profile]
+        if kind == "FB":
+            made = StiffenerSection(kind, hw=section.flange_thickness, tw=section.flange_width)
+        else:
+            made = StiffenerSection(kind, section.web_height, section.web_thickness, section.flange_width, section.flange_thickness)
+        made = EdgeStiffener(made, item.other_width, item.continues, "front" if item.front else "back")
+        names.setdefault(made, item.section)
+        return made
+
+    ends, sides = (tuple(edge(item) for item in pair) for pair in edges)
+    material = project.materials[panel.material]
+    return Panel(frame.length, frame.width, panel.thickness, ends, sides, E=material.elastic_modulus, nu=material.poisson_ratio, fy=strength), names
+
+
+def _result(number, case, made, names) -> PanelResult:
+    if made.status != "calculated":
+        return PanelResult(number, case, None, reasons=tuple(item.text for item in made.refusals), edition=made.edition)
+    inputs = {name: value / 1e6 if name in STRESSES else value for name, value in made.inputs.items()}
+    inputs["stiffener"] = names.get(inputs["stiffener"])
+    notes = made.notes + tuple(f"{item} is not checked" for item in made.not_checked)
+    return PanelResult(number, case, made.uf, made.governing, made.checks, inputs, (), notes, made.edition,
+                       made.readings.get("torsional buckling beta (7.5.2)", "no stiffener"), made.clause)
 
 
 def _parts(section):
     """Thicknesses of web and flange."""
     return (section.flange_width,) if section.profile == "Flatbar" else (section.web_thickness, section.flange_thickness)
-
-
-class _Checks:
-    """ANYbuckling's models of one panel: one per stiffener and end condition, or the plate alone."""
-
-    def __init__(self, project, panel, frame, stiffeners, material_factor, strength):
-        from anybuckling import FlatStru
-        material = project.materials[panel.material]
-        self.refused, self.models, self.notes = [], [], []
-        def model(kind, spacing, span):
-            made = FlatStru(kind)
-            made.set_material(mat_yield=strength / 1e6, emodule=material.elastic_modulus / 1e6,
-                              material_factor=material_factor, poisson=material.poisson_ratio)
-            made.set_plate_geometry(spacing=spacing * 1e3, thickness=panel.thickness * 1e3, span=span * 1e3)
-            return made
-
-        if not stiffeners:
-            self.models.append((model("Flat plate, unstiffened", frame.width, frame.length), None, "plate"))
-        for item in dict.fromkeys(stiffeners):
-            section = project.beam_sections[item.section]
-            flat = section.profile == "Flatbar"
-            height, web = (section.flange_thickness, section.flange_width) if flat else (section.web_height, section.web_thickness)
-            for support in ("Continuous",) if item.continuous else ("Continuous", "Sniped"):
-                made = model("Flat plate, stiffened", item.spacing, item.span)
-                made.set_stiffener(hw=height * 1e3, tw=web * 1e3, bf=section.flange_width * 1e3, tf=section.flange_thickness * 1e3,
-                                   stf_type=STIFFENER_TYPES[section.profile])
-                self.models.append((made, item, support))
-            if not item.continuous:
-                self.notes.append("a stiffener that ends at a support: calculated as continuous and as sniped, the higher counts")
-        if any(side.kinds == ("free",) for side in panel.sides):
-            self.notes.append(FREE_END)
-        if any("girder" in side.roles for side in panel.sides):
-            self.notes.append("the girder itself is not checked")
-
-    def _turns(self, varies):
-        """The models, each with the most compressive and the most tensile end where the stress changes from end to end."""
-        for made, item, support in self.models:
-            x, y = (0, 1) if item is None or item.along_length else (1, 0)
-            for one in (1, -1) if varies[x][x] else (1,):
-                for two in (1, -1) if varies[y][y] else (1,):
-                    yield made, item, support, (one, two)
-
-    def result(self, loads, number, case, variation) -> PanelResult:
-        use, governs, kept, inputs, notes, betas = -1., "", {}, {}, list(self.notes), {}
-        varies = loads.slopes[:, :, number, case] if variation else np.zeros((4, 2))
-        for made, item, support, ends in self._turns(varies):
-            along = item is None or item.along_length
-            x1, x2, y1, y2, shear, push, spread = _turned(loads, number, case, along, variation, ends)
-            pressure, front = abs(push) + spread, item is None or item.front
-            side = "plate side" if (push >= 0) == front else "stiffener side"
-            if spread > abs(push):
-                side = "both sides"
-            made.set_stresses(pressure=pressure, sigma_x1=x1, sigma_x2=x2, sigma_y1=y1, sigma_y2=y2, tau_xy=shear)
-            options = dict(calculation_method=METHOD, pressure_side=side)
-            if item is not None:            # no pressure on the next span is the safe side for the buckling length
-                options.update(stiffener_support=support, min_lat_press_adj_span=0.)
-            made.set_buckling_parameters(**options)
-            found = made.get_buckling_results()
-            checks = _named(found, support if item is not None else "")
-            beta = "no stiffener" if item is None else (found.get("Local buckling") or {}).get("Torsional buckling beta")
-            if not beta:
-                return PanelResult(number, case, None, reasons=("this ANYbuckling does not say which beta it used",))
-            betas[str(beta)] = None
-            if item is not None:
-                local = checks.pop("limits", None)
-                if local and _too_slender(made, local):
-                    return PanelResult(number, case, None, reasons=("a stiffener too slender for the formulas (RP-C201 section 9.1)",))
-            else:
-                checks.pop("limits", None)
-            for name, value in checks.items():
-                if not value >= 0:          # also NaN
-                    return PanelResult(number, case, None, reasons=(f"the check '{name}' gave no valid number",))
-                kept[name] = max(value, kept.get(name, 0.))
-                if value > use:
-                    use, governs = value, name
-                    inputs = dict(sigma_x1=x1, sigma_x2=x2, sigma_y1=y1, sigma_y2=y2, tau_xy=shear, pressure=pressure,
-                                  pressure_side=side if pressure else "", stiffener=None if item is None else item.section, support=support,
-                                  spacing=item.spacing if item else made.Plate.spacing / 1e3, span=item.span if item else made.Plate.span)
-        return PanelResult(number, case, use, governs, kept, inputs, (), tuple(dict.fromkeys(notes)), beta="; ".join(betas))
-
-
-def _named(results, support):
-    """All usage factors of one ANYbuckling result, with a name; those of its separate checks too."""
-    checks = {f"{part}: {name}": float(value) for part in (("Plate", "Stiffener") if support else ("Plate",))
-              for name, value in results[part].items()}
-    local = results.get("Local buckling") or {}
-    if "Sniped end plate yield" in local:
-        checks["Plate: yield where the stiffener ends"] = float(local["Sniped end plate yield"])
-    checks["limits"] = local.get("Stiffener")
-    return checks
-
-
-def _too_slender(made, limits):
-    height, outstand = (float(value) for value in limits)
-    stiffener = made.Stiffeners
-    kind = stiffener.get_stiffener_type()
-    flange = 0. if kind == "FB" else stiffener.b - stiffener.tw / 2 if kind in ("L", "L-bulb") else (stiffener.b - stiffener.tw) / 2
-    return bool(height and stiffener.hw > height * (1 + 1e-9)) or bool(outstand and flange > outstand * (1 + 1e-9))
