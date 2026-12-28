@@ -606,3 +606,113 @@ def test_a_movement_in_an_inclined_plate_is_judged_by_its_direction(direction, v
     tie = SimpleNamespace(terms=tuple((dofs[axis], part * c) for axis, part in enumerate(direction) if part), rhs=value)
     changed = SimpleNamespace(mesh=model.mesh, materials=model.materials, boundary_conditions=[], constraint_equations=[tie])
     assert (number in MembraneOperator(SimpleNamespace(fe_model=changed, mesh=mesh), found, frames).reasons) == refused
+
+
+# --- fifth review ----------------------------------------------------------------------------------------------------
+
+def of_the_deck(project, mesh, built, solutions):
+    from anyfem.panel_buckling import solution_loads
+    found = mesh._anyfem_panels
+    frames = panel_frames(project, found)
+    results = check_panels(project, found, frames, solution_loads(MembraneOperator(built, found, frames), found, frames, solutions, mesh))
+    flat = [number for number, frame in enumerate(frames) if frame is not None and abs(frame.normal[2]) > .5]
+    assert flat
+    return [results[number] for number in flat]
+
+
+def test_a_solution_with_free_rigid_movements_is_refused_whatever_its_route_is_called():
+    from anyfem.solve.run import solve_linear_static
+    project = shortened(0.)
+    mesh = project.generate_mesh(target_size=.25)
+    solution = solve_linear_static(project, mesh=mesh)
+    assert all(own.use is not None for own, in of_the_deck(project, mesh, solution.built, [solution]))
+    for rank in ({"rank": 5}, {}, None):
+        other = replace(solution, info={**solution.info, "nullspace_info": rank})
+        assert all(own.use is None for own, in of_the_deck(project, mesh, solution.built, [other]))
+
+
+@pytest.mark.parametrize("tolerance", [None, 1e-6])
+def test_cases_that_were_put_together_from_common_load_shapes_are_refused(tolerance):
+    from anyfem.model.attributes import LoadCase
+    from anyfem.solve.run import solve_linear_static_many
+    project = shortened(0.)
+    pushed = project.load_cases["default"].pressures[0]
+    names = [f"case {number}" for number in range(8)]
+    for number, name in enumerate(names):
+        project.load_cases[name] = LoadCase(name, pressures=[replace(pushed, id=f"own {number}", value=100. + number)])
+    mesh = project.generate_mesh(target_size=.25)
+    solution = solve_linear_static_many(project, mesh=mesh, load_cases=names, load_tolerance=tolerance)
+    assert ("load_compression" in solution.info) == (tolerance is not None)
+    for own in of_the_deck(project, mesh, solution.built, solution.shapes):
+        assert all((result.use is None) == (tolerance is not None) for result in own)
+        assert tolerance is None or all("load_tolerance" in result.reasons[0] for result in own)
+
+
+@pytest.mark.parametrize("which", ["free end", "held side"])
+def test_a_moment_through_a_connection_is_seen_at_a_free_end_too(which):
+    from types import SimpleNamespace
+    project, mesh, built, found, frames, (number, *_), _operator = solved(strip(stiff=False))
+    panel = found.panels[number]
+    if which == "free end":
+        panel = replace(panel, sides=tuple(replace(side, kinds=("free",), plates=(), beams=(), roles=()) if abs(side.start[0] - 3) + abs(side.end[0] - 3) < 1e-9
+                                           else side for side in panel.sides))
+        found = replace(found, panels=tuple(panel if name == number else other for name, other in enumerate(found.panels)))
+    model = built.fe_model
+    end = [node for node, point in mesh.nodes.items() if abs(point[0] - 3) < 1e-9 and abs(point[2]) < 1e-9]
+    far = max(mesh.nodes) + 1000
+    ties = [SimpleNamespace(terms=((model.mesh.nodes[node].dofs[4], 1.), (10 ** 6 + 4, -1.)), rhs=0.) for node in end]
+    nodes = {**model.mesh.nodes, far: SimpleNamespace(dofs=[10 ** 6 + axis for axis in range(6)], x=3., y=1., z=0.)}
+    fe_mesh = SimpleNamespace(nodes=nodes, elements=model.mesh.elements)
+    for name in ("point_masses", "concentrated_masses"):
+        setattr(fe_mesh, name, {})
+    changed = SimpleNamespace(mesh=fe_mesh, materials=model.materials, boundary_conditions=[], constraint_equations=ties)
+    from anyfem.panel_buckling import _held_between
+    _reasons, connected = _held_between(changed, mesh, found, frames)
+    assert number in connected
+
+
+@pytest.mark.parametrize("rows, refused", [
+    ([((1., 0., 0.), .01)], False),
+    ([((1., 0., 0.), .01), ((.6, 0., .8), 0.)], True),              # together they move it across the plate
+    ([((1., 0., 0.), .01), ((0., 0., 1.), 0.)], False),
+    ([((1., 0., 0.), 0.), ((.6, 0., .8), 0.)], False)])
+def test_movements_given_by_several_supports_are_seen_together(rows, refused):
+    from types import SimpleNamespace
+    project, mesh, built, found, frames, (number,), _operator = solved(strip(stiff=False))
+    node = next(node for node, point in mesh.nodes.items() if np.allclose(point, (3., 1., 0.), atol=1e-9))
+    model = built.fe_model
+    dofs = model.mesh.nodes[node].dofs
+    ties = [SimpleNamespace(terms=tuple((dofs[axis], part) for axis, part in enumerate(direction) if part), rhs=value) for direction, value in rows]
+    changed = SimpleNamespace(mesh=model.mesh, materials=model.materials, boundary_conditions=[], constraint_equations=ties)
+    assert (number in MembraneOperator(SimpleNamespace(fe_model=changed, mesh=mesh), found, frames).reasons) == refused
+
+
+@pytest.mark.parametrize("what", ["nothing", "material", "plate", "stiffener"])
+def test_a_model_that_was_solved_with_other_values_is_refused_after_they_are_put_back(what):
+    from anyfem.solve.run import solve_linear_static
+    project = shortened(0.)
+    mesh = project.generate_mesh(target_size=.25)
+    group = {"nothing": {}, "material": project.materials, "plate": project.plate_sections, "stiffener": project.beam_sections}[what]
+    kept = dict(group)
+    for name, item in kept.items():
+        group[name] = (replace(item, constants={**item.constants, "elastic_modulus": 5e10}) if what == "material" else replace(item, thickness=item.thickness * 1.5) if what == "plate"
+                       else replace(item, web_height=item.web_height * 1.5))
+    solution = solve_linear_static(project, mesh=mesh)
+    group.update(kept)
+    assert all((own.use is None) == (what != "nothing") for own, in of_the_deck(project, mesh, solution.built, [solution]))
+
+
+def test_a_mesh_with_another_number_of_panels_is_a_refusal_and_no_error():
+    from anyfem.panel_buckling import solution_loads
+    from anyfem.solve.run import solve_linear_static
+    project = shortened(0.)
+    mesh = project.generate_mesh(target_size=.25)
+    solution = solve_linear_static(project, mesh=mesh)
+    operator = MembraneOperator(solution.built, mesh._anyfem_panels, panel_frames(project, mesh._anyfem_panels))
+    other = strip(stiff=False)
+    other_mesh = other.generate_mesh(target_size=.25)
+    found = other_mesh._anyfem_panels
+    frames = panel_frames(other, found)
+    results = check_panels(other, found, frames, solution_loads(operator, found, frames, [solution], other_mesh))
+    assert len(results) == len(found.panels) and all(own.use is None for own, in results)
+    assert any("another mesh" in reason for own, in results for reason in own.reasons)

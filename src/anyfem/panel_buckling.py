@@ -44,6 +44,17 @@ EDITED = "plates, beams or materials were changed after the mesh was made: make 
 CONSTANT_STRAIN = 1e-6                      # relative error allowed in an element's response to a constant strain
 FREE_END = "a free end of the panel: calculated as held there, which is not safe where the structure really ends"
 
+# What the check knows.  Anything else in a model, a load case or a result refuses the panels, by name; ANYfem's tests list
+# what there is (test_panel_buckling_known.py).
+MODEL = {"name", "mesh", "materials", "boundary_conditions", "load_cases", "current_material", "constraint_equations",
+         "imperfection_metadata"}           # the nodes that it moved are looked for
+MESH = {"nodes", "elements", "dof_manager", "point_masses", "concentrated_masses", "element_activity", "revisions"}
+LOADS = {"name", "nodal_loads", "element_loads", "pressure_loads", "gravity", "added_node_masses", "follower_pressure"}
+BEAMS = {"BeamElement", "QuadraticBeamElement"}
+LINKS = {"CoupledBeamShellElement", "InterpolatedBeamShellMPCElement"}
+SPRINGS = {"SpringConnectorElement"}        # between the reference points of a connection
+ANALYSES = {"linear_static", "linear_static_many"}
+
 
 @dataclass(frozen=True)
 class PanelFrame:
@@ -134,10 +145,20 @@ class MembraneOperator:
         self.model = model
         self.moved = (any(value for item in model.boundary_conditions for value in item.dof_constraints.values())
                       or any(equation.rhs for equation in model.constraint_equations))
+        unknown = _unknown_part(model, built.mesh) or _solved_otherwise(built, found)
+        shifted = {name for name, point in built.mesh.nodes.items() if name in model.mesh.nodes and not np.allclose(
+            (model.mesh.nodes[name].x, model.mesh.nodes[name].y, model.mesh.nodes[name].z), point, rtol=0, atol=SAME_PLACE)}
+        shifted |= {master for node, (_foot, masters) in _links(built.mesh).items() if node in shifted for master in masters} if shifted else set()
         self.reasons, rows, self.panel, self.element = {}, [], [], []
         area, place, thickness, normal = [], [], [], []
         for number, (frame, elements, wrong) in enumerate(zip(frames, found.elements, found.reasons)):
             if frame is None or wrong:
+                continue
+            if unknown:
+                self.reasons[number] = unknown
+                continue
+            if shifted and shifted & _panel_nodes(frame, elements, built.mesh)[0]:
+                self.reasons[number] = "a plate or stiffener that was solved in another shape, as with an imperfection"
                 continue
             made = [self._element(model, built.mesh, frame, element, found.panels[number]) for element in elements]
             reason = next((item for item in made if isinstance(item, str)), None)
@@ -223,21 +244,104 @@ def _pressures(operator, solver_cases):
     found = np.zeros((len(operator.element), len(solver_cases)))
     for column, case in enumerate(solver_cases):
         loads = case.pressure_loads
-        found[:, column] = [float(loads.get(element, 0.)) for element in operator.element.tolist()]
+        found[:, column] = [_number(loads.get(element, 0.)) for element in operator.element.tolist()]
     return found * operator.normal[:, None]
 
 
-def _other_loads(found, frames, solver_cases, mesh):
+def _number(value) -> float:
+    """A pressure that is one number; others give no number, so that the panel is refused."""
+    return float(value) if np.ndim(value) == 0 else math.nan
+
+
+def _unknown_part(model, mesh) -> str:
+    """The first thing in the model that this check does not know, or nothing."""
+    for owner, known in ((model, MODEL), (model.mesh, MESH)):
+        for name, value in vars(owner).items() if hasattr(owner, "__dict__") else ():
+            if name not in known and not name.startswith("_") and not _empty(value):      # private names are the solver's own stores
+                return f"something in the model that the check does not know: {name}"
+    if not _empty(getattr(model.mesh, "element_activity", None)):
+        return "elements that were taken away in the solution"
+    attached = _attached(mesh)
+    for name, element in model.mesh.elements.items():
+        kind = type(element).__name__
+        if not (name in mesh.quads or name in mesh.tris or (name in mesh.beams and kind in BEAMS) or (name in mesh.couplings and kind in LINKS)
+                or (kind in SPRINGS and not attached.intersection(element.node_ids))):      # a plate element shows itself what it is
+            return f"an element that the check does not know: {kind}"
+    dofs = {dof for node in model.mesh.nodes.values() for dof in node.dofs}
+    if any(int(term[0]) not in dofs for equation in model.constraint_equations for term in equation.terms):
+        return "a constraint that is not on a node"
+    if any(name not in DIRECTIONS for item in model.boundary_conditions for name in item.dof_constraints):
+        return "a support in a direction that the check does not know"
+    return ""
+
+
+def _solved_otherwise(built, found) -> str:
+    """Whether the model was built with other plates, beams or materials than the panels were found with, though they may be put back now."""
+    project, faces = getattr(built, "project", None), getattr(built, "shell_faces", None)
+    if project is None or found.attributes is None:
+        return ""
+    reason = "a model that was solved with other plates, beams or materials than those of the mesh"
+    _model, _revision, plate_of, plates, beam_of, beams, materials = found.attributes
+    elements = built.fe_model.mesh.elements
+    if any(name not in built.fe_model.materials or built.fe_model.materials[name] != item.build() for name, item in materials.items()):
+        return reason
+    for element, face in (faces or {}).items():
+        section = plates.get(plate_of.get(face))
+        if section is None or (elements[element].thickness, elements[element].material_name) != (section.thickness, section.material):
+            return reason
+    for edge, names in built.mesh.elements_of_edge.items():
+        own = [elements[name] for name in names if name in built.mesh.beams and name in elements]
+        section = beams.get(beam_of.get(edge))
+        if own and edge in beam_of:
+            wanted = None if section is None else dict(section.properties(orientation=project.beam_section_frame(edge)[2]))
+            if any(item.material_name != section.material or not _same(item.cross_section, wanted) for item in own):
+                return reason
+    return ""
+
+
+def _same(one, other) -> bool:
+    return other is not None and one.keys() == other.keys() and all(np.array_equal(one[name], other[name]) for name in one)
+
+
+def _empty(value) -> bool:
+    return value is None or value is False or (hasattr(value, "__len__") and len(value) == 0)
+
+
+def _unknown_load(case) -> str:
+    """The first thing in a load case that this check does not know, or nothing."""
+    names = [name for name, value in vars(case).items() if name not in LOADS and not _empty(value)]
+    if names:
+        return f"something in the load case that the check does not know: {names[0].strip('_')}"
+    if getattr(case, "element_loads", None):
+        return "a load on elements that is not a pressure"
+    return ""
+
+
+def _nodal(case, model):
+    """Forces and moments on nodes, with the weight of the masses there: [(node, six numbers)]."""
+    loads = [(node, np.zeros(6) + np.pad(np.asarray(load, dtype=float), (0, 6 - len(load)))) for node, load in case.nodal_loads.items()]
+    if model is None or getattr(case, "gravity", None) is None:
+        return loads
+    gravity = np.asarray(case.gravity, dtype=float)
+    masses = [(node, mass, np.zeros(3)) for group in (getattr(model.mesh, "point_masses", {}), getattr(case, "added_node_masses", {}))
+              for node, mass in group.items()]
+    masses += [(node, item.mass, np.asarray(item.offset, dtype=float)) for node, items in getattr(model.mesh, "concentrated_masses", {}).items() for item in items]
+    return loads + [(node, np.concatenate([mass * gravity, np.cross(offset, mass * gravity)])) for node, mass, offset in masses]
+
+
+def _other_loads(found, frames, solver_cases, mesh, model=None):
     """Loads across a plate or its stiffeners that are no pressure: (panel, case) -> reasons."""
     reasons, nodes, held, links = defaultdict(list), {}, {}, _links(mesh)
     for column, case in enumerate(solver_cases):
-        if getattr(case, "element_loads", None):
+        nodal = _nodal(case, model)
+        unknown = _unknown_load(case) or ("" if all(np.isfinite(load).all() for _node, load in nodal) else "a force that is not a number")
+        if unknown:
             for number in range(len(found.panels)):
-                reasons[number, column].append("a load on elements that is not a pressure")
+                reasons[number, column].append(unknown)
+            continue
         gravity = np.zeros(3) if getattr(case, "gravity", None) is None else np.asarray(case.gravity, dtype=float)
         loaded = defaultdict(list)          # node -> forces and moments, those on a beam's own node as they reach the plate
-        for node, load in case.nodal_loads.items():
-            load = np.zeros(6) + np.pad(np.asarray(load, dtype=float), (0, 6 - len(load)))
+        for node, load in nodal:
             if load.any():
                 foot, masters = links.get(node, (None, (node,)))
                 moment = load[3:] if foot is None else load[3:] + np.cross(np.subtract(mesh.nodes[node], foot), load[:3])
@@ -322,7 +426,7 @@ def _held_between(model, mesh, found, frames):
     """Panels with something between their held sides that is neither their plate nor their stiffeners: panel -> reason.
 
     A pillar, a support or a rigid connection there pushes on the plate without being a load.  Second answer: the panels
-    with a connection on a held side, through which a load on its reference point can bend them.
+    with a connection on their nodes, through which a load on its reference point can bend them.
     """
     links, users = _links(mesh), defaultdict(set)
     for name, element in model.mesh.elements.items():
@@ -340,8 +444,11 @@ def _held_between(model, mesh, found, frames):
         if frame is None or wrong or panel.status != "ready":
             continue
         nodes, inside = _panel_nodes(frame, elements, mesh)
-        if any(tied.get(name) or any(value and _across(frame, direction, axis) for direction, axis, value in fixed.get(name, ()))
-               or (far and name in tied) for node in nodes for name in {node} | beam_nodes.get(node, set())):
+        every = nodes.union(*(beam_nodes.get(node, ()) for node in nodes))
+        if any(name in tied for name in every):
+            connected.add(number)
+        if any(tied.get(name) or (far and name in tied) for name in every) or any(
+                _given(frame, fixed.get(node, ()), [item for name in beam_nodes.get(node, ()) for item in fixed.get(name, ())]) for node in nodes):
             reasons[number] = "a given movement of a support that bends the plate"
             continue
         if not inside:                      # one row of elements, refused for that
@@ -352,8 +459,6 @@ def _held_between(model, mesh, found, frames):
         for node in nodes:
             names = {node} | beam_nodes[node]
             if node in held:
-                if node not in ends and any(name in tied for name in names):
-                    connected.add(number)
                 continue
             if node not in ends and any(name in tied or any(_across(frame, direction, axis) for direction, axis, _value in fixed.get(name, ()))
                                         for name in names):
@@ -371,6 +476,17 @@ def _across(frame, direction, axis) -> bool:
         return True
     return bool(abs(direction @ frame.normal) > 1e-9 * np.linalg.norm(direction)
                 or np.linalg.norm(np.cross(axis, frame.normal)) > 1e-9 * np.linalg.norm(axis))
+
+
+def _given(frame, own, others) -> bool:
+    """Whether the supports of one place together move it so that the plate bends; ``others``: those on the beam that stands off it there."""
+    if not any(value for _direction, _axis, value in (*own, *others)):
+        return False
+    if others:
+        return True
+    # Held apart, movements in the plate and across it do not follow from each other; one support in both directions connects them.
+    return any(_across(frame, direction, axis) and (value or np.linalg.norm(np.cross(direction, frame.normal)) > 1e-9 * np.linalg.norm(direction)
+                                                    or abs(axis @ frame.normal) > 1e-9 * np.linalg.norm(axis)) for direction, axis, value in own)
 
 
 def _belongs(frame, mesh, element, line) -> bool:
@@ -443,10 +559,10 @@ def panel_loads(operator: MembraneOperator, found: MeshPanels, frames, displacem
         rest = np.abs(values[3, own] - followed).max(axis=0)
         beyond[number] = np.where(rest > 1e-12 * np.abs(values[3, own]).max(axis=0), rest, 0.)
     reasons = tuple(tuple(filter(None, (found.reasons[number], operator.reasons.get(number)))) for number in range(count))
-    others = _other_loads(found, frames, solver_cases, mesh)
+    others = _other_loads(found, frames, solver_cases, mesh, operator.model)
     attached = _attached(mesh) if operator.connected else ()
     for column, case in enumerate(solver_cases):
-        if operator.connected and any(np.any(np.asarray(load)) for node, load in case.nodal_loads.items() if node not in attached):
+        if operator.connected and any(load.any() for node, load in _nodal(case, operator.model) if node not in attached):
             for number in operator.connected:
                 others[number, column] = (*others.get((number, column), ()), "a load that reaches a side through a connection")
     return PanelLoads(*mean, slopes, reasons, others, operator.moved, frozenset(coarse), beyond, found.attributes)
@@ -459,18 +575,29 @@ def solution_loads(operator: MembraneOperator, found: MeshPanels, frames, soluti
     """
     from types import SimpleNamespace
     from .post.results import LinearSolution
+    count, cases = len(found.panels), len(solutions)
+    if operator.found is not found or operator.mesh is not mesh:
+        reasons = {(number, case): ("a result of another mesh",) for number in range(count) for case in range(cases)}
+        return PanelLoads(*np.full((4, count, cases), np.nan), np.full((4, 2, count, cases), np.nan), tuple((reason,) if reason else () for reason in found.reasons),
+                          reasons, attributes=found.attributes)
     wrong, nothing = {}, SimpleNamespace(pressure_loads={}, nodal_loads={})
+    analysis = lambda item: (item.info.get("result_case") or {}).get("analysis_case", {}).get("analysis_type")
     for case, item in enumerate(solutions):
-        if not isinstance(item, LinearSolution):
+        if type(item) is not LinearSolution:
             wrong[case] = "a result that is not linear static"
-        elif item.info.get("constraint_mode") == "nullspace" or "case_results" in item.info:
+        elif (item.info.get("constraint_mode") == "nullspace" or "case_results" in item.info
+              or (item.info.get("nullspace_info") or {}).get("rank") != 0):         # the solver can take that route by itself
             wrong[case] = "a result of a model without enough supports"
         elif {status for status in (item.info.get("status"), (item.info.get("convergence_info") or {}).get("status")) if status} != {"converged"}:
             wrong[case] = "a solution that did not converge"
-        elif operator.found is not found or operator.mesh is not mesh or item.built.mesh is not mesh:
+        elif item.info.get("load_compression"):
+            wrong[case] = "a result put together from the load shapes of many cases: solve them with load_tolerance=None"
+        elif item.built.mesh is not mesh:
             wrong[case] = "a result of another mesh"
         elif "inertia_relief" in item.info:
             wrong[case] = "a result with inertia forces, which the check does not have yet"
+        elif analysis(item) not in ANALYSES:
+            wrong[case] = f"a kind of solution that the check does not know: {analysis(item)}"
         elif item.built.fe_model is not operator.model:
             wrong[case] = "a result of another model"
     size = max((len(item.displacements) for case, item in enumerate(solutions) if case not in wrong), default=1 + int(operator._dofs.max(initial=0)))
