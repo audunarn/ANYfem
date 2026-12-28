@@ -7,8 +7,11 @@
   extended along the stiffeners, or else along the longer side of the field. Each new panel shows its own size, sides and reasons, and can
   be clicked. They are all refused, as "beside an opening": there is no rule for checking them yet. A free edge of the
   opening is named as well, on any side. A beam that lies along the side of a panel does not end inside it. In the 15 m barge, the 6 bulkhead
-  fields with an opening become 24 panels, which gives 272 panels instead of 254; 248 are ready, as before. Round, oblique and other
-  openings, and models without openings, are unchanged.
+  fields with an opening become 24 panels, which gives 272 panels instead of 254; 248 are ready, as before. A field with round, oblique
+  or other openings stays one panel, and now says why it is not divided.
+- Fixed (wrong answer): a panel could be ready for a check although a beam without a section lies on its side, when that beam has an edge
+  of the model of its own there, beside the edge of the plate with another beam on it. Such a panel is unclear, and its side names all beams.
+- Panels view: a point where both a beam and a plate touch a panel is named for both. A line beside a field with an opening is drawn once.
 - Fixed: pointing at a panel beside a seam that differs between its two plates gave an error instead of the description.
 - ANYfem no longer crashes at startup when the saved window layout is from before the View toolbar was added (seen with a
   maximized window). Such a layout is not restored: panels and toolbars start in their default places once, and the window keeps
@@ -35,6 +38,8 @@
   from ANYgeometry instead of code of its own. Some answers change in ANYgeometry: flat plates in one plane that share only a part of an
   edge are connected along all of it, also in turned models, where a part of the joint could be missing without a message; a hole of a
   flat plate that is cut by a NURBS plate goes to the right piece; and a NURBS plate with beams on its edges can be prepared.
+  In the three barges and the floating tripod the Intersections view is identical, and so are the panels, but for those with openings and
+  for 240 joints between curved plates of the tripod, which are straight within the tolerance and are now drawn once instead of twice.
 - Pin ANYgeometry 791d282 (ANYgeometry #155). The Intersections view now also draws where a warped four-point plate crosses a flat plate
   or a straight beam, and where a NURBS plate crosses a flat plate; before, such a pair was only named as not calculated. These lines
   and points are approximate and can be incomplete. Such a line is dashed and such a point is a small cross (a very short line has both), and the legend names the pairs

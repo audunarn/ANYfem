@@ -227,7 +227,7 @@ def test_other_shapes_are_refused(start, end, shape, reason):
 def test_an_opening_is_refused_and_not_filled():
     p = model(); face = plate(p, DECK); supported(p); NeutralTrimHole(face, (2, 1, 0), .5).do(p)
     found = panels(p); panel, = of(found, face)
-    assert panel.openings == 1 and set(panel.refused) == {"an opening", "a free edge"}
+    assert panel.openings == 1 and panel.refused == ("an opening", "an opening that is not a rectangle along its sides", "a free edge")
     index = found.panels.index(panel)
     assert area(found, index) == pytest.approx(8 - np.pi / 4, rel=2e-3)
     assert panel_at(found, (2, 1, 5), (0, 0, -1), lambda number, *_place: number == face) is None
@@ -1115,3 +1115,77 @@ def test_an_almost_upright_line_is_not_drawn_beyond_its_ends(first, turn):
     assert made and all(np.all(item >= low - 1e-6) and np.all(item <= high + 1e-6) for item in made)
     x, y = corners.T; size = abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))) / 2
     assert sum(np.trapezoid(item[[3, 2], 1] - item[[0, 1], 1], item[[0, 1], 0]) for item in made) == pytest.approx(size, abs=1e-3)
+
+
+# ---------------------------------------------------------------------- what must not be left out
+@pytest.mark.parametrize("bar, together", [("stiffener", False), (None, False), (None, True)])
+def test_every_beam_on_a_line_counts_also_one_with_an_edge_of_its_own(bar, together):
+    """A beam along a part of the edge of the plate, on another edge of the model than the beam of the whole side; or one that turns back."""
+    p = model(); face = field(p, held=(None, "plate", None, "plate")); g = p.geometry
+    low, high = sorted((use.edge for use in g.faces[face].loop if g.edges[use.edge].start + 1 == g.edges[use.edge].end and
+                        g.vertex_position(g.edges[use.edge].start)[1] == g.vertex_position(g.edges[use.edge].end)[1]),
+                       key=lambda edge: g.vertex_position(g.edges[edge].start)[1])
+    extra = g.add_line(*points(p, ((4, 0, 0), (1, 0, 0)))) if together else beam(p, (1, 0, 0), (3, 0, 0), bar)
+    for chain in ((low, extra) if together else (low,), (high,)):
+        g.add_member(chain); p.edge_sections[chain[0]] = "stiffener"
+    panel, = of(panels(p), face); assert extra in {edge for side in panel.sides for edge in side.beams}
+    assert (panel.status, panel.unclear) == (("ready", ()) if bar else ("unclear", ("a beam without a section",)))
+
+
+def oblique(p, face):
+    trim_face(p.geometry, face, [[OrientedEdge(p.geometry.add_line(a, b), True) for a, b in zip(ring, ring[1:] + ring[:1])]
+                                 for ring in [points(p, ((1, .6, 0), (1.1, 1.3, 0), (2, 1.2, 0), (1.9, .5, 0)))]])
+
+
+@pytest.mark.parametrize("opening, reason", [
+    (lambda p, face: cut(p, face, (1, .3, 1, .7, .2), (2, 1, 1, .7, .2)), "openings that touch each other or the edge of the plate"),
+    (with_a_beam((2.5, .9, 0), (3.5, .9, 0)), "a line that ends at an opening"),
+    (oblique, "an opening that is not a rectangle along its sides")])
+def test_why_a_field_is_not_divided_round_its_openings_is_said(opening, reason):
+    p = model(); face = field(p); opening(p, face); panel, = of(panels(p), face)
+    assert panel.refused[:2] == ("an opening", reason) and reason in describe_panel(panel, p)
+
+
+def test_no_reason_of_the_geometry_kernel_is_left_out(monkeypatch):
+    import re
+    import anygeometry.plate_openings as kernel
+    from anyfem.plate_panels import NOT_DIVIDED
+    table = kernel.__doc__.split("====\n")[1]; codes = set(re.findall(r"^``(\w+)``", table, re.M))
+    assert len(codes) >= 8 and codes == set(NOT_DIVIDED)
+    real = kernel.round_openings
+    monkeypatch.setattr(kernel, "round_openings", lambda *args, **more: tuple(replace(item, parts=(), reason="new") for item in real(*args, **more)))
+    p = model(); face = field(p); cut(p, face, (1, .5, 1.5, .8, 0.)); panel, = of(panels(p), face)
+    assert panel.refused[:2] == ("an opening", "an opening that the plate could not be divided around")
+
+
+def drawn_twice(found):
+    """Lengths that two straight lines of the view have in common, with their kinds."""
+    lines = [(line[0], line[-1], kind) for line, kind in zip(found.lines(), found.line_kinds) if len(line) == 2]; twice = []
+    for number, (a, b, kind) in enumerate(lines):
+        long = np.linalg.norm(b - a); along = (b - a) / long
+        for c, d, other in lines[number + 1:]:
+            if max(np.linalg.norm(q - a - (q - a) @ along * along) for q in (c, d)) < 1e-6:
+                low, high = sorted(((c - a) @ along, (d - a) @ along))
+                if min(high, long) - max(low, 0.) > 1e-6:
+                    twice.append((round(float(min(high, long) - max(low, 0.)), 6), kind, other))
+    return twice
+
+
+def test_an_open_line_is_drawn_once_where_the_panels_on_its_sides_have_other_plates():
+    p = model(); small = plate(p, ((0, 0, 0), (.75, 0, 0), (.75, .5, 0), (0, .5, 0)))
+    face = plate(p, ((.75, 0, 0), (4, 0, 0), (4, 2, 0), (0, 2, 0), (0, .5, 0), (.75, .5, 0))); cut(p, face, (1, .5, 1.5, .8, 0.))
+    found = panels(p); assert len(of(found, face)) == 4 and len(of(found, small)) == 1 and not drawn_twice(found)
+    along = [line for line, kind in zip(found.lines(), found.line_kinds) if kind == "open" and np.allclose(line[:, 1], .5)]
+    assert sum(np.ptp(line[:, 0]) for line in along) == pytest.approx(2.5)
+
+
+def test_a_line_of_the_model_is_drawn_once_beside_a_field_with_an_opening():
+    """The panel beyond the bar has it in one piece, the parts have a piece each; the bar has one colour."""
+    p = model(); face = field(p, held=("plate", "plate", "stiffener", "plate")); cut(p, face, (1, .5, 1.5, .8, .25))
+    beyond = plate(p, ((0, 2, 0), (4, 2, 0), (4, 3, 0), (0, 3, 0))); found = panels(p)
+    assert len(of(found, face)) == 4 and len(of(found, beyond)) == 1 and not drawn_twice(found)
+
+
+def test_a_beam_and_a_plate_that_touch_in_one_point_are_both_named():
+    p = model(); face = field(p); beam(p, (2, 1, 0), (2, 1, 1)); plate(p, ((2, 1, 0), (2.5, 1, -1), (1.5, 1, -1)))
+    panel, = of(panels(p), face); assert panel.refused == ("a beam that meets it in a point", "a plate that touches it in a point")

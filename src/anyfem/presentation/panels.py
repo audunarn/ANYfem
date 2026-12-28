@@ -68,23 +68,44 @@ def _cross(a, b):
     return a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]
 
 
+def _match_open_lines(lines, single):
+    """Cut the open lines that only one panel has at the ends of the others: the panels on the two sides can have them in other pieces."""
+    ends = {place: point for _key, places, line, _size in single for place, point in zip(places, line)}
+    names, points = list(ends), np.array(list(ends.values()))
+    for key, (first, last), (start, end), size in single:
+        kind, _points, plates = lines.pop(key)
+        step = np.subtract(end, start)
+        long = float(np.linalg.norm(step))
+        along = (points - start) @ step / long
+        away = np.linalg.norm(points - start - along[:, None] * step / long, axis=1)
+        stops = [(0., first, start), *sorted((float(along[row]), names[row], ends[names[row]]) for row in np.flatnonzero(
+            (away <= size) & (along > size) & (along < long - size)).tolist()), (long, last, end)]
+        for (_at, one, a), (_to, two, b) in zip(stops, stops[1:]):
+            if one != two:
+                lines.setdefault((min(one, two), max(one, two), None), (kind, (a, b), set()))[2].update(plates)
+
+
 def _pack(found: PanelSet, divisions) -> PanelView:
     from anygeometry.plate_fields import same_places
     rank = {kind: index for index, (kind, *_rest) in enumerate(LINE_LOOKS)}
     lines, polygons, owners, plates, whole = {}, [], [], [], {}
-    drawn = [[*(line for loop in panel.loops for line in loop), *panel.inside] for panel in found.panels]
-    places = iter(same_places([point for items in drawn for line in items for point in (
-        line.points[0], line.points[-1], line.points[len(line.points) // 2])],
-        [divisions[line.plate].tolerance for items in drawn for line in items for _point in range(3)]))      # each with that of its plate
+    drawn = [[(line, line.whole or line.points) for line in (*(line for loop in panel.loops for line in loop), *panel.inside)]
+             for panel in found.panels]
+    single = {}                                         # the open lines that only one panel has, else None
+    places = iter(same_places([point for items in drawn for _line, points in items for point in (
+        points[0], points[-1], points[len(points) // 2])],
+        [divisions[line.plate].tolerance for items in drawn for line, _points in items for _point in range(3)]))     # each with that of its plate
     for index, panel in enumerate(found.panels):
-        for line in drawn[index]:
-            points, kind = line.points, _line_kind(line)
+        for line, points in drawn[index]:
+            kind = _line_kind(line)
             one, two, middle = next(places), next(places), next(places)
             key = min(one, two), max(one, two), middle if len(points) > 2 else None
             known = lines.get(key)
             if known is None or rank[kind] < rank[known[0]]:
                 lines[key] = kind, _thinned(points), known[2] if known else set()
             lines[key][2].add(line.plate)
+            if kind == "open" and one != two:
+                single[key] = None if key in single else (key, (one, two), points, divisions[line.plate].tolerance)
         for plate, made in _fill(panel, divisions):
             if made is None:
                 whole.setdefault(plate, []).append(index)
@@ -92,6 +113,7 @@ def _pack(found: PanelSet, divisions) -> PanelView:
             polygons += made
             owners += [index] * len(made)
             plates += [plate] * len(made)
+    _match_open_lines(lines, [item for key, item in single.items() if item and lines[key][0] == "open"])
     drawn = [points for _kind, points, _plates in lines.values()]
     return PanelView(
         tuple(replace(panel, loops=(), inside=(), regions=()) for panel in found.panels), found.undivided,

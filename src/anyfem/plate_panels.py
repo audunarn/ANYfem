@@ -44,6 +44,7 @@ class PanelLine:
     beams: tuple = ()               # geometry edges of the beams
     plate: int = 0                  # the plate that it lies on
     role: str = ""                  # of the beams on this plate: girder | stiffener | equal, "" when they cross no other
+    whole: tuple = ()               # points of the whole line, where ``points`` are a part of it
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,7 +106,7 @@ class _Beams:
         for use in geometry.member_edge_uses.values():
             self.edges[use.member_id].append(use.edge_id)
             self.on_edge[use.edge_id].append(use.member_id)
-        self._project, self._frames, self._depths, self._boxes = project, {}, {}, None
+        self._project, self._frames, self._depths, self._going, self._boxes = project, {}, {}, {}, None
 
     def sections(self, edges):
         return {self._project.beam_sections.get(self._project.edge_sections.get(edge)) for edge in edges}
@@ -120,6 +121,18 @@ class _Beams:
         else:
             stations = [points[1], points[len(points) // 2], points[-2]]
         return [edge for edge in edges if any(self._distance(edge, point) <= tolerance for point in stations)] or edges
+
+    def goes_on(self, member):
+        """Whether it is certain that no two edges of a member lie on each other: straight ones, one after the other in some direction."""
+        if member not in self._going:
+            from anygeometry import Straight
+            geometry, edges = self._project.geometry, [self._project.geometry.edges[edge] for edge in self.edges[member]]
+            ends = np.array([[geometry.vertices[vertex].position for vertex in (edge.start, edge.end)] for edge in edges], dtype=float)
+            along = ends @ (ends.reshape(-1, 3)[np.argmax(np.linalg.norm(ends.reshape(-1, 3) - ends[0, 0], axis=1))] - ends[0, 0])
+            along = np.sort(along, axis=1)[np.argsort(along.min(axis=1))]
+            self._going[member] = len(edges) == 1 or bool(all(type(edge.curve) is Straight for edge in edges) and np.all(
+                along[1:, 0] >= along[:-1, 1] - 1e-9 * np.ptp(along)))
+        return self._going[member]
 
     def _distance(self, edge, point):
         from anygeometry import Straight
@@ -191,8 +204,9 @@ def _panel_line(line, beams, tolerance) -> PanelLine:
              {"angle": "knuckle", "tangent": "smooth", "continues": "seam"}.get(other.relation, "unknown") for other in line.plates}
     kind = "plate" if "plate" in kinds else "beam" if line.members else next(
         name for name in ("unknown", "knuckle", "smooth", "seam") if name in kinds)
-    edges = () if not line.members else (line.edge,) if line.edge in beams.on_edge else tuple(
-        sorted({edge for member in line.members for edge in beams.along(member, line.points, tolerance)}))
+    own = {member: (line.edge,) for member in beams.on_edge.get(line.edge, ()) if beams.goes_on(member)}
+    edges = {edge for member in line.members for edge in own.get(member) or beams.along(member, line.points, tolerance)}
+    edges = tuple(sorted(edges | {line.edge} if line.members and line.edge in beams.on_edge else edges))    # and any other that lies here
     return PanelLine(kind, line.points, tuple(other.face for other in line.plates if other.relation != "continues"), edges, line.face)
 
 
@@ -282,6 +296,15 @@ DOUBTS = {"refused_crossing": "crossings of this plate that could not be calcula
           "open_outline": "an outline that does not close or touches itself"}
 
 
+#: Why ANYgeometry does not divide a field round its openings; None where the shape, a curved plate or a doubt says it already.
+NOT_DIVIDED = {"curved_field": None, "undecided_field": None, "not_a_rectangle": None,
+               "other_opening": "an opening that is not a rectangle along its sides",
+               "openings_touch": "openings that touch each other or the edge of the plate",
+               "edges_too_close": "openings with edges that are nearly, but not quite, in line",
+               "line_at_opening": "a line that ends at an opening",
+               "curved_seam": "plates that meet along a curve"}
+
+
 def _doubts(field):
     """One reason per plate, the first, and those that concern the whole field."""
     plates, whole = {}, []
@@ -314,9 +337,15 @@ def find_panels(project, geometry, plan, found=None) -> PanelSet:
             role = _first_role({roles.get((line.face, member)) for member in line.members}) if known.kind == "beam" else ""
             if role:
                 seen[line.face, line.number] = PanelLine("beam", known.points, known.plates, known.beams, known.plate, role)
-    divided = {item.field: item.parts for item in round_openings(found, least_angle=_SMALL_KNUCKLE) if item.parts}
+    divided, why = {}, {}
+    for item in round_openings(found, least_angle=_SMALL_KNUCKLE):
+        if item.parts:
+            divided[item.field] = item.parts
+        else:
+            why[item.field] = NOT_DIVIDED.get(item.reason, "an opening that the plate could not be divided around")
     panels = [panel for number, field in enumerate(found.fields) for panel in (
-        [_beside(project, field, part, seen, beams) for part in divided[number]] if number in divided else [_whole(project, field, seen, beams)])]
+        [_beside(project, field, part, seen, beams) for part in divided[number]] if number in divided else
+        [_whole(project, field, seen, beams, why.get(number))])]
     if divided:
         panels.sort(key=lambda panel: panel.cells[0])
     return PanelSet(tuple(panels), found.undivided)
@@ -325,15 +354,16 @@ def find_panels(project, geometry, plan, found=None) -> PanelSet:
 def _seen(line, points, seen):
     """A line of ANYgeometry as a panel sees it, between these points."""
     known = seen[line.face, line.number]
-    return known if points is known.points else PanelLine(known.kind, points, known.plates, known.beams, known.plate, known.role)
+    return known if points is known.points else PanelLine(
+        known.kind, points, known.plates, known.beams, known.plate, known.role, () if points == known.points[::-1] else known.points)
 
 
-def _whole(project, field, seen, beams):
+def _whole(project, field, seen, beams, why):
     loops = tuple(tuple(_seen(line, line.points, seen) for line in loop) for loop in field.loops)
     sides = tuple(_side([seen[line.face, line.number] for line in side.lines], side.length, side.straight, side.start, side.end)
                   for side in field.sides)
     return _panel(project, field, "curved plate" if field.shape == "curved" else field.shape, sides, loops,
-                  [line for loop in loops for line in loop], seen, beams, field.curved, OPENING if len(loops) > 1 else "")
+                  [line for loop in loops for line in loop], seen, beams, field.curved, (OPENING, why) if len(loops) > 1 else ())
 
 
 def _beside(project, field, part, seen, beams):
@@ -347,11 +377,14 @@ def _beside(project, field, part, seen, beams):
     free = any(item.line and (item.face, item.line.number) in rim and seen[item.face, item.line.number].kind == "free"
                for side in part.sides for item in side.lines)
     return _panel(project, part, "rectangle", sides, (tuple(map(drawn, part.outline)),), [line for there in lines for line in there],
-                  seen, beams, False, BESIDE_OPENING, free, part.regions)
+                  seen, beams, False, (BESIDE_OPENING,), free, part.regions)
 
 
 def _panel(project, field, shape, sides, loops, lines, seen, beams, curved, opening, free=False, regions=()):
-    """A field, or a part of one, with its reasons.  ``free``: a side has a free edge of an opening, which is no end of the panel."""
+    """A field, or a part of one, with its reasons, ``opening`` those that an opening gives.
+
+    ``free``: a side has a free edge of an opening, which is no end of the panel.
+    """
     faces = sorted({face for face, _number in field.cells})
     inside = tuple(_seen(line, line.points, seen) for line in field.inside)
     refused, unclear = [], _doubts(field)
@@ -368,12 +401,13 @@ def _panel(project, field, shape, sides, loops, lines, seen, beams, curved, open
         refused.append("a plate without a material")
     if curved:
         refused.append("a curved plate")
-    elif opening:
-        refused.append(opening)
+    else:
+        refused += filter(None, opening)
     if shape in SHAPE_REASONS:
         refused.append(SHAPE_REASONS[shape])
     refused += ["a beam that ends inside" if line.kind == "beam" else "a plate that ends inside" for line in inside]
-    refused += ["a beam that meets it in a point" if contact.members else "a plate that touches it in a point" for contact in field.contacts]
+    refused += [reason for contact in field.contacts for there, reason in (
+        (contact.members, "a beam that meets it in a point"), (contact.plates, "a plate that touches it in a point")) if there]
     kinds = {line.kind for line in lines}
     if free or "free" in kinds and not _free_only_at_ends(loops, sides, shape):
         refused.append("a free edge")
@@ -382,4 +416,5 @@ def _panel(project, field, shape, sides, loops, lines, seen, beams, curved, open
         unclear.append("a beam without a section")
     return Panel(field.cells, sides, 0 if curved else max(0, len(loops) - 1), shape,
                  field.length, field.width, thicknesses.pop() if len(thicknesses) == 1 else None,
-                 materials.pop() if len(materials) == 1 else None, tuple(dict.fromkeys(refused)), tuple(dict.fromkeys(unclear)), loops, inside, regions)
+                 materials.pop() if len(materials) == 1 else None, tuple(dict.fromkeys(refused)), tuple(dict.fromkeys(unclear)),
+                 loops, inside, regions)
