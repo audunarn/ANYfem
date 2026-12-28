@@ -550,9 +550,10 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         self.show_geometry(reset_view=True)
         settings=QSettings("ANY", "ANYfem-Qt")
         if settings.contains("geometry"):self.restoreGeometry(settings.value("geometry"))
-        if settings.contains("docks"):
+        # A layout saved before the View toolbar existed is left out: moving that toolbar into place after
+        # restoring such a layout crashed Qt at startup (maximized window, access violation).
+        if settings.contains("docks") and settings.contains("view_toolbar"):
             self.restoreState(settings.value("docks"))
-            if not settings.contains("view_toolbar"):self._place_view_toolbar()      # saved before that toolbar existed
         from .button_help import ButtonHelp
         self.button_help=ButtonHelp(self)
         self.panels["Visualization"].presentation_controls.reset_project()
@@ -570,11 +571,6 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
     def _lists_height(self,normal):
         """Starting height of the job and message lists: lower on a small screen, to leave the view room."""
         return normal if self.screen().availableGeometry().height()>=900 else 100
-
-    def _place_view_toolbar(self):
-        """Put the View toolbar right after Workbench, on the first row."""
-        workbench,view=(self.findChild(QToolBar,name) for name in ("Workbench","View"))
-        self.insertToolBar(workbench,view);self.insertToolBar(view,workbench)
 
     def reset_workspace_layout(self):
         self.restoreState(self._default_workspace_state)
