@@ -1103,3 +1103,15 @@ def test_a_little_recess_of_a_long_plate_is_not_filled(length):
               (a, 20. - step + near), (a, 20.)]
     outline = [(0., 0.), (length, 0.), (length, 20.)]
     assert not _convex(np.array([*outline, *recess, (0., 20.)])) and _convex(np.array([*outline, (b, 20.), (a, 20.), (0., 20.)]))
+
+
+@pytest.mark.parametrize("turn", [False, True])
+@pytest.mark.parametrize("first", [5e-8, 1e-8, 0.])
+def test_an_almost_upright_line_is_not_drawn_beyond_its_ends(first, turn):
+    """The second point is too close to the first one, along the first axis, for a slab of its own."""
+    corners = np.array([(200., 15.), (200. + first, 20.), (200. + 5e-7, 550.), (310., 650.), (200., 660.)])
+    corners = corners[::-1] if turn else corners
+    made = _slabs([corners]); low, high = corners.min(axis=0), corners.max(axis=0)
+    assert made and all(np.all(item >= low - 1e-6) and np.all(item <= high + 1e-6) for item in made)
+    x, y = corners.T; size = abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))) / 2
+    assert sum(np.trapezoid(item[[3, 2], 1] - item[[0, 1], 1], item[[0, 1], 0]) for item in made) == pytest.approx(size, abs=1e-3)

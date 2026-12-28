@@ -238,7 +238,8 @@ def _slabs(rings, stations=()):
         a, b = (item[(low < middle) & (high > middle)] for item in (begin, end))
         slope = (b[:, 1] - a[:, 1]) / (b[:, 0] - a[:, 0])
         order = np.argsort(a[:, 1] + slope * (middle - a[:, 0]))
-        at = [(a[:, 1] + slope * (x - a[:, 0]))[order] for x in (left, right)]
+        ends = np.minimum(a[:, 1], b[:, 1]), np.maximum(a[:, 1], b[:, 1])       # a line can end a little before the slab does
+        at = [np.clip(a[:, 1] + slope * (x - a[:, 0]), *ends)[order] for x in (left, right)]
         for one in range(0, len(order) - 1, 2):
             polygons.append(np.array(((left, at[0][one]), (right, at[1][one]), (right, at[1][one + 1]), (left, at[0][one + 1]))))
     return polygons
