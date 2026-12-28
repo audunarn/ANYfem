@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from anyfem.panel_buckling import PanelFrame, PanelLoads, _warnings, check_panels, combined, stress_breaks
+from anyfem.panel_buckling import PanelFrame, PanelLoads, _result, _warnings, check_panels, combined, stress_breaks
 from test_panel_buckling import bent_plate
 
 NEAR, CONCENTRATION = "close to the limit with one element between stiffeners", "stress concentration"
@@ -124,3 +124,21 @@ def test_a_warning_changes_nothing_in_the_result(linear, first):
     near = [any(text.startswith(NEAR) for text in item.warnings) for item in results]
     assert near == [first <= item.use <= 1 for item in results] and any(near) and not all(near)
     assert not any(text.startswith(NEAR) for item in plain for text in item.warnings)
+
+
+@pytest.mark.parametrize("linear", [False, True])
+@pytest.mark.parametrize("use", [.8, .95, 1.2])
+def test_a_warning_of_the_check_itself_goes_on(use, linear):
+    """ANYbuckling warns when the pressure is close to the limit p0 of RP-C201 (7.8).  An older one has no warnings."""
+    made = SimpleNamespace(status="calculated", uf=use, governing="x", checks={}, inputs={"stiffener": None}, refusals=(), notes=(), not_checked=(),
+                           edition="", readings={}, clause="")
+    names = {None: ""}
+    old = _result(0, "case", made, names, linear=linear, one_row=linear)
+    made.warnings = ("the pressure is close",)
+    new = _result(0, "case", made, names, linear=linear, one_row=linear)
+    text = "the pressure is close" + (" (before the 10% are added)" if linear else "")
+    assert new.use == old.use
+    if use * (1.1 if linear else 1) <= 1:
+        assert new.warnings == old.warnings + (text,) and new.notes == old.notes
+    else:
+        assert new.notes == old.notes + (text,) and not new.warnings

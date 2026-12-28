@@ -1064,16 +1064,18 @@ def _result(number, case, made, names, linear=False, one_row=False, broken=0., o
         use, before = made.uf * (1 + ONE_ROW_LINEAR), made.uf
         notes += (f"{ONE_ROW_LINEAR:.0%} is added to the usage factor, from {before:.3f} to {use:.3f}: with one row of linear elements over "
                   "the panel the calculated stresses can be too low",)
-    warnings, twice = _warnings(use, one_row, linear, broken), ()
+    warnings, more = _warnings(use, one_row, linear, broken), ()
     if isinstance(own, str):
-        twice, own = (f"the stiffeners' own bending under the pressure is not taken out of the stress and counts twice: {own}",), None
+        more, own = (f"the stiffeners' own bending under the pressure is not taken out of the stress and counts twice: {own}",), None
     elif abs(own) >= .05:
         notes += (f"{own:+.1f} MPa of the stiffeners' own bending under the pressure is taken out of the stress along them, because RP-C201 "
                   "adds that bending itself",)
+    # Those of the check itself, such as a pressure close to the limit p0 of (7.8)
+    more += tuple(text + f" (before the {ONE_ROW_LINEAR:.0%} are added)" * linear for text in getattr(made, "warnings", ()))
     if use <= 1:
-        warnings += twice
+        warnings += more
     else:
-        notes += twice
+        notes += more
     return PanelResult(number, case, use, made.governing, made.checks, inputs, (), notes, made.edition,
                        made.readings.get("torsional buckling beta (7.5.2)", "no stiffener"), made.clause, before, warnings, own)
 
