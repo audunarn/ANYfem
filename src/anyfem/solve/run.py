@@ -232,6 +232,7 @@ def solve_linear_static(
             ),
             **solver_options,
         )
+    info = {**info, **_coarse_mesh_info(progress, built, (built.load_case,))}
     return LinearSolution(
         displacements=displacements, built=built, info=info,
         label="static (inertia relief)" if inertia_relief else "static"
@@ -366,6 +367,7 @@ def solve_linear_static_many(
             ),
             **solver_options,
         )
+    info = {**info, **_coarse_mesh_info(progress, built, solver_cases)}
     shapes = []
     case_results = info.get("case_results", ()) if constraint_mode == "nullspace" or inertia_relief else ()
     if inertia_relief:
@@ -480,6 +482,23 @@ def _report_inertia_relief(progress: Progress, summaries: Sequence[Mapping[str, 
             f"{max(d['force_balance_error'] for d in diagnostics):.3e}; moment balance error "
             f"{max(d['moment_balance_error'] for d in diagnostics):.3e}; elastic backward error "
             f"{max(d['elastic_backward_error'] for d in diagnostics):.3e}")
+
+
+def _coarse_mesh_info(progress: Progress, built: BuiltModel, cases: Sequence[Any]) -> Dict[str, Any]:
+    """Warn once when plates under pressure have too few elements; changes no number."""
+
+    from ..post.mesh_check import coarse_mesh_warning
+
+    try:
+        warning = coarse_mesh_warning(
+            built.mesh, [case.pressure_loads for case in cases], built.fe_model.boundary_conditions
+        )
+    except Exception as exc:  # a failed check must be visible, but not cost the solution
+        warning = f"the mesh could not be checked for local plate stress ({type(exc).__name__}: {exc})"
+    if warning is None:
+        return {}
+    _report(progress, "warning: " + warning)
+    return {"mesh_warning": warning}
 
 
 def _report_nullspace_diagnostics(progress: Progress, cases: Sequence[Mapping[str, Any]]) -> None:

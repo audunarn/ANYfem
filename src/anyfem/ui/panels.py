@@ -6203,11 +6203,13 @@ class ResultsPanel(_AppearancePanel):
         # Summary refresh must not scan every nodal DOF on the owner thread.
         displacement_text = "Translation statistics load with the requested result field."
         constitutive = self._constitutive_summary(shape)
+        mesh_warning = (getattr(solution, "info", None) or {}).get("mesh_warning")
         self._summary.configure(
             text=(
                 f"{solution.summary()}\n"
                 f"showing {getattr(shape, 'label', 'static')}\n"
                 f"{displacement_text}\n{constitutive}"
+                + (f"\nwarning: {mesh_warning}" if mesh_warning else "")
             )
         )
 
