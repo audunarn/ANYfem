@@ -93,6 +93,8 @@ class PanelLoads:
     attributes: tuple | None = field(default=None, compare=False, repr=False)       # of the project, as in ``MeshPanels``
     linear: frozenset = frozenset()         # panels with one row of linear elements, to whose usage factor 10 % is added
     one_row: frozenset = frozenset()        # panels with one row of elements, linear or not
+    own: np.ndarray | None = None           # (panels, cases): the stiffeners' own bending that was taken out, MPa; None: it is all there
+    own_reasons: dict = field(default_factory=dict)         # (panel, case) -> why it is still there
 
 
 @dataclass(frozen=True)
@@ -109,7 +111,8 @@ class PanelResult:
     beta: str = ""                          # of the twisting of stiffeners (RP-C201 section 7.5.2) that ANYbuckling used
     clause: str = ""                        # of the check that governs
     before: float | None = None             # usage factor before the addition for one row of linear elements
-    warnings: tuple[str, ...] = ()          # the result stands, but the mesh may be too coarse for it
+    warnings: tuple[str, ...] = ()          # the result stands, but the mesh may be too coarse for it, or a part counts twice
+    own_bending: float | None = None        # the stiffeners' own bending under the pressure that was taken out, MPa; None: not taken out
 
 
 def panel_frames(project, found: MeshPanels) -> tuple:
@@ -714,7 +717,8 @@ def combined(loads: PanelLoads, factors) -> PanelLoads:
     return PanelLoads(*(_sum(values, factors) for values in (loads.along, loads.across, loads.shear, loads.pressure, loads.slopes)), loads.reasons,
                       {key: tuple(dict.fromkeys(why)) for key, why in reasons.items()}, loads.moved, loads.coarse,
                       None if loads.beyond is None else _sum(loads.beyond, np.abs(factors)), loads.attributes, loads.linear,
-                      loads.one_row)
+                      loads.one_row, None if loads.own is None else _sum(loads.own, factors),
+                      {(number, column): why for (number, case), why in loads.own_reasons.items() for column in np.flatnonzero(factors[case]).tolist()})
 
 
 def stress_breaks(found: MeshPanels, frames, loads: PanelLoads) -> np.ndarray:
@@ -725,7 +729,7 @@ def stress_breaks(found: MeshPanels, frames, loads: PanelLoads) -> np.ndarray:
     the ends of a panel there is a break with fine meshes too, so they do not count.  A side without a known panel next to it gives 0.
     """
     stress = np.stack([loads.along, loads.across, loads.shear])
-    known = np.isfinite(stress).all(axis=(0, 2)) & np.isfinite(loads.slopes[:3]).all(axis=(0, 1, 3))
+    known = (np.isfinite(stress).all(axis=0) & np.isfinite(loads.slopes[:3]).all(axis=(0, 1))).any(axis=1)         # in one case at least
     use = [number for number, frame in enumerate(frames) if frame is not None and known[number] and found.panels[number].thickness]
     breaks = np.zeros(loads.along.shape)
     if not use:
@@ -754,7 +758,7 @@ def stress_breaks(found: MeshPanels, frames, loads: PanelLoads) -> np.ndarray:
                 for place in (low, high) if high - low > tolerance else ():                 # linear between them, so largest at one of them
                     point = frame.origin + frame.along * place + frame.across * side
                     step = at_point(use[other], point, frame.across) - at_point(number, point, frame.across)
-                    breaks[number] = np.maximum(breaks[number], np.abs(step) / found.panels[number].thickness)
+                    breaks[number] = np.fmax(breaks[number], np.abs(step) / found.panels[number].thickness)         # without NaN
     own = np.sqrt(stress[0] ** 2 - stress[0] * stress[1] + stress[1] ** 2 + 3 * stress[2] ** 2)
     with np.errstate(divide="ignore", invalid="ignore"):
         return np.where(breaks > 1e-6, breaks / own, 0.)         # MPa
@@ -1000,9 +1004,20 @@ def check_panels(project, found: MeshPanels, frames, loads: PanelLoads, *, mater
             own.update((case, refused(number, case, f"ANYbuckling does not take these values: {refusal}")) for case in given)
         else:
             own.update((case, _result(number, case, result, names, number in loads.linear, number in loads.one_row,
-                                                  float(broken[number, case]))) for case, result in zip(given, checked))
+                                      float(broken[number, case]), _own_bending(loads, number, case, names)))
+                       for case, result in zip(given, checked))
         results.append(tuple(own[case] for case in cases))
     return tuple(results)
+
+
+def _own_bending(loads, number, case, names):
+    """The stiffeners' own bending that was taken out, MPa, or why it is still there."""
+    if not names:
+        return 0.
+    if loads.own is not None:
+        return loads.own_reasons.get((number, case), float(loads.own[number, case]))
+    pressed = loads.pressure[number, case] or (loads.beyond is not None and loads.beyond[number, case])
+    return "this was not asked for" if pressed else 0.
 
 
 def _load(loads, number, case, variation):
@@ -1038,7 +1053,7 @@ def _described(project, panel, frame, edges, strength):
     return Panel(*_extent(panel, frame), panel.thickness, ends, sides, E=material.elastic_modulus, nu=material.poisson_ratio, fy=strength), names
 
 
-def _result(number, case, made, names, linear=False, one_row=False, broken=0.) -> PanelResult:
+def _result(number, case, made, names, linear=False, one_row=False, broken=0., own=0.) -> PanelResult:
     if made.status != "calculated":
         return PanelResult(number, case, None, reasons=tuple(item.text for item in made.refusals), edition=made.edition)
     inputs = {name: value / 1e6 if name in STRESSES else value for name, value in made.inputs.items()}
@@ -1049,9 +1064,18 @@ def _result(number, case, made, names, linear=False, one_row=False, broken=0.) -
         use, before = made.uf * (1 + ONE_ROW_LINEAR), made.uf
         notes += (f"{ONE_ROW_LINEAR:.0%} is added to the usage factor, from {before:.3f} to {use:.3f}: with one row of linear elements over "
                   "the panel the calculated stresses can be too low",)
+    warnings, twice = _warnings(use, one_row, linear, broken), ()
+    if isinstance(own, str):
+        twice, own = (f"the stiffeners' own bending under the pressure is not taken out of the stress and counts twice: {own}",), None
+    elif abs(own) >= .05:
+        notes += (f"{own:+.1f} MPa of the stiffeners' own bending under the pressure is taken out of the stress along them, because RP-C201 "
+                  "adds that bending itself",)
+    if use <= 1:
+        warnings += twice
+    else:
+        notes += twice
     return PanelResult(number, case, use, made.governing, made.checks, inputs, (), notes, made.edition,
-                       made.readings.get("torsional buckling beta (7.5.2)", "no stiffener"), made.clause, before,
-                       _warnings(use, one_row, linear, broken))
+                       made.readings.get("torsional buckling beta (7.5.2)", "no stiffener"), made.clause, before, warnings, own)
 
 
 def _parts(section):

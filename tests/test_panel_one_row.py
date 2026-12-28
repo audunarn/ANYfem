@@ -169,6 +169,49 @@ def test_a_pressure_that_cannot_be_evaluated_again_refuses_its_own_panels_only()
     assert not loads.case_reasons.get((number, 0)) and loads.pressure[number, 0] == 0
 
 
+def test_a_pressure_with_the_factor_zero_is_no_pressure():
+    project, mesh, found, frames, number, make = floor()
+    loads = make(wet("10000/(y*y)", scale=0.))                  # at y = 0 it cannot be evaluated
+    assert not loads.case_reasons and loads.pressure[number, 0] == 0
+
+
+def test_a_direction_that_is_not_clear_refuses_its_own_panels_only():
+    project, mesh, found, frames, number, make = floor()
+    upright = next(at for at, panel in enumerate(found.panels) if panel.cells[0][0] != project.ground)
+    middle = tuple(frames[upright].origin)                      # in the plane of the wall
+    project.add_wet_surface(WetSurface(ref=EntityRef("face", found.panels[upright].cells[0][0]), name="wall", fluid_side="away_from_point",
+                                       interior_point=middle))
+    loads = make(wet("10000*(z+0.25)**2*(z-0.25)**2", surfaces=(project.wet_surfaces[-1].id,)))        # 0 in the middle of each element
+    assert not loads.case_reasons.get((number, 0)) and loads.pressure[number, 0] == 0
+    assert any("evaluated again" in why for why in loads.case_reasons[upright, 0])
+
+
+@pytest.mark.parametrize("size, order", [(2., "linear"), (.6, "linear"), (1., "quadratic")])
+def test_the_change_of_the_stress_is_that_of_statics(size, order):
+    """One panel cut out, under a moment in its plane at both ends.  The stress in the Gauss points of these linear elements is up to
+    17 % too low."""
+    project, mesh, found, frames, number, _make = floor(size=size, order=order)
+    built, frame, own = build_fe_model(project, mesh), frames[number], found.elements[number]
+    axes, nodes = np.stack((frame.along, frame.across)).T, sorted({node for name in own for node in mesh.quads[name]})
+    middle, at = frame.origin + axes @ (np.array([frame.length, frame.width]) / 2), {node: 6 * row for row, node in enumerate(nodes)}
+    stiffness, force = np.zeros((6 * len(nodes),) * 2), np.zeros(6 * len(nodes))
+    for name in own:
+        element = built.fe_model.mesh.elements[name]
+        dofs = np.concatenate([at[node] + np.arange(6) for node in element.node_ids])
+        stiffness[np.ix_(dofs, dofs)] += np.asarray(element.compute_stiffness_matrix(built.fe_model.mesh, built.fe_model.materials[element.material_name]))
+    for node in nodes:
+        x, y = (mesh.nodes[node] - middle) @ axes
+        if abs(abs(x) - frame.length / 2) < 1e-6 and abs(abs(y) - frame.width / 2) < 1e-6:
+            force[at[node]:at[node] + 3] = frame.along * np.sign(x * y) * 100e6 * found.panels[number].thickness * frame.width / 6
+    moved = np.linalg.pinv(stiffness, rcond=1e-12) @ force
+    assert np.abs(stiffness @ moved - force).max() < 1e-9 * np.abs(force).max()
+    every = np.zeros((6 * len(mesh.nodes), 1))
+    for node in nodes:
+        every[built.node_dofs(node), 0] = moved[at[node]:at[node] + 6]
+    loads = panel_loads(MembraneOperator(built, found, frames), found, frames, every, [built.load_case], mesh)
+    assert abs(loads.slopes[0, 1, number, 0]) == pytest.approx(200., rel=1e-6)
+
+
 def test_a_peak_between_the_two_sides_counts():
     project, mesh, found, frames, number, make = floor()
     for place in (.075, .15, .225, .3):
@@ -214,8 +257,8 @@ def test_a_pressure_that_was_changed_is_refused():
         other = copy(case)
         other.pressure_loads = {**case.pressure_loads, found.elements[number][1]: case.pressure_loads[found.elements[number][1]] * change}
         assert result(other).use is None
-    project.wet_surfaces.clear()                                # what was noted does not change with the project
-    assert result(case).use is not None
+    project.wet_surfaces.clear()                                # the notes do not keep it alive
+    assert result(case).reasons == (NOT_NOTED,)
 
 
 def test_more_rows_do_not_read_the_loads_again(monkeypatch):

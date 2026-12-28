@@ -36,7 +36,7 @@ class _Plate:
 @dataclass(frozen=True)
 class _Wet:
     """A pressure field on wet surfaces, or a pressure for each plate."""
-    surfaces: tuple
+    surfaces: tuple                         # weak references
     context: object
     load: object
     factor: float
@@ -45,12 +45,12 @@ class _Wet:
 @dataclass(frozen=True)
 class _Each:
     """A wet pressure that is known for each element only: these elements, or all on its surfaces."""
-    surfaces: tuple
+    surfaces: tuple                         # weak references
     elements: frozenset | None
 
 
 # The notes are not put on the solver's load case, because it assembles the loads of an untouched load case only by its fast route.
-# They are kept beside it, by identity, as long as it lives; a copy of it has none.
+# They are kept beside it, by identity, as long as it lives; a copy of it has none.  They do not keep a wet surface alive.
 _SOURCES: dict = {}
 
 
@@ -74,11 +74,13 @@ def note_plate_pressure(target, elements, value) -> None:
 def note_wet_pressures(project, case, factor, target, envelope) -> None:
     """``envelope(case, load)`` is what the load's envelope makes of it in the case."""
     for load in case.wet_pressures:
-        surfaces = tuple(item for item in project.wet_surfaces if not load.surfaces or item.id in load.surfaces)
+        surfaces = tuple(weakref.ref(item) for item in project.wet_surfaces if not load.surfaces or item.id in load.surfaces)
         size = float(factor) * envelope(case, load)
+        if not size or not load.scale:                          # no pressure, wherever it would be
+            continue
         if load.history is None and (load.mapping is None or load.mapping_key == "face"):
             _noted(target).append(_Wet(surfaces, deepcopy(case.context()), load, size))
-        elif size and load.scale:
+        else:
             _noted(target).append(_Each(surfaces, None if load.mapping is None else frozenset(name for name, value in load.mapping.items() if value)))
 
 
@@ -117,11 +119,12 @@ def pressure_over(project, mesh, case, corners: dict) -> dict:
     for source in noted:
         if isinstance(source, _Plate):
             parts = {name: np.full(len(points[name]), source.value) for name in names if name in source.elements}
-        elif isinstance(source, _Wet) and not source.factor:
-            continue
         else:
             try:
-                owner, by_face = _wet_elements(project, mesh, source.surfaces)
+                surfaces = [item() for item in source.surfaces]
+                if any(item is None for item in surfaces):
+                    return dict.fromkeys(names, NOT_NOTED)
+                owner, by_face = _wet_elements(project, mesh, surfaces)
                 wet = [name for name in names if name in owner]
                 if not wet:
                     continue
@@ -141,7 +144,12 @@ def pressure_over(project, mesh, case, corners: dict) -> dict:
                                 parts.update(field(source, [name]))
                             except (LoadError, ValueError) as error:
                                 reasons[name] = f"a pressure that cannot be evaluated again: {error}"
-                parts = {name: source.factor * fluid_sign(owner[name], *_element_centroid_normal(mesh, name)) * part for name, part in parts.items()}
+                for name, part in list(parts.items()):
+                    if np.any(part):
+                        try:
+                            parts[name] = source.factor * fluid_sign(owner[name], *_element_centroid_normal(mesh, name)) * part
+                        except (LoadError, ValueError) as error:
+                            reasons[name] = f"a pressure that cannot be evaluated again: {error}"
             except (LoadError, ValueError) as error:        # also code that is not trusted any more, and a surface that is gone
                 return dict.fromkeys(names, f"a pressure that cannot be evaluated again: {error}")
         for name, part in parts.items():

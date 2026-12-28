@@ -66,6 +66,17 @@ def test_the_largest_break_along_the_side_counts():
     assert stress_breaks(found, frames, loads)[:, 0] == pytest.approx([1.2, 1.2])
 
 
+def test_a_case_without_a_stress_does_not_hide_the_break_in_another_one():
+    found, frames, loads = side_by_side(1)
+    loads.along[:] = loads.shear[:] = loads.slopes[:] = 0
+    loads.across[:, 0] = 50, 80
+    two = combined(loads, [[1.], [2.]])
+    two.along[1, 1] = np.nan
+    breaks = stress_breaks(found, frames, two)
+    assert breaks[:, 0] == pytest.approx(stress_breaks(found, frames, loads)[:, 0]) and breaks[0, 0] == pytest.approx(.6)
+    assert np.isfinite(breaks).all()
+
+
 def test_a_corner_that_touches_a_side_is_no_shared_side():
     found, (one, _two), loads = side_by_side(1)
     turned = PanelFrame(one.origin + 1.5 * one.along + .7 * one.across, (one.along + one.across) / np.sqrt(2), (one.across - one.along) / np.sqrt(2), one.normal, 2., .9)

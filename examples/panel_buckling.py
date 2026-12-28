@@ -56,6 +56,7 @@ class Clock:
 
 def run(name, *, variation=True, solve=True, for_buckling=False):
     from anyfem.panel_buckling import MembraneOperator, check_panels, combined, panel_frames, solution_loads
+    from anyfem.panel_own_bending import without_own_bending
     from anyfem.solve.run import solve_linear_static_many
     clock = Clock()
     project, cases = model(name)
@@ -77,6 +78,8 @@ def run(name, *, variation=True, solve=True, for_buckling=False):
     clock("membrane operator, once per solve")
     loads = solution_loads(operator, found, frames, solution.shapes, mesh)
     clock(f"panel stresses, {len(cases)} load cases")
+    loads = without_own_bending(operator, found, frames, solution.shapes, loads, mesh)
+    clock("the stiffeners' own bending taken out, one more solution")
     together = combined(loads, list(COMBINATIONS.values()))
     results = check_panels(project, found, frames, together, variation=variation)
     clock(f"checks, {len(COMBINATIONS)} combinations")
