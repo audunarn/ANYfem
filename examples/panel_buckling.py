@@ -55,7 +55,7 @@ class Clock:
 
 
 def run(name, *, variation=True, solve=True, for_buckling=False):
-    from anyfem.panel_buckling import MembraneOperator, check_panels, combined, panel_frames, panel_loads
+    from anyfem.panel_buckling import MembraneOperator, check_panels, combined, panel_frames, solution_loads
     from anyfem.solve.run import solve_linear_static_many
     clock = Clock()
     project, cases = model(name)
@@ -75,8 +75,7 @@ def run(name, *, variation=True, solve=True, for_buckling=False):
     clock(f"solve, {len(cases)} load cases")
     operator = MembraneOperator(solution.built, found, frames)
     clock("membrane operator, once per solve")
-    displacements = np.column_stack([shape.displacements for shape in solution.shapes])
-    loads = panel_loads(operator, found, frames, displacements, [shape.built.load_case for shape in solution.shapes], mesh)
+    loads = solution_loads(operator, found, frames, solution.shapes, mesh)
     clock(f"panel stresses, {len(cases)} load cases")
     together = combined(loads, list(COMBINATIONS.values()))
     results = check_panels(project, found, frames, together, variation=variation)

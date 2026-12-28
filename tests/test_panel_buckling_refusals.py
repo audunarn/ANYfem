@@ -280,7 +280,7 @@ def test_what_stands_on_a_plate_between_its_sides_is_seen(kind, refused):
         node = next(node for node, point in mesh.nodes.items() if np.allclose(point, place, atol=1e-9))
         model = made[2].fe_model
         held = SimpleNamespace(node_ids=[node], dof_constraints={"ux" if "plane" in kind else "uz": 0.})
-        tie = SimpleNamespace(terms=((model.mesh.nodes[node].dofs[2], 1.),))
+        tie = SimpleNamespace(terms=((model.mesh.nodes[node].dofs[2], 1.),), rhs=0.)
         changed = SimpleNamespace(mesh=model.mesh, materials=model.materials, boundary_conditions=[held] if kind != "connection" else [],
                                   constraint_equations=[tie] if kind == "connection" else [])
         operator = MembraneOperator(SimpleNamespace(fe_model=changed, mesh=mesh), found, frames)
@@ -408,3 +408,104 @@ def test_a_link_names_only_the_nodes_that_carry():
 def test_nothing_on_an_ordinary_barge_counts_as_standing_on_its_plates():
     from test_panel_buckling import barge
     assert not barge()[5].reasons
+
+
+# --- third review ----------------------------------------------------------------------------------------------------
+
+def shortened(value=-1e-3):
+    """The strip pressed together along its length by a movement of one end, with a case that has a load of its own."""
+    from anygeometry import EntityRef
+    from anyfem.model.attributes import LoadCase, Pressure, Support
+    project = strip()
+    project.plate_sections.pop("lost", None)
+    at = {}
+    for face, item in project.geometry.faces.items():
+        ends = np.concatenate([project.geometry.sample_edge(use.edge, np.array([0., 1.])) for use in item.loop])
+        if np.ptp(ends[:, 0]) < 1e-9:
+            at[round(float(ends[0, 0]))] = face
+    project.add_support(Support("held", EntityRef("face", at[0]), {"ux": 0., "uy": 0., "uz": 0.}))
+    project.add_support(Support("pressed", EntityRef("face", at[3]), {"ux": value}))
+    deck = next(face for face, item in project.geometry.faces.items() if abs(item.surface.normal[2]) > .5)
+    for name, push in (("default", 100.), ("more", 200.)):
+        project.load_cases[name] = LoadCase(name, pressures=[Pressure(EntityRef("face", deck), push)])
+    return project
+
+
+def test_a_movement_of_a_support_is_not_cancelled_by_a_combination():
+    from anyfem.panel_buckling import solution_loads
+    from anyfem.solve.run import solve_linear_static_many
+    results = {}
+    for value in (-1e-3, 0.):
+        project = shortened(value)
+        mesh = project.generate_mesh(target_size=.25)
+        solution = solve_linear_static_many(project, mesh=mesh, load_cases=("default", "more"), load_tolerance=None)
+        found = mesh._anyfem_panels
+        frames = panel_frames(project, found)
+        loads = solution_loads(MembraneOperator(solution.built, found, frames), found, frames, solution.shapes, mesh)
+        flat = [number for number, frame in enumerate(frames) if frame is not None and abs(frame.normal[2]) > .5]
+        checked = check_panels(project, found, frames, combined(loads, [[1., -1.], [.5, .5], [1.3, 1.3]]))
+        results[value] = [[checked[number][column].use is not None for column in range(3)] for number in flat]
+        alone = check_panels(project, found, frames, loads)
+        assert flat and all(result.use is not None for number in flat for result in alone[number])
+    assert all(row == [False, True, False] for row in results[-1e-3])       # the movement is there once only when the factors add to 1
+    assert all(row == [True, True, True] for row in results[0.])
+
+
+@pytest.mark.parametrize("name, value, refused", [("ry", .05, True), ("ry", 0., False), ("uz", .01, True), ("ux", .01, False), ("rz", .01, False)])
+@pytest.mark.parametrize("equation", [False, True])
+def test_a_given_movement_at_a_side_counts_when_it_bends_the_panel(name, value, refused, equation):
+    from types import SimpleNamespace
+    project, mesh, built, found, frames, (number,), _operator = solved(strip(stiff=False))
+    node = next(node for node, point in mesh.nodes.items() if np.allclose(point, (3., 1., 0.), atol=1e-9))
+    model = built.fe_model
+    bcs, ties = [SimpleNamespace(node_ids=[node], dof_constraints={name: value})], []
+    if equation:
+        dof = model.mesh.nodes[node].dofs[("ux", "uy", "uz", "rx", "ry", "rz").index(name)]
+        bcs, ties = [], [SimpleNamespace(terms=((dof, 1.),), rhs=value)]
+    changed = SimpleNamespace(mesh=model.mesh, materials=model.materials, boundary_conditions=bcs, constraint_equations=ties)
+    assert (number in MembraneOperator(SimpleNamespace(fe_model=changed, mesh=mesh), found, frames).reasons) == refused
+
+
+@pytest.mark.parametrize("kind", ["linear", "nonlinear", "inertia relief", "another model"])
+def test_only_a_linear_static_result_of_this_model_is_taken(kind):
+    from anyfem.panel_buckling import solution_loads
+    from anyfem.post.results import NonlinearSolution
+    from anyfem.solve.run import solve_linear_static
+    project = shortened(0.)
+    mesh = project.generate_mesh(target_size=.25)
+    result = solve_linear_static(project, mesh=mesh)
+    built = result.built
+    if kind == "nonlinear":
+        result = NonlinearSolution(displacements=result.displacements, built=built, value=2.)
+    elif kind == "inertia relief":
+        result = replace(result, info={**result.info, "inertia_relief": {}})
+    elif kind == "another model":
+        built = build_fe_model(project, mesh)
+    found = mesh._anyfem_panels
+    frames = panel_frames(project, found)
+    loads = solution_loads(MembraneOperator(built, found, frames), found, frames, [result], mesh)
+    results = check_panels(project, found, frames, loads)
+    assert any(own.use is not None for own, in results) == (kind == "linear")
+
+
+def test_a_plate_deleted_after_the_mesh_is_a_refusal_and_no_error():
+    project = strip()
+    found = project.generate_mesh(target_size=.25)._anyfem_panels
+    loads = loads_of(found, panel_frames(project, found), along=50.)
+    face = found.panels[0].cells[0][0]
+    for number, sheet in list(project.geometry.sheets.items()):
+        if any(project.geometry.face_uses[use].face_id == face for use in sheet.face_use_ids):
+            project.geometry.remove_sheet(number)
+    project.geometry.remove_face(face)
+    frames = panel_frames(project, found)
+    assert all(result.use is None and result.reasons[0].startswith("plates, beams or materials were changed") for result, in
+               check_panels(project, found, frames, loads))
+
+
+def test_a_value_that_the_formulas_do_not_take_is_a_refusal():
+    from anyfem import Material
+    project = strip()
+    project.materials["S355"] = Material("S355", 2.1e11, -.2, yield_stress=355e6)
+    found = project.generate_mesh(target_size=.25, mesh_for_buckling=True)._anyfem_panels
+    frames = panel_frames(project, found)
+    assert all(result.use is None and result.reasons for result, in check_panels(project, found, frames, loads_of(found, frames, along=50.)))
