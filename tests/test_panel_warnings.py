@@ -7,10 +7,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from anyfem.panel_buckling import PanelFrame, PanelLoads, _result, _warnings, check_panels, combined, stress_breaks
+from anyfem.panel_buckling import NEAR_LIMIT, PanelFrame, PanelLoads, _result, _warnings, check_panels, combined, stress_breaks
 from test_panel_buckling import bent_plate
 
-NEAR, CONCENTRATION = "close to the limit with one element between stiffeners", "stress concentration"
+NEAR, LINEAR, CONCENTRATION = "close to the limit with one element between stiffeners", "close to the limit with linear elements", "stress concentration"
 
 
 def side_by_side(seed, turned=False, thickness=(.01, .01), step=0., gap=0., shift=0.):
@@ -104,15 +104,15 @@ def test_a_panel_in_another_plane_is_no_neighbour():
 
 @pytest.mark.parametrize("use, one_row, linear, broken, expected", [
     (.949, True, True, 0., ()), (.95, True, True, 0., (NEAR,)), (1., True, True, 0., (NEAR,)), (1.001, True, True, 5., ()),
-    (.969, True, False, 0., ()), (.97, True, False, 0., (NEAR,)), (.99, False, False, 0., ()), (.99, False, True, 0., ()),
-    (.8, True, True, .24, ()), (.8, True, True, .26, (CONCENTRATION,)), (.8, False, False, .26, (CONCENTRATION,)),
+    (.899, True, False, 0., ()), (.9, True, False, 0., (NEAR,)), (.99, False, False, 0., ()), (.949, False, True, 0., ()), (.95, False, True, 0., (LINEAR,)),
+    (.8, True, True, .24, ()), (.8, True, True, .26, (CONCENTRATION,)), (.8, False, False, .26, (CONCENTRATION,)), (.8, False, True, .26, (CONCENTRATION,)),
     (.98, True, False, .1, (NEAR, CONCENTRATION)), (0., True, True, 1e9, ()), (float("inf"), True, True, 1., ())])
 def test_when_there_is_a_warning(use, one_row, linear, broken, expected):
     made = _warnings(use, one_row, linear, broken)
     assert len(made) == len(expected) and all(text.startswith(start) for text, start in zip(made, expected))
 
 
-@pytest.mark.parametrize("linear, first", [(True, .95), (False, .97)])
+@pytest.mark.parametrize("linear, first", [(True, .95), (False, .90)])
 def test_a_warning_changes_nothing_in_the_result(linear, first):
     project, found, frames, loads, number = bent_plate(1., width=.6)
     assert loads.one_row >= {number} and number not in loads.linear
@@ -124,6 +124,17 @@ def test_a_warning_changes_nothing_in_the_result(linear, first):
     near = [any(text.startswith(NEAR) for text in item.warnings) for item in results]
     assert near == [first <= item.use <= 1 for item in results] and any(near) and not all(near)
     assert not any(text.startswith(NEAR) for item in plain for text in item.warnings)
+
+
+@pytest.mark.parametrize("size, order, rows", [(.2, "linear", 3), (1., "linear", 1), (.2, "quadratic", 3), (1., "quadratic", 1)])
+def test_linear_elements_with_more_rows_have_the_warning_and_no_addition(size, order, rows):
+    project, found, frames, loads, number = bent_plate(size, width=.6, order=order)
+    assert (number in loads.four_nodes) == (order == "linear") and (number in loads.one_row) == (rows == 1) and (number in loads.linear) == (order == "linear" and rows == 1)
+    results = check_panels(project, found, frames, combined(loads, np.linspace(.1, 3., 150)[:, None]))[number]
+    first, text = (NEAR_LIMIT["linear"], NEAR if rows == 1 else LINEAR) if order == "linear" else (NEAR_LIMIT["8-node"], NEAR)
+    warned = [any(item.startswith(text) for item in result.warnings) for result in results]
+    assert warned == [first <= result.use <= 1 and not (order == "quadratic" and rows > 1) for result in results]
+    assert any(warned) == (not (order == "quadratic" and rows > 1)) and all((result.before is None) == (number not in loads.linear) for result in results)
 
 
 @pytest.mark.parametrize("linear", [False, True])

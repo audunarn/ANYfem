@@ -118,6 +118,10 @@ def report(made, folder, name):
     for text, count in Counter(text.split(":")[0] for results in made["results"] for text in
                                {text.split(":")[0] for item in results for text in item.warnings}).most_common():
         print(f"  warned {count:4d}: {text}")
+    from anyfem.panel_buckling import ESTIMATED
+    estimated = sum(any(ESTIMATED in item.notes for item in results) for results in made["results"])
+    if estimated:
+        print(f"{ESTIMATED}: {estimated} panels")
     if checked:
         use = np.array([row["usage factor"] for row in checked])
         print(f"usage factor: highest {use.max():.3f}, median {np.median(use):.3f}, above 1: {(use > 1).sum()}")

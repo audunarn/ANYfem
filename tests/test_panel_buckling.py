@@ -390,7 +390,7 @@ def test_what_holds_each_edge_is_said_in_the_directions_of_the_frame():
     assert len(seen) > 1
 
 
-def bent_plate(size, width=2., largest=110., smallest=40.):
+def bent_plate(size, width=2., largest=110., smallest=40., order="quadratic"):
     """A 3 m long plate, 12 mm, bent in its plane: compression along x from ``largest`` at one side to ``smallest`` at the other.
 
     The displacements of that stress are quadratic, so that elements with 8 nodes carry it exactly.
@@ -402,7 +402,7 @@ def bent_plate(size, width=2., largest=110., smallest=40.):
     upright = [face for face in project.geometry.faces if abs(project.geometry.faces[face].surface.normal[2]) < .5]
     project.add_support(Support("held", EntityRef("face", upright[0]), {"ux": 0., "uy": 0., "uz": 0.}))     # to be solvable; not solved
     project.load_cases["default"] = LoadCase("default", pressures=[Pressure(EntityRef("face", upright[1]), 1.)])
-    project.set_element_order("quadratic")
+    project.set_element_order(order)
     mesh = project.generate_mesh(target_size=size)
     found, built = mesh._anyfem_panels, build_fe_model(project, mesh)
     frames = panel_frames(project, found)

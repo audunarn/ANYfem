@@ -2,6 +2,7 @@
 loads themselves, and 10 % added to the usage factor for linear elements."""
 from __future__ import annotations
 
+from collections import defaultdict
 from copy import copy
 from dataclasses import replace
 
@@ -10,10 +11,12 @@ import pytest
 from anygeometry import EntityRef
 
 from anyfem.model.attributes import Envelope, LoadCase, Pressure, Support, WetPressure, WetSurface
-from anyfem.panel_buckling import TOO_FEW, MembraneOperator, _unknown_load, check_panels, combined, panel_frames, panel_loads
+from anyfem.panel_buckling import ESTIMATED, TOO_FEW, MembraneOperator, _unknown_load, check_panels, combined, panel_frames, panel_loads
+from anyfem.panel_mesh import element_corners
 from anyfem.panel_pressure import NOT_NOTED, PER_ELEMENT
 from anyfem.solve.build import _build_load_case, build_fe_model
 from test_panel_buckling import bent_plate, strip
+from test_panel_own_bending import Strips
 
 WIDTH = .6
 
@@ -140,23 +143,80 @@ def test_a_waterline_within_the_panel():
     assert check_panels(project, found, frames, loads)[number][0].use > check_panels(project, found, frames, make(LoadCase("none")))[number][0].use
 
 
-def test_a_pressure_for_each_element_does_not_show_it():
+def strips():
+    """Four strips of plate side by side, each with one row of elements; the panel is the second one."""
+    made = Strips("simple", count=4)
+    project, mesh = made.project, made.mesh
+    project.ground = made.face
+    project.load_cases = {"default": made.case("default", 1.)}
+    project.wet_surfaces.clear()
+    project.add_wet_surface(WetSurface(ref=EntityRef("face", made.face), name="floor", fluid_side="positive_normal"))
+    operator = MembraneOperator(build_fe_model(project, mesh), made.found, made.frames)
+
+    def make(*cases):
+        return panel_loads(operator, made.found, made.frames, np.zeros((6 * len(mesh.nodes), len(cases))), [_build_load_case(project, mesh, case) for case in cases], mesh)
+    return project, mesh, made.found, made.frames, min(made.inner, key=made.strip), make
+
+
+def by_element(project, mesh, value, scale=1.):
+    """The pressure of a field in the middle of each element of the floor, as one value for each."""
+    middle = {name: np.mean(element_corners(mesh, name), axis=0) for name in mesh.elements_of_face[project.ground]}
+    return LoadCase("given", wet_pressures=[WetPressure(mapping={name: value(*point) for name, point in middle.items()}, mapping_key="element", scale=scale)])
+
+
+@pytest.mark.parametrize("text, value", [("1e4", lambda x, y, z: 1e4), ("4e4*y", lambda x, y, z: 4e4 * y), ("1e4 + 5e3*x + 2e4*y", lambda x, y, z: 1e4 + 5e3 * x + 2e4 * y),
+                                         ("1e5*max(0, y - 1.)", lambda x, y, z: 1e5 * max(0, y - 1.))])
+def test_the_change_of_a_pressure_for_each_element_is_estimated_from_those_beside_it(text, value):
+    """Highest and lowest value of the panel and the elements beside it (owner, 2026-12-28): never less than the field itself has."""
+    project, mesh, found, frames, number, make = strips()
+    loads = make(by_element(project, mesh, value), wet(text))
+    assert (number, 0) in loads.estimated and not any(case for _number, case in loads.estimated)
+    given, known = check_panels(project, found, frames, loads)[number]
+    assert ESTIMATED in given.notes and ESTIMATED not in known.notes
+    assert given.use >= known.use * (1 - 1e-9) and (text != "1e4" or given.use == pytest.approx(known.use, rel=1e-9))
+    highest = [abs(loads.pressure[number, case]) + np.abs(loads.slopes[3, :, number, case]).sum() / 2 + loads.beyond[number, case] for case in (0, 1)]
+    assert highest[0] >= highest[1] * (1 - 1e-9)
+    both = combined(loads, [[1., 1.], [0., 1.]])
+    assert (number, 0) in both.estimated and (number, 1) not in both.estimated
+
+
+def test_the_estimate_by_hand():
+    project, mesh, found, frames, number, make = strips()
+    own, sides = found.elements[number], defaultdict(set)
+    for name in mesh.elements_of_face[project.ground]:
+        nodes = mesh.quads[name][:4]
+        for pair in zip(nodes, (*nodes[1:], nodes[0])):
+            sides[frozenset(pair)].add(name)
+    beside = sorted(set().union(*(users for users in sides.values() if users & set(own))) - set(own))
+    assert len(beside) >= 2
+    pressures = {**dict.fromkeys(mesh.elements_of_face[project.ground], 9e5), **dict.fromkeys(own, 1e4), **dict.fromkeys(beside, 1.2e4), beside[0]: 3e4, beside[1]: 7e3}
+    loads = make(LoadCase("given", wet_pressures=[WetPressure(mapping=pressures, mapping_key="element")]))
+    assert abs(loads.pressure[number, 0]) == pytest.approx(.01) and loads.beyond[number, 0] == pytest.approx(.02) and not loads.slopes[3, :, number, 0].any()
+
+
+def test_a_dry_panel_beside_a_wet_one_can_have_pressure_at_its_side():
+    project, mesh, found, frames, number, make = strips()
+    own = set(found.elements[number])
+    loads = make(LoadCase("given", wet_pressures=[WetPressure(mapping={name: 0. if name in own else 1e4 for name in mesh.elements_of_face[project.ground]}, mapping_key="element")]),
+                 LoadCase("dry", wet_pressures=[WetPressure(mapping=dict.fromkeys(own, 0.), mapping_key="element")]))
+    assert loads.pressure[number, 0] == 0 and loads.beyond[number, 0] == pytest.approx(.01) and (number, 0) in loads.estimated
+    assert loads.beyond[number, 1] == 0 and (number, 1) not in loads.estimated
+
+
+def test_a_plate_with_nothing_beside_it_is_refused():
+    """One row between two walls: no value beside it in its plane."""
     project, mesh, found, frames, number, make = floor()
-    names = found.elements[number]
-    given = LoadCase("given", wet_pressures=[WetPressure(mapping={name: 1e4 for name in names}, mapping_key="element")])
-    loads = make(given, wet())
-    refused, checked = check_panels(project, found, frames, loads)[number]
-    assert refused.use is None and refused.reasons == (PER_ELEMENT,) and checked.use is not None
-    assert check_panels(project, found, frames, combined(loads, [[1., 1.], [0., 1.]]))[number][0].use is None
+    given, known = check_panels(project, found, frames, make(by_element(project, mesh, lambda x, y, z: 1e4), wet()))[number]
+    assert given.reasons == (PER_ELEMENT,) and known.use is not None
 
 
-def test_two_pressures_for_each_element_that_cancel_do_not_show_it_either():
+def test_two_pressures_for_each_element_that_cancel():
     project, mesh, found, frames, number, make = floor()
     each = {element: 1e4 * (at + 1) for at, element in enumerate(found.elements[number])}
     parts = [WetPressure(mapping=each, mapping_key="element", scale=scale) for scale in (1., -1.)]
     loads = make(LoadCase("two", wet_pressures=parts), LoadCase("off", wet_pressures=[replace(parts[0], scale=0.)]))
     results = check_panels(project, found, frames, loads)[number]
-    assert results[0].reasons == (PER_ELEMENT,) and results[1].use is not None
+    assert results[0].use == results[1].use is not None and not loads.estimated
 
 
 def test_a_pressure_that_cannot_be_evaluated_again_refuses_its_own_panels_only():

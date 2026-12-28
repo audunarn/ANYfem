@@ -4,7 +4,8 @@ The solver gets one pressure for each element, that at its middle.  With one row
 numbers do not show how the pressure changes from one stiffener to the next.  The solver build notes where a load case's
 pressures come from (:func:`note_plate_pressure`, :func:`note_wet_pressures`), and :func:`pressure_over` evaluates them again
 at many points of each element.  What it finds in the middle of an element must be what the solver got; pressures that are
-known for each element only (a mapping by element, a mapped history) are not, and are refused.
+known for each element only (a mapping by element, a mapped history) get :data:`PER_ELEMENT`, and their change over a panel is
+estimated from the elements beside it (:func:`anyfem.panel_buckling._estimated_pressure`).
 
 A peak of a pressure field that is narrower than an eighth of an element can pass between the points.  The solver, which takes
 one value for each element, does not see such a peak either.
@@ -17,10 +18,11 @@ from dataclasses import dataclass
 
 import numpy as np
 
-__all__ = ["NOT_NOTED", "PER_ELEMENT", "note_plate_pressure", "note_wet_pressures", "pressure_over", "sources"]
+__all__ = ["CHANGED", "NOT_NOTED", "PER_ELEMENT", "note_plate_pressure", "note_wet_pressures", "pressure_over", "sources"]
 
-PER_ELEMENT = ("one row of elements and a pressure that is known for each element only, so it does not show how the pressure varies "
-               "over the panel: at least two rows each way are needed")
+PER_ELEMENT = ("one row of elements, a pressure that is known for each element only, and no plate beside it in the same plane that shows how "
+               "the pressure varies: at least two rows each way are needed")
+CHANGED = "one row of elements and a pressure on them that is not what its loads give: solve again"
 NOT_NOTED = "one row of elements and a load case that does not say where its pressure comes from: solve again"
 SAME = 1e-9                                 # relative difference between two evaluations of one pressure
 POINTS = np.linspace(0., 1., 9)             # places in each direction of an element
@@ -44,9 +46,8 @@ class _Wet:
 
 @dataclass(frozen=True)
 class _Each:
-    """A wet pressure that is known for each element only: these elements, or all on its surfaces."""
+    """A wet pressure that is known for each element of its surfaces only; also one without pressure can have some at its sides."""
     surfaces: tuple                         # copies, as they were when the case was built
-    elements: frozenset | None
 
 
 # The notes are not put on the solver's load case, because it assembles the loads of an untouched load case only by its fast route.
@@ -82,7 +83,7 @@ def note_wet_pressures(project, case, factor, target, envelope) -> None:
         if load.history is None and (load.mapping is None or load.mapping_key == "face"):
             _noted(target).append(_Wet(surfaces, deepcopy(case.context()), load, size))
         else:
-            _noted(target).append(_Each(surfaces, None if load.mapping is None else frozenset(name for name, value in load.mapping.items() if value)))
+            _noted(target).append(_Each(surfaces))
 
 
 def _places(corners) -> np.ndarray:
@@ -127,7 +128,7 @@ def pressure_over(project, mesh, case, corners: dict) -> dict:
                 if not wet:
                     continue
                 if isinstance(source, _Each):
-                    reasons.update((name, PER_ELEMENT) for name in wet if source.elements is None or name in source.elements)
+                    reasons.update(dict.fromkeys(wet, PER_ELEMENT))
                     continue
                 if source.load.mapping is not None:
                     of = {element: source.load.scale * value for face, value in source.load.mapping.items() for element in by_face.get(face, ())}
@@ -159,7 +160,7 @@ def pressure_over(project, mesh, case, corners: dict) -> dict:
         if name in reasons or (not noted and np.any(given)):
             made[name] = reasons.get(name, NOT_NOTED)
         elif np.ndim(given) or not abs(values[name][0] - float(given)) <= SAME * max(size[name], abs(float(given))):      # also NaN
-            made[name] = PER_ELEMENT
+            made[name] = CHANGED
         else:
             made[name] = points[name], values[name]
     return made
