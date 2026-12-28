@@ -5,7 +5,8 @@
 - Panels view: a flat rectangular field with rectangular openings (sharp or rounded corners, with or without flat bars) is now divided
   into the rectangles around the openings, instead of being one panel that is refused with "an opening". The edges of an opening are
   extended along the stiffeners, or else along the longer side of the field. Each new panel shows its own size, sides and reasons, and can
-  be clicked. They are all refused, as "beside an opening": there is no rule for checking them yet. In the 15 m barge, the 6 bulkhead
+  be clicked. They are all refused, as "beside an opening": there is no rule for checking them yet. A free edge of the
+  opening is named as well, on any side. A beam that lies along the side of a panel does not end inside it. In the 15 m barge, the 6 bulkhead
   fields with an opening become 24 panels, which gives 272 panels instead of 254; 248 are ready, as before. Round, oblique and other
   openings, and models without openings, are unchanged.
 - Fixed: pointing at a panel beside a seam that differs between its two plates gave an error instead of the description.

@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ..plate_panels import BESIDE_OPENING, Panel, PanelSet, _dot, _unit, find_panels
+from ..plate_panels import Panel, PanelSet, _dot, _unit, find_panels
 
 __all__ = ["PanelView", "describe_panel", "describe_plate", "panel_at", "panel_scene", "prepare_panel_view"]
 
@@ -93,7 +93,7 @@ def _pack(found: PanelSet, divisions) -> PanelView:
             plates += [plate] * len(made)
     drawn = [points for _kind, points, _plates in lines.values()]
     return PanelView(
-        tuple(replace(panel, loops=(), inside=()) for panel in found.panels), found.undivided,
+        tuple(replace(panel, loops=(), inside=(), regions=()) for panel in found.panels), found.undivided,
         np.concatenate(polygons) if polygons else np.empty((0, 3)), np.array([len(item) for item in polygons], dtype=np.int64),
         np.array(owners, dtype=np.int64), np.array(plates, dtype=np.int64),
         tuple((plate, tuple(items)) for plate, items in sorted(whole.items())),
@@ -104,8 +104,7 @@ def _pack(found: PanelSet, divisions) -> PanelView:
 
 def _fill(panel: Panel, divisions):
     """``(plate, polygons)`` for each plate of the panel; None instead of polygons when it has no chart."""
-    beside = BESIDE_OPENING in panel.refused            # its cells are those of other panels too, and it has parts of rounded corners
-    if panel.shape == "rectangle" and len(panel.cells) == 1 and not panel.openings and not beside:
+    if panel.shape == "rectangle" and len(panel.cells) == 1 and not panel.openings and not panel.regions:
         ring = np.array([side.start for side in panel.sides])
         normal = divisions[panel.cells[0][0]].surface.normal
         return [(panel.cells[0][0], [ring if _dot(_cross(ring[1] - ring[0], ring[2] - ring[1]), normal) > 0 else ring[::-1]])]
@@ -115,35 +114,14 @@ def _fill(panel: Panel, divisions):
         made = _chart_polygons(divisions[face].surface, [_ring(line.points for line in loop) for loop in panel.loops])
         if made is not None:
             return [(face, made)]
+    if panel.regions:                                   # its cells are those of other panels too
+        return [(face, _chart_polygons(divisions[face].surface, [np.array(ring) for ring in rings])) for face, rings in panel.regions]
     found = []
     for face, number in panel.cells:
         item = divisions[face]
         found.append((face, _chart_polygons(item.surface, [
             _ring(item.lines[index].points[::1 if forward else -1] for index, forward in loop) for loop in item.cells[number]])))
-    if beside:
-        own = _chart_polygons(divisions[panel.cells[0][0]].surface, [_ring(line.points for line in panel.loops[0])])
-        found = [(face, [part for one in made for two in own if len(part := _common(one, two))]) for face, made in found]
     return found
-
-
-def _common(one, two):
-    """What two convex polygons in one plane have in common; no points without an area."""
-    corners = two - two[0]
-    normal = np.cross(corners[1:-1], corners[2:]).sum(axis=0)
-    for start, step in zip(two, _next(two) - two):
-        inward = np.cross(normal, step)
-        if not len(one) or not inward.any():
-            continue
-        height = (one - start) @ (inward / np.linalg.norm(inward))
-        points = []
-        for a, b, high, low in zip(one, _next(one), height, np.roll(height, -1)):
-            if high >= 0:
-                points.append(a)
-            if high * low < 0:
-                points.append(a + high / (high - low) * (b - a))
-        one = np.array(points).reshape(-1, 3)
-    size = np.linalg.norm(np.cross(one - one[:1], _next(one) - one[:1]).sum(axis=0)) if len(one) > 2 else 0.
-    return one if size > 1e-9 * np.linalg.norm(normal) else one[:0]
 
 
 def _ring(lines):

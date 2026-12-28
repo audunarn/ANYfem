@@ -74,6 +74,7 @@ class Panel:
     loops: tuple                    # PanelLine loops, the outline first; empty when it does not close.  Beside an opening with
                                     # the plate in its rounded corners, which the sides leave out
     inside: tuple                   # PanelLines that end inside
+    regions: tuple = ()             # of one beside an opening: what of each plate is in it, as ANYgeometry gives it
 
     @property
     def status(self) -> str:
@@ -312,7 +313,7 @@ def find_panels(project, geometry, plan, found=None) -> PanelSet:
                 seen[line.face, line.number] = PanelLine("beam", known.points, known.plates, known.beams, known.plate, role)
     divided = {item.field: item.parts for item in round_openings(found, least_angle=_SMALL_KNUCKLE) if item.parts}
     panels = [panel for number, field in enumerate(found.fields) for panel in (
-        [_beside(project, part, seen, beams) for part in divided[number]] if number in divided else [_whole(project, field, seen, beams)])]
+        [_beside(project, field, part, seen, beams) for part in divided[number]] if number in divided else [_whole(project, field, seen, beams)])]
     if divided:
         panels.sort(key=lambda panel: panel.cells[0])
     return PanelSet(tuple(panels), found.undivided)
@@ -332,19 +333,22 @@ def _whole(project, field, seen, beams):
                   [line for loop in loops for line in loop], seen, beams, field.curved, OPENING if len(loops) > 1 else "")
 
 
-def _beside(project, part, seen, beams):
+def _beside(project, field, part, seen, beams):
     """The panel of a rectangle beside an opening.  The lines on its sides decide about it, and its outline is what is drawn."""
     def drawn(item):
         return PanelLine("open", item.points, plate=item.face) if item.line is None else _seen(item.line, item.points, seen)
 
+    rim = {(line.face, line.number) for loop in field.loops[1:] for line in loop}
     lines = [[drawn(item) for item in side.lines] for side in part.sides]
     sides = tuple(_side(there, side.length, True, side.start, side.end) for there, side in zip(lines, part.sides))
+    free = any(item.line and (item.face, item.line.number) in rim and seen[item.face, item.line.number].kind == "free"
+               for side in part.sides for item in side.lines)
     return _panel(project, part, "rectangle", sides, (tuple(map(drawn, part.outline)),), [line for there in lines for line in there],
-                  seen, beams, False, BESIDE_OPENING)
+                  seen, beams, False, BESIDE_OPENING, free, part.regions)
 
 
-def _panel(project, field, shape, sides, loops, lines, seen, beams, curved, opening):
-    """A field, or a part of one, with its reasons."""
+def _panel(project, field, shape, sides, loops, lines, seen, beams, curved, opening, free=False, regions=()):
+    """A field, or a part of one, with its reasons.  ``free``: a side has a free edge of an opening, which is no end of the panel."""
     faces = sorted({face for face, _number in field.cells})
     inside = tuple(_seen(line, line.points, seen) for line in field.inside)
     refused, unclear = [], _doubts(field)
@@ -368,11 +372,11 @@ def _panel(project, field, shape, sides, loops, lines, seen, beams, curved, open
     refused += ["a beam that ends inside" if line.kind == "beam" else "a plate that ends inside" for line in inside]
     refused += ["a beam that meets it in a point" if contact.members else "a plate that touches it in a point" for contact in field.contacts]
     kinds = {line.kind for line in lines}
-    if "free" in kinds and not _free_only_at_ends(loops, sides, shape):
+    if free or "free" in kinds and not _free_only_at_ends(loops, sides, shape):
         refused.append("a free edge")
     unclear += [reason for kind, reason in UNCLEAR_SIDES.items() if kind in kinds]
     if any(line.kind == "beam" and None in beams.sections(line.beams) for line in lines):
         unclear.append("a beam without a section")
     return Panel(field.cells, sides, 0 if curved else max(0, len(loops) - 1), shape,
                  field.length, field.width, thicknesses.pop() if len(thicknesses) == 1 else None,
-                 materials.pop() if len(materials) == 1 else None, tuple(dict.fromkeys(refused)), tuple(dict.fromkeys(unclear)), loops, inside)
+                 materials.pop() if len(materials) == 1 else None, tuple(dict.fromkeys(refused)), tuple(dict.fromkeys(unclear)), loops, inside, regions)

@@ -862,15 +862,15 @@ def test_a_field_with_an_opening_is_four_rectangles(way, radius, bar):
     assert pairs(parts) == [(1., .8), (1.5, .8), (4., .5), (4., .7)]
     for panel in parts:
         assert (panel.thickness, panel.material, panel.unclear) == (.012, "S355", ())
+        assert panel.refused == ((BESIDE,) if bar else (BESIDE, "a free edge"))
         long, short = ([side for side in panel.sides if abs(side.length - size) < 1e-9] for size in (panel.length, panel.width))
         if panel.length == pytest.approx(4.):
             kinds = sorted(side.kinds for side in long)
             assert kinds == ([("beam", "open"), ("plate",)] if bar else [("free", "open"), ("plate",)])
             mine, = (side for side in long if "open" in side.kinds)
             assert len(mine.beams) == ((3 if radius else 1) if bar else 0)          # with the bars round the corners
-            assert panel.refused == ((BESIDE,) if bar else (BESIDE, "a free edge"))
-        else:
-            assert [side.kinds for side in long] == [("open",)] * 2 and panel.refused == (BESIDE,)
+        else:                                               # the edge of the opening is a short side, but no end of the plate
+            assert [side.kinds for side in long] == [("open",)] * 2
             assert sorted(side.kinds for side in short) == [("beam",) if bar else ("free",), ("plate",)]
             assert {edge for side in panel.sides for edge in side.beams} <= set(edges)
 
@@ -915,7 +915,25 @@ def test_a_part_between_two_openings_has_the_edges_of_both():
     for edge in edges:
         p.geometry.add_member((edge,)); p.edge_sections[edge] = "flat"
     middle, = (panel for panel in of(panels(p), face) if pairs([panel]) == [(1., .5)])
-    assert sorted(side.kinds for side in middle.sides) == [("beam",), ("free",), ("open",), ("open",)] and middle.refused == (BESIDE,)
+    assert sorted(side.kinds for side in middle.sides) == [("beam",), ("free",), ("open",), ("open",)] and middle.refused == (BESIDE, "a free edge")
+
+
+@pytest.mark.parametrize("bar", [None, "flat"])
+def test_a_plate_that_fills_an_opening_leaves_none_unless_there_is_a_beam_round_it(bar):
+    """In the same plane and of one thickness: a bare seam is no dividing line."""
+    p = model(); face = field(p); edges, = cut(p, face, (1, .5, 1.5, .8, 0.), bar=bar); insert = p.geometry.add_face(edges)
+    p.face_sections[insert] = p.face_sections[face]; found = panels(p); parts = of(found, face)
+    if bar is None:
+        panel, = parts; assert (panel.status, panel.openings, pairs(parts)) == ("ready", 0, [(4., 2.)])
+        assert {owner for owner, _cell in panel.cells} == {face, insert}
+    else:
+        beside(found, face, 8 - 1.2); assert pairs(parts) == [(1., .8), (1.5, .8), (4., .5), (4., .7)] and pairs(of(found, insert)) == [(1.5, .8)]
+
+
+def test_a_free_end_of_the_plate_is_still_an_end_beside_an_opening():
+    p = model(); face = field(p, held=("plate", None, "plate", "plate")); cut(p, face, (1, .5, 1.5, .8, 0.), bar="flat")
+    parts = beside(panels(p), face, 8 - 1.2); right, = (panel for panel in parts if pairs([panel]) == [(1.5, .8)])
+    assert sorted(side.kinds for side in right.sides) == [("beam",), ("free",), ("open",), ("open",)] and right.refused == (BESIDE,)
 
 
 def round_opening(p, face):
@@ -938,11 +956,13 @@ def test_any_other_opening_stays_one_panel(opening):
 
 @pytest.mark.parametrize("start, end, sizes_there", [
     ((3, 1, 0), (3.5, 1.1, 0), [(1.5, .8)]), ((3, 1, 0), (3.5, 1.6, 0), [(1.5, .8), (4., .7)]),        # within one, and over a line
-    ((3, 1.3, 0), (3.5, 1.3, 0), [(1.5, .8), (4., .7)]), ((3, 0, 0), (3, .3, 0), [(4., .5)])])           # along a line, from the outline
+    ((3, 1.3, 0), (3.5, 1.3, 0), []), ((3, 0, 0), (3, .3, 0), [(4., .5)])])                              # on a new line; from the outline
 def test_a_beam_that_ends_inside_is_reported_where_it_lies(start, end, sizes_there):
     p = model(); face = field(p); cut(p, face, (1, .5, 1.5, .8, .25)); beam(p, start, end)
     parts = beside(panels(p), face, 8 - 1.2 + (4 - np.pi) * .0625)
     assert len(parts) == 4 and pairs([panel for panel in parts if "a beam that ends inside" in panel.refused]) == sizes_there
+    on_a_side = [panel for panel in parts if any({"beam", "open"} <= set(side.kinds) for side in panel.sides)]
+    assert pairs(on_a_side) == ([] if sizes_there else [(1.5, .8), (4., .7)])                           # it lies on their side, in neither
 
 
 @pytest.mark.parametrize("place, radius, sizes_there", [
