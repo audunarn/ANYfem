@@ -21,6 +21,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 import numpy as np
 from anymaterial import MaterialSpec
 from anygeometry.closure import extract_model_closure
+from anygeometry.curves import Straight
 from anygeometry.entities import EntityRef
 from anygeometry.errors import GeometryError
 from anygeometry.model import GeometryModel
@@ -1524,7 +1525,7 @@ class Project:
 
         face_ids = tuple(sorted(self.geometry.faces_using_edge(int(edge_id))))
         if not face_ids:
-            midpoint = 0.5 * (samples[0] + samples[-1])
+            midpoint = self._beam_middle(int(edge_id), samples)
             attached: list[int] = []
             for face_id in sorted(self.geometry.faces if near is None else near(midpoint)):
                 _point, _uv, distance = self.geometry.project_to_face(
@@ -1548,13 +1549,50 @@ class Project:
             face_ids = tuple(attached)
         return face_ids
 
+    def _beam_middle(self, edge_id: int, samples: Any) -> Any:
+        """The point in the middle of a beam line; ``samples`` starts and ends with its ends."""
+
+        import numpy as np
+
+        if type(self.geometry.edges[edge_id].curve) is Straight:
+            return 0.5 * (samples[0] + samples[-1])
+        return np.asarray(self.geometry.sample_edge(edge_id, np.asarray((0.5,))), dtype=float)[0]
+
+    def _beam_plate_normal(self, face_id: int, edge_id: int, samples: Any) -> Any:
+        """Unit normal of a plate at the middle of a beam line on it.
+
+        A plate with one normal answers with that of its middle, to the last bit.
+        """
+
+        import numpy as np
+
+        geometry = self.geometry
+        face = geometry.faces[face_id]
+        surface = face.parameterization if face.parameterization is not None else face.surface
+        centre = np.asarray(geometry.face_normal(face_id, 0.5, 0.5), dtype=float)
+        if type(surface).__name__ == "Plane":
+            return centre
+        try:
+            normal = self._plate_normal_at_line(face_id, edge_id, None)
+        except ProjectError:
+            try:        # a surface without local coordinates of a point can still have a nearest one
+                _point, uv, _distance = geometry.project_to_face(face_id, self._beam_middle(edge_id, samples))
+                normal = np.asarray(geometry.face_normal(face_id, *uv), dtype=float)
+            except (GeometryError, AttributeError, TypeError, ValueError) as error:
+                raise ProjectError(
+                    f"beam line {edge_id}: cannot evaluate the normal of plate face {face_id} at the line ({error}); "
+                    "give the section a web direction"
+                ) from error
+        return centre if float(np.max(np.abs(normal - centre))) <= 1.0e-12 else normal
+
     def beam_section_frame(self, edge_id: int, *, near: Any = None) -> tuple[Any, Any, Any]:
         """Return unit beam-axis, local-y and local-z vectors for one line.
 
         Local z is the web direction. By default it follows the first attached
-        plate normal; Front/Back and the section's axial rotation are then
-        applied deterministically. An explicit ``web_direction`` remains the
-        advanced override for beam-only models.
+        plate's normal at the middle of the line; Front/Back and the section's
+        axial rotation are then applied deterministically. An explicit
+        ``web_direction`` remains the advanced override for beam-only models.
+        A line has one direction, also when it is curved.
         """
 
         axis, local_y, local_z, _side, _faces = self._beam_section_frame_parts(
@@ -1591,9 +1629,7 @@ class Project:
         else:
             face_ids = self._beam_attached_face_ids(int(edge_id), samples, near)
             if face_ids:
-                local_z = np.asarray(
-                    self.geometry.face_normal(face_ids[0], 0.5, 0.5), dtype=float
-                )
+                local_z = self._beam_plate_normal(face_ids[0], int(edge_id), samples)
             else:
                 # A free beam still needs a stable frame. Choose the global
                 # direction least parallel to its axis.

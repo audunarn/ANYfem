@@ -29,7 +29,7 @@ def test_dimensions_groups_loads_and_supports(leg):
     assert set(leg.face_sections.values()) == {"Skin 22 mm"}
     assert {name: len(items) for name, items in g.groups.items()} == {
         "Skin": 240, "Longitudinal stiffeners": 5 * 48, "Ring girders": 6 * 48}
-    assert Counter(name.split(" at ")[0] for name in leg.edge_sections.values()) == {
+    assert Counter(leg.edge_sections.values()) == {
         "Stiffener FB 300×14": 240, "Ring girder T600×14/200×20": 288}
     points = np.array([g.vertex_position(v) for v in g.vertices])
     np.testing.assert_allclose(np.hypot(points[:, 0], points[:, 1]), 6., rtol=1e-14)
