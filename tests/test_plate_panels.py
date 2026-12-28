@@ -1093,3 +1093,13 @@ def test_two_edges_are_both_drawn_whichever_plate_comes_first(order):
         plate(p, ((0, low, 0), (12, low, 0), (12, high, 0), (0, high, 0)))
     view = geometry_intersections(p).panels; assert not view.error
     assert sorted({round(float(line[0][1]), 6) for line in view.lines() if line[0][1] == line[-1][1]}) == [0., 8., 8.004, 108.]
+
+
+@pytest.mark.parametrize("length", [1., 100., 900., 9000.])
+def test_a_little_recess_of_a_long_plate_is_not_filled(length):
+    from anyfem.presentation.panels import _convex
+    a, b, step, near = .45 * length, .45 * length + .005, .005, .0005
+    recess = [(b, 20.), (b, 20. - step + near), (b, 20. - step), (b - near, 20. - step), (a + near, 20. - step), (a, 20. - step),
+              (a, 20. - step + near), (a, 20.)]
+    outline = [(0., 0.), (length, 0.), (length, 20.)]
+    assert not _convex(np.array([*outline, *recess, (0., 20.)])) and _convex(np.array([*outline, (b, 20.), (a, 20.), (0., 20.)]))

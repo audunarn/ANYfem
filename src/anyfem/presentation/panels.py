@@ -220,7 +220,8 @@ def _convex(ring):
     step = _next(ring) - ring
     after = _next(step)
     turn = step[:, 0] * after[:, 1] - step[:, 1] * after[:, 0]
-    small = 1e-12 * max(1e-300, float(np.max(np.abs(step))) ** 2)
+    size = np.abs(step).max(axis=1)
+    small = 1e-12 * max(1e-300, float(size.max())) * (size + _next(size))       # rounding; a little recess of a long plate is more
     return len(ring) < 4 or bool(np.all(turn >= -small) or np.all(turn <= small))
 
 
