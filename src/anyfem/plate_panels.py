@@ -276,6 +276,7 @@ DOUBTS = {"refused_crossing": "crossings of this plate that could not be calcula
           "members_at_freeform": "crossings with beams are not certain on a freely curved plate",
           "unknown_relation": None,
           "not_one_plane": "plates that are not quite in one plane", "seam_mismatch": "a seam that differs between its two plates",
+          "contact_field": "a point contact on a curved plate of which the field is not known",
           "open_outline": "an outline that does not close or touches itself"}
 
 
