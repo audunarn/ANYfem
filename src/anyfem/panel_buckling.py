@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .panel_mesh import MeshPanels, attributes, element_corners, polygon_measures
-from .panel_pressure import pressure_over
+from .panel_pressure import pressure_over, sources
 
 __all__ = ["MembraneOperator", "PanelFrame", "PanelLoads", "PanelResult", "PanelStiffener", "check_panels", "combined", "panel_edges",
            "panel_frames", "solution_loads"]
@@ -50,7 +50,7 @@ CONSTANT_STRAIN = 1e-6                      # relative error allowed in an eleme
 MODEL = {"name", "mesh", "materials", "boundary_conditions", "load_cases", "current_material", "constraint_equations",
          "imperfection_metadata"}           # the nodes that it moved are looked for
 MESH = {"nodes", "elements", "dof_manager", "point_masses", "concentrated_masses", "element_activity", "revisions"}
-LOADS = {"name", "nodal_loads", "element_loads", "pressure_loads", "gravity", "added_node_masses", "follower_pressure", "_anyfem_pressures"}
+LOADS = {"name", "nodal_loads", "element_loads", "pressure_loads", "gravity", "added_node_masses", "follower_pressure"}
 BEAMS = {"BeamElement", "QuadraticBeamElement"}
 LINKS = {"CoupledBeamShellElement", "InterpolatedBeamShellMPCElement"}
 SPRINGS = {"SpringConnectorElement"}        # between the reference points of a connection
@@ -635,7 +635,7 @@ def _pressures_of_loads(operator, mesh, frames, solver_cases, one_row, mean, slo
     index = {operator.element[item]: item for own in one_row.values() for item in own}
     corners = {int(name): element_corners(mesh, int(name)) for name in index}
     for case, item in enumerate(solver_cases):
-        if not one_row or not (item.pressure_loads or getattr(item, "_anyfem_pressures", ())):
+        if not one_row or not (item.pressure_loads or sources(item)):
             continue                        # zero, as put there already
         found = pressure_over(operator.project, mesh, item, corners)
         for number, own in one_row.items():
@@ -697,7 +697,11 @@ def solution_loads(operator: MembraneOperator, found: MeshPanels, frames, soluti
 
 
 def combined(loads: PanelLoads, factors) -> PanelLoads:
-    """Load combinations of linear results: ``factors[combination][case]``.  No new solution is needed."""
+    """Load combinations of linear results: ``factors[combination][case]``.  No new solution is needed.
+
+    What a pressure differs from its linear variation is added without regard to its place and sign: too much where two cases cancel, never
+    too little.
+    """
     factors = np.atleast_2d(np.asarray(factors, dtype=float)).T
     reasons = defaultdict(list)
     for (number, case), why in loads.case_reasons.items():
@@ -743,12 +747,14 @@ def stress_breaks(found: MeshPanels, frames, loads: PanelLoads) -> np.ndarray:
         offsets, tolerance = corners - frame.origin, 1e-4 * frame.width
         same = (np.abs(offsets @ frame.normal).max(axis=1) < tolerance) & (np.abs(np.abs(normals @ frame.normal) - 1) < 1e-6)
         along, across = offsets @ frame.along, offsets @ frame.across
-        low, high = np.maximum(along.min(axis=1), 0), np.minimum(along.max(axis=1), frame.length)
         for side, touch in ((0., across.max(axis=1)), (frame.width, across.min(axis=1))):
-            for other in np.flatnonzero(same & (np.abs(touch - side) < tolerance) & (high - low > tolerance)).tolist():
-                point = frame.origin + frame.along * ((low[other] + high[other]) / 2) + frame.across * side
-                step = at_point(use[other], point, frame.across) - at_point(number, point, frame.across)
-                breaks[number] = np.maximum(breaks[number], np.abs(step) / found.panels[number].thickness)
+            for other in np.flatnonzero(same & (np.abs(touch - side) < tolerance)).tolist():
+                shared = along[other][np.abs(across[other] - side) < tolerance]             # a corner alone is no shared side
+                low, high = max(shared.min(), 0.), min(shared.max(), frame.length)
+                for place in (low, high) if high - low > tolerance else ():                 # linear between them, so largest at one of them
+                    point = frame.origin + frame.along * place + frame.across * side
+                    step = at_point(use[other], point, frame.across) - at_point(number, point, frame.across)
+                    breaks[number] = np.maximum(breaks[number], np.abs(step) / found.panels[number].thickness)
     own = np.sqrt(stress[0] ** 2 - stress[0] * stress[1] + stress[1] ** 2 + 3 * stress[2] ** 2)
     with np.errstate(divide="ignore", invalid="ignore"):
         return np.where(breaks > 1e-6, breaks / own, 0.)         # MPa

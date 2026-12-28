@@ -185,7 +185,7 @@ def test_the_tables_are_complete():
     from anyfem.model.connections import CONNECTION_KINDS
     project = shortened(0.)
     built = build_fe_model(project, project.generate_mesh(target_size=.5))
-    assert {item.name for item in dataclasses.fields(built.load_case)} == set(vars(built.load_case)) - {"_anyfem_pressures"} == LOAD_FIELDS      # where ANYfem notes its pressures
+    assert {item.name for item in dataclasses.fields(built.load_case)} == set(vars(built.load_case)) == LOAD_FIELDS
     public = lambda item: {name for name in vars(item) if not name.startswith("_")}
     assert public(built.fe_model) == MODEL_FIELDS
     assert public(built.fe_model.mesh) == MESH_FIELDS

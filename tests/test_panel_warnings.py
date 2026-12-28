@@ -58,6 +58,22 @@ def test_panels_that_do_not_share_a_side_do_not_count(change):
     assert not stress_breaks(*side_by_side(1, step=3., **change)).any()
 
 
+def test_the_largest_break_along_the_side_counts():
+    found, frames, loads = side_by_side(1)
+    loads.along[:] = loads.shear[:] = loads.slopes[:] = 0
+    loads.across[:] = 50
+    loads.slopes[1, 0, :, 0] = 60, 60                       # the two frames run in opposite directions: 0 in the middle, 60 at the ends
+    assert stress_breaks(found, frames, loads)[:, 0] == pytest.approx([1.2, 1.2])
+
+
+def test_a_corner_that_touches_a_side_is_no_shared_side():
+    found, (one, _two), loads = side_by_side(1)
+    turned = PanelFrame(one.origin + 1.5 * one.along + .7 * one.across, (one.along + one.across) / np.sqrt(2), (one.across - one.along) / np.sqrt(2), one.normal, 2., .9)
+    loads.slopes[:] = 0
+    loads.across[:, 0], loads.along[1, 0] = (50, 100), 100
+    assert not stress_breaks(found, (one, turned), loads).any()
+
+
 def test_part_of_a_side_is_enough():
     assert (stress_breaks(*side_by_side(1, step=3., shift=1.)) > 0).all()
 

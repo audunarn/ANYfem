@@ -3,6 +3,7 @@ loads themselves, and 10 % added to the usage factor for linear elements."""
 from __future__ import annotations
 
 from copy import copy
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -10,7 +11,7 @@ from anygeometry import EntityRef
 
 from anyfem.model.attributes import Envelope, LoadCase, Pressure, Support, WetPressure, WetSurface
 from anyfem.panel_buckling import TOO_FEW, MembraneOperator, _unknown_load, check_panels, combined, panel_frames, panel_loads
-from anyfem.panel_pressure import PER_ELEMENT
+from anyfem.panel_pressure import NOT_NOTED, PER_ELEMENT
 from anyfem.solve.build import _build_load_case, build_fe_model
 from test_panel_buckling import bent_plate, strip
 
@@ -147,6 +148,60 @@ def test_a_pressure_for_each_element_does_not_show_it():
     refused, checked = check_panels(project, found, frames, loads)[number]
     assert refused.use is None and refused.reasons == (PER_ELEMENT,) and checked.use is not None
     assert check_panels(project, found, frames, combined(loads, [[1., 1.], [0., 1.]]))[number][0].use is None
+
+
+def test_two_pressures_for_each_element_that_cancel_do_not_show_it_either():
+    project, mesh, found, frames, number, make = floor()
+    each = {element: 1e4 * (at + 1) for at, element in enumerate(found.elements[number])}
+    parts = [WetPressure(mapping=each, mapping_key="element", scale=scale) for scale in (1., -1.)]
+    loads = make(LoadCase("two", wet_pressures=parts), LoadCase("off", wet_pressures=[replace(parts[0], scale=0.)]))
+    results = check_panels(project, found, frames, loads)[number]
+    assert results[0].reasons == (PER_ELEMENT,) and results[1].use is not None
+
+
+def test_a_pressure_that_cannot_be_evaluated_again_refuses_its_own_panels_only():
+    project, mesh, found, frames, number, make = floor()
+    wall = next(face for face in project.geometry.faces if face != project.ground)
+    project.add_wet_surface(WetSurface(ref=EntityRef("face", wall), name="wall", fluid_side="positive_normal"))
+    upright = next(at for at, panel in enumerate(found.panels) if panel.cells[0][0] == wall)
+    loads = make(wet("10000/(z*z)", surfaces=(project.wet_surfaces[-1].id,)))        # z = 0 at the lower side of the wall
+    assert upright in loads.one_row and any("evaluated again" in why for why in loads.case_reasons[upright, 0])
+    assert not loads.case_reasons.get((number, 0)) and loads.pressure[number, 0] == 0
+
+
+def test_a_peak_between_the_two_sides_counts():
+    project, mesh, found, frames, number, make = floor()
+    for place in (.075, .15, .225, .3):
+        loads = make(wet(f"600000*max(0, 1 - abs(y - {place})/0.04)"))
+        assert abs(loads.pressure[number, 0]) + np.abs(loads.slopes[3, :, number, 0]).sum() / 2 + loads.beyond[number, 0] >= .6 - 1e-9
+
+
+def test_the_solver_gets_an_untouched_load_case():
+    """Anything added to it switches off the solver's fast assembly of the loads."""
+    from anyfesolver.boundary import LoadCase as SolverCase
+    project, mesh, *_rest = floor()
+    plate = Pressure(EntityRef("face", project.ground), 2e3)
+    made = _build_load_case(project, mesh, LoadCase("all", pressures=[plate], wet_pressures=wet().wet_pressures))
+    assert set(vars(made)) == set(vars(SolverCase("empty")))
+
+
+def test_the_notes_end_with_their_load_case():
+    import gc
+    from anyfem import panel_pressure
+    project, mesh, *_rest = floor()
+    made = _build_load_case(project, mesh, wet())
+    assert len(panel_pressure.sources(made)) == 1 and not panel_pressure.sources(copy(made))
+    before = len(panel_pressure._SOURCES)
+    del made
+    gc.collect()
+    assert len(panel_pressure._SOURCES) == before - 1
+
+
+def test_a_copy_of_a_load_case_is_refused_with_its_reason():
+    project, mesh, found, frames, number, _make = floor()
+    built, case = build_fe_model(project, mesh), copy(_build_load_case(project, mesh, wet()))
+    loads = panel_loads(MembraneOperator(built, found, frames), found, frames, np.zeros((6 * len(mesh.nodes), 1)), [case], mesh)
+    assert check_panels(project, found, frames, loads)[number][0].reasons == (NOT_NOTED,)
 
 
 def test_a_pressure_that_was_changed_is_refused():
