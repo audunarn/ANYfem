@@ -124,6 +124,25 @@ def test_examples_menu_creates_floating_tripod(window, qapp, monkeypatch, tmp_pa
     assert window.panels["Mesh"].strategy_token() == "quad_first"
 
 
+def test_examples_menu_creates_the_leg_section(window, qapp, monkeypatch, tmp_path):
+    original = window.project
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Cancel)
+    action = window._actions["Tripod leg section — ring girders at 4 m…"]
+    assert action.toolTip()
+    action.trigger(); qapp.processEvents()
+    assert window.project is original
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Ok)
+    monkeypatch.setattr(window, "_confirm_discard", lambda: True)
+    action.trigger(); qapp.processEvents()
+    path = tmp_path/"leg.anyfem"
+    for saved in (False, True):
+        if saved:
+            window.save_project(path=str(path))
+            window.new_project(); window.open_project(str(path))
+        assert (len(window.project.geometry.faces), len(window.project.edge_sections)) == (240, 528)
+        assert window.viewport._scene.faces and window.session.dirty is not saved
+
+
 def test_tripod_example_cancel_keeps_project(window, monkeypatch):
     original = window.project
     monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Cancel)

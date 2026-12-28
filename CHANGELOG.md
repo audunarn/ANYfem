@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New example, File > Examples > Tripod leg section: the straight middle part of one leg of the floating tripod, 20 m long and without its
+  joints, with 48 longitudinal stiffeners and ring girders at 4 m, all as beam elements inside the skin. Its 240 curved panels are
+  4 m by 0.785 m. The loads are water pressure from outside and 100 MN axial compression, for illustration only. The sections give the
+  direction of each web, because the automatic direction of a beam on a curved plate is that of the middle of the plate.
 - Panels view: a flat rectangular field with rectangular openings (sharp or rounded corners, with or without flat bars) is now divided
   into the rectangles around the openings, instead of being one panel that is refused with "an opening". The edges of an opening are
   extended along the stiffeners, or else along the longer side of the field. Each new panel shows its own size, sides and reasons, and can
