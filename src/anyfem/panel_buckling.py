@@ -130,6 +130,15 @@ def panel_frames(project, found: MeshPanels) -> tuple:
     return tuple(frames)
 
 
+def _extent(panel, frame) -> tuple:
+    """Length and width with the longest of opposite edges: a shape within the tolerance of a rectangle is not made shorter."""
+    one, two = (max(panel.sides[at].length, panel.sides[at + 2].length) for at in (0, 1))
+    if abs(np.subtract(panel.sides[0].end, panel.sides[0].start) @ frame.along) < abs(np.subtract(panel.sides[1].end, panel.sides[1].start) @ frame.along):
+        one, two = two, one
+    width = max(two, frame.width)
+    return max(one, frame.length, width), width
+
+
 class MembraneOperator:
     """Mean membrane forces of the elements of rectangular panels as a matrix on the displacements.
 
@@ -772,7 +781,8 @@ def _stiffener(project, panels, frames, users, goes_on, number, index):
     direction, start, end = np.subtract(side.end, side.start) / side.length, side.start, side.end
     if direction @ (frame.along + frame.across) < 0:                    # one of the two, in the direction of the frame
         direction, start, end = -direction, end, start
-    width = neighbour.width if abs(direction @ neighbour.along) > .5 else neighbour.length
+    length, width = _extent(other, neighbour)
+    width = width if abs(direction @ neighbour.along) > .5 else length
     plate = panel.cells[0][0]
     continues = goes_on(start, -direction, plate, section.name), goes_on(end, direction, plate, section.name)
     return PanelStiffener(section.name, next(iter(lean)) > 0, width, continues), ""
@@ -841,8 +851,12 @@ def check_panels(project, found: MeshPanels, frames, loads: PanelLoads, *, mater
                 given[case] = _load(loads, number, case, variation)
             except ValueError as refusal:
                 own[case] = refused(number, case, f"ANYbuckling does not take these values: {refusal}")
-        for case, result in zip(given, check_panel(made, given.values(), gamma_M=material_factor)):
-            own[case] = _result(number, case, result, names)
+        try:
+            checked = check_panel(made, given.values(), gamma_M=material_factor)
+        except ValueError as refusal:
+            own.update((case, refused(number, case, f"ANYbuckling does not take these values: {refusal}")) for case in given)
+        else:
+            own.update((case, _result(number, case, result, names)) for case, result in zip(given, checked))
         results.append(tuple(own[case] for case in cases))
     return tuple(results)
 
@@ -877,7 +891,7 @@ def _described(project, panel, frame, edges, strength):
 
     ends, sides = (tuple(edge(item) for item in pair) for pair in edges)
     material = project.materials[panel.material]
-    return Panel(frame.length, frame.width, panel.thickness, ends, sides, E=material.elastic_modulus, nu=material.poisson_ratio, fy=strength), names
+    return Panel(*_extent(panel, frame), panel.thickness, ends, sides, E=material.elastic_modulus, nu=material.poisson_ratio, fy=strength), names
 
 
 def _result(number, case, made, names) -> PanelResult:

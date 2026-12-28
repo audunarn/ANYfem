@@ -716,3 +716,25 @@ def test_a_mesh_with_another_number_of_panels_is_a_refusal_and_no_error():
     results = check_panels(other, found, frames, solution_loads(operator, found, frames, [solution], other_mesh))
     assert len(results) == len(found.panels) and all(own.use is None for own, in results)
     assert any("another mesh" in reason for own, in results for reason in own.reasons)
+
+
+# --- rules moved to ANYbuckling ----------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("factor", [0, float("nan"), -1., "1.15"])
+def test_a_material_factor_that_is_no_factor_refuses_every_case(factor):
+    project = strip()
+    found = project.generate_mesh(target_size=.25)._anyfem_panels
+    frames = panel_frames(project, found)
+    results = check_panels(project, found, frames, loads_of(found, frames, along=50.), material_factor=factor)
+    assert results and all(result.use is None and result.reasons for result, in results)
+
+
+def test_the_longest_of_opposite_edges_counts():
+    """A rectangle within the tolerance of the geometry: its frame may be the shorter of two edges."""
+    project = strip()
+    found = project.generate_mesh(target_size=.25)._anyfem_panels
+    frames = panel_frames(project, found)
+    loads = loads_of(found, frames, along=50., pressure=.05)
+    shorter = tuple(frame and replace(frame, length=frame.length - 5e-8, width=frame.width - 5e-8) for frame in frames)
+    whole, reduced = (check_panels(project, found, given, loads) for given in (frames, shorter))
+    assert any(result.use for result, in whole) and [r.use for r, in reduced] == [r.use for r, in whole]
