@@ -4,16 +4,17 @@ from __future__ import annotations
 
 from collections import defaultdict
 from copy import copy
-from dataclasses import replace
+from dataclasses import fields, replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from anygeometry import EntityRef
 
 from anyfem.model.attributes import Envelope, LoadCase, Pressure, Support, WetPressure, WetSurface
-from anyfem.panel_buckling import ESTIMATED, TOO_FEW, MembraneOperator, _unknown_load, check_panels, combined, panel_frames, panel_loads
-from anyfem.panel_mesh import element_corners
-from anyfem.panel_pressure import NOT_NOTED, PER_ELEMENT, sources
+from anyfem.panel_buckling import ESTIMATED, TOO_FEW, MembraneOperator, PanelFrame, PanelLoads, _Beside, _estimated_pressure, _unknown_load, check_panels, combined, panel_frames, panel_loads
+from anyfem.panel_mesh import element_corners, polygon_measures
+from anyfem.panel_pressure import CHANGED, NOT_NOTED, PER_ELEMENT, sources
 from anyfem.solve.build import _build_load_case, build_fe_model
 from test_panel_buckling import bent_plate, strip
 from test_panel_own_bending import Strips
@@ -428,3 +429,155 @@ def test_a_note_that_cannot_be_made_does_not_stop_the_build(broken, monkeypatch)
     loads = panel_loads(MembraneOperator(built, found, frames), found, frames, np.zeros((6 * len(mesh.nodes), 1)), [built.load_case], mesh)
     result = check_panels(project, found, frames, loads)[number][0]
     assert (result.use is None and "evaluated again" in result.reasons[0]) if broken == "note" else result.use is not None
+
+
+def highest(loads, number, case):
+    return abs(loads.pressure[number, case]) + np.abs(loads.slopes[3, :, number, case]).sum() / 2 + loads.beyond[number, case]
+
+
+def flat_mesh(places, rows, split=(), turned=()):
+    """Elements between these places along x and y, numbered along x first; some as two triangles, some with the normal turned."""
+    nodes = {one * 100 + two: np.array([x, y, 0.]) for one, y in enumerate(rows) for two, x in enumerate(places)}
+    quads, tris, number = {}, {}, 0
+    for one in range(len(rows) - 1):
+        for two in range(len(places) - 1):
+            corners = [one * 100 + two, one * 100 + two + 1, one * 100 + two + 101, one * 100 + two + 100]
+            corners = corners[::-1] if number in turned else corners
+            if number in split:
+                tris[number], tris[1000 + number] = tuple(corners[:3]), (corners[0], *corners[2:])
+            else:
+                quads[number] = tuple(corners)
+            number += 1
+    return SimpleNamespace(nodes=nodes, quads=quads, tris=tris)
+
+
+@pytest.mark.parametrize("places, rows, own, split, turned", [
+    ((0, 1, 2, 3), (0, .6, 1.2, 1.8), (3, 4, 5), (), ()),                                    # nothing beyond the ends
+    ((0, 1, 2, 3), (0, .6, 1.2), (0, 1, 2), (), ()),                                        # nor at one side
+    ((0, 1, 2, 3, 4, 5), (0, .6, 1.2, 1.8), (6, 7, 8), (), ()),
+    ((0, .3, 1.6, 2, 3), (0, .6, .7, 1.9), (0, 1, 2, 3), (), ()),                              # narrow elements beside it
+    ((-.1, 0, 1.4, 3, 3.1), (-.1, 0, .6, .75), (5, 6), (), ()),
+    ((0, 1, 2, 3), (0, .6, 1.2, 1.8), (3, 4, 5), (), (1, 4, 8)),                             # normals the other way
+    ((0, 1, 2, 3), (0, .6, 1.2, 1.8), (3, 4, 5), (0, 1, 7), (1, 6)),                         # triangles beside it
+])
+def test_the_estimate_is_never_below_a_pressure_that_varies_evenly(places, rows, own, split, turned):
+    mesh, beside = flat_mesh(places, rows, split, turned), None
+    corners = np.array([mesh.nodes[node] for name in own for node in mesh.quads[name]])
+    low, high = corners.min(axis=0), corners.max(axis=0)
+    frame, beside = PanelFrame(low, *np.eye(3), high[0] - low[0], high[1] - low[1]), _Beside(mesh)
+    area = np.array([polygon_measures(element_corners(mesh, name), low)[0][2] for name in own])
+    for level, along, across in ((0, 4500, 0), (0, 0, 9000), (1e4, 3000, -8000), (0, -2000, 5000), (5e3, 0, 0)):
+        def value(name):
+            corners = element_corners(mesh, name)
+            x, y, _z = corners.mean(axis=0)
+            return (level + along * x + across * y) * np.sign(polygon_measures(corners, low)[0][2])
+        rest = {name: value(name) for name in (*mesh.quads, *mesh.tris)}
+        own_values = np.array([rest[name] for name in own]) * np.sign(area)
+        mean = own_values @ np.abs(area) / np.abs(area).sum()
+        most = _estimated_pressure(rest, beside, frame, own, mean / 1e6)
+        ends = [level + along * x + across * y for x in (low[0], high[0]) for y in (low[1], high[1])]
+        true = max(max(ends) - mean, mean - min(ends)) / 1e6
+        assert most >= true * (1 - 1e-9) - 1e-15 and (along or across or most == pytest.approx(0, abs=1e-12))
+
+
+def test_a_mesh_with_one_row_each_way_and_nothing_beside_it_shows_no_change():
+    mesh = flat_mesh((0, 1, 2, 3), (0, .6))
+    frame = PanelFrame(np.zeros(3), *np.eye(3), 3., .6)
+    assert _estimated_pressure(dict.fromkeys(mesh.quads, 1e4), _Beside(mesh), frame, (0, 1, 2), .01) is None
+    assert _estimated_pressure(dict.fromkeys(mesh.quads, 0.), _Beside(mesh), frame, (0, 1, 2), 0.) == 0
+
+
+def test_a_plate_at_a_small_angle_does_not_show_the_pressure():
+    mesh = flat_mesh((0, 1, 2, 3), (0, .6, 20.6))
+    for node in range(200, 204):
+        mesh.nodes[node][2] = 20 * np.sin(np.radians(.05))
+    frame = PanelFrame(np.zeros(3), *np.eye(3), 3., .6)
+    assert _estimated_pressure({name: 1e4 + 1e3 * name for name in mesh.quads}, _Beside(mesh), frame, (0, 1, 2), .011) is None
+
+
+def test_the_end_of_a_plate_under_a_pressure_for_each_element():
+    """No element beyond the end, where the pressure is highest."""
+    project, mesh, found, frames, number, make = strips()
+    axis = int(np.argmax(np.abs(frames[number].along)))
+    loads = make(by_element(project, mesh, lambda *place: 4500 * place[axis]), wet(f"4500*{'xyz'[axis]}"))
+    given, known = check_panels(project, found, frames, loads)[number]
+    assert (number, 0) in loads.estimated and highest(loads, number, 0) >= highest(loads, number, 1) * (1 - 1e-9) and given.use >= known.use * (1 - 1e-9)
+
+
+def test_a_field_beside_a_pressure_for_each_element_keeps_its_own_change():
+    """High between the middles of the elements, where neither the solver nor the elements show it."""
+    project, mesh, found, frames, number, make = strips()
+    middle = frames[number].origin + frames[number].along * frames[number].length / 2 + frames[number].across * frames[number].width / 2
+    axis, half = int(np.argmax(np.abs(frames[number].across))), frames[number].width / 2
+    text = f"1e4 + 4e4*(({'xyz'[axis]} - {float(middle[axis])!r})/{float(half)!r})**2"
+    field = wet(text).wet_pressures[0]
+    each = lambda value: by_element(project, mesh, lambda *place: value).wet_pressures[0]
+    loads = make(LoadCase("field", wet_pressures=[field]), LoadCase("zero", wet_pressures=[field, each(0.)]), LoadCase("small", wet_pressures=[each(1.), field]))
+    alone, zero, small = check_panels(project, found, frames, loads)[number]
+    assert highest(loads, number, 0) > .045 and zero.use == pytest.approx(alone.use, rel=1e-9) and small.use == pytest.approx(alone.use, rel=1e-3)
+    assert small.use >= alone.use and ESTIMATED in small.notes and ESTIMATED not in alone.notes + zero.notes
+
+
+@pytest.mark.parametrize("change", [lambda value: value * .01, lambda value: value * 1.0001, lambda value: 0.])
+def test_a_solved_pressure_for_each_element_that_was_changed_is_refused(change):
+    project, mesh, found, frames, number, _make = strips()
+    built, case = build_fe_model(project, mesh), _build_load_case(project, mesh, by_element(project, mesh, lambda x, y, z: 1e4 + 1e3 * y))
+    operator = MembraneOperator(built, found, frames)
+    result = lambda: check_panels(project, found, frames, panel_loads(operator, found, frames, np.zeros((6 * len(mesh.nodes), 1)), [case], mesh))[number][0]
+    assert result().use is not None
+    for element in case.pressure_loads:
+        case.pressure_loads[element] = change(case.pressure_loads[element])
+    assert result().reasons == (CHANGED,)
+
+
+@pytest.mark.parametrize("last", [False, True])
+def test_a_field_that_cannot_be_evaluated_refuses_in_any_order(last):
+    project, mesh, found, frames, number, make = strips()
+    axis, frame = int(np.argmax(np.abs(frames[number].across))), frames[number]
+    side = float(frame.origin[axis])
+    parts = [wet(f"1000/({'xyz'[axis]} - {side!r})**2").wet_pressures[0], by_element(project, mesh, lambda x, y, z: 1e4).wet_pressures[0]]
+    result = check_panels(project, found, frames, make(LoadCase("both", wet_pressures=parts[::-1] if last else parts)))[number][0]
+    assert result.use is None and "evaluated again" in result.reasons[0]
+
+
+def test_a_pressure_that_cannot_be_noted_refuses_only_where_it_acts():
+    project, mesh, found, frames, number, _make = floor()
+    wall = next(face for face in project.geometry.faces if face != project.ground)
+    project.add_wet_surface(WetSurface(EntityRef("face", wall), "wall"))
+
+    class Field:
+        def __init__(self, field):
+            self.field = field
+
+        def __getattr__(self, name):
+            return getattr(self.__dict__["field"], name)
+
+        def __deepcopy__(self, memo):
+            raise RuntimeError("no copy")
+
+    class Own(WetPressure):
+        @property
+        def field(self):
+            return Field(super().field)
+
+    case = LoadCase("wall", wet_pressures=[Own(value=1000., surfaces=(project.wet_surfaces[-1].id,)), WetPressure(value=500., surfaces=(project.wet_surfaces[0].id,))])
+    built = build_fe_model(project, mesh)
+    made = _build_load_case(project, mesh, case)
+    loads = panel_loads(MembraneOperator(built, found, frames), found, frames, np.zeros((6 * len(mesh.nodes), 1)), [made], mesh)
+    results = check_panels(project, found, frames, loads)
+    assert results[number][0].use is not None
+    walls = [at for at, panel in enumerate(found.panels) if any(face == wall for face, _cell in panel.cells)]
+    assert walls and all("evaluated again" in " ".join(loads.case_reasons.get((at, 0), ())) for at in walls if at in loads.one_row)
+
+
+def test_the_note_of_the_estimate_needs_the_estimate():
+    project, mesh, found, frames, number, make = strips()
+    loads = make(by_element(project, mesh, lambda x, y, z: 1e4 + 2e4 * y))
+    for variation in (True, False):
+        assert (ESTIMATED in check_panels(project, found, frames, loads, variation=variation)[number][0].notes) == variation
+
+
+def test_the_fields_of_the_loads_keep_their_order():
+    """Earlier ones stay in place, because they can be given by position."""
+    assert [item.name for item in fields(PanelLoads)][-5:] == ["linear", "one_row", "own", "four_nodes", "estimated"]
+

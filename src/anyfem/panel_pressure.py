@@ -15,6 +15,7 @@ from __future__ import annotations
 import weakref
 from copy import deepcopy
 from dataclasses import dataclass
+from hashlib import sha256
 
 import numpy as np
 
@@ -60,12 +61,14 @@ class _Wet:
 class _Each:
     """A wet pressure that is known for each element of its surfaces only; also one without pressure can have some at its sides."""
     surfaces: tuple                         # of _Surface
+    seal: str                               # of all pressures on the elements, once the wet ones were added
 
 
 @dataclass(frozen=True)
 class _Lost:
-    """Wet pressures that could not be noted, on any element."""
+    """Wet pressures that could not be noted, on these surfaces or on any."""
     reason: str
+    surfaces: tuple | None = None
 
 
 # The notes are not put on the solver's load case, because it assembles the loads of an untouched load case only by its fast route.
@@ -94,7 +97,7 @@ def note_plate_pressure(target, elements, value) -> None:
 def note_wet_pressures(project, case, factor, target, envelope) -> None:
     """``envelope(case, load)`` is what the load's envelope makes of it in the case.  Never stops the build of the model."""
     try:
-        made = _wet_notes(project, case, factor, envelope)
+        made = _wet_notes(project, case, factor, target, envelope)
     except Exception as error:              # any record that ANYfem can solve with, also a class of its own
         made = [_Lost(f"a pressure that cannot be evaluated again: {error}")]
     if made:
@@ -106,18 +109,30 @@ def _surface(item) -> _Surface:
     return _Surface(item.ref, item.region, str(item.fluid_side), None if point is None else tuple(float(value) for value in point), str(item.name), str(item.id))
 
 
-def _wet_notes(project, case, factor, envelope) -> list:
-    made = []
+def _seal(pressures) -> str:
+    """Of one number for each element; also those of zero count."""
+    names = sorted(pressures)
+    return sha256(np.array(names, dtype=np.int64).tobytes() + np.array([float(pressures[name]) for name in names]).tobytes()).hexdigest()
+
+
+def _wet_notes(project, case, factor, target, envelope) -> list:
+    made, seal = [], ""
     for load in case.wet_pressures:
         surfaces = tuple(_surface(item) for item in project.wet_surfaces if not load.surfaces or item.id in load.surfaces)
         size = float(factor) * envelope(case, load)
         if not size or not load.scale:                          # no pressure, wherever it would be
             continue
-        if load.history is not None or (load.mapping is not None and load.mapping_key != "face"):
-            made.append(_Each(surfaces))
+        if load.mapping is not None and not any(load.mapping.values()):
             continue
-        by_face = None if load.mapping is None else {face: load.scale * value for face, value in load.mapping.items()}
-        made.append(_Wet(surfaces, deepcopy(case.context()), deepcopy(load.field) if by_face is None else None, by_face, size))
+        try:
+            if load.history is not None or (load.mapping is not None and load.mapping_key != "face"):
+                seal = seal or _seal(target.pressure_loads)
+                made.append(_Each(surfaces, seal))
+                continue
+            by_face = None if load.mapping is None else {face: load.scale * value for face, value in load.mapping.items()}
+            made.append(_Wet(surfaces, deepcopy(case.context()), deepcopy(load.field) if by_face is None else None, by_face, size))
+        except Exception as error:          # as above, but known where it acts
+            made.append(_Lost(f"a pressure that cannot be evaluated again: {error}", surfaces))
     return made
 
 
@@ -134,8 +149,9 @@ def _places(corners) -> np.ndarray:
 
 
 def pressure_over(project, mesh, case, corners: dict) -> dict:
-    """``element -> (points, pressures)`` along the element's normal in Pa, or a reason; the element's middle is the first point.
+    """``element -> (points, pressures, rest)`` along the element's normal in Pa, or a reason; the element's middle is the first point.
 
+    The rest is the part of the pressure that is known for each element only, one number, and None without such a part.
     ``corners`` has the corners of each element that is asked for, ``case`` is the solver's load case.
     """
     from anyloads import LoadError
@@ -144,7 +160,7 @@ def pressure_over(project, mesh, case, corners: dict) -> dict:
     names = sorted(corners)
     points = {name: _places(corners[name]) for name in names}
     values = {name: np.zeros(len(points[name])) for name in names}
-    size, reasons = dict.fromkeys(names, 0.), {}            # of the parts, which can be opposite
+    size, reasons, each = dict.fromkeys(names, 0.), {}, set()            # of the parts, which can be opposite
     noted = sources(case)
 
     def field(source, wet):
@@ -153,9 +169,10 @@ def pressure_over(project, mesh, case, corners: dict) -> dict:
             raise ValueError("not a number")
         return dict(zip(wet, np.split(found, np.cumsum([len(points[name]) for name in wet])[:-1])))
 
-    lost = next((source.reason for source in noted if isinstance(source, _Lost)), None)
+    lost = next((source.reason for source in noted if isinstance(source, _Lost) and source.surfaces is None), None)
     if lost:
         return dict.fromkeys(names, lost)
+    case_seal = None
     for source in noted:
         if isinstance(source, _Plate):
             parts = {name: np.full(len(points[name]), source.value) for name in names if name in source.elements}
@@ -165,8 +182,15 @@ def pressure_over(project, mesh, case, corners: dict) -> dict:
                 wet = [name for name in names if name in owner]
                 if not wet:
                     continue
+                if isinstance(source, _Lost):
+                    reasons.update(dict.fromkeys(wet, source.reason))
+                    continue
                 if isinstance(source, _Each):
-                    reasons.update(dict.fromkeys(wet, PER_ELEMENT))
+                    each.update(wet)
+                    if case_seal is None:
+                        case_seal = _sealed(case)
+                    if case_seal != source.seal:
+                        reasons.update((name, CHANGED) for name in wet if name not in reasons)
                     continue
                 if source.by_face is not None:
                     of = {element: value for face, value in source.by_face.items() for element in by_face.get(face, ())}
@@ -197,8 +221,17 @@ def pressure_over(project, mesh, case, corners: dict) -> dict:
         given = case.pressure_loads.get(name, 0.)
         if name in reasons or (not noted and np.any(given)):
             made[name] = reasons.get(name, NOT_NOTED)
+        elif name in each and np.ndim(given) == 0 and np.isfinite(given):
+            made[name] = points[name], values[name], float(given) - values[name][0]
         elif np.ndim(given) or not abs(values[name][0] - float(given)) <= SAME * max(size[name], abs(float(given))):      # also NaN
             made[name] = CHANGED
         else:
-            made[name] = points[name], values[name]
+            made[name] = points[name], values[name], None
     return made
+
+
+def _sealed(case) -> str:
+    try:
+        return _seal(case.pressure_loads)
+    except (TypeError, ValueError):         # not one number for each element any more
+        return "changed"
