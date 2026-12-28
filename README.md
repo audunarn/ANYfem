@@ -738,8 +738,8 @@ T-bar stiffeners on the bulkheads between the openings; `floating_barge_section`
 to build other variants. Its default mesh target is 250 mm (about 10 500 elements; meshing takes a
 couple of minutes) because the mesher's divisions per stiffener bay depend on the model size.
 
-`tripod_leg_section()` in `anyfem.application.leg_example` (File > Examples > Tripod leg section) is the straight middle part of
-one leg of the floating tripod: a cylinder of 12 m diameter and 20 m length, with 48 longitudinal stiffeners and ring girders at
+`tripod_leg_section()` in `anyfem.application.leg_example` (File > Examples > Tripod leg section) is an idealised
+straight middle part of a tripod leg, without joints: a cylinder of 12 m diameter and 20 m length, with 48 longitudinal stiffeners and ring girders at
 4 m, all as beam elements. It has water pressure from outside and an axial compression. `LegDimensions` changes the sizes, spacings,
 sections and force. The mesh has 4 320 quads and 2 736 beam elements; making it takes about two minutes.
 

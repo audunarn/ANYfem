@@ -133,7 +133,10 @@ def test_examples_menu_creates_the_leg_section(window, qapp, monkeypatch, tmp_pa
     assert window.project is original
     monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Ok)
     monkeypatch.setattr(window, "_confirm_discard", lambda: True)
+    solve = window.panels["Solve"]; solve.analysis.setCurrentText("Modal")
+    assert solve.analysis.currentText() == "Modal"
     action.trigger(); qapp.processEvents()
+    assert solve.analysis.currentText() == "Linear static"
     path = tmp_path/"leg.anyfem"
     for saved in (False, True):
         if saved:

@@ -1,16 +1,19 @@
-"""Tripod leg section example: the straight middle part of one leg, with beams for all stiffening.
+"""Tripod leg section example: an idealised straight middle part of one leg, with beams for all stiffening.
 
-The same cylinder as the columns of the floating tripod example, without its joints: the skin is plates, and the longitudinal
-stiffeners and the ring girders are beam elements inside it.  Both ends are square, so every panel between two stiffeners and
-two ring girders is a rectangle when the skin is unrolled.  The skin has one plate per panel, which the beams follow.
+A cylinder with the diameter, plate and stiffener spacing of the columns of the floating tripod example, but without joints:
+the skin is plates, and the longitudinal stiffeners and the ring girders are beam elements inside it.  Both ends are square,
+so every panel between two stiffeners and two ring girders is a rectangle when the skin is unrolled.  The skin has one plate
+per panel, which the beams follow.
 
-Every web follows the normal of the skin at the middle of its line, to the inside.  A line has one web direction, so a ring girder is
-one line per stiffener spacing.
+Every web follows the normal of the skin at the middle of its line, and the skin has its front inside.  A line has one web
+direction, so a ring girder is one line per stiffener spacing.  The distance from the skin to the centroid is given as a
+number: then every node of a beam is moved along the normal at that node, and the pieces of a ring meet.  With the automatic
+offset all nodes of a line move the same way, and the ends of two pieces of a ring would lie apart.
 """
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from anygeometry.entities import EntityRef, OrientedEdge
 from anygeometry.exact_curves import EllipticArc
@@ -36,14 +39,13 @@ class LegDimensions:
     skin_thickness: float = .022
     stiffener: tuple[float, float] = (.300, .014)                             # flat bar: height, thickness
     ring_girder: tuple[float, float, float, float] = (.600, .014, .200, .020)  # T-bar: web height, web, flange width, flange
-    axial_force: float = 100.e6           # compression, along the edge of the skin at the top
+    axial_force: float = 100.e6           # compression, along the edge of the skin at the top; 0 for none
     target_size: float = .5
     steel_grade: str = "S355"
 
 
 LEG_DIMENSIONS = LegDimensions()
 LEG_NAME = "Tripod leg section — 12 m diameter, ring girders at 4 m"
-_ANALYSIS_NAME = "Linear static - water pressure and axial compression"
 _WATER = 1025. * 9.81                     # N/m3
 
 
@@ -52,17 +54,21 @@ def _names(d: LegDimensions) -> tuple[str, str]:
     return (f"Stiffener FB {h * 1000:g}×{t * 1000:g}", f"Ring girder T{hw * 1000:g}×{tw * 1000:g}/{b * 1000:g}×{tf * 1000:g}")
 
 
+def _loads(d: LegDimensions) -> list[str]:
+    return [*(["water pressure from outside up to z = 0"] if d.base_z < 0. else []),
+            *([f"{d.axial_force / 1e6:g} MN axial compression along the top edge"] if d.axial_force else [])]
+
+
 def leg_description(d: LegDimensions = LEG_DIMENSIONS) -> str:
     stiffener, girder = _names(d)
     height = d.bays * d.ring_spacing
     return (
-        "The straight middle part of one leg of a generic tripod (not a specific design), without its joints: a vertical cylinder of "
+        "An idealised straight middle part of one leg of a generic tripod (not a specific design), without joints: a vertical cylinder of "
         f"{2 * d.radius:g} m diameter and {height:g} m length, from z = {d.base_z:g} m to z = {d.base_z + height:g} m. "
         f"{d.steel_grade} skin of {d.skin_thickness * 1000:g} mm. All stiffening is beam elements on the inside: "
         f"{d.stiffeners_per_turn} longitudinal stiffeners ({stiffener.removeprefix('Stiffener ')}) at {360 / d.stiffeners_per_turn:g}°, and "
         f"{d.bays + 1} ring girders ({girder.removeprefix('Ring girder ')}) at {d.ring_spacing:g} m, also at both ends. "
-        "Illustrative loads: water pressure from outside up to z = 0, and "
-        f"{d.axial_force / 1e6:g} MN axial compression along the top edge. The skin is fixed at the bottom. "
+        f"Illustrative loads: {' and '.join(_loads(d)) or 'none'}. The skin is fixed at the bottom. "
         "Gravity, waves and the forces from the rest of the tripod are not included, so this is not a design load case.")
 
 
@@ -74,9 +80,12 @@ def tripod_leg_section(d: LegDimensions = LEG_DIMENSIONS) -> Project:
         raise ValueError("stiffeners_per_turn must be a multiple of 4, and at least 8")
     if bays < 1 or bays != d.bays:
         raise ValueError("bays must be a whole number of at least 1")
-    if min(R, d.ring_spacing, d.skin_thickness, d.target_size, *d.stiffener, *d.ring_girder) <= 0.:
-        raise ValueError("dimensions must be positive")
-    if max(d.stiffener[0], d.ring_girder[0] + d.ring_girder[3]) >= R:
+    sizes = (R, d.ring_spacing, d.skin_thickness, d.target_size, *d.stiffener, *d.ring_girder)
+    if not all(map(math.isfinite, (*sizes, d.base_z, d.axial_force))) or min(sizes) <= 0.:
+        raise ValueError("dimensions must be positive and finite")
+    if d.axial_force < 0.:
+        raise ValueError("axial_force is a compression and cannot be negative")
+    if .5 * d.skin_thickness + max(d.stiffener[0], d.ring_girder[0] + d.ring_girder[3]) >= R:
         raise ValueError("stiffeners and ring girders must be lower than the radius")
 
     project = Project(name=LEG_NAME if d == LEG_DIMENSIONS else "Tripod leg section")
@@ -97,11 +106,12 @@ def tripod_leg_section(d: LegDimensions = LEG_DIMENSIONS) -> Project:
     faces = []
     for i in range(bays):
         for j in range(N):
-            loop = (OrientedEdge(rings[i][j], True), OrientedEdge(stiffeners[(j + 1) % N][i], True),
-                    OrientedEdge(rings[i + 1][j], False), OrientedEdge(stiffeners[j][i], False))
-            # The seam of the full turn of the surface lies outside the plate, one pitch before it.
+            loop = (OrientedEdge(rings[i][j], False), OrientedEdge(stiffeners[j][i], True),
+                    OrientedEdge(rings[i + 1][j], True), OrientedEdge(stiffeners[(j + 1) % N][i], False))
+            # Measured from the top down, the surface has its normals to the inside. The seam of its full turn lies outside the
+            # plate, one pitch before it.
             faces.append(g.add_face_from_loop(loop, (0, 1, 2, 3), surface=Cylinder(
-                (0., 0., levels[0] - 1.), (0., 0., 1.), (1., 0., 0.), R, levels[-1] - levels[0] + 2.,
+                (0., 0., levels[-1] + 1.), (0., 0., 1.), (1., 0., 0.), R, levels[0] - levels[-1] - 2.,
                 start_angle=math.tau * (j - 1) / N, sweep_angle=math.tau)))
     g.add_sheet(faces, part_id=part, name="Skin")
     project.assign_plates(faces, skin)
@@ -109,14 +119,14 @@ def tripod_leg_section(d: LegDimensions = LEG_DIMENSIONS) -> Project:
     stiffener, girder = _names(d)
     # Before the sections: a line without a member gets one of its own when a section is assigned.
     g.add_members([[OrientedEdge(e, True) for e in lines] for lines in (*stiffeners, *rings)], part_id=part, names=[
-        *(f"{stiffener} {j + 1}" for j in range(N)), *(f"{girder} z = {z:g} m" for z in levels)])
+        *(f"{stiffener} {j + 1}" for j in range(N)), *(f"{girder} {i + 1}, z = {z:g} m" for i, z in enumerate(levels))])
     (h, t), (hw, tw, b, tf) = d.stiffener, d.ring_girder
     for name, profile, lines in (
             (stiffener, dict(profile="Flatbar", flange_width=t, flange_thickness=h), stiffeners),
             (girder, dict(profile="T-bar", web_height=hw, web_thickness=tw, flange_width=b, flange_thickness=tf), rings)):
-        # The normals of the skin point outwards, so its back is the inside.
-        stack.run(commands.AddBeamSection(BeamSection(name, material=d.steel_grade, attachment_side="back", offset_mode="automatic",
-                                                      **profile)))
+        section = BeamSection(name, material=d.steel_grade, **profile)
+        section = replace(section, eccentricity=.5 * d.skin_thickness + section.centroid_from_attachment()[1])
+        stack.run(commands.AddBeamSection(section))
         project.assign_beams([e for line in lines for e in line], name)
     for name, kind, items in (("Skin", "face", faces), ("Longitudinal stiffeners", "edge", [e for line in stiffeners for e in line]),
                               ("Ring girders", "edge", [e for ring in rings for e in ring])):
@@ -124,7 +134,7 @@ def tripod_leg_section(d: LegDimensions = LEG_DIMENSIONS) -> Project:
 
     for edge in rings[0]:
         stack.run(commands.AddSupport(fixed(EntityRef("edge", edge), name=f"Fixed z = {levels[0]:g} m")))
-    for edge in rings[-1]:
+    for edge in rings[-1] if d.axial_force else ():
         stack.run(commands.AddLineLoad(EntityRef("edge", edge), (0., 0., -d.axial_force / (math.tau * R))))
     wet = [face for i in range(bays) if levels[i] < 0. for face in faces[i * N:(i + 1) * N]]
     if wet:
@@ -133,5 +143,5 @@ def tripod_leg_section(d: LegDimensions = LEG_DIMENSIONS) -> Project:
                                              interior_point=(0., 0., .5 * (levels[0] + levels[-1]))))
         stack.run(commands.AddWetPressure(expression=f"{_WATER:g} * max(0, -z)", name="Water pressure up to z = 0"))
     project.target_size = d.target_size
-    project.add_analysis(AnalysisDefinition(_ANALYSIS_NAME))
+    project.add_analysis(AnalysisDefinition(f"Linear static - {' and '.join(_loads(d)) or 'no loads'}"))
     return project

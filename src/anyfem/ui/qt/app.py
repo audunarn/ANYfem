@@ -682,7 +682,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         action.setToolTip("Generic semi-submersible tripod: three Ø12 m columns on a 46 m radius, 45° transitions and crossbeams meeting at a centre hub, 48 longitudinal webs per turn and rounded-hexagon heave plates; one 1 kPa uplift load on arm 1's heave plate and a linear static inertia-relief analysis (mesh preset: quad-first, 0.5 m, linear; ring-split seam placement is attempted per face and may be declined by the owner)")
         action.setStatusTip(action.toolTip())
         action=self._action(examples,"Tripod leg section — ring girders at 4 m…",self.open_leg_example)
-        action.setToolTip("The straight middle part of one Ø12 m tripod leg, 20 m long, with 48 longitudinal stiffeners and ring girders at 4 m, all as beam elements; water pressure from outside and 100 MN axial compression")
+        action.setToolTip("An idealised straight middle part of one Ø12 m tripod leg, 20 m long, with 48 longitudinal stiffeners and ring girders at 4 m, all as beam elements; water pressure from outside and 100 MN axial compression")
         action.setStatusTip(action.toolTip())
         help_menu=self.menuBar().addMenu("Help")
         action=self._action(help_menu,"Copy diagnosis",self.copy_diagnosis)
@@ -1233,6 +1233,8 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         plan_shelf(self).clear(example="leg")
         self.session.dirty=True
         self.refresh_all()
+        solve=self.panels["Solve"];solve.analysis.setCurrentText("Linear static")
+        solve.load_settings(next(iter(self.project.analyses.values())).settings)
         self.show_geometry(reset_view=True)
         self.set_status(f"{LEG_NAME}: water pressure and 100 MN axial compression, fixed at the bottom; generate mesh, then solve linear static")
         self._schedule_autosave()

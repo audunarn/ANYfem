@@ -50,6 +50,21 @@ def test_every_beam_points_to_the_axis_and_stands_on_the_skin(leg):
         section = leg.beam_section_of(edge)
         offset = np.asarray(leg.beam_offset_vector(edge))
         np.testing.assert_allclose(offset, (section.centroid_from_attachment()[1] + .011) * inward, atol=1e-9)
+        assert isinstance(leg.beam_offsets[edge], float)            # so that the mesh follows the normal at each node
+
+
+def test_the_pieces_of_a_ring_and_of_a_stiffener_meet():
+    project = tripod_leg_section(SMALL)
+    mesh = project.generate_mesh()
+    ends = {}
+    for edge, name in project.edge_sections.items():
+        section, stood = project.beam_section_of(edge), mesh.offset_nodes_of_edge[edge]
+        for node in stood:
+            assert math.hypot(*mesh.nodes[node][:2]) == pytest.approx(6. - .011 - section.centroid_from_attachment()[1], abs=2e-3)
+        for base, node in ((mesh.nodes_of_edge[edge][0], stood[0]), (mesh.nodes_of_edge[edge][-1], stood[-1])):
+            ends.setdefault((name, base), []).append(mesh.nodes[node])
+    assert {len(points) for points in ends.values()} == {1, 2}
+    assert max(float(np.linalg.norm(points[0] - points[-1])) for points in ends.values()) < 1e-9
 
 
 def test_every_panel_is_found_between_stiffeners_and_ring_girders():
@@ -88,10 +103,12 @@ def test_compression_shortens_a_dry_leg_as_its_steel_area_says():
     assert shortening == pytest.approx(d.axial_force * d.ring_spacing / (210.e9 * area), rel=.015)
 
 
-def test_water_presses_the_skin_inwards_and_more_at_the_bottom():
-    at = _solved(replace(SMALL, axial_force=1.))
-    low, high = at(-14.)[1], at(-10.)[1]
-    assert low < high < 0.
+def test_water_presses_a_plain_cylinder_inwards_as_its_hoop_stress_says():
+    d = replace(SMALL, bays=1, ring_spacing=8., target_size=.5, axial_force=0., stiffener=(.02, .001), ring_girder=(.02, .001, .01, .001))
+    at = _solved(d)
+    for z in (-13., -12., -11.):                      # away from the ends
+        pressure = 1025. * 9.81 * -z
+        assert at(z)[1] == pytest.approx(-pressure * d.radius ** 2 / (210.e9 * d.skin_thickness), rel=.02)
 
 
 def test_save_and_open_keep_the_leg(leg):
@@ -99,6 +116,21 @@ def test_save_and_open_keep_the_leg(leg):
     assert again.edge_sections == leg.edge_sections and again.face_sections == leg.face_sections
     for edge in list(leg.edge_sections)[::37]:
         assert again.beam_offset_vector(edge) == leg.beam_offset_vector(edge)
+
+
+def test_texts_name_only_the_loads_that_are_there():
+    dry, still = replace(SMALL, base_z=0.), replace(SMALL, axial_force=0.)
+    for d, words in ((dry, ("compression",)), (still, ("water pressure",)), (SMALL, ("water pressure", "compression"))):
+        project = tripod_leg_section(d)
+        case = project.load_case("default")
+        assert (bool(case.wet_pressures), bool(case.line_loads)) == ("water pressure" in words, "compression" in words)
+        for text in (leg_description(d), next(iter(project.analyses.values())).name):
+            assert tuple(word for word in ("water pressure", "compression") if word in text) == words
+
+
+def test_rings_have_different_names():
+    g = tripod_leg_section(replace(SMALL, base_z=1.e6)).geometry
+    assert len({member.name for member in g.members.values()}) == len(g.members) == 8 + 3
 
 
 def test_description_states_the_main_dimensions():
@@ -110,7 +142,8 @@ def test_description_states_the_main_dimensions():
 
 @pytest.mark.parametrize("change", [
     {"stiffeners_per_turn": 10}, {"stiffeners_per_turn": 4}, {"bays": 0}, {"bays": 1.5}, {"ring_spacing": 0.}, {"stiffener": (6., .014)},
-    {"ring_girder": (5.99, .014, .2, .02)}, {"skin_thickness": -.01}, {"radius": math.nan}])
+    {"ring_girder": (5.99, .014, .2, .02)}, {"skin_thickness": -.01}, {"radius": math.nan}, {"radius": .625},
+    {"target_size": math.nan}, {"target_size": math.inf}, {"base_z": math.nan}, {"axial_force": -10.e6}, {"axial_force": math.nan}])
 def test_dimensions_that_give_no_leg_are_refused(change):
     with pytest.raises(ValueError):
         tripod_leg_section(replace(SMALL, **change))
