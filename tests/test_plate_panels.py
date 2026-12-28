@@ -1082,3 +1082,14 @@ def test_a_large_plate_far_away_takes_no_line_of_a_small_one():
         view = geometry_intersections(p).panels; assert not view.error
         drawn.append(sorted(tuple(sorted(tuple(np.round(point, 6)) for point in line)) for line in view.lines() if np.max(line[:, 2]) < 1))
     assert drawn[0] == drawn[1] and sum(all(abs(point[1] - 1.504) < 1e-6 for point in line) for line in drawn[0]) >= 3
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_two_edges_are_both_drawn_whichever_plate_comes_first(order):
+    """They are 4 mm apart: one place on the large plate, two on the small one."""
+    from anygeometry import GeometryModel
+    p = model(); p.geometry = GeometryModel(tolerance=replace(p.geometry.tolerance, relative_length=1e-5))
+    for low, high in ((0., 8.), (8.004, 108.))[::order]:
+        plate(p, ((0, low, 0), (12, low, 0), (12, high, 0), (0, high, 0)))
+    view = geometry_intersections(p).panels; assert not view.error
+    assert sorted({round(float(line[0][1]), 6) for line in view.lines() if line[0][1] == line[-1][1]}) == [0., 8., 8.004, 108.]
