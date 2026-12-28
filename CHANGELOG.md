@@ -16,6 +16,13 @@
 - Panels view in Model, before meshing: the plate panels between the lines where plates and beams meet a plate, coloured by whether a
   check of a simple rectangular panel could use them (ready, refused or unclear). Click a panel for its size, sides and reasons. The
   panels come from the calculation of the Intersections view and follow its switch and button. No buckling is calculated.
+- Pin ANYmesher 44c8a87 (ANYmesher #63). A model that Automatic refuses because the repair of the triangles failed ("bounded
+  qualified-S3 repair did not satisfy the admission contract") is usually refused sooner: the direction of every plate element is then
+  not checked first. In the models tried, pipes and cones cut by plates gained most: 25 s instead of 269 s, 41 s instead of 512 s, 103 s
+  instead of 699 s and 129 s instead of 341 s (each run once with each version, on a busy PC). Quad-first still makes that check, and so
+  does Automatic with refined panels where the refusal decides whether it tries again. Where the check is left out and a plate element
+  also has a direction that cannot be determined, the refusal names the triangle repair and not that element. In 39 model setups
+  compared, the 12 that give a mesh give the same mesh, and the 27 that are refused are refused for the same reason.
 - Pin ANYgeometry 791d282 (ANYgeometry #155). The Intersections view now also draws where a warped four-point plate crosses a flat plate
   or a straight beam, and where a NURBS plate crosses a flat plate; before, such a pair was only named as not calculated. These lines
   and points are approximate and can be incomplete. Such a line is dashed and such a point is a small cross (a very short line has both), and the legend names the pairs
