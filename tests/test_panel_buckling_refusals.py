@@ -720,7 +720,7 @@ def test_a_mesh_with_another_number_of_panels_is_a_refusal_and_no_error():
 
 # --- rules moved to ANYbuckling ----------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("factor", [0, float("nan"), -1., "1.15"])
+@pytest.mark.parametrize("factor", [0, float("nan"), -1., "1.15", .05])
 def test_a_material_factor_that_is_no_factor_refuses_every_case(factor):
     project = strip()
     found = project.generate_mesh(target_size=.25)._anyfem_panels
@@ -738,3 +738,15 @@ def test_the_longest_of_opposite_edges_counts():
     shorter = tuple(frame and replace(frame, length=frame.length - 5e-8, width=frame.width - 5e-8) for frame in frames)
     whole, reduced = (check_panels(project, found, given, loads) for given in (frames, shorter))
     assert any(result.use for result, in whole) and [r.use for r, in reduced] == [r.use for r, in whole]
+
+
+@pytest.mark.parametrize("corners, length, width", [
+    ([(0, 0), (1, 0), (1, .99999998), (0, 1.00000004)], 1., 1.00000004), ([(0, 0), (3, 0), (3.00000005, 1), (0, 1)], 3.00000005, 1.)])
+def test_length_and_width_are_each_the_longest_of_two_edges(corners, length, width):
+    """An almost square panel must not get a longer span only because its width is larger."""
+    from types import SimpleNamespace
+    from anyfem.panel_buckling import PanelFrame, _extent
+    places = [np.array([*corner, 0.]) for corner in corners]
+    sides = [SimpleNamespace(start=a, end=b, length=float(np.linalg.norm(b - a))) for a, b in zip(places, places[1:] + places[:1])]
+    frame = PanelFrame(places[0], np.array([1., 0, 0]), np.array([0, 1., 0]), np.array([0, 0, 1.]), sides[0].length, sides[1].length)
+    assert _extent(SimpleNamespace(sides=sides), frame) == pytest.approx((length, width), abs=1e-12)
