@@ -31,6 +31,10 @@
   does Automatic with refined panels where the refusal decides whether it tries again. Where the check is left out and a plate element
   also has a direction that cannot be determined, the refusal names the triangle repair and not that element. In 39 model setups
   compared, the 12 that give a mesh give the same mesh, and the 27 that are refused are refused for the same reason.
+- Pin ANYgeometry 9a0c228 (ANYgeometry #156-#160). The Panels view now takes the fields of the plates, and their division around openings,
+  from ANYgeometry instead of code of its own. Some answers change in ANYgeometry: flat plates in one plane that share only a part of an
+  edge are connected along all of it, also in turned models, where a part of the joint could be missing without a message; a hole of a
+  flat plate that is cut by a NURBS plate goes to the right piece; and a NURBS plate with beams on its edges can be prepared.
 - Pin ANYgeometry 791d282 (ANYgeometry #155). The Intersections view now also draws where a warped four-point plate crosses a flat plate
   or a straight beam, and where a NURBS plate crosses a flat plate; before, such a pair was only named as not calculated. These lines
   and points are approximate and can be incomplete. Such a line is dashed and such a point is a small cross (a very short line has both), and the legend names the pairs
