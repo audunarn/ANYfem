@@ -257,8 +257,8 @@ def test_a_pressure_that_was_changed_is_refused():
         other = copy(case)
         other.pressure_loads = {**case.pressure_loads, found.elements[number][1]: case.pressure_loads[found.elements[number][1]] * change}
         assert result(other).use is None
-    project.wet_surfaces.clear()                                # the notes do not keep it alive
-    assert result(case).reasons == (NOT_NOTED,)
+    project.wet_surfaces.clear()                                # what was solved stays known
+    assert result(case).use is not None
 
 
 def test_more_rows_do_not_read_the_loads_again(monkeypatch):

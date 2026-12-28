@@ -1,13 +1,17 @@
 """The stiffeners' own bending under the pressure, taken out of the plate stress along them."""
+import gc
+import weakref
+from collections import defaultdict
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from anygeometry import EntityRef
-from anyfem.model.attributes import LoadCase, Pressure, Support
-from anyfem.panel_buckling import MembraneOperator, check_panels, combined, panel_edges, panel_frames, solution_loads
+from anyfem.model.attributes import LoadCase, Pressure, Support, WetPressure, WetSurface
+from anyfem.panel_buckling import MembraneOperator, check_panels, combined, own_bending_taken_out, panel_edges, panel_frames, solution_loads
 from anyfem.panel_mesh import element_corners, polygon_measures
-from anyfem.panel_own_bending import moved_loads, stiffened_direction, without_own_bending
+from anyfem.panel_own_bending import _move, moved_loads, stiffened_direction, without_own_bending
 from anyfem.solve.run import solve_linear_static_many
 from test_plate_panels import beam, model, plate
 
@@ -81,7 +85,18 @@ class Strips:
 
     def without(self, *cases):
         operator, shapes, loads = self.solve(*cases)
-        return loads, without_own_bending(operator, self.found, self.frames, shapes, loads, self.mesh)
+        return loads, self.cleaned(operator, shapes, loads)
+
+    def cleaned(self, operator, shapes, loads):
+        """As the check uses them; ``own`` is what was taken out, ``whole`` the loads that the check gets."""
+        self.whole = without_own_bending(operator, self.found, self.frames, shapes, loads, self.mesh)
+        after, self.own, self.left = own_bending_taken_out(self.whole)
+        return after
+
+    def strip(self, number):
+        """Place of a panel across the stiffeners."""
+        frame = self.frames[number]
+        return (frame.origin + (frame.along * frame.length + frame.across * frame.width) / 2)[1]
 
 
 @pytest.mark.parametrize("order, near", [("quadratic", .05), ("linear", .12)])
@@ -92,13 +107,13 @@ def test_a_simply_supported_span_keeps_no_stress_at_all(order, near, side):
     assert before.along[strips.inner, 0] == pytest.approx(side * theory(), rel=near)        # the axial force is zero, so all of it is bending
     assert after.along[strips.inner, 0] == pytest.approx(0, abs=1e-6)
     assert after.slopes[0, :, strips.inner, 0] == pytest.approx(0, abs=1e-5)
-    assert after.own[strips.inner, 0] == pytest.approx(before.along[strips.inner, 0], abs=1e-6)
+    assert strips.own[strips.inner, 0] == pytest.approx(before.along[strips.inner, 0], abs=1e-6)
 
 
 def test_a_free_end_has_the_same_bending_between_its_ends():
     strips = Strips("fixed", cantilever=True)
     before, after = strips.without(strips.case("water", P))
-    assert after.own[strips.inner, 0] == pytest.approx(theory(), rel=.05) and not after.own_reasons
+    assert strips.own[strips.inner, 0] == pytest.approx(theory(), rel=.05) and not strips.whole.own.reasons
     assert before.along[strips.inner, 0] == pytest.approx(-2 * theory(), rel=.15)              # on average q L2 / 6, the other way
 
 
@@ -106,7 +121,7 @@ def test_a_free_end_has_the_same_bending_between_its_ends():
 def test_a_fixed_span_has_nothing_in_its_mean(order):
     strips = Strips("fixed", order, rows=2)
     before, after = strips.without(strips.case("water", P))
-    assert before.along[strips.inner, 0] == pytest.approx(0, abs=.05) and after.own[strips.inner, 0] == pytest.approx(0, abs=.05)
+    assert before.along[strips.inner, 0] == pytest.approx(0, abs=.05) and strips.own[strips.inner, 0] == pytest.approx(0, abs=.05)
     assert after.along[strips.inner, 0] == pytest.approx(0, abs=1e-6)
 
 
@@ -150,24 +165,24 @@ def test_nothing_changes_without_pressure(monkeypatch):
     import anyfesolver
     strips = Strips("simple")
     operator, shapes, loads = strips.solve(strips.case("water", P), strips.case("none", 0.))
-    after = without_own_bending(operator, strips.found, strips.frames, shapes, loads, strips.mesh)
-    assert np.array_equal(after.along[:, 1], loads.along[:, 1]) and np.array_equal(after.slopes[..., 1], loads.slopes[..., 1]) and not after.own[:, 1].any()
+    after = strips.cleaned(operator, shapes, loads)
+    assert np.array_equal(after.along[:, 1], loads.along[:, 1]) and np.array_equal(after.slopes[..., 1], loads.slopes[..., 1]) and not strips.own[:, 1].any()
     for name in ("across", "shear", "pressure"):
         assert np.array_equal(getattr(after, name), getattr(loads, name))
     monkeypatch.setattr(anyfesolver, "solve_linear_many", None)                             # nothing to solve
-    only = without_own_bending(operator, strips.found, strips.frames, shapes[1:], replace(loads, **{
-        name: getattr(loads, name)[..., 1:] for name in ("along", "across", "shear", "pressure", "slopes", "beyond")}), strips.mesh)
+    only = strips.cleaned(operator, shapes[1:], replace(loads, **{
+        name: getattr(loads, name)[..., 1:] for name in ("along", "across", "shear", "pressure", "slopes", "beyond")}))
     assert np.array_equal(only.along[:, 0], loads.along[:, 1])
 
 
 def test_a_given_movement_of_a_support_is_not_taken_out():
     strips = Strips("simple", pushed=1e-3)
     operator, shapes, loads = strips.solve(strips.case("water", P))
-    after = without_own_bending(operator, strips.found, strips.frames, shapes, loads, strips.mesh)
+    after = strips.cleaned(operator, shapes, loads)
     assert operator.moved
     wanted = Strips("simple", pushed=1e-3).solve(strips.case("none", 0.))[2].along[strips.inner, 0]
     assert (wanted > 70).all() and after.along[strips.inner, 0] == pytest.approx(wanted, abs=.3)
-    assert abs(after.own[strips.inner, 0]).max() < 2 * theory()
+    assert abs(strips.own[strips.inner, 0]).max() < 2 * theory()
 
 
 def results(strips, loads, **options):
@@ -177,7 +192,7 @@ def results(strips, loads, **options):
 def test_the_result_says_what_was_taken_out():
     strips = Strips("simple")
     before, after = strips.without(strips.case("water", -P))
-    for result, old in zip(results(strips, after), results(strips, before)):
+    for result, old in zip(results(strips, strips.whole), results(strips, before)):
         assert result.own_bending == pytest.approx(-theory(), rel=.05)
         assert any("MPa of the stiffeners' own bending" in note for note in result.notes)
         assert not any("counts twice" in text for text in result.warnings + result.notes)
@@ -188,8 +203,10 @@ def test_combinations_take_the_same_part():
     strips = Strips("simple")
     before, after = strips.without(strips.case("water", P), strips.case("more", 3 * P))
     factors = [[1., 0.], [1.5, -.5], [.25, .25]]
-    one, two = combined(after, factors), combined(before, factors)
-    assert one.own == pytest.approx(two.along - one.along, abs=1e-9) and one.own[strips.inner, 1] == pytest.approx(0, abs=1e-6)
+    one, taken, left = own_bending_taken_out(combined(strips.whole, factors))
+    two = combined(before, factors)
+    assert taken == pytest.approx(two.along - one.along, abs=1e-9) and taken[strips.inner, 1] == pytest.approx(0, abs=1e-6)
+    assert taken[strips.inner, 0] == pytest.approx(theory(), rel=.05) and left[strips.inner].max() < 1e-9
 
 
 def test_where_it_cannot_be_done_the_stress_stays_and_the_result_says_so():
@@ -198,13 +215,14 @@ def test_where_it_cannot_be_done_the_stress_stays_and_the_result_says_so():
     lost, beside = strips.inner
     pressures = shapes[0].built.load_case.pressure_loads
     pressures[strips.found.elements[lost][0]] = (P,) * 8                    # one value for each node
-    after = without_own_bending(operator, strips.found, strips.frames, shapes, loads, strips.mesh)
-    kept = {number for number, _case in after.own_reasons}
+    after = strips.cleaned(operator, shapes, loads)
+    reasons = strips.whole.own.reasons
+    kept = {number for number, _case in reasons}
     assert {lost, beside} < kept and len(kept) == 3                         # the panel and the one on each side of it
-    assert np.array_equal(after.along[sorted(kept)], loads.along[sorted(kept)]) and not after.own[sorted(kept)].any()
-    assert "next to it is a pressure that is not one number" in after.own_reasons[beside, 0]
-    assert (after.own[[number for number in range(8) if number not in kept], 0] > 5).sum() >= 3
-    result = check_panels(strips.project, strips.found, strips.frames, after)[beside][0]
+    assert np.array_equal(after.along[sorted(kept)], loads.along[sorted(kept)]) and not strips.own[sorted(kept)].any()
+    assert "next to it is a pressure that is not one number" in reasons[beside, 0][0]
+    assert (strips.own[[number for number in range(8) if number not in kept], 0] > 5).sum() >= 3
+    result = check_panels(strips.project, strips.found, strips.frames, strips.whole)[beside][0]
     assert result.own_bending is None and any("counts twice" in text for text in result.warnings + result.notes)
 
 
@@ -213,5 +231,101 @@ def test_a_case_that_is_not_solved_leaves_the_stress(monkeypatch):
     strips = Strips("simple")
     operator, shapes, loads = strips.solve(strips.case("water", P))
     monkeypatch.setattr(anyfesolver, "solve_linear_many", lambda model, cases, **options: (np.zeros((len(shapes[0].displacements), 1)), {"status": "failed"}))
-    after = without_own_bending(operator, strips.found, strips.frames, shapes, loads, strips.mesh)
-    assert np.array_equal(after.along, loads.along) and "did not converge" in after.own_reasons[strips.inner[0], 0]
+    after = strips.cleaned(operator, shapes, loads)
+    assert np.array_equal(after.along, loads.along) and "did not converge" in strips.whole.own.reasons[strips.inner[0], 0][0]
+
+
+def of_case(strips, *numbers, pressure=P):
+    """Solved with pressure on these panels only, one value for each element."""
+    face = WetSurface(EntityRef("face", strips.face), "water", fluid_side="negative_normal")
+    strips.project.wet_surfaces = [face]
+    return LoadCase("some", wet_pressures=[WetPressure(surfaces=(face.id,), mapping_key="element", mapping={
+        element: pressure * strips.up for number in numbers for element in strips.found.elements[number]})])
+
+
+def test_a_dry_panel_keeps_the_compression_from_the_panel_beside_it():
+    """RP-C201 adds nothing for a panel without pressure."""
+    strips = Strips("simple", rows=2)
+    wet, dry = strips.inner
+    before, after = strips.without(of_case(strips, wet, pressure=5 * P))
+    assert before.along[dry, 0] > .15 * 5 * theory() and before.pressure[dry, 0] == 0
+    assert after.along[dry, 0] == before.along[dry, 0] and np.array_equal(after.slopes[0, :, dry, 0], before.slopes[0, :, dry, 0])
+    assert after.along[wet, 0] == pytest.approx(0, abs=1e-6)
+    asked, plain = (check_panels(strips.project, strips.found, strips.frames, loads)[dry][0] for loads in (strips.whole, before))
+    assert asked.use == plain.use and asked.own_bending == 0 and any("under pressure on other panels stays" in note for note in asked.notes)
+
+
+def test_tension_from_the_panel_beside_it_does_not_count():
+    """The flange of the stiffener has compression from it, which the check does not see."""
+    strips = Strips("simple", rows=2)
+    wet, dry = strips.inner
+    before, after = strips.without(of_case(strips, wet, pressure=-5 * P))
+    assert before.along[dry, 0] < -.15 * 5 * theory() and after.along[dry, 0] == pytest.approx(0, abs=1e-6)
+
+
+def test_no_more_compression_is_taken_out_than_the_own_pressure_gives():
+    strips = Strips("simple", rows=2)
+    wet, wetter = strips.inner
+    low, high = strips.found.elements[wet], strips.found.elements[wetter]
+    case = of_case(strips, wet, wetter)
+    load, = case.wet_pressures
+    before = {}
+    for part in (.1, -.1):
+        case.wet_pressures = [replace(load, mapping={element: strips.up * P * (part if element in low else 10) for element in (*low, *high)})]
+        before[part], after = strips.without(case)
+        removed = strips.own[wet, 0] + np.abs(before[part].slopes[0, :, wet, 0] - after.slopes[0, :, wet, 0]).sum() / 2      # in a corner
+        assert before[part].along[wet, 0] > 10 and removed == pytest.approx(max(part, 0) * theory() * 1.10, rel=1e-6)       # suction gives tension
+
+
+def test_a_combination_says_both_what_was_taken_out_and_what_was_not():
+    strips = Strips("simple")
+    before, _after = strips.without(strips.case("water", P), strips.case("more", P))
+    number = strips.inner[0]
+    own = strips.whole.own
+    own.mean[number, 1], own.slopes[:, number, 1] = 0, 0
+    own.reasons[number, 1] = ("its load case did not converge",)
+    result = check_panels(strips.project, strips.found, strips.frames, combined(strips.whole, [[1., 1.]]))[number][0]
+    assert result.own_bending == pytest.approx(theory(), rel=.05)
+    assert any("did not converge" in text for text in result.warnings + result.notes)
+
+
+def test_a_pressure_that_changes_sign_over_the_panel_is_reported():
+    strips = Strips("simple", rows=2)
+    _operator, _shapes, loads = strips.solve(strips.case("water", P), strips.case("none", 0.))
+    loads = combined(loads, [[0., 1.]])
+    number = strips.inner[0]
+    loads.slopes[3, 1, number, 0] = .1
+    result = results(strips, loads)[0]
+    assert loads.pressure[number, 0] == 0 and result.own_bending is None and any("counts twice" in text for text in result.warnings + result.notes)
+
+
+def shares(nodes, quads, tris, pressures, holds):
+    found, (x, y, _z) = defaultdict(lambda: np.zeros(3)), np.eye(3)
+    _move(pressures, SimpleNamespace(nodes=nodes, quads=quads, tris=tris), np.zeros(3), (x, 1.), (y, 1.), holds, found)
+    return found
+
+
+def test_the_ends_of_a_stiffener_under_a_triangle():
+    nodes = {0: (0, 0, 0), 1: (1, 0, 0), 2: (0, 1, 0), 3: (1, 1, 0)}
+    found = shares(nodes, {}, {1: (0, 1, 2)}, {1: 1.}, [(True, (0, 1)), (True, (2, 3))])
+    assert [found[node][2] for node in range(4)] == pytest.approx([5 / 24, 3 / 24, 3 / 24, 1 / 24])          # the integrals over the triangle
+
+
+def test_a_share_stays_beside_the_element():
+    nodes = {5 * row + place: (place / 4, row, 0) for row in range(2) for place in range(5)}
+    found = shares(nodes, {1: (0, 1, 6, 5)}, {}, {1: 16.}, [(True, (0, 4)), (False, (np.arange(5) / 4, [5, 6, 7, 8, 9]))])
+    assert [found[node][2] for node in range(5, 10)] == pytest.approx([1, 1, 0, 0, 0])
+
+
+def test_a_wet_surface_that_was_replaced_does_not_refuse_other_panels():
+    strips = Strips("simple", count=4)
+    wall = next(face for face in strips.project.geometry.faces if face != strips.face)
+    strips.project.add_wet_surface(WetSurface(EntityRef("face", wall), "wall"))
+    gone = weakref.ref(strips.project.wet_surfaces[0])
+    case = LoadCase("wall", wet_pressures=[WetPressure(value=1000., surfaces=(gone().id,))])
+    operator, shapes, before = strips.solve(case, strips.case("floor", P))
+    strips.project.wet_surfaces[0] = replace(gone())
+    gc.collect()
+    after = solution_loads(operator, strips.found, strips.frames, shapes, strips.mesh)
+    assert gone() is None and after.case_reasons == before.case_reasons
+    assert results(strips, after)[0].use == results(strips, before)[0].use is not None

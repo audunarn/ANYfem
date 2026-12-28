@@ -9,21 +9,28 @@ The forces are moved as RP-C201 divides them: across the panel by the distance t
 its two ends.  The share of a side without a stiffener stays along that side.  The forces and their moment are the same.  A free end
 is no exception: the bending between the ends is the same there, and the rest is that of the end that moves.
 
+Pressure on one panel also bends the stiffeners of the panels beside it.  RP-C201 adds the bending of a panel's own pressure only, so no
+more is taken out than that pressure can cause: the mean stress of a span with free rotation at its ends (:func:`_most`).  On a dry panel
+that is nothing.  How much is taken out is therefore decided in each load combination, when the panels are checked
+(:func:`anyfem.panel_buckling.own_bending_taken_out`).
+
 A panel for which that cannot be done keeps its stress as it was solved, and its result says so.
 """
 from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 
-from .panel_buckling import SAME_PLACE, PanelLoads, PanelStiffener, panel_edges, panel_loads
+from .panel_buckling import SAME_PLACE, OwnBending, PanelLoads, PanelStiffener, panel_edges, panel_loads
 from .panel_mesh import element_corners, polygon_measures
 
 __all__ = ["moved_loads", "without_own_bending"]
 
 EACH = 1e-6                                 # part of a side that may be missing in its elements
+SHELL = 1.10                                # what a shell model may bend more than beam theory (2 %), and its linear part in a corner of the panel
 
 
 def stiffened_direction(edges) -> int | None:
@@ -114,47 +121,66 @@ def _ends_of(start, direction, length, elements, mesh):
 
 
 def _pieces(start, direction, length, elements, mesh):
-    """The element edges on a side: ``[(place of both ends as parts of the side, nodes)]``, with the middle node as the third."""
-    pieces = []
+    """The nodes along a side without a stiffener, as ``(places as parts of the side, nodes)``, in order."""
+    places, total = {}, 0.
     for element in elements:
         nodes = mesh.quads.get(element) or mesh.tris[element]
         corners = len(element_corners(mesh, element))
         for at in range(corners):
-            pair = [nodes[at], nodes[(at + 1) % corners]]
+            pair = [nodes[at], nodes[(at + 1) % corners]] + ([nodes[corners + at]] if len(nodes) == 2 * corners else [])
             offsets = np.array([mesh.nodes[node] for node in pair], dtype=float) - start
             along = offsets @ direction
             if np.linalg.norm(offsets - along[:, None] * direction, axis=1).max() < 10 * SAME_PLACE:
-                pieces.append((along / length, pair + ([nodes[corners + at]] if len(nodes) == 2 * corners else [])))
-    total = sum(abs(places[1] - places[0]) for places, _nodes in pieces)
-    return pieces if abs(total - 1) < EACH else None
+                places.update(zip(pair, (along / length).tolist()))
+                total += abs(along[1] - along[0]) / length
+    nodes = sorted(places, key=places.get)
+    return (np.array([places[node] for node in nodes]), nodes) if abs(total - 1) < EACH else None
 
 
 def _move(pressures, mesh, origin, span, across, holds, nodes):
-    """Add the forces of the pressures at the ends of the stiffeners, and along the sides without one, to ``nodes``."""
-    whole, first = np.zeros((2, 3)), np.zeros((2, 3))                   # per side: the force, and its moment along the span
+    """Add the forces of the pressures at the ends of the stiffeners, and along the sides without one, to ``nodes``.
+
+    The force of each triangle of an element is put in the middles of its sides, a third in each.  That gives the integral of the shares
+    exactly, because they are of the second degree.  On a side each force goes to the nodes before and after it.
+    """
     for element, value in pressures.items():
-        corners = element_corners(mesh, element)
-        area, moment = polygon_measures(corners, origin)
-        place, force = moment / np.linalg.norm(area), float(value) * area
-        along, beside = place @ span[0] / span[1], place @ across[0] / across[1]
-        for side, share in enumerate((1 - beside, beside)):
-            whole[side] += share * force
-            first[side] += share * along * force
-    for (stiffener, held), force, moment in zip(holds, whole, first):
-        if stiffener:
-            nodes[held[0]] += force - moment
-            nodes[held[1]] += moment
+        corners = element_corners(mesh, element) - origin
+        for at in range(1, len(corners) - 1):
+            triangle = corners[[0, at, at + 1]]
+            force = float(value) / 6 * np.cross(triangle[1] - triangle[0], triangle[2] - triangle[0])
+            middles = (triangle + triangle[[1, 2, 0]]) / 2
+            for along, beside in zip((middles @ span[0] / span[1]).tolist(), (middles @ across[0] / across[1]).tolist()):
+                for (stiffener, held), share in zip(holds, (1 - beside, beside)):
+                    if stiffener:
+                        nodes[held[0]] += share * (1 - along) * force
+                        nodes[held[1]] += share * along * force
+                        continue
+                    places, names = held
+                    next_ = min(max(int(np.searchsorted(places, along)), 1), len(names) - 1)
+                    part = (along - places[next_ - 1]) / (places[next_] - places[next_ - 1])
+                    nodes[names[next_ - 1]] += share * (1 - part) * force
+                    nodes[names[next_]] += share * part * force
+
+
+def _most(project, panel, frame, edges, direction) -> float:
+    """The mean stress along the stiffeners per pressure along the normal, for a span with free rotation at its ends.
+
+    Its mean moment, ``q L^2 / 12``, is also the moment that RP-C201 adds at the ends.  By beam theory with the whole plate between the
+    stiffeners; a shell model gives a little more, hence :data:`SHELL`.
+    """
+    width, span = (frame.width, frame.length) if not direction else (frame.length, frame.width)
+    found = []
+    for item in edges[1 - direction]:
+        if not isinstance(item, PanelStiffener):
             continue
-        change = 12 * (moment - force / 2)                              # linear along the side, with the same middle
-        for places, at in held:
-            size = abs(places[1] - places[0])
-            one, two = (force + change * (place - .5) for place in places)
-            if len(at) == 3:                                            # the shape functions of three nodes
-                parts = one / 6, two / 6, (one + two) / 3
-            else:
-                parts = (2 * one + two) / 6, (one + 2 * two) / 6
-            for node, part in zip(at, parts):
-                nodes[node] += size * part
+        section, spacing, thickness = project.beam_sections[item.section], (width + item.other_width) / 2, panel.thickness
+        parts = [(w * h, z + thickness / 2, w * h ** 3 / 12) for _y, z, w, h in section.profile_rectangles()]
+        parts.append((spacing * thickness, 0., spacing * thickness ** 3 / 12))
+        area, first = sum(part[0] for part in parts), sum(part[0] * part[1] for part in parts)
+        axis = first / area
+        inertia = sum(own + size * (place - axis) ** 2 for size, place, own in parts)
+        found.append((1 if item.front else -1) * spacing * span ** 2 / 12 * axis / inertia * SHELL)
+    return float(np.mean(found))
 
 
 def _neighbours(found, mesh, wanted) -> dict:
@@ -175,40 +201,37 @@ def _neighbours(found, mesh, wanted) -> dict:
 
 
 def without_own_bending(operator, found, frames, solutions, loads: PanelLoads, mesh) -> PanelLoads:
-    """The loads of ``solution_loads`` without the bending of the stiffeners on their own span, from one more solution."""
+    """The loads of ``solution_loads`` with the bending of the stiffeners on their own span, from one more solution.
+
+    The stresses in it stay as they are; the check takes the bending out, in each combination.
+    """
     from anyfesolver import solve_linear_many
     from .post.results import LinearSolution
     use = [case for case, item in enumerate(solutions) if type(item) is LinearSolution and item.built.fe_model is operator.model]
     cases = [solutions[case].built.load_case for case in use]
     edges = panel_edges(operator.project, found, frames)
     made, wrong = moved_loads(operator.project, found, frames, cases, mesh, edges=edges)
-    reasons = {(number, use[column]): why for (number, column), why in wrong.items()}
+    reasons = {(number, use[column]): (why,) for (number, column), why in wrong.items()}
     solved = [column for column, case in enumerate(made) if case is not None]
-    own = np.zeros(loads.along.shape)
-    along, across = loads.along, loads.across
-    slopes = loads.slopes
+    panels = range(len(found.panels))
+    ways = [None if edge is None else stiffened_direction(edge) for edge in edges[0]]
+    own = OwnBending(np.zeros(loads.along.shape), np.zeros((2, *loads.along.shape)), np.array([way == 1 for way in ways], dtype=bool), np.array([
+        0. if ways[number] is None else _most(operator.project, found.panels[number], frames[number], edges[0][number], ways[number])
+        for number in panels]), reasons)
     if solved:
         wanted = [made[column] for column in solved]
         if operator.moved:                  # the given movement of a support is in every solution
             wanted.append(_case(cases[0], {}, {}))
         moved, info = solve_linear_many(operator.model, wanted, constraint_mode="auto", allow_unbalanced_free_free=False)
         if info.get("status") != "converged" or not np.isfinite(moved).all():
-            why = "its load case did not converge"
-            reasons.update({(number, use[column]): why for column in solved for number in range(len(found.panels))
-                            if edges[0][number] is not None and stiffened_direction(edges[0][number]) is not None})
+            reasons.update({(number, use[column]): ("its load case did not converge",) for column in solved for number in panels if ways[number] is not None})
         else:
             moved = moved[:, :len(solved)] - (moved[:, len(solved):] if operator.moved else 0.)
-            from types import SimpleNamespace
             nothing = SimpleNamespace(pressure_loads={}, nodal_loads={})
-            found_loads = panel_loads(operator, found, frames, moved, [nothing] * len(solved), mesh)
-            along, across, slopes = along.copy(), across.copy(), slopes.copy()
+            bent = panel_loads(operator, found, frames, moved, [nothing] * len(solved), mesh)
             for column, case in enumerate(use[item] for item in solved):
-                for number, edge in enumerate(edges[0]):
-                    direction = None if edge is None else stiffened_direction(edge)
-                    if direction is None or (number, case) in reasons:
-                        continue
-                    stress = (along, across)[direction]
-                    own[number, case] = (found_loads.along, found_loads.across)[direction][number, column]
-                    stress[number, case] -= own[number, case]
-                    slopes[direction, :, number, case] -= found_loads.slopes[direction, :, number, column]
-    return replace(loads, along=along, across=across, slopes=slopes, own=own, own_reasons=reasons)
+                for number, way in enumerate(ways):
+                    if way is not None and (number, case) not in reasons:
+                        own.mean[number, case] = (bent.along, bent.across)[way][number, column]
+                        own.slopes[:, number, case] = bent.slopes[way, :, number, column]
+    return replace(loads, own=own)

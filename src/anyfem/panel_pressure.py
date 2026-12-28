@@ -12,7 +12,7 @@ one value for each element, does not see such a peak either.
 from __future__ import annotations
 
 import weakref
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass
 
 import numpy as np
@@ -36,7 +36,7 @@ class _Plate:
 @dataclass(frozen=True)
 class _Wet:
     """A pressure field on wet surfaces, or a pressure for each plate."""
-    surfaces: tuple                         # weak references
+    surfaces: tuple                         # copies, as they were when the case was built
     context: object
     load: object
     factor: float
@@ -45,12 +45,13 @@ class _Wet:
 @dataclass(frozen=True)
 class _Each:
     """A wet pressure that is known for each element only: these elements, or all on its surfaces."""
-    surfaces: tuple                         # weak references
+    surfaces: tuple                         # copies, as they were when the case was built
     elements: frozenset | None
 
 
 # The notes are not put on the solver's load case, because it assembles the loads of an untouched load case only by its fast route.
-# They are kept beside it, by identity, as long as it lives; a copy of it has none.  They do not keep a wet surface alive.
+# They are kept beside it, by identity, as long as it lives; a copy of it has none.  They have copies of the wet surfaces and do not keep those
+# alive: a surface that was replaced since must not refuse the panels that it does not touch.
 _SOURCES: dict = {}
 
 
@@ -74,7 +75,7 @@ def note_plate_pressure(target, elements, value) -> None:
 def note_wet_pressures(project, case, factor, target, envelope) -> None:
     """``envelope(case, load)`` is what the load's envelope makes of it in the case."""
     for load in case.wet_pressures:
-        surfaces = tuple(weakref.ref(item) for item in project.wet_surfaces if not load.surfaces or item.id in load.surfaces)
+        surfaces = tuple(copy(item) for item in project.wet_surfaces if not load.surfaces or item.id in load.surfaces)
         size = float(factor) * envelope(case, load)
         if not size or not load.scale:                          # no pressure, wherever it would be
             continue
@@ -121,10 +122,7 @@ def pressure_over(project, mesh, case, corners: dict) -> dict:
             parts = {name: np.full(len(points[name]), source.value) for name in names if name in source.elements}
         else:
             try:
-                surfaces = [item() for item in source.surfaces]
-                if any(item is None for item in surfaces):
-                    return dict.fromkeys(names, NOT_NOTED)
-                owner, by_face = _wet_elements(project, mesh, surfaces)
+                owner, by_face = _wet_elements(project, mesh, source.surfaces)
                 wet = [name for name in names if name in owner]
                 if not wet:
                     continue
