@@ -185,10 +185,12 @@ def test_the_edge_of_a_nurbs_plate_cut_by_a_plane_gives_the_direction_there():
     np.testing.assert_allclose(_web(project, edges[2]), across / float(np.linalg.norm(across)), atol=1e-9)
 
 
-def test_a_curved_bar_stands_on_the_plate_it_lies_in_and_not_on_one_that_crosses_between_its_ends():
+@pytest.mark.parametrize("y", [0., .8, 1.])
+def test_a_curved_bar_stands_on_the_plate_it_lies_in_and_not_on_one_that_only_crosses_it(y):
+    """The first plate crosses between the ends of the bar, across the bar, or touches the middle of the bar."""
     project = _project()
     g = project.geometry
-    crossing = [(-2., 0., -2.), (2., 0., -2.), (2., 0., 2.), (-2., 0., 2.)]          # the first plate, so it won before
+    crossing = [(-2., y, -2.), (2., y, -2.), (2., y, 2.), (-2., y, 2.)]              # the first plate, so it wins where both do
     under = [(-2., -2., 0.), (2., -2., 0.), (2., 2., 0.), (-2., 2., 0.)]
     faces = [g.add_face(g.add_polyline(g.add_points(points), close=True), surface=Plane(
         points[0], tuple(np.subtract(points[1], points[0])), tuple(np.subtract(points[3], points[0])))) for points in (crossing, under)]
@@ -196,6 +198,21 @@ def test_a_curved_bar_stands_on_the_plate_it_lies_in_and_not_on_one_that_crosses
                        EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 0., math.pi))
     project.assign_beam(line, "bar")
     np.testing.assert_allclose(_web(project, line), g.face_normal(faces[1], .5, .5), atol=1e-12)
+
+
+@pytest.mark.parametrize("y, on_plate", [(0., True), (1., False)])
+def test_a_curved_bar_that_lies_on_no_plate_is_as_before(y, on_plate):
+    """An arch over a plate takes the plate between its ends; a plate that touches its top is none of its own."""
+    project = _project(attachment_side="front")
+    g = project.geometry
+    lean = np.array([0., .6, .8])
+    across = np.cross((1., 0., 0.), lean)
+    points = [y * lean + 2. * (i * np.array([1., 0., 0.]) + j * across) for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    face = g.add_face(g.add_polyline(g.add_points(points), close=True), surface=Plane(points[0], points[1] - points[0], points[3] - points[0]))
+    line = g.add_curve(g.add_point(1., 0., 0.), g.add_point(-1., 0., 0.),
+                       EllipticArc((0., 0., 0.), (1., 0., 0.), tuple(lean), 0., math.pi))
+    project.assign_beam(line, "bar")
+    np.testing.assert_allclose(_web(project, line), g.face_normal(face, .5, .5) if on_plate else (0., 1., 0.), atol=1e-12)
 
 
 def test_a_flat_plate_needs_no_search_for_the_place_of_the_beam(monkeypatch):

@@ -1569,17 +1569,25 @@ class Project:
         geometry's surface tolerance. ``near`` may give the faces to look at
         for a point: all that can hold it, so that the answer, where the full
         search has one, is the same.
+
+        A curved line first takes the faces it lies on: those that hold its
+        own middle and at least half of the other points tried, the one with
+        the most points first. A face that only touches or crosses it is not
+        one of them. If there are none, the middle of the straight line
+        between its ends decides, as for a straight line.
         """
 
         import numpy as np
 
         face_ids = tuple(sorted(self.geometry.faces_using_edge(int(edge_id))))
-        if not face_ids:
-            midpoint = self._beam_middle(int(edge_id), samples)
+        if face_ids:
+            return face_ids
+
+        def held(point: Any, faces: Any) -> list[int]:
             attached: list[int] = []
-            for face_id in sorted(self.geometry.faces if near is None else near(midpoint)):
+            for face_id in sorted(faces):
                 _point, _uv, distance = self.geometry.project_to_face(
-                    face_id, midpoint
+                    face_id, point
                 )
                 bounds = self.geometry.conservative_face_bounds(face_id)
                 extent = (
@@ -1596,8 +1604,23 @@ class Project:
                 )
                 if float(distance) <= tolerance:
                     attached.append(int(face_id))
-            face_ids = tuple(attached)
-        return face_ids
+            return attached
+
+        def nearby(point: Any) -> Any:
+            return self.geometry.faces if near is None else near(point)
+
+        if type(self.geometry.edges[int(edge_id)].curve) is not Straight:
+            middle, *others = np.asarray(
+                self.geometry.sample_edge(int(edge_id), np.asarray((0.5, 0.2, 0.35, 0.65, 0.8))), dtype=float)
+            count = dict.fromkeys(held(middle, nearby(middle)), 0)
+            for point in others if count else ():
+                for face_id in held(point, count):
+                    count[face_id] += 1
+            lying = [face_id for face_id in count if 2 * count[face_id] >= len(others)]
+            if lying:
+                return tuple(sorted(lying, key=lambda face_id: (-count[face_id], face_id)))
+        midpoint = 0.5 * (samples[0] + samples[-1])
+        return tuple(held(midpoint, nearby(midpoint)))
 
     def _beam_middle(self, edge_id: int, samples: Any) -> Any:
         """The point in the middle of a beam line; ``samples`` starts and ends with its ends."""

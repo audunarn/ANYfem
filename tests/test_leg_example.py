@@ -53,18 +53,22 @@ def test_every_beam_points_to_the_axis_and_stands_on_the_skin(leg):
         assert isinstance(leg.beam_offsets[edge], float)            # so that the mesh follows the normal at each node
 
 
-def test_the_pieces_of_a_ring_and_of_a_stiffener_meet():
+def test_the_pieces_of_a_ring_and_of_a_stiffener_share_their_nodes():
+    """Counted at the corners of the geometry, so that a joint with two nodes at one place is found, in the skin and in the beams."""
     project = tripod_leg_section(SMALL)
-    mesh = project.generate_mesh()
-    ends = {}
+    mesh, g = project.generate_mesh(), project.geometry
+    joints = {}
     for edge, name in project.edge_sections.items():
         section, stood = project.beam_section_of(edge), mesh.offset_nodes_of_edge[edge]
         for node in stood:
             assert math.hypot(*mesh.nodes[node][:2]) == pytest.approx(6. - .011 - section.centroid_from_attachment()[1], abs=2e-3)
-        for base, node in ((mesh.nodes_of_edge[edge][0], stood[0]), (mesh.nodes_of_edge[edge][-1], stood[-1])):
-            ends.setdefault((name, base), []).append(node)
-    assert {len(nodes) for nodes in ends.values()} == {1, 2}
-    assert {len(set(nodes)) for nodes in ends.values()} == {1}          # one node, not two at the same place
+        for vertex, end in ((g.edges[edge].start, 0), (g.edges[edge].end, -1)):
+            skin = mesh.nodes_of_edge[edge][end]
+            np.testing.assert_allclose(mesh.nodes[skin], g.vertices[vertex].position, atol=1e-9)
+            joints.setdefault((name.startswith("Ring"), vertex), []).append((skin, stood[end]))
+    assert all(len(nodes) == 2 for (ring, _vertex), nodes in joints.items() if ring)
+    assert sorted(len(nodes) for (ring, _vertex), nodes in joints.items() if not ring) == [1] * 16 + [2] * 8
+    assert all(len(set(nodes)) == 1 for nodes in joints.values())
 
 
 def test_every_panel_is_found_between_stiffeners_and_ring_girders():
