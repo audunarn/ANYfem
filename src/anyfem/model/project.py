@@ -98,6 +98,56 @@ def _same_support(first: Any, second: Any) -> bool:
         return False
 
 
+def _middle_on_support(curve: Any, surface: Any) -> tuple[float, float] | None:
+    """Local coordinates of a curve's middle on a surface that the curve is defined on; None for any other curve."""
+
+    chart = getattr(curve, "chart", None)
+    own = getattr(curve, "support", None) if hasattr(curve, "support") else getattr(curve, "surface", None)
+    transform = getattr(curve, "transform", None)
+    if (not callable(chart) or not _same_support(own, surface)
+            or transform is not None and not np.array_equal(np.asarray(transform, dtype=float), np.eye(4))):
+        return None
+    u, v = chart(np.asarray([0.5]))[0]          # of the normalized edge parameter
+    return float(u), float(v)
+
+
+def _is_flat(geometry: Any, face: Any, surface: Any) -> bool:
+    """Whether all points that define a plate's surface lie in one plane, up to their rounding, so that the surface does too.
+
+    Answers for a plane, a NURBS or ruled surface, and one spanned by given boundaries or by straight plate edges. False for the rest.
+    """
+
+    if type(surface).__name__ == "Plane":
+        return True
+    spanned = type(surface).__name__ == "CoonsSurface"
+    if surface is None or spanned and surface.bottom is None:
+        edges = [geometry.edges[item.edge] for item in face.loop]
+        if any(type(edge.curve) is not Straight for edge in edges):
+            return False
+        controls = [geometry.vertices[edge.start].position for edge in edges] + [geometry.vertices[edge.end].position for edge in edges]
+    elif spanned:
+        controls = np.vstack((surface.bottom, surface.right, surface.top, surface.left))
+    elif getattr(surface, "controls", None) is not None:
+        controls = surface.controls
+    elif hasattr(surface, "first_boundary"):
+        controls = (surface.first_boundary, surface.second_boundary)
+    else:
+        return False
+    given = np.asarray(controls, dtype=float).reshape(-1, 3)
+    points = given - given.mean(axis=0)
+    _u, sizes, directions = np.linalg.svd(points, full_matrices=False)
+    rounding = 1.0e-12 * sizes[0] + 8. * np.finfo(float).eps * float(np.max(np.abs(given)))
+    return bool(sizes[1] > rounding and np.max(np.abs(points @ directions[2])) <= rounding)
+
+
+def has_curved_plate_or_line(geometry: Any, lines: Any) -> bool:
+    """Whether one of the lines is not straight, or any plate of the model is not known to be flat."""
+
+    return (any(type(geometry.edges[int(edge)].curve) is not Straight for edge in lines if int(edge) in geometry.edges)
+            or any(not _is_flat(geometry, face, face.parameterization if face.parameterization is not None else face.surface)
+                   for face in geometry.faces.values()))
+
+
 class ProjectError(ValueError):
     """Raised when a model is incomplete or inconsistent."""
 
@@ -1561,7 +1611,7 @@ class Project:
     def _beam_plate_normal(self, face_id: int, edge_id: int, samples: Any) -> Any:
         """Unit normal of a plate at the middle of a beam line on it.
 
-        A plate with one normal answers with that of its middle, to the last bit.
+        Where it is that of the middle of the plate's surface, as on every flat plate, the answer is that one, to the last bit.
         """
 
         import numpy as np
@@ -1570,20 +1620,22 @@ class Project:
         face = geometry.faces[face_id]
         surface = face.parameterization if face.parameterization is not None else face.surface
         centre = np.asarray(geometry.face_normal(face_id, 0.5, 0.5), dtype=float)
-        if type(surface).__name__ == "Plane":
+        if _is_flat(geometry, face, surface):
             return centre
         try:
             normal = self._plate_normal_at_line(face_id, edge_id, None)
+            # The centre has rounding of its own, so the two are compared as calculated in one way.
+            same = np.asarray(geometry.face_normal_many(face_id, [(0.5, 0.5)])[0], dtype=float)
         except ProjectError:
             try:        # a surface without local coordinates of a point can still have a nearest one
                 _point, uv, _distance = geometry.project_to_face(face_id, self._beam_middle(edge_id, samples))
-                normal = np.asarray(geometry.face_normal(face_id, *uv), dtype=float)
+                normal, same = np.asarray(geometry.face_normal(face_id, *uv), dtype=float), centre
             except (GeometryError, AttributeError, TypeError, ValueError) as error:
                 raise ProjectError(
                     f"beam line {edge_id}: cannot evaluate the normal of plate face {face_id} at the line ({error}); "
                     "give the section a web direction"
                 ) from error
-        return centre if float(np.max(np.abs(normal - centre))) <= 1.0e-12 else normal
+        return centre if float(np.max(np.abs(normal - same))) <= 1.0e-9 else normal
 
     def beam_section_frame(self, edge_id: int, *, near: Any = None) -> tuple[Any, Any, Any]:
         """Return unit beam-axis, local-y and local-z vectors for one line.
@@ -1735,21 +1787,10 @@ class Project:
             if planar:
                 uv = (0.5, 0.5)
             else:
-                curve = geometry.edges[int(edge_id)].curve
-                if (
-                    face.parameterization is None
-                    and int(face_id) in geometry.faces_using_edge(int(edge_id))
-                    and getattr(curve, "pcurve", None) is not None
-                    and _same_support(getattr(curve, "support", None), face.surface)
-                    and np.array_equal(
-                        np.asarray(curve.transform, dtype=float), np.eye(4)
-                    )
-                ):
-                    # ``chart`` takes the normalized edge parameter.
-                    uv = tuple(
-                        float(value) for value in curve.chart(np.asarray([0.5]))[0]
-                    )
-                else:
+                uv = None
+                if face.parameterization is None and int(face_id) in geometry.faces_using_edge(int(edge_id)):
+                    uv = _middle_on_support(geometry.edges[int(edge_id)].curve, face.surface)
+                if uv is None:
                     midpoint = np.asarray(
                         geometry.sample_edge(int(edge_id), np.asarray((0.5,))),
                         dtype=float,

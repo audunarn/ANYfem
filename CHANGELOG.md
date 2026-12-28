@@ -6,12 +6,13 @@
   without joints, with 48 longitudinal stiffeners and ring girders at 4 m, all as beam elements inside the skin. Its 240 curved panels are
   4 m by 0.785 m. The loads are water pressure from outside and 100 MN axial compression, for illustration only.
 - Fixed (wrong answer): a beam on a curved plate, with a section that gives no web direction, now stands at right angles to the plate where
-  the beam is. Before, it took the direction of the middle of the plate: on half a cylinder the webs of stiffeners could be up to 180
-  degrees wrong, in the picture, the mesh offset, the stiffness and the results. A curved beam inside a curved plate did not find its plate
-  at all. **Results change** for such models; mesh and solve them again. A mesh with automatic offsets that were wrong is reported as out of
-  date. Sections with a web direction, and beams on flat plates, give the same as before to the last bit, but for a curved beam on a flat
-  plate around an opening: it now finds that plate. A line still has one direction, so divide a ring into short lines. Along the edge of a
-  freely curved (NURBS) plate where the normal at the beam cannot be calculated, a section without a web direction is now refused.
+  the beam is. Before, it took the direction in the middle of the plate's surface. For a plate cut from a whole cylinder that place can be
+  on the other side of the cylinder, so that webs pointed sideways or outwards: in the picture, the mesh offset, the stiffness and the
+  results. A curved beam inside a curved plate did not find its plate at all. **Results change** for such models; mesh and solve them
+  again. A saved mesh with other offsets than the corrected ones is out of date and is not solved, also when the model is unchanged.
+  Sections with a web direction, and beams on flat plates, give the same as before to the last bit, but for a curved beam on a flat plate
+  around an opening: it now finds that plate. A line still has one direction, so divide a ring into short lines. Where the normal at the
+  edge of a freely curved (NURBS) plate cannot be calculated, a section without a web direction is now refused.
 - Panels view: a flat rectangular field with rectangular openings (sharp or rounded corners, with or without flat bars) is now divided
   into the rectangles around the openings, instead of being one panel that is refused with "an opening". The edges of an opening are
   extended along the stiffeners, or else along the longer side of the field. Each new panel shows its own size, sides and reasons, and can

@@ -26,9 +26,13 @@ _SOURCE_KEYS = (
 BEAM_OFFSETS_KEY = "beam_offsets"
 BEAM_OFFSETS_REFUSAL = (
     "the beam offsets changed since this mesh was generated (beam section, plate "
-    "thickness, offset mode, attachment side or rotation edit); generate the mesh "
-    "again (full rebuild)"
+    "thickness, offset mode, attachment side or rotation edit, or a newer version of "
+    "the program that corrects them); generate the mesh again (full rebuild)"
 )
+#: How the offsets follow from the model. Raise it with every change that gives other offsets for an unchanged model.
+#: 2: the web direction on a curved plate is the plate's normal at the beam (before: in the middle of the plate's surface).
+BEAM_OFFSETS_RULE = 2
+BEAM_OFFSETS_RULE_KEY = "beam_offsets_rule"
 
 
 def _source_digests(model):
@@ -88,24 +92,47 @@ def beam_offsets_changed(project, record, model_hash=None):
     has beam lines (owner decision 2026-11-25: fail closed after the next
     edit).  Offsets that cannot be evaluated count as changed.  Imported
     meshes carry their own offsets and are not checked.  Equal model hashes
-    imply equal offsets: publication records the offsets of the model the
-    publication ticket proved, and refuses when the meshing snapshot (job
-    paths) or the offsets the mesher was handed (synchronous path) differ.
+    imply equal offsets under one rule: publication records the offsets of the
+    model the publication ticket proved, and refuses when the meshing snapshot
+    (job paths) or the offsets the mesher was handed (synchronous path) differ.
+    A mesh of an earlier rule is compared by its offsets, up to rounding.
     """
     if getattr(record, "kind", "generated") == "imported":
         return False
     if model_hash is None:
         model_hash = _model_hash(project)
-    if record.source_model_hash and record.source_model_hash == model_hash:
+    unchanged = bool(record.source_model_hash) and record.source_model_hash == model_hash
+    if unchanged and record.summary.get(BEAM_OFFSETS_RULE_KEY) == BEAM_OFFSETS_RULE:
         return False
     prior = record.summary.get(BEAM_OFFSETS_KEY)
     if prior is None:
-        return bool(project.edge_sections)
+        return bool(project.edge_sections) and not (unchanged and _offsets_of_every_rule(project))
     try:
         current = recorded_beam_offsets(project, model_hash)
     except (ValueError, ArithmeticError):  # ProjectError is a ValueError
         return True
-    return prior != current
+    return not _same_offsets(prior, current) if unchanged else prior != current
+
+
+def _same_offsets(one, two):
+    """Equal up to rounding; a number and a vector are never the same (the mesher interprets them differently)."""
+    def same(a, b):
+        if isinstance(a, (list, tuple)) != isinstance(b, (list, tuple)):
+            return False
+        pairs = zip(a, b) if isinstance(a, (list, tuple)) else ((a, b),)
+        return all(abs(float(x) - float(y)) <= 1.0e-9 for x, y in pairs)
+    return one.keys() == two.keys() and all(same(one[edge], two[edge]) for edge in one)
+
+
+def _offsets_of_every_rule(project):
+    """Whether no beam has an offset that rule 2 can have changed: one that follows a web direction taken from a plate, where the beam
+    or a plate is curved."""
+    from ..model.project import has_curved_plate_or_line
+    follow = {name for name, section in project.beam_sections.items()
+              if section.web_direction is None and section.offset_mode != "centerline"
+              and (section.offset_mode != "manual" or section.attachment_side != "front" or section.rotation_deg)}
+    lines = [edge for edge, name in project.edge_sections.items() if name in follow]
+    return not lines or not has_curved_plate_or_line(project.geometry, lines)
 
 
 def current_mesh_sources(project):
@@ -286,6 +313,7 @@ def commit_generated_mesh(workflow, ticket, record, mesh, baseline, *,
         if mesher_offsets is not None and stored_offsets(mesher_offsets) != offsets:
             raise ValueError("mesh candidate was superseded by a model edit or another publication")
         record.summary[BEAM_OFFSETS_KEY] = _copy_offsets(offsets)
+        record.summary[BEAM_OFFSETS_RULE_KEY] = BEAM_OFFSETS_RULE
         command = PublishMesh(ticket.expected, state, ticket.parent_id, record, references)
         if references is not None and selection is not None:
             command._selection_before = list(selection.items)

@@ -6,7 +6,9 @@ import pytest
 
 from anygeometry.entities import OrientedEdge
 from anygeometry.exact_curves import EllipticArc
-from anygeometry.surfaces import Cone, Cylinder, Plane
+from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
+from anygeometry.support_curves import PlaneNurbsCurve
+from anygeometry.surfaces import Cone, Cylinder, Plane, RuledSurface
 from anygeometry.operations import trim_face
 
 from anyfem.model.materials import steel
@@ -108,33 +110,158 @@ def test_stiffeners_on_a_cone_stand_at_right_angles_to_it():
     for angle in (.5, 1.2, 2.):
         line = g.add_line(*(g.add_point(*p) for p in ends(angle)))
         normal = np.array([HEIGHT * math.cos(angle), HEIGHT * math.sin(angle), low - high]) / math.hypot(HEIGHT, low - high)
-        np.testing.assert_allclose(_web(project, line), sign * normal, atol=1e-9)
+        # In the middle of the surface the old answer was right and is kept: it is a numerical derivative, good to about 1e-6.
+        middle = angle == start + .5 * sweep
+        np.testing.assert_allclose(_web(project, line), sign * normal, atol=2e-6 if middle else 1e-9)
+        if middle:
+            np.testing.assert_allclose(_web(project, line), g.face_normal(face, .5, .5), atol=1e-15)
 
 
 def test_a_curved_bar_on_a_flat_plate_finds_its_plate_beside_an_opening():
     """The middle between the ends of the bar lies in the opening, which is no plate."""
     project = _project()
     g = project.geometry
-    outer = g.add_polyline(g.add_points([(-2., -2., 0.), (2., -2., 0.), (2., 2., 0.), (-2., 2., 0.)]), close=True)
-    inner = g.add_polyline(g.add_points([(-.9, -.6, 0.), (-.9, .6, 0.), (.9, .6, 0.), (.9, -.6, 0.)]), close=True)
-    face = g.add_face(outer, surface=Plane((-2., -2., 0.), (4., 0., 0.), (0., 4., 0.)))
+    one, two = np.array([.8, 0., .6]), np.array([0., 1., 0.])           # leaning, so that no global direction is its normal
+
+    def on(points):
+        return g.add_points([x * one + y * two for x, y in points])
+
+    outer = g.add_polyline(on([(-2., -2.), (2., -2.), (2., 2.), (-2., 2.)]), close=True)
+    inner = g.add_polyline(on([(-.9, -.6), (-.9, .6), (.9, .6), (.9, -.6)]), close=True)
+    face = g.add_face(outer, surface=Plane(-2. * one - 2. * two, 4. * one, 4. * two))
     trim_face(g, face, [[OrientedEdge(edge, True) for edge in inner]])
-    start, end = g.add_point(1.2, 0., 0.), g.add_point(-1.2, 0., 0.)
-    line = g.add_curve(start, end, EllipticArc((0., 0., 0.), (1.2, 0., 0.), (0., 1.2, 0.), 0., math.pi))
+    start, end = on([(1.2, 0.), (-1.2, 0.)])
+    line = g.add_curve(start, end, EllipticArc((0., 0., 0.), tuple(1.2 * one), tuple(1.2 * two), 0., math.pi))
     np.testing.assert_allclose(_web(project, line), g.face_normal(face, .5, .5), atol=1e-12)
 
 
-def test_a_flat_plate_gives_the_same_direction_to_the_last_bit():
+@pytest.mark.parametrize("far", [0., 10000.])
+@pytest.mark.parametrize("kind", ["plane", "coons", "ruled", "nurbs"])
+def test_a_flat_plate_gives_the_same_direction_to_the_last_bit(kind, far):
     project = _project()
     g = project.geometry
-    points = np.array([(0., 0., 0.), (3., .1, .7), (3.3, 2.9, 1.1)])
+    points = np.array([(0., 0., 0.), (3., .1, .7), (3.3, 2.9, 1.1)]) + far * np.array([1., 2., 3.])
     points = np.vstack([points, points[0] + points[2] - points[1]])
-    edges = g.add_polyline(g.add_points(points), close=True)
-    face = g.add_face(edges, surface=Plane(points[0], points[1] - points[0], points[3] - points[0]))
+    if kind == "nurbs":
+        surface = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.),
+                               ((tuple(points[0]), tuple(points[3])), (tuple(points[1]), tuple(points[2]))))
+        chart = ((0., 0.), (1., 0.), (1., 1.), (0., 1.))
+        curves = [CurveOnSurface(surface, NurbsCurve(1, (0., 0., 1., 1.), (chart[i], chart[(i + 1) % 4]))) for i in range(4)]
+        corners = [g.add_point(*curve.exact_point(0)) for curve in curves]
+        edges = [g.add_curve(corners[i], corners[(i + 1) % 4], curve) for i, curve in enumerate(curves)]
+        face = g.add_face(edges, surface=surface)
+    else:
+        edges = g.add_polyline(g.add_points(points), close=True)
+        face = g.add_face(edges, **{"plane": lambda: {"surface": Plane(points[0], points[1] - points[0], points[3] - points[0])},
+                                    "coons": dict, "ruled": lambda: {"surface": RuledSurface(
+                                        points[:2], points[[3, 2]])}}[kind]())
     normal = g.face_normal(face, .5, .5)
     line = g.add_line(g.add_point(*(.8 * points[0] + .2 * points[1])), g.add_point(*(.8 * points[3] + .2 * points[2])))
-    for edge in (*edges, line):
+    for edge in edges if kind == "nurbs" else (*edges, line):           # a line inside a NURBS plate has never found it
         p, q = g.sample_edge(edge, np.array([0., 1.]))
         axis = (q - p) / float(np.linalg.norm(q - p))
         expected = normal - float(normal @ axis) * axis
         assert np.array_equal(_web(project, edge), expected / float(np.linalg.norm(expected)))
+
+
+def test_the_edge_of_a_nurbs_plate_cut_by_a_plane_gives_the_direction_there():
+    """The edge is defined by the plane and the surface, and knows its place on the surface."""
+    w = math.cos(math.pi / 4)
+    bottom, deck = ((0., 6., 0.), (5.4, 6., 0.), (5.4, 0., 0.)), ((0., 7.5, 4.), (6., 7.5, 4.), (6., 0., 4.))
+    surface = NurbsSurface(2, 1, (0., 0., 0., 1., 1., 1.), (0., 0., 1., 1.), tuple(zip(bottom, deck)), ((1., 1.), (w, w), (1., 1.)))
+    cut = PlaneNurbsCurve.from_plane(Plane((0., 0., 3.), (1., 0., 0.), (0., 1., 0.)), surface, 0)
+    cut = cut if round(float(cut.chart(0.)[0])) == 1 else cut.subcurve(1., 0.)
+    project = _project()
+    g = project.geometry
+    chart = ((0., 0.), (1., 0.), (1., .75), (0., .75))
+    corners = [g.add_point(*map(float, surface.exact_point(*at))) for at in chart]
+    curves = [cut if i == 2 else CurveOnSurface(surface, NurbsCurve(1, (0., 0., 1., 1.), (chart[i], chart[(i + 1) % 4]))) for i in range(4)]
+    edges = [g.add_curve(corners[i], corners[(i + 1) % 4], curve) for i, curve in enumerate(curves)]
+    face = g.add_face(edges, surface=surface)
+    normal = g.face_normal_many(face, [cut.chart(.5)])[0]
+    start, end = g.sample_edge(edges[2], np.array([0., 1.]))
+    axis = (end - start) / float(np.linalg.norm(end - start))
+    across = normal - float(normal @ axis) * axis
+    np.testing.assert_allclose(_web(project, edges[2]), across / float(np.linalg.norm(across)), atol=1e-9)
+
+
+def test_a_flat_plate_needs_no_search_for_the_place_of_the_beam(monkeypatch):
+    """The mesh drawing asks for the direction once per beam element, so flat plates must stay quick."""
+    project = _project()
+    g = project.geometry
+    edges = g.add_polyline(g.add_points([(0., 0., 0.), (3., 0., 1.), (3., 2., 1.), (0., 2., 0.)]), close=True)
+    face = g.add_face(edges)
+    project.assign_beam(edges[0], "bar")
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("searched")
+
+    for name in ("face_local_uv", "face_normal_many", "project_to_face"):
+        monkeypatch.setattr(g, name, refuse)
+    np.testing.assert_allclose(_web(project, edges[0]), g.face_normal(face, .5, .5), atol=1e-12)
+
+
+def _with_old_mesh(offset_mode, web=None, recorded=True):
+    """A model whose mesh record comes from the program before the correction: no rule, and the offsets of that time."""
+    from types import SimpleNamespace
+    from anyfem.application.mesh_publication import _model_hash, recorded_beam_offsets
+
+    project, _face, _edges = _half_cylinder(offset_mode=offset_mode, web_direction=web, attachment_side="back")
+    g = project.geometry
+    line = g.add_line(g.add_point(*_at(40.)), g.add_point(*_at(40., HEIGHT)))
+    project.assign_beam(line, "bar")
+    offsets = recorded_beam_offsets(project)
+    return project, line, offsets, SimpleNamespace(
+        kind="generated", source_model_hash=_model_hash(project), summary={"beam_offsets": dict(offsets)} if recorded else {})
+
+
+def test_a_saved_mesh_with_the_old_offsets_is_out_of_date_although_the_model_is_unchanged():
+    from anyfem.application.mesh_publication import BEAM_OFFSETS_RULE, beam_offsets_changed
+
+    project, line, offsets, record = _with_old_mesh("automatic")
+    assert not beam_offsets_changed(project, record)                    # the same offsets: a flat plate, or given directions
+    record.summary["beam_offsets"][str(line)] = [value + 1e-13 for value in offsets[str(line)]]
+    assert not beam_offsets_changed(project, record)                    # rounding of another version
+    record.summary["beam_offsets"][str(line)] = [.15, 0., 0.]
+    assert beam_offsets_changed(project, record)
+    record.summary["beam_offsets"][str(line)] = .15
+    assert beam_offsets_changed(project, record)
+    record.summary["beam_offsets_rule"] = BEAM_OFFSETS_RULE             # of this version: the model decides
+    assert not beam_offsets_changed(project, record)
+
+
+@pytest.mark.parametrize("offset_mode, web, changed", [
+    ("automatic", None, True), ("manual", None, True), ("centerline", None, False), ("automatic", (-1., -1., 0.), False)])
+def test_a_saved_mesh_without_offsets_is_out_of_date_only_where_the_correction_can_matter(offset_mode, web, changed):
+    from anyfem.application.mesh_publication import beam_offsets_changed
+
+    project, _line, _offsets, record = _with_old_mesh(offset_mode, web, recorded=False)
+    assert beam_offsets_changed(project, record) is changed
+
+
+def test_a_saved_flat_model_without_offsets_stays_up_to_date():
+    from types import SimpleNamespace
+    from anyfem.application.mesh_publication import _model_hash, beam_offsets_changed
+
+    project = _project(offset_mode="automatic")
+    g = project.geometry
+    edges = g.add_polyline(g.add_points([(0., 0., 0.), (3., 0., 1.), (3., 2., 1.), (0., 2., 0.)]), close=True)
+    project.assign_plate(g.add_face(edges), "skin")
+    project.assign_beam(edges[0], "bar")
+    record = SimpleNamespace(kind="generated", source_model_hash=_model_hash(project), summary={})
+    assert not beam_offsets_changed(project, record)
+    arc = g.add_curve(g.add_point(5., 0., 0.), g.add_point(0., 5., 0.), EllipticArc(
+        (0., 0., 0.), (5., 0., 0.), (0., 5., 0.), 0., .5 * math.pi))
+    project.assign_beam(arc, "bar")
+    record.source_model_hash = _model_hash(project)
+    assert beam_offsets_changed(project, record)
+
+
+def test_a_new_mesh_records_the_rule(tmp_path):
+    from test_beam_offset_section_edits import _active, _session
+
+    session, project, _edges = _session(tmp_path)
+    session.close()
+    from anyfem.application.mesh_publication import BEAM_OFFSETS_RULE
+
+    assert _active(project).summary["beam_offsets_rule"] == BEAM_OFFSETS_RULE
