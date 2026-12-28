@@ -1132,14 +1132,44 @@ def test_every_beam_on_a_line_counts_also_one_with_an_edge_of_its_own(bar, toget
     assert (panel.status, panel.unclear) == (("ready", ()) if bar else ("unclear", ("a beam without a section",)))
 
 
+def test_a_beam_that_turns_back_square_to_its_far_end_is_seen():
+    p = model(); face = field(p, held=(None, "plate", "plate", "plate")); g = p.geometry
+    a, b, c, d = points(p, ((0, 0, 0), (4, 0, 0), (3, 0, 0), (0, -5, 0)))
+    low = next(use.edge for use in g.faces[face].loop if {g.edges[use.edge].start, g.edges[use.edge].end} == {a, b})
+    chain = low, g.add_line(b, c), g.add_line(c, d); g.add_member(chain)
+    for edge in chain[::2]:
+        p.edge_sections[edge] = "stiffener"
+    panel, = of(panels(p), face); assert (panel.status, panel.unclear) == ("unclear", ("a beam without a section",))
+
+
+@pytest.mark.parametrize("section", [None, "flat"])
+def test_a_beam_along_a_plate_that_holds_the_panel_is_named_and_needs_a_section(section):
+    p = model(); face = field(p); beam(p, (1, 0, 0), (2, 0, 0), section); panel, = of(panels(p), face)
+    assert (panel.status, panel.unclear) == (("ready", ()) if section else ("unclear", ("a beam without a section",)))
+    assert f"another plate, with beam ({section})" in describe_panel(panel, p)
+
+
+def test_a_beam_that_touches_an_end_of_the_panel_is_not_inside_it():
+    """A free short side is an end like one that is held: what meets the plate in a point there is no reason, as the guide says."""
+    p = model(); face = field(p, held=("plate", None, "plate", None)); beam(p, (4, 1, 0), (4, 1, 1)); panel, = of(panels(p), face)
+    assert (panel.status, [side.kinds for side in panel.sides].count(("free",))) == ("ready", 2)
+
+
+def test_a_field_that_is_nearly_a_rectangle_says_so():
+    p = model(); face = plate(p, ((0, 0, 0), (4, 0, 0), (4.000000306, 3.4, 0), (.000000306, 3.40000072, 0)))
+    cut(p, face, (1, 1, 1, 1, 0.))
+    panel, = of(panels(p), face); assert panel.shape == "rectangle"
+    assert panel.refused[:2] == ("an opening", "an outline that is not quite a rectangle")
+
+
 def oblique(p, face):
     trim_face(p.geometry, face, [[OrientedEdge(p.geometry.add_line(a, b), True) for a, b in zip(ring, ring[1:] + ring[:1])]
                                  for ring in [points(p, ((1, .6, 0), (1.1, 1.3, 0), (2, 1.2, 0), (1.9, .5, 0)))]])
 
 
 @pytest.mark.parametrize("opening, reason", [
-    (lambda p, face: cut(p, face, (1, .3, 1, .7, .2), (2, 1, 1, .7, .2)), "openings that touch each other or the edge of the plate"),
-    (with_a_beam((2.5, .9, 0), (3.5, .9, 0)), "a line that ends at an opening"),
+    (lambda p, face: cut(p, face, (1, .3, 1, .7, .2), (2, 1, 1, .7, .2)), "openings with rectangles round them that touch each other or the edge of the plate"),
+    (with_a_beam((2.5, .9, 0), (3.5, .9, 0)), "a line that ends at an opening or in a rounded corner of it"),
     (oblique, "an opening that is not a rectangle along its sides")])
 def test_why_a_field_is_not_divided_round_its_openings_is_said(opening, reason):
     p = model(); face = field(p); opening(p, face); panel, = of(panels(p), face)

@@ -130,8 +130,9 @@ class _Beams:
             ends = np.array([[geometry.vertices[vertex].position for vertex in (edge.start, edge.end)] for edge in edges], dtype=float)
             along = ends @ (ends.reshape(-1, 3)[np.argmax(np.linalg.norm(ends.reshape(-1, 3) - ends[0, 0], axis=1))] - ends[0, 0])
             along = np.sort(along, axis=1)[np.argsort(along.min(axis=1))]
-            self._going[member] = len(edges) == 1 or bool(all(type(edge.curve) is Straight for edge in edges) and np.all(
-                along[1:, 0] >= along[:-1, 1] - 1e-9 * np.ptp(along)))
+            steps = np.ptp(along, axis=1) > .001 * np.ptp(along)            # one square to the direction could lie on the next
+            self._going[member] = len(edges) == 1 or bool(all(type(edge.curve) is Straight for edge in edges) and np.all(steps) and np.all(
+                along[1:, 0] >= along[:-1, 1] - 1e-12 * np.ptp(along)))
         return self._going[member]
 
     def _distance(self, edge, point):
@@ -296,12 +297,12 @@ DOUBTS = {"refused_crossing": "crossings of this plate that could not be calcula
           "open_outline": "an outline that does not close or touches itself"}
 
 
-#: Why ANYgeometry does not divide a field round its openings; None where the shape, a curved plate or a doubt says it already.
-NOT_DIVIDED = {"curved_field": None, "undecided_field": None, "not_a_rectangle": None,
+#: Why ANYgeometry does not divide a field round its openings; None where a curved plate or a doubt says it already.
+NOT_DIVIDED = {"curved_field": None, "undecided_field": None, "not_a_rectangle": "an outline that is not quite a rectangle",
                "other_opening": "an opening that is not a rectangle along its sides",
-               "openings_touch": "openings that touch each other or the edge of the plate",
+               "openings_touch": "openings with rectangles round them that touch each other or the edge of the plate",
                "edges_too_close": "openings with edges that are nearly, but not quite, in line",
-               "line_at_opening": "a line that ends at an opening",
+               "line_at_opening": "a line that ends at an opening or in a rounded corner of it",
                "curved_seam": "plates that meet along a curve"}
 
 
@@ -342,7 +343,8 @@ def find_panels(project, geometry, plan, found=None) -> PanelSet:
         if item.parts:
             divided[item.field] = item.parts
         else:
-            why[item.field] = NOT_DIVIDED.get(item.reason, "an opening that the plate could not be divided around")
+            told = item.reason == "not_a_rectangle" and found.fields[item.field].shape != "rectangle"           # by its shape
+            why[item.field] = None if told else NOT_DIVIDED.get(item.reason, "an opening that the plate could not be divided around")
     panels = [panel for number, field in enumerate(found.fields) for panel in (
         [_beside(project, field, part, seen, beams) for part in divided[number]] if number in divided else
         [_whole(project, field, seen, beams, why.get(number))])]
@@ -412,7 +414,7 @@ def _panel(project, field, shape, sides, loops, lines, seen, beams, curved, open
     if free or "free" in kinds and not _free_only_at_ends(loops, sides, shape):
         refused.append("a free edge")
     unclear += [reason for kind, reason in UNCLEAR_SIDES.items() if kind in kinds]
-    if any(line.kind == "beam" and None in beams.sections(line.beams) for line in lines):
+    if any(line.beams and None in beams.sections(line.beams) for line in lines):
         unclear.append("a beam without a section")
     return Panel(field.cells, sides, 0 if curved else max(0, len(loops) - 1), shape,
                  field.length, field.width, thicknesses.pop() if len(thicknesses) == 1 else None,

@@ -460,11 +460,11 @@ def describe_panel(panel, project) -> str:
     for number, side in enumerate(panel.sides[:6], 1):
         names = []
         for kind in side.kinds:
-            name = SIDE_NAMES[kind]
+            name, sections = SIDE_NAMES[kind], ", ".join(sorted({str(project.edge_sections.get(edge)) for edge in side.beams}))
             if kind == "beam":
-                name = " and ".join(ROLE_NAMES[role] for role in side.roles) or name
-                sections = sorted({str(project.edge_sections.get(edge)) for edge in side.beams})
-                name += f" ({', '.join(sections)})"
+                name = f"{' and '.join(ROLE_NAMES[role] for role in side.roles) or name} ({sections})"
+            elif kind == "plate" and side.beams and "beam" not in side.kinds:
+                name += f", with beam ({sections})"
             names.append(name)
         text.append(f"Side {number}, {project.units.format(side.length, 'length')}: {', '.join(names)}")
     if len(panel.sides) > 6:

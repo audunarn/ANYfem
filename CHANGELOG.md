@@ -10,7 +10,8 @@
   fields with an opening become 24 panels, which gives 272 panels instead of 254; 248 are ready, as before. A field with round, oblique
   or other openings stays one panel, and now says why it is not divided.
 - Fixed (wrong answer): a panel could be ready for a check although a beam without a section lies on its side, when that beam has an edge
-  of the model of its own there, beside the edge of the plate with another beam on it. Such a panel is unclear, and its side names all beams.
+  of the model of its own there, beside the edge of the plate with another beam on it, or when another plate stands on the same line. Such
+  a panel is unclear. The side of a panel names all beams there, also those along another plate.
 - Panels view: a point where both a beam and a plate touch a panel is named for both. A line beside a field with an opening is drawn once.
 - Fixed: pointing at a panel beside a seam that differs between its two plates gave an error instead of the description.
 - ANYfem no longer crashes at startup when the saved window layout is from before the View toolbar was added (seen with a
