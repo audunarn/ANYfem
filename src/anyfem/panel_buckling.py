@@ -135,7 +135,8 @@ def _extent(panel, frame) -> tuple:
     one, two = (max(panel.sides[at].length, panel.sides[at + 2].length) for at in (0, 1))
     if abs(np.subtract(panel.sides[0].end, panel.sides[0].start) @ frame.along) < abs(np.subtract(panel.sides[1].end, panel.sides[1].start) @ frame.along):
         one, two = two, one
-    return max(one, frame.length), max(two, frame.width)
+    length, width = max(one, frame.length), max(two, frame.width)
+    return max(length, width), width        # a square within the tolerance
 
 
 class MembraneOperator:

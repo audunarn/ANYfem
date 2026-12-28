@@ -741,12 +741,23 @@ def test_the_longest_of_opposite_edges_counts():
 
 
 @pytest.mark.parametrize("corners, length, width", [
-    ([(0, 0), (1, 0), (1, .99999998), (0, 1.00000004)], 1., 1.00000004), ([(0, 0), (3, 0), (3.00000005, 1), (0, 1)], 3.00000005, 1.)])
+    ([(0, 0), (1, 0), (1, .99999998), (0, 1.00000004)], 1.00000004, 1.00000004), ([(0, 0), (3, 0), (3.00000005, 1), (0, 1)], 3.00000005, 1.)])
 def test_length_and_width_are_each_the_longest_of_two_edges(corners, length, width):
-    """An almost square panel must not get a longer span only because its width is larger."""
+    """A square within the tolerance is as long as it is wide: a length shorter than the width would be refused."""
     from types import SimpleNamespace
     from anyfem.panel_buckling import PanelFrame, _extent
     places = [np.array([*corner, 0.]) for corner in corners]
     sides = [SimpleNamespace(start=a, end=b, length=float(np.linalg.norm(b - a))) for a, b in zip(places, places[1:] + places[:1])]
     frame = PanelFrame(places[0], np.array([1., 0, 0]), np.array([0, 1., 0]), np.array([0, 0, 1.]), sides[0].length, sides[1].length)
     assert _extent(SimpleNamespace(sides=sides), frame) == pytest.approx((length, width), abs=1e-12)
+
+
+def test_a_plate_that_is_square_within_the_tolerance_is_not_shorter_than_wide():
+    '''Sides of 1.00000002 and 1.00000004 m by the frame's rules: the width may not come out as the longer side.'''
+    from types import SimpleNamespace
+    from anyfem.panel_buckling import PanelFrame, _extent
+    corners = [(0, 0, 0), (1.00000002, 0, 0), (1.00000002, 1, 0), (0, 1.00000004, 0)]
+    sides = [SimpleNamespace(start=np.array(a, float), end=np.array(b, float), length=float(np.linalg.norm(np.subtract(b, a)))) for a, b in zip(corners, corners[1:] + corners[:1])]
+    frame = PanelFrame(np.zeros(3), np.array([1., 0, 0]), np.array([0, 1., 0]), np.array([0, 0, 1.]), 1.00000002, 1.)
+    length, width = _extent(SimpleNamespace(sides=sides), frame)
+    assert length >= width == pytest.approx(1.00000004, abs=1e-12)
