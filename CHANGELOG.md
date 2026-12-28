@@ -16,11 +16,13 @@
 - Panels view in Model, before meshing: the plate panels between the lines where plates and beams meet a plate, coloured by whether a
   check of a simple rectangular panel could use them (ready, refused or unclear). Click a panel for its size, sides and reasons. The
   panels come from the calculation of the Intersections view and follow its switch and button. No buckling is calculated.
-- Pin ANYmesher 44c8a87 (ANYmesher #63). A mesh that is refused because the repair of its triangles failed ("bounded qualified-S3 repair did
-  not satisfy the admission contract") is refused sooner: the direction of every plate element is no longer checked first. This applies to
-  models of pipes cut by plates, among others. Single complete mesh jobs: 16.5 s instead of 156 s, 44 s instead of 448 s and 127 s instead of
-  282 s. If such a mesh also has a plate element whose direction cannot be determined, the refusal now names the triangle repair and not
-  that element. A mesh that is not refused is unchanged and takes as long as before.
+- Pin ANYmesher 44c8a87 (ANYmesher #63). Most models that Automatic refuses because the repair of the triangles failed ("bounded
+  qualified-S3 repair did not satisfy the admission contract") are refused sooner: the direction of every plate element is then not
+  checked first. Models of pipes cut by plates gain most: 25 s instead of 269 s, 41 s instead of 512 s, and 129 s instead of 341 s for three of
+  them (each run once with each version, on a busy PC); others gain little. Quad-first and Automatic with refined panels still make that
+  check. If such a mesh also has a plate element whose direction cannot be determined, the refusal now names the triangle repair and
+  not that element. In 39 model setups compared, the 12 that give a mesh give the same mesh, and the 27 that are refused are refused
+  with the same text.
 - Pin ANYgeometry 791d282 (ANYgeometry #155). The Intersections view now also draws where a warped four-point plate crosses a flat plate
   or a straight beam, and where a NURBS plate crosses a flat plate; before, such a pair was only named as not calculated. These lines
   and points are approximate and can be incomplete. Such a line is dashed and such a point is a small cross (a very short line has both), and the legend names the pairs
