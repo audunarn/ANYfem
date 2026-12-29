@@ -65,6 +65,8 @@ class PreparedStaticBlock:
     labels: tuple[str, ...] = ()
     node_dofs: Mapping[int, tuple[int, ...]] = field(default_factory=dict, repr=False)
     provenance: Mapping[str, Any] = field(default_factory=dict, repr=False)
+    # Per case, the warning about too few elements under its pressure, or None.
+    mesh_warnings: tuple[str | None, ...] = ()
     _rows: Mapping[int, int] = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self):

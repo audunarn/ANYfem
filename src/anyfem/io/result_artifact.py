@@ -2364,6 +2364,12 @@ def _base_summary(solution: Any, builder: _Builder) -> dict[str, Any]:
     deleted = getattr(solution, "deleted_elements", ()) or ()
     if deleted:
         summary["deleted_element_ids"] = [int(value) for value in deleted]
+    info = getattr(solution, "info", None)
+    if isinstance(info, Mapping) and info.get("mesh_warning"):
+        summary["mesh_warning"] = str(info["mesh_warning"])
+        if type(solution).__name__ == "LinearBatchSolution":
+            summary["case_mesh_warnings"] = [
+                (getattr(shape, "info", None) or {}).get("mesh_warning") for shape in solution.shapes]
     return summary
 
 

@@ -9,6 +9,7 @@ node set -- happens here through the mesh association map.
 from __future__ import annotations
 
 import builtins as _builtins
+import json
 import math
 import os
 import sys
@@ -922,6 +923,32 @@ def _add_supports(project: Project, mesh: Mesh, fe_model: FEModel) -> None:
                         dependent_dof=dofs[offset + pivot],
                     )
 
+
+
+def support_directions(project: Project, mesh: Mesh) -> list[tuple[list[int], np.ndarray]]:
+    """Per support and frame, its nodes and the global directions (rows) they cannot move in.
+
+    The same nodes and coordinate frames as :func:`_add_supports`.
+    """
+
+    found: list[tuple[list[int], np.ndarray]] = []
+    for support in project.supports:
+        axes = ["xyz".index(name[1]) for name in support.constraints if name.startswith("u")]
+        if not axes:
+            continue
+        nodes = sorted({
+            node_id
+            for target in _attribute_targets(project, support.region, support.ref)
+            for node_id in _nodes_on_target(mesh, target, constrained=True)
+        })
+        system = _coordinate_system(project, support.coordinate_system_id)
+        if system.id == "global":
+            found.append((nodes, np.eye(3)[axes]))
+            continue
+        for node_id in nodes:
+            basis = np.asarray(system.basis_at(mesh.nodes[node_id]), dtype=float)
+            found.append(([node_id], basis[:, axes].T))
+    return found
 
 
 # ----------------------------------------------------------------------
@@ -2255,6 +2282,10 @@ def _accumulate_wet_pressures(
                     else effective_prescribed_history(project,mesh,load.history))
                 nodal=history.evaluate(float(case.time))*factor*load.scale*_envelope_factor(case,load)
             except ValueError as error:raise ProjectError(str(error)) from error
+            pushed={int(node_id) for node_id,vector in zip(history.node_ids,nodal) if np.any(vector)}
+            shells=mesh.shells
+            _note_pressed(target,(int(eid) for eid in json.loads(history.binding_json)['preview_element_ids']
+                if int(eid) in shells and pushed.issuperset(mesh.corners_of(int(eid)))))
             for node_id,vector in zip(history.node_ids,nodal):
                 if node_id not in mesh.nodes:raise ProjectError('prescribed pressure node is absent from mesh')
                 _add_nodal(target,int(node_id),vector[:3],vector[3:])
@@ -2395,9 +2426,18 @@ def _accumulate_wave_surface(
     except (SurfaceTargetError, ValueError) as error:
         raise ProjectError(str(error)) from error
     weight = factor * scale * load.scale
+    if weight != 0.0:
+        wet = (np.asarray(frame.state) > 0) & (np.asarray(frame.mean_pressure) != 0.0)
+        _note_pressed(target, np.asarray(made.history.element_ids)[wet].tolist())
     for node_id in sorted(frame.nodal):
         vector = weight * frame.nodal[node_id]           # full 6-DOF consistent vector: forces AND direct moments
         _add_nodal(target, int(node_id), vector[:3], vector[3:])
+
+
+def _note_pressed(target: SolverLoadCase, element_ids: Iterable[int]) -> None:
+    """Remember elements under a pressure that is assembled as nodal forces (the mesh check asks)."""
+
+    target._anyfem_pressure_shells = getattr(target, "_anyfem_pressure_shells", frozenset()).union(element_ids)
 
 
 def _wet_pressure_values(

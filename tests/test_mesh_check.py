@@ -1,21 +1,22 @@
-"""The warning about too few elements between stiffeners for local plate stress."""
+"""The warning about too few elements between supporting lines for local plate stress."""
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+import time
 
 import numpy as np
 import pytest
 
 from anymesher.mesh import Coupling, Mesh
 
-from anyfem.post.mesh_check import NEEDED, coarse_mesh_warning, coarse_pressure_fields
+from anyfem.post.mesh_check import NEEDED, MeshCheck, warning_text
 
-CLAMP = dict.fromkeys(("ux", "uy", "uz", "rx", "ry", "rz"), 0.0)
+ALL = ("ux", "uy", "uz")
 
 
-def plate(nx, ny, *, nodes=4, beams_at=(), offset=False, height=lambda x, y: 0.0, triangles=False):
-    """A plate of ``nx`` x ``ny`` squares, with beams along x = the given rows."""
+def plate(nx, ny, *, nodes=4, beams_at=(), rows_at=(), offset=False, height=lambda x, y: 0.0,
+          triangles=False, keep=lambda i, j: True):
+    """A plate of ``nx`` x ``ny`` squares, with beams along x = ``beams_at`` and y = ``rows_at``."""
 
     mesh = Mesh()
     step = 2 if nodes in (6, 8) else 1
@@ -26,6 +27,8 @@ def plate(nx, ny, *, nodes=4, beams_at=(), offset=False, height=lambda x, y: 0.0
     number = 0
     for j in range(0, step * ny, step):
         for i in range(0, step * nx, step):
+            if not keep(i // step, j // step):
+                continue
             a, b, c, d = key(i, j), key(i + step, j), key(i + step, j + step), key(i, j + step)
             if nodes == 8:
                 shells = [(a, b, c, d, key(i + 1, j), key(i + 2, j + 1), key(i + 1, j + 2), key(i, j + 1))]
@@ -37,80 +40,208 @@ def plate(nx, ny, *, nodes=4, beams_at=(), offset=False, height=lambda x, y: 0.0
             for shell in shells:
                 number += 1
                 (mesh.tris if len(shell) in (3, 6) else mesh.quads)[number] = shell
-    for row in beams_at:
-        line = [key(step * row, j) for j in range(step * ny + 1)]
+    lines = [[key(step * column, j) for j in range(step * ny + 1)] for column in beams_at]
+    lines += [[key(i, step * row) for i in range(step * nx + 1)] for row in rows_at]
+    moved = 0
+    for line in lines:
         if offset:
-            moved = [node + 100000 for node in line]
-            for node, below in zip(moved, line):
-                mesh.nodes[node] = mesh.nodes[below] - (0, 0, 0.2)
-                mesh.couplings[node] = Coupling(node, (below,), (1.0,), (0.0, 0.0, -0.2))
-            line = moved
+            raised = []
+            for node in line:
+                moved += 1
+                raised.append(100000 + moved)
+                mesh.nodes[100000 + moved] = mesh.nodes[node] - (0, 0, 0.2)
+                mesh.couplings[100000 + moved] = Coupling(100000 + moved, (node,), (1.0,), (0.0, 0.0, -0.2))
+            line = raised
         for j in range(0, len(line) - step, step):
             number += 1
             mesh.beams[number] = tuple(line[j:j + step + 1])
     return mesh
 
 
-def pressure(mesh, value=1.0):
-    return [dict.fromkeys(mesh.shells, value)]
+def across_of(mesh, supports=(), loaded=None):
+    """Element -> (elements across, needed) for the loaded elements with too few."""
+
+    directions = [(nodes, np.eye(3)[["xyz".index(n[1]) for n in names if n[0] == "u"]]) for nodes, names in supports]
+    return MeshCheck(mesh, directions).coarse(mesh.shells if loaded is None else loaded)
+
+
+def counts(found):
+    return sorted(set(found.values()))
+
+
+def left_of(mesh, x):
+    return [key for key, nodes in mesh.shells.items() if max(mesh.nodes[n][0] for n in nodes) <= x + 1e-9]
+
+
+def edge_nodes(mesh, axis, *values):
+    return [key for key, point in mesh.nodes.items() if any(abs(point[axis] - v) < 1e-9 for v in values)]
 
 
 @pytest.mark.parametrize("offset", [False, True])
 @pytest.mark.parametrize("nodes", [4, 8, 6])
 def test_the_limit_is_where_it_was_measured(nodes, offset):
     enough = NEEDED[nodes]
-    for across in (1, 2, enough - 2, enough):
+    for across in (1, 2, 3, 5, enough - 1, enough):
         mesh = plate(2 * across, 3 * enough, nodes=nodes, beams_at=(0, across, 2 * across), offset=offset)
-        found = coarse_pressure_fields(mesh, pressure(mesh))
-        if across == enough:
-            assert found == []
+        found = across_of(mesh)
+        if across >= enough:
+            assert found == {}
             continue
-        assert [(field.across, field.needed, field.nodes_per_element) for field in found] == [(across, enough, nodes)] * 2
-        assert sorted(key for field in found for key in field.elements) == sorted(mesh.shells)
+        assert counts(found) == [(across, enough)]
+        assert sorted(found) == sorted(mesh.shells)
 
 
-def test_triangles_count_rows_and_not_elements():
-    mesh = plate(8, 40, beams_at=(0, 8), triangles=True)
-    assert [field.across for field in coarse_pressure_fields(mesh, pressure(mesh))] == [8]
+@pytest.mark.parametrize("nodes", [4, 8, 3, 6])
+def test_five_rows_are_counted_as_five(nodes):
+    size = {3: 4, 4: 4, 6: 6, 8: 8}[nodes]
+    mesh = plate(40, 5, nodes=size if nodes != 3 else 4, triangles=nodes == 3, rows_at=(0, 5))
+    assert counts(across_of(mesh)) == [(5, NEEDED[nodes])]
+
+
+def test_one_shared_eight_node_row_names_only_its_own_need():
+    mesh = plate(40, 6, nodes=8, rows_at=(0, 6))
+    key = next(k for k, v in mesh.quads.items() if abs(mesh.nodes[v[0]][0] - 20) < 1e-9 and mesh.nodes[v[0]][1] == 0)
+    a, b, c, d, ab, bc, cd, da = mesh.quads.pop(key)
+    middle = max(mesh.nodes) + 1
+    mesh.nodes[middle] = (mesh.nodes[a] + mesh.nodes[c]) / 2
+    mesh.tris[key] = (a, b, c, ab, bc, middle)
+    mesh.tris[max(mesh.shells) + 1] = (a, c, d, middle, cd, da)
+    found = across_of(mesh)
+    assert found[key] == (6, 8)  # the column with the two 6-node elements
+    assert set(found.values()) == {(6, 8)} and len(found) < 20
+
+
+def test_the_sentence():
+    text = warning_text(2, 16, 123)
+    assert "down to 2 elements between supporting lines (near element 123), about 16 are needed" in text
+    assert "panel buckling check does not depend on this" in text
+    assert "20 %" not in text and "membrane" not in text
+    assert "down to 1 element between" in warning_text(1, 6, 1)
 
 
 def test_only_plates_under_pressure_are_reported():
     mesh = plate(8, 40, beams_at=(0, 4, 8))
-    assert coarse_pressure_fields(mesh, []) == []
-    assert coarse_pressure_fields(mesh, pressure(mesh, 0.0)) == []
-    left = [key for key, nodes in mesh.quads.items() if max(mesh.nodes[n][0] for n in nodes) <= 4]
-    found = coarse_pressure_fields(mesh, [{}, {left[0]: 5.0}])
-    assert [set(field.elements) for field in found] == [set(left)]
+    assert across_of(mesh, loaded=[]) == {}
+    left = left_of(mesh, 4)
+    assert sorted(across_of(mesh, loaded=left)) == sorted(left)
 
 
 def test_supports_bound_a_plate_only_when_they_hold_it():
     mesh = plate(4, 40)
-    ends = [key for key, point in mesh.nodes.items() if point[0] in (0, 4)]
-    held = lambda **names: [SimpleNamespace(node_ids=ends, dof_constraints=names)]
-    assert len(coarse_pressure_fields(mesh, pressure(mesh), held(**CLAMP))) == 1
-    assert len(coarse_pressure_fields(mesh, pressure(mesh), held(uz=0.0))) == 1
+    ends = edge_nodes(mesh, 0, 0, 4)
+    assert counts(across_of(mesh, [(ends, ALL)])) == [(4, 16)]
+    assert counts(across_of(mesh, [(ends, ("uz",))])) == [(4, 16)]
     # A symmetry line holds the plate only in its own plane; free edges do not hold it.
-    assert coarse_pressure_fields(mesh, pressure(mesh), held(ux=0.0, ry=0.0)) == []
-    assert coarse_pressure_fields(mesh, pressure(mesh)) == []
+    assert across_of(mesh, [(ends, ("ux",))]) == {}
+    assert across_of(mesh) == {}
 
 
-def test_a_fold_bounds_a_field_and_curved_plating_is_left_out():
-    folded = plate(8, 40, height=lambda x, y: abs(x - 4))
-    assert [field.across for field in coarse_pressure_fields(folded, pressure(folded))] == [8, 8]
+@pytest.mark.parametrize("normal", [(1, 1, 1), (1, -2, 0.5), (0, 1, 1)])
+def test_a_clamped_plate_is_found_however_it_is_turned(normal):
+    mesh = plate(4, 40)
+    ends = edge_nodes(mesh, 0, 0, 4)
+    z = np.array(normal, float) / np.linalg.norm(normal)
+    x = np.cross(z, (0.3, 0.1, 1.0))
+    x /= np.linalg.norm(x)
+    turn = np.column_stack((x, np.cross(z, x), z))
+    for key in mesh.nodes:
+        mesh.nodes[key] = turn @ mesh.nodes[key]
+    assert counts(across_of(mesh, [(ends, ALL)])) == [(4, 16)]
+
+
+def test_reversed_windings_do_not_change_the_answer():
+    mesh = plate(8, 40, beams_at=(0, 8))
+    for key in list(mesh.quads)[::2]:
+        mesh.quads[key] = mesh.quads[key][::-1]
+    assert counts(across_of(mesh)) == [(8, 16)]
+
+
+def test_a_fold_is_a_line_but_one_line_is_no_span():
+    fold = lambda x, y: abs(x - 4)
+    assert across_of(plate(8, 40, height=fold)) == {}
+    folded = plate(8, 40, height=fold, beams_at=(0, 8))
+    assert counts(across_of(folded)) == [(4, 16)]
+
+
+def test_curved_plating_is_left_out():
     curved = plate(8, 40, beams_at=(0, 8), height=lambda x, y: 0.05 * (x - 4) ** 2)
-    assert coarse_pressure_fields(curved, pressure(curved)) == []
+    assert across_of(curved) == {}
+    # A cylinder of four facets with 20 degree turns and no beams.
+    mesh = plate(4, 40)
+    angle = np.radians(20.0)
+    radius = 0.5 / np.sin(angle / 2)
+    for key, point in list(mesh.nodes.items()):
+        theta = (point[0] - 2) * angle
+        mesh.nodes[key] = np.array([radius * np.sin(theta), point[1], radius * np.cos(theta)])
+    assert across_of(mesh) == {}
+    assert across_of(mesh, [(edge_nodes(mesh, 1, 0, 40), ALL)]) == {}
 
 
-def test_the_sentence_names_the_worst_field_and_what_is_needed():
-    mesh = plate(6, 40, beams_at=(0, 4, 6))
-    text = coarse_mesh_warning(mesh, pressure(mesh))
-    assert "2 plate fields under pressure with as few as 2 elements between stiffeners" in text
-    assert "about 16 4-node elements" in text
-    fine = plate(16, 40, beams_at=(0, 16))
-    assert coarse_mesh_warning(fine, pressure(fine)) is None
+def test_one_carrying_line_does_not_make_a_span():
+    assert across_of(plate(4, 40, beams_at=(0,))) == {}  # a cantilever with three free edges
+    # A loaded quad that touches a stiffened plate at one corner only.
+    mesh = plate(16, 40, beams_at=(0, 16))
+    corner = 1 + 16 + 40 * 17
+    for key, point in ((9001, (17.0, 40.0, 0.0)), (9002, (17.0, 41.0, 0.0)), (9003, (16.0, 41.0, 0.0))):
+        mesh.nodes[key] = np.array(point)
+    mesh.quads[9999] = (corner, 9001, 9002, 9003)
+    assert across_of(mesh) == {}
 
 
-def strip_project():
+def test_a_narrow_neck_is_not_hidden_by_a_wide_region():
+    # Two elements wide for 40 rows, opening into 18 wide: only the neck is loaded.
+    mesh = plate(18, 80, keep=lambda i, j: j >= 40 or i < 2)
+    sides = [n for n in edge_nodes(mesh, 0, 0, 2) if mesh.nodes[n][1] <= 40]
+    neck = [k for k, v in mesh.quads.items() if max(mesh.nodes[n][1] for n in v) <= 40]
+    found = across_of(mesh, [(sides, ALL)], loaded=neck)
+    assert {found[k] for k in neck if max(mesh.nodes[n][1] for n in mesh.quads[k]) < 40} == {(2, 16)}
+
+
+def test_a_beam_tied_across_elements_splits_the_plate():
+    mesh = plate(24, 40, beams_at=(0, 24))
+    line = []
+    for j in range(41):
+        under = (1 + 4 + j * 25, 1 + 5 + j * 25)
+        mesh.nodes[5000 + j] = np.array([4.5, j, -0.2])
+        mesh.couplings[5000 + j] = Coupling(5000 + j, under, (0.5, 0.5), (0.0, 0.0, -0.2))
+        line.append(5000 + j)
+    for j in range(40):
+        mesh.beams[8000 + j] = (line[j], line[j + 1])
+    narrow = [k for k in left_of(mesh, 4)]
+    found = across_of(mesh, loaded=narrow)
+    assert sorted(found) == sorted(narrow) and counts(found) == [(5, 16)]
+
+
+def test_a_plate_too_long_to_walk_does_not_let_a_longer_span_decide():
+    mesh = plate(60, 10, beams_at=(0,), rows_at=(0, 10))
+    assert counts(across_of(mesh)) == [(10, 16)]
+
+
+def test_time_grows_with_the_mesh_and_not_with_its_square():
+    def separate(count):
+        mesh = Mesh()
+        for i in range(count):
+            base = 4 * i
+            for k, (x, y) in enumerate(((0, 0), (1, 0), (1, 1), (0, 1))):
+                mesh.nodes[base + k + 1] = np.array([2.0 * i + x, y, 0.0])
+            mesh.quads[i + 1] = (base + 1, base + 2, base + 3, base + 4)
+        return mesh, [(list(mesh.nodes), ALL)]
+
+    best = []
+    for count in (8000, 128000):
+        mesh, supports = separate(count)
+        times = []
+        for _ in range(3):
+            start = time.perf_counter()
+            found = across_of(mesh, supports)
+            times.append(time.perf_counter() - start)
+        assert len(found) == count
+        best.append(min(times))
+    assert best[1] < 28 * best[0]  # sixteen times the mesh; the square law measured here before gave far more
+
+
+# ----------------------------------------------------------------------
+def strip_project(pressure=1.0e4, *, system=None):
     """A 6 mm deck strip over two stiffened bays, clamped at its ends, as a user builds it."""
 
     from anyfem import Project, fixed, steel
@@ -133,27 +264,112 @@ def strip_project():
         face = geometry.add_face([
             geometry.add_line(low[i], low[i + 1]), bars[i + 1], geometry.add_line(high[i + 1], high[i]), bars[i]])
         project.assign_plate(face, "plate")
-        project.load_case().add_pressure(project.face(face), 1.0e4)
+        project.load_case().add_pressure(project.face(face), pressure)
+    project.load_case("point").add_point_load(project.point(low[1]), force=(0.0, 0.0, -100.0))
     return project
 
 
 def test_a_solve_warns_and_keeps_its_numbers(monkeypatch):
     from anyfem import solve_linear_static
     from anyfem.post import mesh_check
-    from anyfem.solve.run import solve_linear_static_many
 
     told: list[str] = []
     solution = solve_linear_static(strip_project(), target_size=0.3, progress=told.append)
     warning = solution.info["mesh_warning"]
-    assert "2 plate fields under pressure with as few as 2 elements" in warning
+    assert "down to 2 elements between supporting lines" in warning
     assert told.count("warning: " + warning) == 1
-    batch = solve_linear_static_many(strip_project(), target_size=0.3)
-    assert batch.info["mesh_warning"] == batch.shapes[0].info["mesh_warning"] == warning
-
-    monkeypatch.setattr(mesh_check, "coarse_mesh_warning", lambda *args: None)
+    monkeypatch.setattr(mesh_check.CaseWarnings, "__call__", lambda self, case: None)
     silent = solve_linear_static(strip_project(), target_size=0.3)
     assert "mesh_warning" not in silent.info
     assert np.array_equal(silent.displacements, solution.displacements)
+    loud, quiet = solution.stresses().element_stresses, silent.stresses().element_stresses
+    assert loud.keys() == quiet.keys()
+    for key, values in loud.items():
+        for name, value in values.items():
+            if isinstance(value, np.ndarray):
+                assert np.array_equal(value, quiet[key][name]), (key, name)
+
+@pytest.mark.parametrize("zero", [0.0, (0.0, 0.0, 0.0)])
+def test_a_zero_pressure_is_not_a_load(zero):
+    from anyfesolver import LoadCase as SolverLoadCase
+
+    from anyfem.post.mesh_check import loaded_shells
+
+    case = SolverLoadCase(name="z")
+    case.pressure_loads[7] = zero
+    assert loaded_shells(case) == set()
+
+
+def test_each_case_of_a_batch_tells_only_about_itself_and_it_is_saved():
+    from anyfem import solve_linear_static
+    from anyfem.io.result_artifact import result_artifact_payload
+    from anyfem.solve.run import solve_linear_static_many
+
+    told: list[str] = []
+    batch = solve_linear_static_many(strip_project(), target_size=0.3, progress=told.append)
+    pressed = batch.case("default").info["mesh_warning"]
+    assert "mesh_warning" not in batch.case("point").info
+    assert batch.info["mesh_warning"] == pressed and told.count("warning: " + pressed) == 1
+    summary = result_artifact_payload(batch).summary
+    names = list(batch.case_names)
+    assert summary["case_mesh_warnings"][names.index("default")] == pressed
+    assert summary["case_mesh_warnings"][names.index("point")] is None
+    single = solve_linear_static(strip_project(), target_size=0.3)
+    assert result_artifact_payload(single).summary["mesh_warning"] == single.info["mesh_warning"]
+    quiet = solve_linear_static(strip_project(), target_size=0.3, load_case="point")
+    assert "mesh_warning" not in result_artifact_payload(quiet).summary
+
+
+def test_combinations_and_zero_factors():
+    from anyfem import solve_linear_static
+    from anyfem.model.attributes import Combination
+
+    project = strip_project()
+    project.combinations["with"] = Combination("with", {"default": 1.0, "point": 1.0})
+    project.combinations["without"] = Combination("without", {"default": 0.0, "point": 1.0})
+    assert "mesh_warning" in solve_linear_static(project, target_size=0.3, combination="with").info
+    assert "mesh_warning" not in solve_linear_static(project, target_size=0.3, combination="without").info
+
+
+def test_streamed_and_prepared_solves_warn_per_case():
+    from anyfem.solve import iter_linear_static_batches, prepare_linear_static_evaluator
+
+    told: list[str] = []
+    blocks = list(iter_linear_static_batches(strip_project(), target_size=0.3, batch_size=1,
+                                             load_cases=["point", "default", "default"], progress=told.append))
+    warnings = [warning for block in blocks for warning in block.mesh_warnings]
+    assert warnings[0] is None and "down to 2 elements" in warnings[1] and warnings[2] == warnings[1]
+    assert told.count("warning: " + warnings[1]) == 1
+
+    told.clear()
+    with prepare_linear_static_evaluator(strip_project(), target_size=0.3) as evaluator:
+        blocks = list(evaluator.iter_batches(["point", "default"], progress=told.append))
+    warnings = [warning for block in blocks for warning in block.mesh_warnings]
+    assert warnings[0] is None and "down to 2 elements" in warnings[1]
+    assert told.count("warning: " + warnings[1]) == 1
+
+
+def test_supports_given_in_local_coordinates_hold_the_plate():
+    from anyfem import Project, steel
+    from anyfem.model import CoordinateSystem, Support
+    from anyfem import solve_linear_static
+
+    project = Project(name="local")
+    project.add_material(steel("S355", 0.006))
+    project.add_plate_section("plate", thickness=0.006, material="S355")
+    system = project.add_coordinate_system(CoordinateSystem(name="turned", reference=(1.0, 1.0, 0.0)))
+    geometry = project.geometry
+    points = [geometry.add_point(x, y, 0.0) for x, y in ((0, 0), (1.2, 0), (1.2, 2.4), (0, 2.4))]
+    lines = [geometry.add_line(points[i], points[(i + 1) % 4]) for i in range(4)]
+    face = geometry.add_face(lines)
+    project.assign_plate(face, "plate")
+    for line in (lines[1], lines[3]):
+        project.add_support(Support(name=f"s{line}", ref=project.edge(line),
+                                    constraints=dict.fromkeys(("ux", "uy", "uz", "rx", "ry", "rz"), 0.0),
+                                    coordinate_system_id=system.id))
+    project.load_case().add_pressure(project.face(face), 1.0e3)
+    solution = solve_linear_static(project, target_size=0.3)
+    assert "down to 4 elements" in solution.info["mesh_warning"]
 
 
 def test_a_failed_check_is_told_and_does_not_cost_the_solution(monkeypatch):
@@ -163,7 +379,7 @@ def test_a_failed_check_is_told_and_does_not_cost_the_solution(monkeypatch):
     def broken(*args):
         raise KeyError("lost")
 
-    monkeypatch.setattr(mesh_check, "coarse_mesh_warning", broken)
+    monkeypatch.setattr(mesh_check, "MeshCheck", broken)
     solution = solve_linear_static(strip_project(), target_size=0.3)
     assert "could not be checked" in solution.info["mesh_warning"]
     assert np.abs(solution.displacements).max() > 0.0

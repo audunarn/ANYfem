@@ -480,3 +480,20 @@ def test_surface_envelope_evaluates_in_bounded_chunks():
     report = ws.envelope_report(History(), SimpleNamespace(waterline=[0]))
     assert calls == [64, 64, 23]
     assert report['min_eta_m'] == 0. and report['max_eta_m'] == .15
+
+
+def test_wave_following_pressure_assembled_as_nodal_forces_still_warns_about_a_coarse_mesh(no_bem, tmp_path):
+    """The mesh check sees pressure that never enters ``pressure_loads``."""
+
+    from anyfem import fixed
+    from anyfem.post.mesh_check import CaseWarnings
+    from anyfem.solve import build
+    p, mesh, _ = barge()
+    for face in list(p.geometry.faces):                     # hold the barge's one-element plates
+        p.add_support(fixed(p.face(face)))
+    prepared = prepared_for(p, mesh, tmp_path)
+    owner = ApplyWavePressure(select_prepared_wave_window(prepared)).do(p)
+    case = p.series_children(owner.name)[0]
+    target = build._build_load_case(p, mesh, p.resolve_case(case))
+    assert target.pressure_loads == {}
+    assert 'too coarse for local plate bending stress' in CaseWarnings(p, mesh)(target)

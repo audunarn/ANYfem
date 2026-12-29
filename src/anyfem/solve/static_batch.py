@@ -253,7 +253,8 @@ def iter_linear_static_batches(
     from anyfesolver import iter_linear_batches
     from anyfesolver.control import cancellation_safe_point
     from ..post.results import LinearStaticBatchResult
-    from .run import _resolve_built, _step_reporter
+    from ..post.mesh_check import CaseWarnings
+    from .run import _report, _resolve_built, _step_reporter
 
     cancellation_safe_point(cancellation_token, "static_batch.adapter_start")
     if built is None:
@@ -281,8 +282,12 @@ def iter_linear_static_batches(
         if load_cases is None else load_cases
     )
     labels: dict[int, str] = {}
+    mesh_check = CaseWarnings(project, built.mesh)
+    mesh_warnings: dict[int, str | None] = {}
+    told = False
 
     def records():
+        nonlocal told
         source = None
         try:
             try:
@@ -308,6 +313,14 @@ def iter_linear_static_batches(
                     _checked_cleanup(lambda: context.require_unchanged("load construction"),
                                      "load construction")
                 labels[index] = record.load_case.name
+                mesh_warnings[index] = mesh_check(record.load_case)
+                if mesh_warnings[index] is not None and not told:
+                    told = True
+                    try:
+                        _report(progress, "warning: " + mesh_warnings[index])
+                    finally:
+                        _checked_cleanup(lambda: context.require_unchanged("progress callback"),
+                                         "progress callback")
                 index += 1
                 yield record
         finally:
@@ -340,7 +353,9 @@ def iter_linear_static_batches(
         for block in iterator:
             context.require_unchanged("solver result")
             block_labels = tuple(labels.pop(index) for index in block.input_indices)
-            yield LinearStaticBatchResult(built, block, connections, block_labels, node_dofs)
+            yield LinearStaticBatchResult(
+                built, block, connections, block_labels, node_dofs,
+                tuple(mesh_warnings.pop(index, None) for index in block.input_indices))
             context.require_unchanged("result consumer")
     finally:
         _checked_cleanup(iterator.close, "solver iterator cleanup")

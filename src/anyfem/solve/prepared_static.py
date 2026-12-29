@@ -39,6 +39,7 @@ import numpy as np
 
 from ..model.attributes import LoadCase
 from ..model.project import Project, ProjectError
+from ..post.mesh_check import CaseWarnings
 from . import build as builder
 from .static_batch import (
     StaticLoadRequest,
@@ -473,6 +474,7 @@ class PreparedStaticEvaluator:
         self._owner = owner
         self._provenance = dict(provenance)
         self._prepared_cases = 0
+        self._mesh_check = CaseWarnings(owned.project, owned.mesh)
         self._closed = False
         self._active: list[tuple[Any, Any]] = []
 
@@ -509,6 +511,7 @@ class PreparedStaticEvaluator:
             self._active.clear()
             self._owned = None
             self._context = None
+            self._mesh_check = None
         if failures:
             first = failures[0]
             for error in failures[1:]:
@@ -580,7 +583,7 @@ class PreparedStaticEvaluator:
 
         from anyfesolver.control import cancellation_safe_point
         from ..post.prepared_static import PreparedStaticBlock
-        from .run import _step_reporter
+        from .run import _report, _step_reporter
 
         if self._closed:
             raise ValueError("the prepared static evaluator is closed")
@@ -593,8 +596,11 @@ class PreparedStaticEvaluator:
         )
         labels: dict[int, str] = {}
         evaluator = self
+        mesh_warnings: dict[int, str | None] = {}
+        told = False
 
         def records():
+            nonlocal told
             source = None
             index = 0
             try:
@@ -618,6 +624,12 @@ class PreparedStaticEvaluator:
                     native = getattr(record, "load_case", None)
                     labels[index] = record.case_id if native is None else native.name
                     evaluator._prepared_cases += 1
+                    # A pattern request without a canonical case names no pressed elements.
+                    warning = mesh_warnings[index] = evaluator._mesh_check(
+                        native if native is not None else getattr(record, "canonical_load_case", None))
+                    if warning is not None and not told:
+                        told = True
+                        _report(progress, "warning: " + warning)
                     index += 1
                     yield record
             finally:
@@ -647,6 +659,7 @@ class PreparedStaticEvaluator:
                 yield PreparedStaticBlock(
                     block, self._connections, block_labels, self._node_dofs,
                     self._provenance,
+                    tuple(mesh_warnings.pop(index, None) for index in block.input_indices),
                 )
         finally:
             if iterator is not None:

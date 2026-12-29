@@ -232,7 +232,8 @@ def solve_linear_static(
             ),
             **solver_options,
         )
-    info = {**info, **_coarse_mesh_info(progress, built, (built.load_case,))}
+    if not inertia_relief:
+        info = {**info, **_coarse_mesh_info(progress, built, (built.load_case,))[0]}
     return LinearSolution(
         displacements=displacements, built=built, info=info,
         label="static (inertia relief)" if inertia_relief else "static"
@@ -367,7 +368,9 @@ def solve_linear_static_many(
             ),
             **solver_options,
         )
-    info = {**info, **_coarse_mesh_info(progress, built, solver_cases)}
+    mesh_info, case_warnings = (({}, (None,) * len(solver_cases)) if inertia_relief
+                                else _coarse_mesh_info(progress, built, solver_cases))
+    info = {**info, **mesh_info}
     shapes = []
     case_results = info.get("case_results", ()) if constraint_mode == "nullspace" or inertia_relief else ()
     if inertia_relief:
@@ -383,11 +386,15 @@ def solve_linear_static_many(
         _report_nullspace_diagnostics(progress, [case["solver_info"] for case in case_results])
     for index, (name, solver_case) in enumerate(zip(case_names, solver_cases)):
         case_built = replace(built, load_case=solver_case)
+        # A shape tells only about its own loads, not about the batch's.
+        own = {key: value for key, value in info.items() if key != "mesh_warning"}
+        if case_warnings[index] is not None:
+            own["mesh_warning"] = case_warnings[index]
         shapes.append(
             LinearSolution(
                 displacements=np.asarray(matrix[:, index], dtype=float),
                 built=case_built,
-                info={**info, **({"convergence_info": case_results[index]["solver_info"],
+                info={**own, **({"convergence_info": case_results[index]["solver_info"],
                                 "nullspace_info": case_results[index]["solver_info"].get("nullspace_info", {}),
                                 "case_results": (case_results[index],)} if case_results else {}),
                       **({"inertia_relief": case_results[index]["inertia_relief"], "reactions": {}}
@@ -484,21 +491,22 @@ def _report_inertia_relief(progress: Progress, summaries: Sequence[Mapping[str, 
             f"{max(d['elastic_backward_error'] for d in diagnostics):.3e}")
 
 
-def _coarse_mesh_info(progress: Progress, built: BuiltModel, cases: Sequence[Any]) -> Dict[str, Any]:
-    """Warn once when plates under pressure have too few elements; changes no number."""
+def _coarse_mesh_info(progress: Progress, built: BuiltModel,
+                      cases: Sequence[Any]) -> tuple[Dict[str, Any], tuple[Optional[str], ...]]:
+    """Each case's warning about too few elements under pressure; changes no number.
 
-    from ..post.mesh_check import coarse_mesh_warning
+    Returns the solve's info (the worst case's warning, told once) and one entry
+    per case.
+    """
 
-    try:
-        warning = coarse_mesh_warning(
-            built.mesh, [case.pressure_loads for case in cases], built.fe_model.boundary_conditions
-        )
-    except Exception as exc:  # a failed check must be visible, but not cost the solution
-        warning = f"the mesh could not be checked for local plate stress ({type(exc).__name__}: {exc})"
-    if warning is None:
-        return {}
-    _report(progress, "warning: " + warning)
-    return {"mesh_warning": warning}
+    from ..post.mesh_check import CaseWarnings
+
+    check = CaseWarnings(built.project, built.mesh)
+    warnings = tuple(check(case) for case in cases)
+    if check.worst is None:
+        return {}, warnings
+    _report(progress, "warning: " + check.worst[1])
+    return {"mesh_warning": check.worst[1]}, warnings
 
 
 def _report_nullspace_diagnostics(progress: Progress, cases: Sequence[Mapping[str, Any]]) -> None:
