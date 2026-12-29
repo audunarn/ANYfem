@@ -474,7 +474,7 @@ class PreparedStaticEvaluator:
         self._owner = owner
         self._provenance = dict(provenance)
         self._prepared_cases = 0
-        self._mesh_check = CaseWarnings(owned.project, owned.mesh, owned.held_places)
+        self._mesh_check = CaseWarnings(owned.mesh, owned.quiet_nodes)
         self._closed = False
         self._active: list[tuple[Any, Any]] = []
 
@@ -743,7 +743,7 @@ def _prepare_linear_static_evaluator(
     owned = builder.BuiltModel(
         fe_model=built.fe_model, load_case=None, mesh=owned_mesh,
         project=owned_project, connections=owned_connections,
-        held_places=built.held_places,
+        quiet_nodes=built.quiet_nodes,
     )
     context = _PreparedLoadContext(owned)
     context.capture_geometry_normals()

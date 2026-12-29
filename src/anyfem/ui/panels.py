@@ -6146,11 +6146,8 @@ class ResultsPanel(_AppearancePanel):
                     if "displacement" in keys
                     else "deformation unavailable (undeformed display)"
                 )
-                from ..post.mesh_check import stored_warning
-                mesh_warning = stored_warning(summary, self.app.shape_index)
-                self._summary.configure(
-                    text=f"{text}\n{deformation}" + (f"\nwarning: {mesh_warning}" if mesh_warning else "")
-                )
+                self._summary_parts = (f"{text}\n{deformation}", "")
+                self._show_summary()
                 status = str(summary.get("status", "persisted result"))
                 self._outcome_status.configure(
                     text=status.replace("_", " ").upper(), foreground="#b71c1c" if dataset.identity.get("partial",False) or status.lower() not in {"ok","complete","completed","success","converged"} else "#2e7d32"
@@ -6207,16 +6204,29 @@ class ResultsPanel(_AppearancePanel):
         # Summary refresh must not scan every nodal DOF on the owner thread.
         displacement_text = "Translation statistics load with the requested result field."
         constitutive = self._constitutive_summary(shape)
-        # The displayed shape's own loads decide, not the other shapes of a batch.
-        mesh_warning = (getattr(shape, "info", None) or {}).get("mesh_warning")
-        self._summary.configure(
-            text=(
-                f"{solution.summary()}\n"
-                f"showing {getattr(shape, 'label', 'static')}\n"
-                f"{displacement_text}\n{constitutive}"
-                + (f"\nwarning: {mesh_warning}" if mesh_warning else "")
-            )
-        )
+        self._summary_parts = (f"{solution.summary()}\n", f"{displacement_text}\n{constitutive}")
+        self._show_summary()
+
+    _summary_parts = ("", "")  # what the summary says before and after the displayed shape
+
+    def _show_summary(self) -> None:
+        """The summary with the name and the warning of the displayed shape or saved case.
+
+        Playback calls this per frame: the parts that need a look at the model stay.
+        """
+
+        before, after = self._summary_parts
+        if self.app.solution is None:
+            from ..post.mesh_check import stored_warning
+            dataset = self.app.result_datasets.get(self.app.active_job_id)
+            warning = None if dataset is None else stored_warning(dataset.metadata("summary"), self.app.shape_index)
+            showing = ""
+        else:
+            shape = self.app.current_shape()
+            # The displayed shape's own loads decide, not the other shapes of a batch.
+            warning = (getattr(shape, "info", None) or {}).get("mesh_warning")
+            showing = f"showing {getattr(shape, 'label', 'static')}\n"
+        self._summary.configure(text=before + showing + after + (f"\nwarning: {warning}" if warning else ""))
 
     @staticmethod
     def _constitutive_summary(shape) -> str:
@@ -6400,6 +6410,7 @@ class ResultsPanel(_AppearancePanel):
         if self.app.shape_index < len(values):
             self._shape.set(values[self.app.shape_index])
         self._update_frame_details()
+        self._show_summary()
         if self.app.solution is None:
             self._show()
         else:

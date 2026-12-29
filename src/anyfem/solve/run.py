@@ -501,7 +501,7 @@ def _coarse_mesh_info(progress: Progress, built: BuiltModel,
 
     from ..post.mesh_check import CaseWarnings
 
-    check = CaseWarnings(built.project, built.mesh, built.held_places)
+    check = CaseWarnings(built.mesh, built.quiet_nodes)
     warnings = tuple(check(case) for case in cases)
     if check.worst is None:
         return {}, warnings

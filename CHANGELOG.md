@@ -3,12 +3,13 @@
 ## Unreleased
 
 - Linear static solves (single, batch, prepared and streamed) now warn when the mesh is too coarse for the local plate bending stress under
-  pressure: fewer than 16 3-/4-node, 8 six-node or 6 eight-node elements between supporting lines. One message per result, about the worst
-  place; each load case of a batch only about its own loads. It is shown in the progress log, the Results panel and automation, and saved
-  in the result. No result number changes, and nothing is blocked. The panel buckling check does not depend on it. It speaks only for
-  flat, regular plating between clear supporting lines (beams along the element sides, other plates, folds, supports). Elsewhere it says
-  nothing: plating held only at points or all over, curved or warped plating, strongly distorted elements, unpaired triangles, free edges, elements that a beam crosses. Inertia
-  relief, buckling and nonlinear solves are not checked.
+  pressure: fewer than 16 3-/4-node, 8 six-node or 6 eight-node elements between two supporting lines. One message per result, about the
+  worst place; each load case of a batch only about its own loads. It is shown in the progress log, the Results panel and automation, and
+  saved in the result. No result number changes, and nothing is blocked. The panel buckling check does not depend on it. A supporting line is
+  a stiffener along the element sides, or a place where at least three plates meet. The check says nothing about plating between other lines,
+  such as supports, free edges or a fold between two plates, nor about elements at supports, connections or built-in imperfections, on
+  curved faces, warped or strongly distorted ones, unpaired triangles, or ones that a beam crosses. Inertia relief, buckling and nonlinear
+  solves are not checked.
 - Pin ANYmesher 7dc6a45 (ANYmesher #64, #65). **Some models that Automatic refused now get a mesh**, for instance a 1.8 m pipe through two
   plate walls each way, or a 4 m pipe with a wall each way and a deck through it, both at 0.25 m. When every method refuses, and one of the
   refused meshes misses the limits only because a few neighbouring elements differ too much in size, Automatic can try to move a few of

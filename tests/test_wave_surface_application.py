@@ -482,39 +482,35 @@ def test_surface_envelope_evaluates_in_bounded_chunks():
     assert report['min_eta_m'] == 0. and report['max_eta_m'] == .15
 
 
-def hold_plates_along_their_edges(p, mesh):
-    """For the barge with one element per plate, whose hand-made mesh knows no edges."""
+def told_with_stiffeners(mesh, target):
+    """The warning if a stiffener ran along every side of the plates of the hand-made barge mesh."""
 
-    from anyfem import fixed
-    for number, face in p.geometry.faces.items():
-        element, = mesh.elements_of_face[number]
-        nodes = mesh.quads[element]
-        for side, oriented in enumerate(face.loop):
-            mesh.nodes_of_edge[oriented.edge] = [nodes[side], nodes[(side + 1) % 4]]
-            p.add_support(fixed(p.edge(oriented.edge)))
+    from copy import deepcopy
+    from anyfem.post.mesh_check import CaseWarnings
+    mesh = deepcopy(mesh)
+    for nodes in list(mesh.quads.values()):
+        for side in range(4):
+            mesh.beams[10 ** 6 + len(mesh.beams)] = (nodes[side], nodes[(side + 1) % 4])
+    return CaseWarnings(mesh, ())(target)
 
 
 def test_wave_following_pressure_assembled_as_nodal_forces_still_warns_about_a_coarse_mesh(no_bem, tmp_path):
     """The mesh check sees pressure that never enters ``pressure_loads``."""
 
-    from anyfem.post.mesh_check import CaseWarnings
     from anyfem.solve import build
     p, mesh, _ = barge()
-    hold_plates_along_their_edges(p, mesh)
     prepared = prepared_for(p, mesh, tmp_path)
     owner = ApplyWavePressure(select_prepared_wave_window(prepared)).do(p)
     case = p.series_children(owner.name)[0]
     target = build._build_load_case(p, mesh, p.resolve_case(case))
     assert target.pressure_loads == {}
-    assert 'too coarse for local plate bending stress' in CaseWarnings(p, mesh)(target)
+    assert 'too coarse for local plate bending stress' in told_with_stiffeners(mesh, target)
 
 
 def test_cancelled_wave_following_pressure_does_not_warn(no_bem, tmp_path):
     from anyfesolver import LoadCase as SolverLoadCase
-    from anyfem.post.mesh_check import CaseWarnings
     from anyfem.solve import build
     p, mesh, _ = barge()
-    hold_plates_along_their_edges(p, mesh)
     prepared = prepared_for(p, mesh, tmp_path)
     owner = ApplyWavePressure(select_prepared_wave_window(prepared)).do(p)
     case = p.resolve_case(p.series_children(owner.name)[0])
@@ -522,15 +518,14 @@ def test_cancelled_wave_following_pressure_does_not_warn(no_bem, tmp_path):
     for factor in (1.0, -1.0):
         build._accumulate_case(p, mesh, case, factor, target)
     assert not any(value.any() for value in target.nodal_loads.values())
-    assert CaseWarnings(p, mesh)(target) is None
+    assert told_with_stiffeners(mesh, target) is None
 
 
 def test_a_traction_does_not_revive_a_cancelled_wave_following_pressure(no_bem, tmp_path):
     from anyfesolver import LoadCase as SolverLoadCase
-    from anyfem.post.mesh_check import CaseWarnings, loaded_shells
+    from anyfem.post.mesh_check import loaded_shells
     from anyfem.solve import build
     p, mesh, _ = barge()
-    hold_plates_along_their_edges(p, mesh)
     prepared = prepared_for(p, mesh, tmp_path)
     owner = ApplyWavePressure(select_prepared_wave_window(prepared)).do(p)
     case = p.resolve_case(p.series_children(owner.name)[0])
@@ -541,7 +536,7 @@ def test_a_traction_does_not_revive_a_cancelled_wave_following_pressure(no_bem, 
             build._accumulate_case(p, mesh, case, factor, target)
         for node in mesh.nodes:
             build._add_nodal(target, node, (1., 0., 0.), (0., 0., 0.))
-        return loaded_shells(target), CaseWarnings(p, mesh)(target)
+        return loaded_shells(target), told_with_stiffeners(mesh, target)
     assert told(.1, .2, -.3) == (set(), None)
     pressed, warning = told(1., -.5)
     assert pressed and pressed == told(1.)[0] and 'too coarse' in warning

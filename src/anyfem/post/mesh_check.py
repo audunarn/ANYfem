@@ -10,14 +10,18 @@ The limits were measured on 2026-12-28 with flat plates clamped at all edges, si
 ratio 1 to 4 and thickness 6 to 25 mm: with ``NEEDED`` elements across, the largest
 reported von Mises stress was at most about 20 % below the converged one.
 
-It speaks only for flat, regular plating between clear supporting lines, and is
+It speaks only for flat, regular plating between stiffeners and other plates, and is
 silent everywhere else.  From every cell (a quadrilateral, or two triangles sharing
 their longest edge) it walks both ways in both directions, to a line that carries the
-plate: a beam along the cell sides, another plate, a fold, a support across the plate.
-A walk is given up at a warped, strongly skewed or curved cell, at a cell a beam
-crosses other than along its sides, at an unpaired triangle, and where the walking
-direction bends.  The shorter of the two spans decides, and of two equally long
-spans the one with more elements; if a direction that was given up could be the
+plate: a beam along the cell sides, or a junction where at least three plates meet.
+Supports and folds between two plates do not count as such lines.
+
+A walk is given up at the edge of the plating, a fold, a warped, strongly skewed or
+curved cell, a cell a beam crosses other than along its sides, an unpaired triangle, a
+cell with a ``quiet`` node, and where the walking direction bends.  Quiet are the nodes
+of supports and connections, of curved faces, and those a built-in imperfection moved
+(``BuiltModel.quiet_nodes``).  The shorter of the two spans decides, and of two equally
+long spans the one with more elements; if a direction that was given up could be the
 shorter one, nothing is claimed.
 
 Only linear static solves use this: inertia relief, buckling and nonlinear routes
@@ -27,8 +31,9 @@ do not check the mesh.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from itertools import chain
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable
 
 import numpy as np
 
@@ -37,27 +42,20 @@ NEEDED = {3: 16, 4: 16, 6: 8, 8: 6}
 
 _STEPS = 16  # cells walked from the start cell, each way
 _PLAIN = 2.0  # degrees: the two sides of an edge, or the two halves of a cell, are in one plane
-_CURVED = 10.0  # degrees: from here a turn may be an isolated knuckle; a walk may bend no more
+_CURVED = 10.0  # degrees: a walk may bend no more
 _JUNCTION = 30.0  # degrees between two of the planes that meet at a junction
-_FOLD = 60.0 - 1e-6  # degrees: always a fold (a hexagonal tube of one element a side)
-_OVERLAP = 150.0  # degrees: beyond this the two sides lie on each other, which is no corner
-_HELD = 0.9  # of the direction across the plate that a support must hold
 _ACROSS = np.cos(np.radians(45.0))
 _EQUAL = 1.0 + 1e-6  # spans within this ratio count as equally long
 _LONGER = 1.02  # a direction given up is not the shorter one only when walked this much further
 
 # How a walk goes on from one side of a cell, or how it ended.
-_STEP, _CARRY, _FREE, _UNKNOWN, _BENT = range(5)
+_STEP, _CARRY, _UNKNOWN, _BENT = range(4)
 
 
 class MeshCheck:
-    """The strips of one mesh with one set of supports; ask it per load case.
+    """The strips of one mesh; ask it per load case.  It says nothing at the ``quiet`` nodes."""
 
-    ``supports`` holds, per place that is held, node ids and the global unit
-    directions (one per row, or such rows per node) in which those nodes cannot move.
-    """
-
-    def __init__(self, mesh: Any, supports: Sequence[tuple[Iterable[int], Any]] = ()) -> None:
+    def __init__(self, mesh: Any, quiet: Iterable[int] = ()) -> None:
         shells = mesh.shells
         self.ids = np.array(sorted(shells), dtype=np.int64)
         connectivity = [shells[key] for key in self.ids.tolist()]
@@ -73,20 +71,21 @@ class MeshCheck:
         fourth = np.where(np.isin(kinds, (4, 8)), 3, 2)
         corners = np.searchsorted(node_ids, flat[offset[:, None] + np.column_stack(
             (np.zeros_like(fourth), np.ones_like(fourth), np.full_like(fourth, 2), fourth))])
-        middles, bowed = _middles(node_ids, points, flat, offset, kinds, corners)
-        under, crossed = _beam_lines(mesh, node_ids, points, corners, np.searchsorted(node_ids, flat))
-        held = _Held(supports, node_ids, middles)
-        cells, members = _cells(points, corners, np.isin(kinds, (3, 6)), under, held)
+        placed = np.searchsorted(node_ids, flat)
+        silent = np.isin(node_ids, np.fromiter(quiet, dtype=np.int64))
+        under, crossed = _beam_lines(mesh, node_ids, points, corners, placed)
+        cells, members = _cells(points, corners, np.isin(kinds, (3, 6)), under)
         self.members = members  # per cell: its one or two shells (-1: none)
         table = np.zeros(10, dtype=np.int64)
         for nodes, needed in NEEDED.items():
             table[nodes] = needed
         need = table[kinds[members[:, 0]]]
         second = members[:, 1] >= 0
-        odd = bowed | crossed
+        odd = crossed | _bowed(points, placed, offset, kinds, corners)
+        odd |= np.logical_or.reduceat(silent[placed], offset)
         odd = odd[members[:, 0]] | second & odd[members[:, 1]]
         need[second] = np.maximum(need[second], table[kinds[members[second, 1]]])
-        self.count, self.needed = _strips(points, cells, need, odd, under, held)
+        self.count, self.needed = _strips(points, cells, need, odd, under)
 
     def coarse(self, loaded: Iterable[int]) -> dict[int, tuple[int, int]]:
         """Loaded element -> (elements across, elements needed), only where too few."""
@@ -174,31 +173,36 @@ def _nonzero(loads: Any, rounding: float = 0.0) -> set[int]:
 def _prescribed(noted: dict, mesh: Any, previews: dict) -> set[int]:
     """The elements the bindings name whose corners all keep a force from the prescribed pressures.
 
-    Only these contributions are summed, so other loads cannot bring back a
-    cancelled pressure; histories that give equal and opposite forces cancel.
+    Only these contributions are summed, so other loads cannot bring back a cancelled
+    pressure; histories that give equal and opposite forces cancel.  Pressures on
+    different sets of elements are summed apart, since they also press on shared nodes:
+    an element in more than one such set cannot be told and is left out.
     """
 
-    named: set[int] = set()
-    for binding in noted:
+    scopes: dict[tuple[int, ...], list] = {}
+    for binding, parts in noted.items():
         if binding not in previews:
             try:
-                previews[binding] = tuple(map(int, json.loads(binding).get("preview_element_ids") or ()))
+                named = json.loads(binding).get("preview_element_ids") or ()
+                previews[binding] = tuple(sorted(set(map(int, named))))
             except (AttributeError, TypeError, ValueError):  # it does not say where it presses
                 previews[binding] = ()
-        named.update(previews[binding])
-    if not named:
-        return named
-    parts = [part for some in noted.values() for part in some]
-    nodes, at = np.unique(np.concatenate([ids for ids, _ in parts]), return_inverse=True)
-    vectors = np.concatenate([values for _, values in parts])
-    net = np.zeros((len(nodes), vectors.shape[1]))
-    np.add.at(net, at, vectors)
-    largest = np.zeros(len(nodes))
-    np.maximum.at(largest, at, np.linalg.norm(vectors, axis=1))
-    kept = set(nodes[np.linalg.norm(net, axis=1) > 1e-9 * largest].tolist())
+        if previews[binding]:
+            scopes.setdefault(previews[binding], []).extend(parts)
+    times = Counter(chain.from_iterable(scopes))
     shells = mesh.shells
-    return {key for key in named
-            if key in shells and kept.issuperset(shells[key][:3 if len(shells[key]) in (3, 6) else 4])}
+    pressed: set[int] = set()
+    for scope, parts in scopes.items():
+        nodes, at = np.unique(np.concatenate([ids for ids, _ in parts]), return_inverse=True)
+        vectors = np.concatenate([values for _, values in parts])
+        net = np.zeros((len(nodes), vectors.shape[1]))
+        np.add.at(net, at, vectors)
+        largest = np.zeros(len(nodes))
+        np.maximum.at(largest, at, np.linalg.norm(vectors, axis=1))
+        kept = set(nodes[np.linalg.norm(net, axis=1) > 1e-9 * largest].tolist())
+        pressed.update(key for key in scope if times[key] == 1 and key in shells
+                       and kept.issuperset(shells[key][:3 if len(shells[key]) in (3, 6) else 4]))
+    return pressed
 
 
 def _remains(at: np.ndarray, values: np.ndarray, count: int) -> np.ndarray:
@@ -220,12 +224,13 @@ def stored_warning(summary: Any, index: int) -> str | None:
 class CaseWarnings:
     """The warning of each load case on one model; the strips are built once.
 
-    ``places`` are those the built model's supports hold; without them, the project's.
+    ``quiet`` are the nodes the built model says to keep silent about; None, when it
+    does not know them, keeps silent altogether.
     A failed check is told as text: it never costs the solution.
     """
 
-    def __init__(self, project: Any, mesh: Any, places: Iterable[tuple] | None = None) -> None:
-        self.project, self.mesh, self.places = project, mesh, places
+    def __init__(self, mesh: Any, quiet: Iterable[int] | None) -> None:
+        self.mesh, self.quiet = mesh, quiet
         self._check: MeshCheck | None = None
         self.worst: tuple[float, str] | None = None  # over all cases asked for
         self.previews: dict[str, tuple[int, ...]] = {}
@@ -264,14 +269,12 @@ class CaseWarnings:
     def _tell(self, pressed: Any) -> str | None:
         try:
             loaded = pressed()
-            if not loaded:
+            if not loaded or self.quiet is None:
                 return None
             if loaded is self._last[0] or loaded == self._last[0]:  # a series presses on the same elements case after case
                 return self._last[1]
             if self._check is None:
-                from ..solve.build import support_directions
-
-                self._check = MeshCheck(self.mesh, support_directions(self.project, self.mesh, self.places))
+                self._check = MeshCheck(self.mesh, self.quiet)
             found = self._check.worst(loaded)
             text = None if found is None else warning_text(*found[1:])
             self._last = (frozenset(loaded), text)
@@ -341,7 +344,7 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes):
     key = np.minimum(a, b) * size + np.maximum(a, b)
     ends = points[np.searchsorted(node_ids, np.column_stack((along[first], along[last])))]
     direction = _unit(ends[:, 1] - ends[:, 0])
-    follows = np.isin(key, _side_keys(corners, size))
+    follows = _among(key, np.sort(_side_keys(corners, size), axis=None))
     follows &= np.abs(np.einsum("ij,ij->i", _unit(points[b] - points[a]), direction[beam])) >= _ACROSS
     runs = (sits[first] >= 0) & (sits[last] >= 0)
     runs[beam[~follows]] = False
@@ -361,129 +364,22 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes):
         normal = _normal(points[corners[shared.row]])
         lies = np.abs(np.einsum("ij,ij->i", normal, direction[shared.col])) <= _ACROSS
         crossed[shared.row[(shared.data >= 2) | lies]] = True
-    return np.unique(key[runs[beam]]), crossed
+    return np.sort(key[runs[beam]]), crossed
 
 
-class _Held:
-    """What the supports hold: per node, and per side of a shell within one support."""
+def _bowed(points, nodes, offset, kinds, corners) -> np.ndarray:
+    """The quadratic shells with a middle node out of their plane."""
 
-    def __init__(self, supports: Sequence[tuple[Iterable[int], Any]], node_ids: np.ndarray,
-                 middles: tuple[np.ndarray, np.ndarray]) -> None:
-        self.size, self.groups = len(node_ids), max(len(supports), 1)
-        self.sides, self.middle = middles
-        self.keys = np.empty(0, dtype=np.int64)  # node * groups + support, sorted
-        self.held = np.zeros((0, 3, 3))  # on the translations that support fixes there
-        self.projector = np.zeros((self.size, 3, 3))  # on those that all supports fix at each node
-        if not len(supports):
-            return
-        nodes = [np.fromiter(nodes, dtype=np.int64) for nodes, _ in supports]
-        many = [len(some) for some in nodes]
-        group = np.repeat(np.arange(len(nodes)), many)
-        nodes = np.concatenate(nodes)
-        rows = [np.asarray(directions, dtype=float) for _, directions in supports]
-        fixed = np.empty((len(nodes), 3, 3))
-        start = 0
-        for some, count in zip(rows, many):
-            fixed[start:start + count] = np.swapaxes(some, -1, -2) @ some
-            start += count
-        known = np.isin(nodes, node_ids)
-        at = np.searchsorted(node_ids, nodes[known])
-        self.keys, entry = np.unique(at * self.groups + group[known], return_inverse=True)
-        self.held = np.zeros((len(self.keys), 3, 3))
-        np.add.at(self.held, entry, fixed[known])
-        self.held = _projectors(self.held)
-        np.add.at(self.projector, self.keys // self.groups, self.held)
-        self.projector = _projectors(self.projector)
-
-    def node(self, nodes: np.ndarray, normals: np.ndarray) -> np.ndarray:
-        return np.einsum("ni,nij,nj->n", normals, self.projector[nodes], normals) >= _HELD - 1e-9
-
-    def _by(self, group: np.ndarray, nodes: np.ndarray, normals: np.ndarray) -> np.ndarray:
-        """Whether that support holds each node across the plate."""
-
-        key = nodes * self.groups + group
-        at = np.minimum(np.searchsorted(self.keys, key), len(self.keys) - 1)
-        across = np.einsum("ni,nij,nj->n", normals, self.held[at], normals)
-        return (self.keys[at] == key) & (across >= _HELD - 1e-9)
-
-    def whole(self, cells: np.ndarray, normals: np.ndarray) -> np.ndarray:
-        """Whether one support holds all corners of each cell across the plate: it does not bend."""
-
-        held = np.zeros(len(cells), dtype=bool)
-        start = np.searchsorted(self.keys, cells[:, 0] * self.groups)
-        supports = np.searchsorted(self.keys, (cells[:, 0] + 1) * self.groups) - start
-        for number in range(supports.max(initial=0)):
-            row = np.flatnonzero((supports > number) & ~held)
-            group = self.keys[start[row] + number] % self.groups
-            for corner in range(cells.shape[1]):
-                fine = self._by(group, cells[row, corner], normals[row])
-                row, group = row[fine], group[fine]
-            held[row] = True
-        return held
-
-    def edge(self, first: np.ndarray, second: np.ndarray, normals: np.ndarray) -> np.ndarray:
-        """Whether one support holds each edge across the plate at all of its nodes.
-
-        Two supports that each hold one end, such as posts, do not hold what is between.
-        """
-
-        held = np.zeros(len(first), dtype=bool)
-        start = np.searchsorted(self.keys, first * self.groups)
-        supports = np.searchsorted(self.keys, (first + 1) * self.groups) - start
-        side = np.minimum(first, second) * self.size + np.maximum(first, second)
-        at = np.searchsorted(self.sides, side, side="left")
-        many = np.searchsorted(self.sides, side, side="right") - at
-        for number in range(supports.max(initial=0)):
-            edge = np.flatnonzero((supports > number) & ~held)
-            group = self.keys[start[edge] + number] % self.groups
-            whole = self._by(group, first[edge], normals[edge]) & self._by(group, second[edge], normals[edge])
-            edge, group = edge[whole], group[whole]
-            for step in range(many[edge].max(initial=0)):  # shells that meet there may have separate middle nodes
-                more = many[edge] > step
-                fine = ~more
-                fine[more] = self._by(group[more], self.middle[at[edge[more]] + step], normals[edge[more]])
-                edge, group = edge[fine], group[fine]
-            held[edge] = True
-        return held
-
-
-def _projectors(total: np.ndarray) -> np.ndarray:
-    """The projectors on the ranges of these sums of projectors."""
-
-    # Supports along global axes are already projectors once clipped; only others need the eigenvectors.
-    diagonal = np.einsum("nii->ni", total)
-    mixed = np.abs(total).sum(axis=(1, 2)) - np.abs(diagonal).sum(axis=1) > 0.0
-    diagonal[~mixed] = diagonal[~mixed] > 0.0
-    some = np.flatnonzero(mixed)
-    if len(some):
-        values, vectors = np.linalg.eigh(total[some])
-        keep = vectors * (values > 1e-9)[:, None, :]
-        total[some] = keep @ np.swapaxes(keep, 1, 2)
-    return total
-
-
-def _middles(node_ids, points, flat, offset, kinds, corners):
-    """Side keys of the quadratic shells, sorted, with every distinct middle node of each,
-    and the shells a middle node lies out of the plane of."""
-
-    size = len(node_ids)
-    pairs = [np.empty((0, 2), dtype=np.int64)]
     bowed = np.zeros(len(kinds), dtype=bool)
-    for nodes, sides in ((6, 3), (8, 4)):
-        row = np.flatnonzero(kinds == nodes)
+    for number, sides in ((6, 3), (8, 4)):
+        row = np.flatnonzero(kinds == number)
         for side in range(sides):
             first, second = corners[row, side], corners[row, (side + 1) % sides]
-            middle = np.searchsorted(node_ids, flat[offset[row] + sides + side])
-            pairs.append(np.column_stack(
-                (np.minimum(first, second) * size + np.maximum(first, second), middle)))
+            middle = nodes[offset[row] + sides + side]
             rise = np.einsum("ij,ij->i", points[middle] - points[first], _normal(points[corners[row]]))
             half = np.linalg.norm(points[second] - points[first], axis=1) / 2
             bowed[row] |= np.abs(rise) > np.tan(np.radians(_PLAIN)) * half
-    pairs = np.concatenate(pairs)
-    pairs = pairs[np.lexsort((pairs[:, 1], pairs[:, 0]))]
-    new = np.ones(len(pairs), dtype=bool)
-    new[1:] = (pairs[1:] != pairs[:-1]).any(axis=1)
-    return (pairs[new, 0], pairs[new, 1]), bowed
+    return bowed
 
 
 def _unit(vectors: np.ndarray) -> np.ndarray:
@@ -512,6 +408,14 @@ def _normal(xyz: np.ndarray) -> np.ndarray:
     return _unit(np.cross(xyz[:, 2] - xyz[:, 0], xyz[:, 3] - xyz[:, 1]))
 
 
+def _among(keys, some) -> np.ndarray:
+    """``np.isin`` for sorted ``some``; its hashing is slow for the regular side keys."""
+
+    if not len(some):
+        return np.zeros(len(keys), dtype=bool)
+    return some[np.minimum(np.searchsorted(some, keys), len(some) - 1)] == keys
+
+
 def _side_keys(corners, size) -> np.ndarray:
     """The four side keys per shell or cell (-1: no side; a triangle repeats its third corner)."""
 
@@ -519,7 +423,7 @@ def _side_keys(corners, size) -> np.ndarray:
     return np.where(corners != after, np.minimum(corners, after) * size + np.maximum(corners, after), -1)
 
 
-def _cells(points, corners, triangle, under, held):
+def _cells(points, corners, triangle, under):
     """Corner nodes and shells (-1: no second one) of every cell."""
 
     shells = len(corners)
@@ -543,12 +447,8 @@ def _cells(points, corners, triangle, under, held):
         a, ea, b, eb = row[match], local[match], row[match + 1], local[match + 1]
         u, v = first[a, ea], second[a, ea]
         centre = points[corners[tri]][:, :3].mean(axis=1)
-        normal = _unit(np.cross(points[v] - points[u], centre[a] - points[u]))
         fine = _turn(points, u, v, centre[a], centre[b]) < _PLAIN
-        fine &= ~np.isin(key[a, ea], under)
-        # Held at both ends is a support along it, but not where it cuts the corner of two held sides.
-        apex = np.roll(corners[tri][:, :3], 1, axis=1)  # opposite each local edge
-        fine &= ~held.edge(u, v, normal) | held.node(apex[a, ea], normal) | held.node(apex[b, eb], normal)
+        fine &= ~_among(key[a, ea], under)
         a, ea, b, eb = a[fine], ea[fine], b[fine], eb[fine]
         # Equal longest edges give a triangle several candidates: mutual first choices pair.
         taken = np.zeros(len(tri), dtype=bool)
@@ -583,7 +483,7 @@ def _cells(points, corners, triangle, under, held):
     return cells, members
 
 
-def _strips(points, cells, need, odd, under, held):
+def _strips(points, cells, need, odd, under):
     """Per cell, elements across the deciding span (0: none) and elements needed."""
 
     number = len(cells)
@@ -594,7 +494,6 @@ def _strips(points, cells, need, odd, under, held):
     edge[slot] = edge_of
     order = slot[np.argsort(edge_of, kind="stable")]
     start = np.concatenate(([0], np.cumsum(count)[:-1]))
-    ends = np.column_stack((edges // len(points), edges % len(points)))
 
     # Flat cells: both ways of halving them give two halves in one plane (never so for a triangle).
     xyz = points[cells]
@@ -614,7 +513,8 @@ def _strips(points, cells, need, odd, under, held):
     twin = np.full(4 * number, -1, dtype=np.int64)
     twin[one_slot], twin[two_slot] = two_slot, one_slot
     turn = np.zeros(len(edges))
-    turn[two] = _turn(points, ends[two, 0], ends[two, 1], centre[one_slot // 4], centre[two_slot // 4])
+    turn[two] = _turn(points, edges[two] // len(points), edges[two] % len(points),
+                      centre[one_slot // 4], centre[two_slot // 4])
 
     # Plates that meet at a junction, compared with the first of them.
     lead = normal[order[start] // 4]
@@ -628,27 +528,16 @@ def _strips(points, cells, need, odd, under, held):
     shared = twin >= 0
     degrees = np.where(shared, turn[edge], 0.0)
     action[shared & (degrees < _PLAIN)] = _STEP
-    action[shared & (degrees >= _FOLD) & (degrees <= _OVERLAP)] = _CARRY
-    # A knuckle carries when the next sides of both neighbours turn less than half as much.
-    facing = np.arange(4 * number) ^ 2
-    next_turn = np.where(times[facing] == 2, degrees[facing], 0.0)
-    next_turn[np.repeat(~flat, 4)] = np.inf
-    knuckle = np.flatnonzero(shared & (degrees >= _CURVED) & (degrees < _FOLD))
-    alone = (next_turn[knuckle] < degrees[knuckle] / 2) & (next_turn[twin[knuckle]] < degrees[knuckle] / 2)
-    action[knuckle[alone]] = _CARRY
     action[(times > 2) & (apart[edge] >= _JUNCTION)] = _CARRY
-    # A warped cell has no plane to fold or meet at an angle.
+    # A warped cell has no plane to meet others at an angle.
     warped = ~flat & (cells[:, 2] != cells[:, 3])
     action[(np.bincount(edge_of, warped[slot // 4], len(edges)) > 0)[edge]] = _UNKNOWN
-    action[times == 1] = _FREE
-    supported = held.edge(ends[edge[slot], 0], ends[edge[slot], 1], normal[slot // 4])
-    action[slot[supported]] = _CARRY
-    action[np.isin(keys, under)] = _CARRY
+    action[_among(keys, under)] = _CARRY
     clean &= ~(shared & (degrees >= _PLAIN) & (action != _CARRY)).reshape(number, 4).any(axis=1)
     over = np.flatnonzero(action == _STEP)
     action[over[~clean[twin[over] // 4]]] = _UNKNOWN
 
-    end, steps, last, most = _walk(action, facing[twin], clean, out.reshape(-1, 3), normal, need)
+    end, steps, last, most = _walk(action, twin ^ 2, clean, out.reshape(-1, 3), normal, need)
 
     # The two directions of each cell: sides 0 and 2, sides 1 and 3.
     across = 1 + steps[:, :2] + steps[:, 2:]
@@ -659,14 +548,13 @@ def _strips(points, cells, need, odd, under, held):
     width = (np.linalg.norm(np.cross(way, rim[last[:, :2]]), axis=2)
              + np.linalg.norm(np.cross(way, rim[last[:, 2:]]), axis=2)) / 2
     span = (end[:, :2] == _CARRY) & (end[:, 2:] == _CARRY)
-    settled = span | (end[:, :2] == _FREE) | (end[:, 2:] == _FREE)
     # A direction that was given up may be the shorter one, unless it was already walked further.
-    usable = span & (settled | (width > _LONGER * width[:, ::-1]))[:, ::-1]
+    usable = span & (span | (width > _LONGER * width[:, ::-1]))[:, ::-1]
     rank = np.where(usable, width, np.inf)
     equal = usable.all(axis=1) & (width.max(axis=1) <= _EQUAL * width.min(axis=1))
     pick = np.where(equal, np.argmax(across, axis=1), np.argmin(rank, axis=1))
     rows = np.arange(number)
-    decides = usable[rows, pick] & clean & ~(end == _BENT).any(axis=1) & ~held.whole(cells, normal)
+    decides = usable[rows, pick] & clean & ~(end == _BENT).any(axis=1)
     return np.where(decides, across[rows, pick], 0), needed[rows, pick]
 
 

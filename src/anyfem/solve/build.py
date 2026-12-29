@@ -17,10 +17,11 @@ import weakref
 from dataclasses import dataclass, field, replace
 from itertools import islice, permutations
 import warnings
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 import anyfesolver
 import numpy as np
+from anygeometry import Plane
 from anygeometry.entities import EntityRef
 from anyloads import LoadError
 from anyfesolver import (
@@ -82,9 +83,9 @@ class BuiltModel:
     # it as the build element map (stored format /2): the mesh store keeps no
     # face order, so it cannot be recovered after the build.
     shell_faces: Optional[Dict[int, int]] = field(default=None, compare=False, repr=False)
-    # Per line or face its supports hold, as built (:func:`_held_places`): the
+    # Where the coarse-mesh check says nothing (:func:`_quiet_nodes`), as built: the
     # project may be edited before a later solve.  None: not recorded.
-    held_places: Optional[tuple] = field(default=None, compare=False, repr=False)
+    quiet_nodes: Optional[frozenset] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         policy = getattr(self.project, "shell_formulation_policy", None)
@@ -160,7 +161,7 @@ def build_fe_model(
     shell_faces = _add_shells(project, mesh, fe_model)
     _add_beams(project, mesh, fe_model)
     _add_couplings(project, mesh, fe_model)
-    places = _add_supports(project, mesh, fe_model)
+    held = _add_supports(project, mesh, fe_model)
     connections = _add_connections(project, mesh, fe_model)
     _add_masses(project, mesh, fe_model)
     _add_turbine_masses(project, fe_model)
@@ -169,6 +170,7 @@ def build_fe_model(
     # applied to the finished model before anything is assembled from it.
     if apply_imperfections and project.imperfections:
         fe_model = _apply_imperfections(project, mesh, fe_model)
+    quiet = _quiet_nodes(project, mesh, fe_model, held, connections, shell_faces)
 
     if combination is not None:
         cases = _build_combination(project, mesh, fe_model, combination)
@@ -180,7 +182,7 @@ def build_fe_model(
             combination=combination,
             connections=connections,
             shell_faces=shell_faces,
-            held_places=places,
+            quiet_nodes=quiet,
         )
 
     # A load-free build is used for deck handoff, neutral-mesh inspection, and
@@ -222,7 +224,7 @@ def build_fe_model(
         project=project,
         connections=connections,
         shell_faces=shell_faces,
-        held_places=places,
+        quiet_nodes=quiet,
     )
 
 
@@ -865,24 +867,29 @@ def _implied_zero_clamp_nodes(project: Project, mesh: Mesh) -> set[int]:
     return implied
 
 
-def _add_supports(project: Project, mesh: Mesh, fe_model: FEModel) -> tuple:
-    """Add the supports; returns the lines and faces they hold (:func:`_held_places`)."""
+def _add_supports(project: Project, mesh: Mesh, fe_model: FEModel) -> set[int]:
+    """Add the supports; returns the nodes they are on."""
 
-    places: list[tuple] = []
+    held: set[int] = set()
     implied_zero = _implied_zero_clamp_nodes(project, mesh)
     for support in project.supports:
         targets = _attribute_targets(project, support.region, support.ref)
         # A restraint holds a physical location, so it reaches the offset
         # stiffener nodes as well as the plating.
-        nodes_of = [_nodes_on_target(mesh, target, constrained=True) for target in targets]
-        node_ids = sorted({node_id for nodes in nodes_of for node_id in nodes})
+        node_ids = sorted(
+            {
+                node_id
+                for target in targets
+                for node_id in _nodes_on_target(mesh, target, constrained=True)
+            }
+        )
         if not node_ids:
             raise ProjectError(
                 f"support {support.name!r} has an empty or unresolved scope in "
                 "the active mesh"
             )
         system = _coordinate_system(project, support.coordinate_system_id)
-        places.extend(_held_places(support, system, targets, nodes_of))
+        held.update(node_ids)
         if system.id == "global":
             if all(value == 0. for value in support.constraints.values()):
                 node_ids = [node for node in node_ids if node not in implied_zero]
@@ -926,48 +933,51 @@ def _add_supports(project: Project, mesh: Mesh, fe_model: FEModel) -> tuple:
                         source_id=f"{support.id}:{node_id}:{name}",
                         dependent_dof=dofs[offset + pivot],
                     )
-    return tuple(places)
+    return held
 
 
-def _held_places(support: Any, system: Any, targets: Iterable[Any], nodes_of: Iterable[Sequence[int]]) -> Iterator[tuple]:
-    """(nodes, fixed axes, coordinate system) of each line or face a support holds against translation.
+def _is_flat(geometry: Any, face_id: int) -> bool:
+    """Whether the points of a face lie in one plane, to a thousandth of its width.
 
-    Each place apart and without single points: held places near each other are no
-    supporting line together.
+    The face decides and not its mesh: one element per facet of a cylinder is flat.
     """
 
-    axes = tuple("xyz".index(name[1]) for name in support.constraints if name.startswith("u"))
-    if axes:
-        for target, nodes in zip(targets, nodes_of):
-            if len(nodes) and getattr(target, "kind", None) not in ("vertex", "node"):
-                yield tuple(sorted(set(nodes))), axes, system
+    if isinstance(geometry.faces[face_id].surface, Plane):
+        return True
+    at = (0.0, 0.13, 0.31, 0.5, 0.69, 0.87, 1.0)
+    try:
+        points = geometry.evaluate_face_many(face_id, [(u, v) for u in at for v in at])
+    except Exception:  # a face that cannot be asked, such as one with special trims
+        return False
+    size = np.ptp((points - points.mean(axis=0)) @ np.linalg.svd(points - points.mean(axis=0))[2].T, axis=0)
+    return bool(size[2] <= 1.0e-3 * size[1])
 
 
-def support_directions(project: Project, mesh: Mesh,
-                       places: Iterable[tuple] | None = None) -> list[tuple[Sequence[int], np.ndarray]]:
-    """Per line or face that is held, its nodes and the global directions (rows) they cannot move in.
+def _quiet_nodes(project: Project, mesh: Mesh, fe_model: FEModel, held: Iterable[int],
+                 connections: Mapping[str, Any], shell_faces: Mapping[int, int]) -> Optional[frozenset]:
+    """The nodes beside which the coarse-mesh check says nothing (``post.mesh_check``).
 
-    The rows are per node where the frame differs from node to node.  ``places`` are
-    those of a built model (``BuiltModel.held_places``); without them, the project's.
+    Those of supports and connections, of faces that are not flat, and those that an
+    imperfection moved.  None if they cannot be told: finding them never stops a build.
     """
 
-    if places is None:
-        places = []
-        for support in project.supports:
-            targets = _attribute_targets(project, support.region, support.ref)
-            places.extend(_held_places(
-                support, _coordinate_system(project, support.coordinate_system_id), targets,
-                [_nodes_on_target(mesh, target, constrained=True) for target in targets]))
-    found: list[tuple[Sequence[int], np.ndarray]] = []
-    for nodes, axes, system in places:
-        axes = list(axes)
-        if system.id == "global":
-            rows = np.eye(3)[axes]
-        else:
-            bases = system.bases_at([mesh.nodes[node_id] for node_id in nodes])
-            rows = np.swapaxes(bases[:, :, axes], 1, 2)
-        found.append((nodes, rows))
-    return found
+    try:
+        quiet = set(map(int, held))
+        for connection in connections.values():
+            quiet.update(map(int, connection.node_ids))
+        curved = {key for key in project.geometry.faces if not _is_flat(project.geometry, key)}
+        if curved:
+            shells = mesh.shells
+            for element_id, face_id in shell_faces.items():
+                if face_id in curved:
+                    quiet.update(shells[element_id])
+        if project.imperfections:
+            solved = fe_model.mesh.nodes
+            quiet.update(key for key, point in mesh.nodes.items()
+                         if np.abs(solved[key].coords() - point).max() > 1.0e-9)
+        return frozenset(quiet)
+    except Exception:
+        return None
 
 
 # ----------------------------------------------------------------------

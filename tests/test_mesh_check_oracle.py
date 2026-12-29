@@ -1,4 +1,4 @@
-"""The coarse-mesh check against counts taken from the line positions a deck was made from.
+"""The coarse-mesh check against counts taken from the beam positions a deck was made from.
 
 Nothing here uses the check's own geometry: a random rectangular deck knows between
 which lines each of its elements lies.  A clean deck must give exactly those counts; a
@@ -37,7 +37,7 @@ class Deck:
             kind = [str(rng.choice(["beam", "clamp", "free"], p=[0.45, 0.35, 0.2])) for _ in range(2)]
             self.edges.append(kind)
             stations = np.concatenate(([0], np.cumsum(cells)))
-            keep = [kind[0] != "free"] + [True] * (len(stations) - 2) + [kind[1] != "free"]
+            keep = [kind[0] == "beam"] + [True] * (len(stations) - 2) + [kind[1] == "beam"]
             self.lines.append(stations[np.array(keep)])
         self.shape = tuple(len(at) - 1 for at in self.at)
         self.point = {}  # (2 i, 2 j) -> plane position; odd ones are middle nodes
@@ -53,16 +53,26 @@ class Deck:
         return (at[index // 2] + at[(index + 1) // 2]) / 2
 
     def expected(self, cell):
-        """(elements across, needed) of the span that decides at a cell, or None."""
+        """(elements across, needed) of the span that decides at a cell, or None.
 
-        spans = []
+        A cell on a clamped edge is silent, and a way across ends there as at the edge of
+        the deck: such a direction is only known not to be shorter than what was seen.
+        """
+
+        spans, seen = [], []
         for axis in range(2):
-            lines, index = self.lines[axis], cell[axis]
-            below, above = lines[lines <= index], lines[lines > index]
-            if len(below) and len(above):
-                width = self.at[axis][above[0]] - self.at[axis][below[-1]]
-                spans.append((width, int(above[0] - below[-1])))
-        if not spans:
+            index, last = cell[axis], self.shape[axis]
+            first = 1 if self.edges[axis][0] == "clamp" else 0  # the cells that may speak
+            last -= self.edges[axis][1] == "clamp"
+            if not first <= index < last:
+                return None
+            below = [line for line in self.lines[axis].tolist() if first <= line <= index]
+            above = [line for line in self.lines[axis].tolist() if index < line <= last]
+            low, high = max(below, default=first), min(above, default=last)
+            seen.append(self.at[axis][high] - self.at[axis][low])
+            if below and above:
+                spans.append((seen[-1], high - low))
+        if not spans or len(spans) == 1 and max(seen) <= 1.02 * spans[0][0]:
             return None
         spans.sort()
         nearly = [count for width, count in spans if width <= (1.0 + 1e-6) * spans[0][0]]
@@ -78,9 +88,12 @@ class Deck:
                 self.point[corners[k]] = self.point[corners[k]] + (0, 0, rng.uniform(-1, 1) * self.size)
         elif kind == "shifted":
             amount = rng.uniform(0.05, 0.45)
+            # Where the silent cells begin stays, as the lines do: ``expected`` measures from there.
+            still = [set(lines.tolist()) | {end for end, kind in zip((1, size - 1), edges) if kind == "clamp"}
+                     for lines, edges, size in zip(self.lines, self.edges, self.shape)]
             for i, j in corners:
                 for axis, index in enumerate((i // 2, j // 2)):
-                    if 0 < index < self.shape[axis] and index not in self.lines[axis]:
+                    if 0 < index < self.shape[axis] and index not in still[axis]:
                         move = np.zeros(3)
                         move[axis] = rng.uniform(-amount, amount) * np.diff(self.at[axis])[index - 1:index + 1].min()
                         self.point[i, j] = self.point[i, j] + move
@@ -145,11 +158,11 @@ class Deck:
         clamped = []
         number, extra = 10 ** 6, 10 ** 6
         for axis in range(2):
-            for line in self.lines[axis].tolist():
+            clamps = [end for end, kind in zip((0, self.shape[axis]), self.edges[axis]) if kind == "clamp"]
+            for line in self.lines[axis].tolist() + clamps:
                 nodes = [ids[(2 * line, k) if axis == 0 else (k, 2 * line)]
                          for k in range(0, 2 * self.shape[1 - axis] + 1, 1 if middle else 2)]
-                end = {0: 0, self.shape[axis]: 1}.get(line)
-                if end is not None and self.edges[axis][end] == "clamp":
+                if line in clamps:
                     clamped += nodes
                     continue
                 if rng.random() < 0.5:  # an offset beam, coupled node to node
@@ -176,15 +189,15 @@ class Deck:
                 made.append(extra)
             number += 1
             mesh.beams[number] = tuple(made)
-        return mesh, [(clamped, np.eye(3))] if clamped else []
+        return mesh, clamped
 
 
 def _found(deck):
-    mesh, supports = deck.build()
+    mesh, clamped = deck.build()
     # Some rows of elements carry no pressure.
     dry = set(np.flatnonzero(deck.rng.random(deck.shape[1]) < 0.2).tolist())
     loaded = [key for key, cell in deck.cell_of.items() if cell[1] not in dry]
-    return loaded, MeshCheck(mesh, supports).coarse(loaded)
+    return loaded, MeshCheck(mesh, clamped).coarse(loaded)
 
 
 @pytest.mark.parametrize("block", range(4))
