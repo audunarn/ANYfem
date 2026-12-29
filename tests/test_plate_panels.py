@@ -690,8 +690,11 @@ def test_no_plate_is_ready_where_a_freely_curved_one_can_bulge_through_it(monkey
     supported(p, tuple((x / 4 - .5, y / 2 - .5, z) for x, y, z in DECK)); beam(p, (20, 0, 0), (21, 0, 0))
     if not with_survey:                                                     # a plan does not say what it may have missed
         monkeypatch.setattr(anygeometry, "survey_intersections", lambda *_a, **_o: (_ for _ in ()).throw(anygeometry.GeometryError("mode")))
-    found = geometry_intersections(p).panels
-    assert of(found, near) and all(panel.status == "unclear" for panel in of(found, near))
+    drawn = geometry_intersections(p); found = drawn.panels
+    if with_survey:
+        assert of(found, near) and all(panel.status == "unclear" for panel in of(found, near))
+    else:                                                                   # the planner finds the bulge and refuses, so there is nothing to divide
+        assert found is None and "meets the interior of the curved" in drawn.refusal and "could not be calculated" in drawn.note
 
 
 def test_no_plate_with_an_approximate_crossing_is_ready(monkeypatch):

@@ -164,6 +164,22 @@ def test_a_flat_plate_gives_the_same_direction_to_the_last_bit(kind, far):
         assert np.array_equal(_web(project, edge), expected / float(np.linalg.norm(expected)))
 
 
+@pytest.mark.parametrize("bow, twist", ((0., 0.), (0., .001), (0., .1), (.1, 0.), (.5, 0.)))
+@pytest.mark.parametrize("corner", ((1., 1.), (.8, 1.3), (1.4, .7), (4., 4.)))
+def test_beams_stay_on_one_side_of_a_plate_with_a_curved_edge_or_an_inward_corner(corner, bow, twist):
+    """The local coordinates of such a plate can fold near the corner, and its normal there turns over although the plate does not."""
+    project = _project(offset_mode="automatic")
+    g = project.geometry
+    a, b, c, d = (g.add_point(*at) for at in ((0., 0., 0.), (4., 0., 0.), (*corner, twist), (0., 4., 0.)))
+    edges = [g.add_arc(a, g.add_point(2., -.2, bow), b), g.add_line(b, c), g.add_line(c, d), g.add_line(d, a)]
+    face = g.add_face(edges)
+    project.assign_plate(face, "skin")
+    middle = g.face_normal(face, .5, .5)
+    for edge in edges:
+        assert float(_web(project, edge) @ middle) > .5
+        assert float(np.array(project.beam_offset_vector(edge)) @ middle) > .08
+
+
 def test_the_edge_of_a_nurbs_plate_cut_by_a_plane_gives_the_direction_there():
     """The edge is defined by the plane and the surface, and knows its place on the surface."""
     w = math.cos(math.pi / 4)

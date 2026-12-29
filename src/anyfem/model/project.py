@@ -25,7 +25,8 @@ from anygeometry.curves import Straight
 from anygeometry.entities import EntityRef
 from anygeometry.errors import GeometryError
 from anygeometry.model import GeometryModel
-from anygeometry.surfaces import Cone
+from anygeometry.oriented_normals import flat_face_normal, oriented_face_normal
+from anygeometry.surfaces import Cone, CoonsSurface, RuledSurface
 
 from ..mesh.mapped import ELEMENT_ORDERS, Mesh, generate_mesh as generate_mapped_mesh
 from ..mesh_numbering import MeshNumbering
@@ -112,41 +113,17 @@ def _middle_on_support(curve: Any, surface: Any) -> tuple[float, float] | None:
     return float(u), float(v)
 
 
-def _is_flat(geometry: Any, face: Any, surface: Any) -> bool:
-    """Whether all points that define a plate's surface lie in one plane, up to their rounding, so that the surface does too.
-
-    Answers for a plane, a NURBS or ruled surface, and one spanned by given boundaries or by straight plate edges. False for the rest.
-    """
-
-    if type(surface).__name__ == "Plane":
-        return True
-    spanned = type(surface).__name__ == "CoonsSurface"
-    if surface is None or spanned and surface.bottom is None:
-        edges = [geometry.edges[item.edge] for item in face.loop]
-        if any(type(edge.curve) is not Straight for edge in edges):
-            return False
-        controls = [geometry.vertices[edge.start].position for edge in edges] + [geometry.vertices[edge.end].position for edge in edges]
-    elif spanned:
-        controls = np.vstack((surface.bottom, surface.right, surface.top, surface.left))
-    elif getattr(surface, "controls", None) is not None:
-        controls = surface.controls
-    elif hasattr(surface, "first_boundary"):
-        controls = (surface.first_boundary, surface.second_boundary)
-    else:
-        return False
-    given = np.asarray(controls, dtype=float).reshape(-1, 3)
-    points = given - given.mean(axis=0)
-    _u, sizes, directions = np.linalg.svd(points, full_matrices=False)
-    rounding = 1.0e-12 * sizes[0] + 8. * np.finfo(float).eps * float(np.max(np.abs(given)))
-    return bool(sizes[1] > rounding and np.max(np.abs(points @ directions[2])) <= rounding)
-
-
 def has_curved_plate_or_line(geometry: Any, lines: Any) -> bool:
     """Whether one of the lines is not straight, or any plate of the model is not known to be flat."""
 
+    def curved(face_id: int) -> bool:
+        try:
+            return flat_face_normal(geometry, face_id) is None
+        except GeometryError:           # a plate without a normal, for which no beam ever got a direction
+            return False
+
     return (any(type(geometry.edges[int(edge)].curve) is not Straight for edge in lines if int(edge) in geometry.edges)
-            or any(not _is_flat(geometry, face, face.parameterization if face.parameterization is not None else face.surface)
-                   for face in geometry.faces.values()))
+            or any(curved(face_id) for face_id in geometry.faces))
 
 
 class ProjectError(ValueError):
@@ -1667,9 +1644,10 @@ class Project:
         geometry = self.geometry
         face = geometry.faces[face_id]
         surface = face.parameterization if face.parameterization is not None else face.surface
+        flat = flat_face_normal(geometry, face_id)
+        if flat is not None:
+            return flat
         centre = np.asarray(geometry.face_normal(face_id, 0.5, 0.5), dtype=float)
-        if _is_flat(geometry, face, surface):
-            return centre
         edge_of_plate = face_id in geometry.faces_using_edge(edge_id)
         if type(surface) is Cone:
             away = (self._beam_middle(edge_id, samples) if point is None else point) - surface.origin
@@ -1678,8 +1656,12 @@ class Project:
                     return centre
                 raise ProjectError(f"beam line {edge_id}: plate face {face_id} has no single normal at the line, which is on the tip of its "
                                    "cone; give the section a web direction")
+        folds = surface is None or isinstance(surface, (CoonsSurface, RuledSurface))
         try:
-            if point is None:
+            if folds:           # the local normal turns over where the coordinates fold, as at an inward corner
+                place = self._beam_middle(edge_id, samples) if point is None else point
+                normal = oriented_face_normal(geometry, face_id, *geometry.face_local_uv(face_id, place))
+            elif point is None:
                 normal = self._plate_normal_at_line(face_id, edge_id, None)
             else:
                 uv = geometry.face_local_uv(face_id, point)
@@ -1689,7 +1671,10 @@ class Project:
             # The centre has rounding of its own, so the two are compared as calculated in one way.
             same = np.asarray(geometry.face_normal_many(face_id, [(0.5, 0.5)])[0], dtype=float)
         except (GeometryError, AttributeError, TypeError, ValueError) as reason:
-            try:        # a surface without local coordinates of a point can still have a nearest one
+            try:
+                if folds:
+                    raise reason
+                # a surface without local coordinates of a point can still have a nearest one
                 _point, uv, _distance = geometry.project_to_face(
                     face_id, self._beam_middle(edge_id, samples) if point is None else point)
                 normal, same = np.asarray(geometry.face_normal(face_id, *uv), dtype=float), centre
