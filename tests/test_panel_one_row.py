@@ -15,7 +15,7 @@ from anyfem.model.attributes import Combination, Envelope, LoadCase, Pressure, S
 from anyfem.model.regions import RegionRef
 from anyfem.panel_buckling import ESTIMATED, TOO_FEW, MembraneOperator, PanelFrame, PanelLoads, _Beside, _estimated_pressure, _unknown_load, check_panels, combined, panel_frames, panel_loads
 from anyfem.panel_mesh import element_corners, polygon_measures
-from anyfem.panel_pressure import CHANGED, NOT_NOTED, PER_ELEMENT, sources
+from anyfem.panel_pressure import CHANGED, FORCES, NOT_NOTED, PER_ELEMENT, sources
 from anyfem.presentation.definitions import region_from_selection
 from anyfem.selection import MeshEntityRef
 from anyfem.solve.build import _build_combination, _build_load_case, build_fe_model
@@ -817,4 +817,45 @@ def test_maps_that_cancel_in_a_combination_have_no_note():
     each = by_element(project, mesh, lambda x, y, z: 6.25e4)
     result = check_panels(project, found, frames, combined(make(each, replace(each, name="again")), np.array([[1., -1.], [1., 0.]])))[number]
     assert result[0].use == 0 and ESTIMATED not in result[0].notes and ESTIMATED in result[1].notes
+
+
+@pytest.mark.parametrize("size", [None, .2])
+@pytest.mark.parametrize("module, name, known", [("prescribed_pressure", "PrescribedPressureHistory", False), ("wave_surface_pressure", "WaveSurfacePressureHistory", False),
+                                                 ("floating_history", "FloatingCoupledLoadHistory", False), ("pressure_history", "MappedPressureHistory", True), (None, "Other", False)])
+def test_a_pressure_that_reaches_the_solver_as_forces_is_refused(module, name, known, size):
+    """The elements show none, and forces on the nodes can cancel.  Only the histories with a pressure for each element are taken."""
+    from importlib import import_module
+    from anyfem import panel_pressure
+    if size:
+        project, mesh, found, frames, number, _make = floor(size=size)
+    else:
+        project, mesh, found, frames, number, _make = strips()
+    kind = type(name, (), {}) if module is None else getattr(import_module("anyloads." + module), name)
+    load = SimpleNamespace(history=object.__new__(kind), mapping=None, mapping_key="face", scale=1., surfaces=(project.wet_surfaces[0].id,))
+    built, case = build_fe_model(project, mesh), _build_load_case(project, mesh, LoadCase("nothing"))
+    panel_pressure.note_wet_pressures(project, SimpleNamespace(wet_pressures=[load]), 1., case, lambda _case, _load: 1.)
+    panel_pressure.note_complete(case)
+    results = check_panels(project, found, frames, panel_loads(MembraneOperator(built, found, frames), found, frames, np.zeros((6 * len(mesh.nodes), 1)), [case], mesh))
+    wet = set(mesh.elements_of_face[project.ground])
+    on = [at for at in range(len(found.panels)) if wet & set(found.elements[at])]
+    assert number in on and (results[number][0].use is not None) == known
+    assert all((FORCES in results[at][0].reasons) != known for at in on)
+    assert not any(FORCES in results[at][0].reasons for at in range(len(found.panels)) if at not in on)
+
+
+def test_several_maps_on_elements_of_uneven_shape_are_refused():
+    """Their values can be of different places in the elements."""
+    project, mesh, found, frames, number, make = strips()
+    one = by_element(project, mesh, lambda x, y, z: 1e4 + 1e3 * y).wet_pressures[0]
+    cases = LoadCase("one", wet_pressures=[one]), LoadCase("two", wet_pressures=[one, one])
+    assert all(result.use is not None for result in check_panels(project, found, frames, make(*cases))[number])
+    beside = _Beside(mesh)
+    side = next(other for name in found.elements[number] for others in beside.sides(name, frames[number]) for other, _corners in others if other not in found.elements[number])
+    corners, own = mesh.quads[side][:4], {node for name in found.elements[number] for node in mesh.quads[name]}
+    free = next(node for node in corners if node not in own)
+    mesh.nodes[free] = mesh.nodes[free] + .02 * frames[number].along
+    from anyfem.panel_buckling import _uneven
+    assert _uneven(beside, frames[number], (side,)) and not _uneven(beside, frames[number], found.elements[number])
+    results = check_panels(project, found, frames, make(*cases))[number]
+    assert results[0].use is not None and results[1].use is None and "uneven" in results[1].reasons[0]
 

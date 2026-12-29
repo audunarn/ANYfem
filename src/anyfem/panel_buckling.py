@@ -28,7 +28,7 @@ from itertools import chain
 import numpy as np
 
 from .panel_mesh import MeshPanels, attributes, element_corners, polygon_measures
-from .panel_pressure import NOTHING, PER_ELEMENT, known_for_each_element, pressure_over, sources
+from .panel_pressure import FORCES, NOTHING, PER_ELEMENT, forces_on, known_for_each_element, pressure_over, several_for_each_element, sources
 
 __all__ = ["MembraneOperator", "PanelFrame", "PanelLoads", "PanelResult", "PanelStiffener", "check_panels", "combined", "panel_edges",
            "panel_frames", "solution_loads"]
@@ -43,6 +43,8 @@ STIFFENER_TYPES = {"T-bar": "T", "Angle": "L", "L-bulb": "L-bulb", "Flatbar": "F
 STRESSES = {"sigma_x1", "sigma_x2", "sigma_y1", "sigma_y2", "tau_xy", "pressure"}
 UPRIGHT = math.cos(math.radians(5.))        # of a web on its plate
 DIRECTIONS = ("ux", "uy", "uz", "rx", "ry", "rz")
+UNEVEN = ("one row of elements and several pressures that are known for each element only, on elements of uneven shape: the values can be of "
+          "different places in the elements")
 SAME_PLACE = 1e-6                           # m, for the ends of two beams
 EDITED = "plates, beams or materials were changed after the mesh was made: make a new mesh"
 CONSTANT_STRAIN = 1e-6                      # relative error allowed in an element's response to a constant strain
@@ -639,6 +641,11 @@ def panel_loads(operator: MembraneOperator, found: MeshPanels, frames, displacem
     others = _other_loads(found, frames, solver_cases, mesh, operator.model)
     for number, case, why in _pressures_of_loads(operator, mesh, frames, solver_cases, one_row, mean, slopes, beyond, estimated):
         others[number, case] = (*others.get((number, case), ()), why)
+    for column, case in enumerate(solver_cases):
+        forced = forces_on(mesh, case)
+        for number, names in enumerate(found.elements if forced else ()):
+            if not forced.isdisjoint(names):
+                others[number, column] = (*others.get((number, column), ()), FORCES)
     attached = _attached(mesh) if operator.connected else ()
     for column, case in enumerate(solver_cases):
         if operator.connected and any(load.any() for node, load in _nodal(case, operator.model) if node not in attached):
@@ -685,6 +692,8 @@ def _part_for_each_element(mesh, case, each, beside, frame, names, found, areas)
     near = sorted({other for name in names for others in beside.sides(name, frame) for other, *_rest in others} - set(names))
     if each.isdisjoint((*names, *near)):
         return None, None
+    if several_for_each_element(case) and _uneven(beside, frame, (*names, *near)):
+        return None, UNEVEN
     around = pressure_over(mesh, case, {name: element_corners(mesh, name) for name in near if name in each}, middle=True)
     why = next((item for item in around.values() if isinstance(item, str)), None)
     if why:
@@ -741,6 +750,12 @@ def _area_middle(corners):
     one, two = corners[0], corners[1:] - corners[0]
     areas = two[:-1, 0] * two[1:, 1] - two[1:, 0] * two[:-1, 1]              # of triangles from the first corner
     return one + areas @ (two[:-1] + two[1:]) / (3 * areas.sum())
+
+
+def _uneven(beside, frame, names) -> bool:
+    """Whether the middle of the corners and of the area of an element are not the same place."""
+    places = [beside.place(name, frame) for name in names]
+    return any(corners is not None and np.abs(_middle(corners) - _area_middle(corners)).max() > 1e-6 * np.ptp(corners, axis=0).min() for corners in places)
 
 
 def _estimated_pressure(rest, beside, frame, names, mean):
@@ -1267,7 +1282,7 @@ def _result(number, case, made, names, linear=False, one_row=False, four_nodes=F
         notes += (f"{own:+.1f} MPa of the stiffeners' own bending under the pressure{most} is taken out of the stress along them, because "
                   "RP-C201 adds that bending itself",)
     if left >= .05:
-        notes += (f"up to {left:.1f} MPa of the stiffeners' bending under pressure on other panels stays in the stress along them",)
+        notes += (f"up to {left:.1f} MPa of the stiffeners' bending under pressure stays in the stress along them: more than the pressure on this panel itself can cause",)
     # Those of the check itself, such as a pressure close to the limit p0 of (7.8)
     more += tuple(text + f" (before the {ONE_ROW_LINEAR:.0%} are added)" * linear for text in getattr(made, "warnings", ()))
     if use <= 1:

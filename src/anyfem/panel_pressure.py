@@ -26,6 +26,7 @@ PER_ELEMENT = ("one row of elements, a pressure that is known for each element o
 CHANGED = "one row of elements and a pressure on them that is not what its loads give: solve again"
 NOT_NOTED = "one row of elements and a load case that does not say where its pressure comes from: solve again"
 SAME = 1e-9                                 # relative difference between two evaluations of one pressure
+FORCES = "a wet pressure that reaches the model as forces on the nodes, so that its pressure on the panel is not known here"
 NOTHING = 1e-6                              # Pa, left by rounding where parts cancel
 POINTS = np.linspace(0., 1., 9)             # places in each direction of an element
 
@@ -62,6 +63,12 @@ class _Each:
     """A wet pressure that is known for each element of its surfaces only."""
     surfaces: tuple                         # of _Surface
     elements: frozenset | None              # those with a pressure, where that is known
+
+
+@dataclass(frozen=True)
+class _Forces:
+    """A pressure that the solver gets as forces on the nodes: no element shows it."""
+    surfaces: tuple                         # of _Surface
 
 
 @dataclass(frozen=True)
@@ -117,6 +124,23 @@ def _surface(project, item, resolve) -> _Surface:
     return _Surface(tuple(targets), str(item.fluid_side), None if point is None else tuple(float(value) for value in point), str(item.name), str(item.id))
 
 
+def _for_each_element(history) -> bool:
+    """Whether the solver gets one pressure for each element from it; the other kinds, and any that is not known here, are forces on the nodes."""
+    from anyloads.pressure_history import MappedPressureHistory
+    from anyloads.source_pressure_history import SourceAwarePressureHistory
+    from anyloads.spectral_pressure_history import SpectralMappedPressureHistory
+    return type(history) in (MappedPressureHistory, SourceAwarePressureHistory, SpectralMappedPressureHistory)
+
+
+def forces_on(mesh, case) -> set:
+    """The elements under a pressure that the solver gets as forces on the nodes."""
+    return {name for source in sources(case) if isinstance(source, _Forces) for name in _on_surfaces(mesh, source.surfaces)[0]}
+
+
+def several_for_each_element(case) -> bool:
+    return sum(isinstance(source, _Each) for source in sources(case)) > 1
+
+
 def _on_surfaces(mesh, surfaces) -> tuple[dict, dict]:
     """``element -> _Surface`` and ``plate -> elements``."""
     from anygeometry import EntityRef
@@ -164,6 +188,9 @@ def _wet_notes(project, case, factor, envelope, resolve) -> list:
             continue
         surfaces = tuple(_surface(project, item, resolve) for item in project.wet_surfaces if not load.surfaces or item.id in load.surfaces)
         try:
+            if load.history is not None and not _for_each_element(load.history):
+                made.append(_Forces(surfaces))
+                continue
             if load.history is not None or (load.mapping is not None and load.mapping_key != "face"):
                 made.append(_Each(surfaces, None if load.mapping is None else frozenset(int(name) for name, value in load.mapping.items() if value)))
                 continue
@@ -212,7 +239,7 @@ def pressure_over(mesh, case, corners: dict, middle: bool = False) -> dict:
         return dict.fromkeys(names, lost)
     complete = None
     for source in noted:
-        if isinstance(source, _Seal):
+        if isinstance(source, (_Seal, _Forces)):              # of the second the panels are refused elsewhere
             continue
         if isinstance(source, _Plate):
             parts = {name: np.full(len(points[name]), source.value) for name in names if name in source.elements}
