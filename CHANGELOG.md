@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Pin ANYmesher 7dc6a45 (ANYmesher #64, #65). **Some models that were refused now get a mesh**, for instance pipes through plates at 0.25 m: when every
+  method misses the limits only because a few neighbouring elements differ too much in size, Automatic moves a few free points along their
+  own plate or pipe. The limits are unchanged, and a model that already got a mesh keeps it. **A project can be meshed again after such a
+  repair**, and after other junction and quality repairs: the second mesh was refused because the records of the first could not be given
+  permanent numbers. Numbers are still never reused, and local update works as before. The last record of an
+  inspection-only mesh lists the refused triangles under the numbers of that mesh.
 - Panels view: a flat rectangular field with rectangular openings (sharp or rounded corners, with or without flat bars) is now divided
   into the rectangles around the openings, instead of being one panel that is refused with "an opening". The edges of an opening are
   extended along the stiffeners, or else along the longer side of the field. Each new panel shows its own size, sides and reasons, and can
