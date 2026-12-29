@@ -192,6 +192,8 @@ def test_an_older_anygeometry_is_told_where_the_direction_is_needed(monkeypatch)
     for given in (None, (0., 0., 1.)):
         project = _project(offset_mode="automatic", web_direction=given)
         g = project.geometry
+        alone = g.add_line(g.add_point(0., 9., 0.), g.add_point(4., 9., 0.))
+        assert not has_curved_plate_or_line(g, [alone])                     # beams without plates never needed it
         edge, *rest = g.add_polyline(g.add_points(((0., 0., 0.), (4., 0., 0.), (4., 4., 0.), (0., 4., 0.))), close=True)
         project.assign_plate(g.add_face([edge, *rest]), "skin")
         assert has_curved_plate_or_line(g, [edge])                          # not known to be flat, so an old mesh is out of date

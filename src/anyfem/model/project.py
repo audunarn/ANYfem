@@ -126,6 +126,10 @@ def _oriented_normals() -> Any:
 def has_curved_plate_or_line(geometry: Any, lines: Any) -> bool:
     """Whether one of the lines is not straight, or any plate of the model is not known to be flat."""
 
+    if any(type(geometry.edges[int(edge)].curve) is not Straight for edge in lines if int(edge) in geometry.edges):
+        return True
+    if not geometry.faces:
+        return False
     try:
         normals = _oriented_normals()
     except ProjectError:
@@ -137,8 +141,7 @@ def has_curved_plate_or_line(geometry: Any, lines: Any) -> bool:
         except GeometryError:           # a plate without a normal, for which no beam ever got a direction
             return False
 
-    return (any(type(geometry.edges[int(edge)].curve) is not Straight for edge in lines if int(edge) in geometry.edges)
-            or any(curved(face_id) for face_id in geometry.faces))
+    return any(curved(face_id) for face_id in geometry.faces)
 
 
 class ProjectError(ValueError):
@@ -1869,12 +1872,12 @@ class Project:
             raise ProjectError(
                 f"automatic offset of beam line {edge_id}: cannot evaluate the "
                 f"normal of plate face {face_id} at the line ({error}); "
-                "use a manual or centerline offset"
+                "use a manual or centerline offset, with a web direction"
             ) from error
         if not np.all(np.isfinite(normal)):
             raise ProjectError(
                 f"automatic offset of beam line {edge_id}: plate face {face_id} "
-                "has no finite normal at the line; use a manual or centerline offset"
+                "has no finite normal at the line; use a manual or centerline offset, with a web direction"
             )
         if planar and normals is not None:
             normals[face_id] = normal
