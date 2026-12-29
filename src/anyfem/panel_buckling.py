@@ -23,6 +23,7 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
+from itertools import chain
 
 import numpy as np
 
@@ -701,13 +702,17 @@ class _Beside:
         self.mesh, self._users = mesh, defaultdict(list)
         for group in (mesh.quads, mesh.tris):
             for name in group:
-                for side in self._pairs(name):
-                    self._users[side].append(name)
+                for pair in chain(*self._pairs(name)):
+                    self._users[pair].append(name)
 
     def _pairs(self, name):
-        nodes = self.mesh.quads.get(name)
-        nodes = self.mesh.tris[name][:3] if nodes is None else nodes[:4]
-        return [frozenset((one, two)) for one, two in zip(nodes, (*nodes[1:], nodes[0]))]
+        """Of each side its ends, and with a middle node each half too: there can be a smaller element beside it."""
+        nodes, count = self.mesh.quads.get(name), 4
+        if nodes is None:
+            nodes, count = self.mesh.tris[name], 3
+        sides = list(zip(nodes[:count], (*nodes[1:count], nodes[0])))
+        middles = nodes[count:2 * count] if len(nodes) >= 2 * count else ()
+        return [[frozenset(side), *(frozenset((end, middle)) for middle in middles[at:at + 1] for end in side)] for at, side in enumerate(sides)]
 
     def place(self, name, frame):
         """The corners along the length and the width of the panel, or None out of its plane."""
@@ -723,7 +728,8 @@ class _Beside:
 
     def sides(self, name, frame):
         """``[(element, corners)]`` for each side, in the order of the corners."""
-        return [[(other, corners) for other in self._users[pair] if other != name and (corners := self.place(other, frame)) is not None] for pair in self._pairs(name)]
+        return [[(other, corners) for other in dict.fromkeys(other for pair in pairs for other in self._users.get(pair, ()))
+                 if other != name and (corners := self.place(other, frame)) is not None] for pairs in self._pairs(name)]
 
 
 def _estimated_pressure(rest, beside, frame, names, mean):
@@ -748,7 +754,7 @@ def _estimated_pressure(rest, beside, frame, names, mean):
         near = [(value(other), place.mean(axis=0) - middle) for others in around[name] for other, place in others]
         size = np.ptp(corners, axis=0)
         places = np.array([offset / size for _value, offset in near]).reshape(-1, 2)
-        if np.linalg.matrix_rank(places, tol=.1) < 2:
+        if len(places) < 2 or np.linalg.matrix_rank(places / np.linalg.norm(places, axis=1)[:, None], tol=.1) < 2:       # two directions
             return None
         gradient = np.linalg.lstsq(places, np.array([item - level for item, _offset in near]), rcond=None)[0] / size
         beyond = []                         # of each side: change of the pressure to the place twice as far away as the side
@@ -1164,22 +1170,22 @@ def check_panels(project, found: MeshPanels, frames, loads: PanelLoads, *, mater
             own.update((case, refused(number, case, f"ANYbuckling does not take these values: {refusal}")) for case in given)
         else:
             own.update((case, _result(number, case, result, names, number in loads.linear, number in loads.one_row, number in loads.four_nodes, variation and (number, case) in loads.estimated,
-                                      float(broken[number, case]), _own_bending(loads, *own_bending, number, case, names)))
+                                      float(broken[number, case]), _own_bending(loads, *own_bending, number, case, names, variation)))
                        for case, result in zip(given, checked))
         results.append(tuple(own[case] for case in cases))
     return tuple(results)
 
 
-def _own_bending(loads, taken, change, left, number, case, names):
+def _own_bending(loads, taken, change, left, number, case, names, variation=True):
     """The stiffeners' own bending: the mean taken out (``None``: nothing could be), the change over the panel taken out, what stays because of other panels, MPa, and why some counts twice."""
     if not names:
         return 0., 0., 0., ()
+    pressed = any(np.any(item) for item in (loads.pressure[number, case], *((loads.slopes[3, :, number, case], 0. if loads.beyond is None else loads.beyond[number, case])
+                                                                            if variation else ())))
     if loads.own is not None:
-        why = loads.own.reasons.get((number, case), ())
+        why = loads.own.reasons.get((number, case), ()) if variation or pressed else ()             # nothing is added without a pressure
         value, changes = float(taken[number, case]), float(change[number, case])
         return None if why and not value and not changes else value, changes, float(left[number, case]), why
-    pressed = any(np.any(item) for item in (loads.pressure[number, case], loads.slopes[3, :, number, case],
-                                            0. if loads.beyond is None else loads.beyond[number, case]))
     return (None, 0., 0., ("this was not asked for",)) if pressed else (0., 0., 0., ())
 
 

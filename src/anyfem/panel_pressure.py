@@ -58,8 +58,9 @@ class _Wet:
 
 @dataclass(frozen=True)
 class _Each:
-    """A wet pressure that is known for each element of its surfaces only; also one without pressure can have some at its sides."""
+    """A wet pressure that is known for each element of its surfaces only."""
     surfaces: tuple                         # of _Surface
+    elements: frozenset | None              # those with a pressure, where that is known
 
 
 @dataclass(frozen=True)
@@ -131,7 +132,8 @@ def _on_surfaces(mesh, surfaces) -> tuple[dict, dict]:
 
 def known_for_each_element(mesh, case) -> set:
     """The elements where a part of the pressure is known for each element only."""
-    return {name for source in sources(case) if isinstance(source, _Each) for name in _on_surfaces(mesh, source.surfaces)[0]}
+    return {name for source in sources(case) if isinstance(source, _Each)
+            for name in (_on_surfaces(mesh, source.surfaces)[0] if source.elements is None else source.elements)}
 
 
 def note_complete(target) -> None:
@@ -162,7 +164,7 @@ def _wet_notes(project, case, factor, envelope, resolve) -> list:
         surfaces = tuple(_surface(project, item, resolve) for item in project.wet_surfaces if not load.surfaces or item.id in load.surfaces)
         try:
             if load.history is not None or (load.mapping is not None and load.mapping_key != "face"):
-                made.append(_Each(surfaces))
+                made.append(_Each(surfaces, None if load.mapping is None else frozenset(int(name) for name, value in load.mapping.items() if value)))
                 continue
             by_face = None if load.mapping is None else {face: load.scale * value for face, value in load.mapping.items()}
             made.append(_Wet(surfaces, deepcopy(case.context()), deepcopy(load.field) if by_face is None else None, by_face, size))
@@ -215,7 +217,10 @@ def pressure_over(mesh, case, corners: dict, middle: bool = False) -> dict:
             parts = {name: np.full(len(points[name]), source.value) for name in names if name in source.elements}
         else:
             try:
-                owner, by_face = _on_surfaces(mesh, source.surfaces)
+                if isinstance(source, _Each) and source.elements is not None:
+                    owner, by_face = source.elements, {}
+                else:
+                    owner, by_face = _on_surfaces(mesh, source.surfaces)
                 wet = [name for name in names if name in owner]
                 if not wet:
                     continue
@@ -259,7 +264,8 @@ def pressure_over(mesh, case, corners: dict, middle: bool = False) -> dict:
         if name in reasons or (not noted and np.any(given)):
             made[name] = reasons.get(name, NOT_NOTED)
         elif name in each and np.ndim(given) == 0 and np.isfinite(given):
-            made[name] = points[name], values[name], float(given) - values[name][0]
+            rest = float(given) - values[name][0]
+            made[name] = points[name], values[name], rest if abs(rest) > SAME * max(size[name], abs(float(given))) else 0.
         elif np.ndim(given) or not abs(values[name][0] - float(given)) <= SAME * max(size[name], abs(float(given))):      # also NaN
             made[name] = CHANGED
         else:

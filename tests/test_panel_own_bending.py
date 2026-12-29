@@ -382,3 +382,7 @@ def test_a_change_that_is_taken_out_is_reported_without_a_mean():
     assert found.own_bending == 0 and any("+0.0 MPa" in note and "10.0 MPa" in note and "is taken out" in note for note in found.notes)
     mean = check_panels(strips.project, strips.found, strips.frames, loads, variation=False)[wet][0]
     assert not any("own bending" in note or "on other panels" in note for note in mean.notes)       # not used there
+    changing = replace(loads, own=None, pressure=nothing, slopes=np.concatenate([np.zeros_like(slopes[:3]), np.full_like(slopes[:1], .01)]))
+    counted = [any("counts twice" in text for text in (*result.notes, *result.warnings)) for result in
+               (check_panels(strips.project, strips.found, strips.frames, changing, variation=choice)[wet][0] for choice in (True, False))]
+    assert counted == [True, False]                             # no pressure is checked without the variation

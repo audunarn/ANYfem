@@ -725,3 +725,43 @@ def test_a_pressure_for_each_element_far_away_changes_nothing():
     one, two = check_panels(project, found, frames, loads)[number]
     assert one.use is not None and two.use == one.use and ESTIMATED not in two.notes
 
+
+def test_elements_beside_half_a_side_of_an_element_of_8_nodes_count():
+    """Two smaller triangles at its middle node."""
+    places = {1: (0., 0.), 2: (1., 0.), 3: (1., .6), 4: (0., .6), 5: (.5, 0.), 6: (1., .3), 7: (.5, .6), 8: (0., .3), 9: (.25, 1.), 10: (.75, 1.), 11: (1.4, .3), 12: (1.4, .8)}
+    mesh = SimpleNamespace(nodes={name: np.array([*place, 0.]) for name, place in places.items()}, quads={1: (1, 2, 3, 4, 5, 6, 7, 8), 6: (2, 11, 12, 3)},
+                           tris={2: (4, 7, 9), 3: (7, 3, 10)})
+    frame, beside = PanelFrame(np.zeros(3), *np.eye(3), 1., .6), _Beside(mesh)
+    assert [sorted(other for other, _corners in others) for others in beside.sides(1, frame)] == [[], [6], [2, 3], []]
+    assert _estimated_pressure({1: 0., 2: 5e4, 3: 5e4, 6: 0.}, beside, frame, (1,), 0.) >= .05
+    whole = _Beside(SimpleNamespace(nodes=mesh.nodes | {20: np.array([0., 1.2, 0.]), 21: np.array([1., 1.2, 0.]), 22: np.array([.5, 1.2, 0.]), 23: np.array([0., .9, 0.]), 24: np.array([1., .9, 0.])},
+                                    quads={1: mesh.quads[1], 2: (4, 3, 21, 20, 7, 24, 22, 23)}, tris={}))
+    assert [[other for other, _corners in others] for others in whole.sides(1, frame)] == [[], [], [2], []]              # once
+
+
+def test_maps_that_cancel_leave_the_field_alone():
+    project, mesh, found, frames, number, make = strips()
+    field = wet("1000.1").wet_pressures[0]
+    up, down = (by_element(project, mesh, lambda x, y, z: value).wet_pressures[0] for value in (1e5, -1e5))
+    alone, both = check_panels(project, found, frames, make(LoadCase("field", wet_pressures=[field]), LoadCase("both", wet_pressures=[field, up, down])))[number]
+    assert alone.use is not None and both.use == pytest.approx(alone.use, rel=1e-6) and ESTIMATED not in both.notes
+
+
+def test_a_map_over_the_whole_floor_counts_only_where_it_has_a_value():
+    project, mesh, found, frames, number, _make = strips()
+    names = mesh.elements_of_face[project.ground]
+    far = max((at for at in range(len(found.panels)) if at != number and set(found.elements[at]) <= set(names)),
+              key=lambda at: np.linalg.norm(frames[at].origin - frames[number].origin))
+    each = WetPressure(mapping={name: 2000. * (name in found.elements[far]) for name in names}, mapping_key="element", surfaces=(project.wet_surfaces[0].id,))
+    case = _build_load_case(project, mesh, LoadCase("each", wet_pressures=[each]))
+    from anyfem import panel_pressure
+    assert panel_pressure.known_for_each_element(mesh, case) == set(found.elements[far])
+
+
+def test_two_elements_beside_an_element_show_the_change_in_both_directions():
+    """A narrow one at one side, and a triangle whose middle is far along the other."""
+    places = {1: (0., 0.), 2: (1., 0.), 3: (1., 1.), 4: (0., 1.), 5: (1.1, 0.), 6: (1.1, 1.), 7: (15., 2.)}
+    mesh = SimpleNamespace(nodes={name: np.array([*place, 0.]) for name, place in places.items()}, quads={1: (1, 2, 3, 4), 2: (2, 5, 6, 3)}, tris={3: (4, 3, 7)})
+    rest = {name: 1e3 * (10 + element_corners(mesh, name).mean(axis=0)[1]) for name in (1, 2, 3)}
+    assert _estimated_pressure(rest, _Beside(mesh), PanelFrame(np.zeros(3), *np.eye(3), 1., 1.), (1,), rest[1] / 1e6) >= .0005 * (1 - 1e-9)
+
