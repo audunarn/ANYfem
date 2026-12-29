@@ -140,10 +140,14 @@ def loaded_shells(solver_case: Any, mesh: Any = None,
     was read from their bindings, so a series reads each of them once.
     """
 
-    from ..solve.build import pressure_notes
+    from ..solve.build import CANCELLED, pressure_notes
 
-    loaded = _nonzero(getattr(solver_case, "pressure_loads", None) or {})
-    noted = pressure_notes(solver_case)
+    loads = getattr(solver_case, "pressure_loads", None) or {}
+    loaded = _nonzero(loads)
+    noted = dict(pressure_notes(solver_case))
+    for sizes in noted.pop(CANCELLED, ()):
+        loaded.difference_update(
+            [key for key, size in sizes.items() if key in loaded and abs(loads[key]) <= 1e-9 * size])
     waves = noted.get(None, ())
     if waves:
         ids, at = np.unique(np.concatenate([ids for ids, _ in waves]), return_inverse=True)
