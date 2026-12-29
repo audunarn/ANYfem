@@ -10,7 +10,7 @@ from anygeometry.entities import OrientedEdge
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from anygeometry.support_curves import PlaneNurbsCurve
-from anygeometry.surfaces import Cone, Cylinder, Plane, RuledSurface
+from anygeometry.surfaces import Cone, CoonsSurface, Cylinder, Plane, RuledSurface
 from anygeometry.operations import trim_face
 
 from anyfem.model.materials import steel
@@ -459,13 +459,16 @@ def test_an_edge_with_its_middle_on_the_tip_of_a_cone_needs_a_direction(tip_firs
         project = _project()
         g = project.geometry
         cone, tip, a, b, arc = _tilted_cone(directions, tip_first)
-        start, middle, end = (g.add_point(*at) for at in (a, arc.evaluate(.5), b))
-        halves = [EllipticArc(arc.center, arc.u_vector, arc.v_vector, angle, math.pi / 4) for angle in (0., math.pi / 4)]
+        start, _one, _two, end = rim = [g.add_point(*at) for at in (a, arc.evaluate(1 / 3), arc.evaluate(2 / 3), b)]
+        thirds = [g.add_curve(rim[k], rim[k + 1], EllipticArc(arc.center, arc.u_vector, arc.v_vector, k * math.pi / 6, math.pi / 6)) for k in range(3)]
         both = g.add_curve(end, start, NurbsCurve(1, (0., 0., .5, 1., 1.), tuple(tuple(map(float, at)) for at in (b, tip, a))))
-        face = g.add_face([g.add_curve(start, middle, halves[0]), g.add_curve(middle, end, halves[1]), both], surface=cone)
+        face = g.add_face([*thirds, both], surface=cone)
         project.assign_beam(both, "bar")
-        with pytest.raises(ProjectError, match="no single normal .* give the section a web direction"):
-            project.beam_section_frame(both)
+        for chart in (None, CoonsSurface()):                    # the tip is there with any local coordinates
+            g.set_face_parameterization(face, chart)
+            with pytest.raises(ProjectError, match="no single normal .* give the section a web direction"):
+                project.beam_section_frame(both)
+        g.set_face_parameterization(face, None)
         if not tip_first:            # with a direction, the automatic offset is as before: along it, and half the plate along any normal there
             project.assign_plate(face, "skin")
             project.beam_sections["bar"] = BeamSection("bar", "Flatbar", "S355", flange_width=.014, flange_thickness=.3,

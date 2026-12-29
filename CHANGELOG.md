@@ -13,8 +13,9 @@
   beam. **Results change** for such models; mesh and solve them again.
   A saved mesh with other offsets than the corrected ones is out of date and is not solved, also when the model is unchanged. Sections with
   a web direction, and straight beams on flat plates, give the same as before. On a plate with an inward corner or curved edges all beams
-  are on the same side, also where the coordinates of the plate fold back. On a strongly folded plate where the side is not clear, a
-  section without a web direction is refused at the edge of the plate; another line on it takes the direction in its middle.
+  are on the same side, also where the coordinates of the plate fold back between its edges; a fold of a freely curved (NURBS)
+  surface is not looked for. On a strongly folded plate where the side is not clear, a section without a web direction is refused at
+  the edge of the plate; another line on it takes the direction in its middle.
   The same can happen on a plate with two opposite spline edges that both stand still at half their length (three control points in one
   place): its middle has no certain direction, so that the side can also be the other one there.
   A beam along a sharp bend within one plate follows one of the two sides of the bend. This direction needs an

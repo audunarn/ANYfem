@@ -1647,9 +1647,10 @@ class Project:
             return flat
         centre = np.asarray(geometry.face_normal(face_id, 0.5, 0.5), dtype=float)
         edge_of_plate = face_id in geometry.faces_using_edge(edge_id)
-        if type(surface) is Cone:
-            away = (self._beam_middle(edge_id, samples) if point is None else point) - surface.origin
-            if float(np.linalg.norm(away - float(away @ surface.axis) * surface.axis)) <= self._plate_tolerance(face_id):
+        cone = face.surface if type(face.surface) is Cone else surface
+        if type(cone) is Cone:
+            away = (self._beam_middle(edge_id, samples) if point is None else point) - cone.origin
+            if float(np.linalg.norm(away - float(away @ cone.axis) * cone.axis)) <= self._plate_tolerance(face_id):
                 if not edge_of_plate:
                     return centre
                 raise ProjectError(f"beam line {edge_id}: plate face {face_id} has no single normal at the line, which is on the tip of its "
