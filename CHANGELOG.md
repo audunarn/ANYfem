@@ -10,13 +10,13 @@
   on the other side of the cylinder, so that webs pointed sideways or outwards: in the picture, the mesh offset, the stiffness and the
   results. A curved beam inside a curved plate did not find its plate at all. **Results change** for such models; mesh and solve them again.
   A saved mesh with other offsets than the corrected ones is out of date and is not solved, also when the model is unchanged. Sections with
-  a web direction, and straight beams on flat plates, give the same as before to the last bit. A curved beam that is not the edge of a plate
+  a web direction, and straight beams on flat plates, give the same as before. A curved beam that is not the edge of a plate
   still takes the plate at the middle of the straight line between its ends, if that plate holds one of 22 points tried along the beam. If
   not, as around an opening or where another plate crosses there, it now takes the plate that it follows at its own middle, if any. A line
   inside a freely curved (NURBS) plate still needs a web direction. Where the normal at the edge of a curved plate cannot be calculated,
   as at the tip of a cone, a section without a web direction is now refused; a line on the plate that is not its edge takes the
-  direction in the middle of the plate's surface there. An automatic offset at the tip of a cone is always refused, also with a web
-  direction; before, rounding could choose one. A line still has one direction, so divide a ring into short lines.
+  direction in the middle of the plate's surface there. A line still has one direction, so divide a ring into short
+  lines.
 - Panels view: a flat rectangular field with rectangular openings (sharp or rounded corners, with or without flat bars) is now divided
   into the rectangles around the openings, instead of being one panel that is refused with "an opening". The edges of an opening are
   extended along the stiffeners, or else along the longer side of the field. Each new panel shows its own size, sides and reasons, and can

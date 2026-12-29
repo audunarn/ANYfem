@@ -1651,29 +1651,15 @@ class Project:
             return 0.5 * (samples[0] + samples[-1])
         return np.asarray(self.geometry.sample_edge(edge_id, np.asarray((0.5,))), dtype=float)[0]
 
-    def _require_one_normal(self, face_id: int, uv: Any) -> None:
-        """Raise GeometryError at the tip of a cone, where there is no single normal.
-
-        The local coordinates of the tip can be beside it by rounding, and rounding would then choose the normal. Only a cone is asked:
-        whether another surface that ends in a point is smooth there cannot be told for certain from places near it.
-        """
-
-        import numpy as np
-
-        face = self.geometry.faces[face_id]
-        cone = face.parameterization if face.parameterization is not None else face.surface
-        if type(cone) is not Cone:
-            return
-        away = np.asarray(self.geometry.face_point(face_id, *uv), dtype=float) - cone.origin
-        if float(np.linalg.norm(away - float(away @ cone.axis) * cone.axis)) <= self._plate_tolerance(face_id):
-            raise GeometryError(f"face {face_id} is a cone that ends in a point there and has no single normal")
-
     def _beam_plate_normal(self, face_id: int, edge_id: int, samples: Any, point: Any = None) -> Any:
         """Unit normal of a plate at the middle of a beam line on it, or at a point of the plate.
 
         Where it is that of the middle of the plate's surface, as on every flat plate, the answer is that one, to the last bit.
         The point is given for a beam whose own middle is not on the plate. If there is no normal at the place, as at the tip of a
         cone, a beam that is not an edge of the plate takes that of the middle of the surface.
+
+        The tip of a cone is told by its distance from the axis: by rounding, its local coordinates can be beside it, and rounding
+        would then choose the normal. No other surface is asked, as it can be smooth where it ends in a point.
         """
 
         import numpy as np
@@ -1684,12 +1670,19 @@ class Project:
         centre = np.asarray(geometry.face_normal(face_id, 0.5, 0.5), dtype=float)
         if _is_flat(geometry, face, surface):
             return centre
+        edge_of_plate = face_id in geometry.faces_using_edge(edge_id)
+        if type(surface) is Cone:
+            away = (self._beam_middle(edge_id, samples) if point is None else point) - surface.origin
+            if float(np.linalg.norm(away - float(away @ surface.axis) * surface.axis)) <= self._plate_tolerance(face_id):
+                if not edge_of_plate:
+                    return centre
+                raise ProjectError(f"beam line {edge_id}: plate face {face_id} has no single normal at the line, which is on the tip of its "
+                                   "cone; give the section a web direction")
         try:
             if point is None:
                 normal = self._plate_normal_at_line(face_id, edge_id, None)
             else:
                 uv = geometry.face_local_uv(face_id, point)
-                self._require_one_normal(face_id, uv)
                 normal = np.asarray(geometry.face_normal_many(face_id, [uv])[0], dtype=float)
                 if not np.all(np.isfinite(normal)):
                     raise GeometryError("no finite normal")
@@ -1699,10 +1692,9 @@ class Project:
             try:        # a surface without local coordinates of a point can still have a nearest one
                 _point, uv, _distance = geometry.project_to_face(
                     face_id, self._beam_middle(edge_id, samples) if point is None else point)
-                self._require_one_normal(face_id, uv)
                 normal, same = np.asarray(geometry.face_normal(face_id, *uv), dtype=float), centre
             except (GeometryError, AttributeError, TypeError, ValueError) as error:
-                if face_id not in geometry.faces_using_edge(edge_id):
+                if not edge_of_plate:
                     return centre
                 raise ProjectError(
                     f"beam line {edge_id}: cannot evaluate the normal of plate face {face_id} at the line ({reason.__cause__ or reason}); "
@@ -1869,7 +1861,6 @@ class Project:
                         dtype=float,
                     )[0]
                     uv = geometry.face_local_uv(int(face_id), midpoint)
-                self._require_one_normal(int(face_id), uv)
             normal = np.asarray(
                 geometry.face_normal_many(int(face_id), [uv])[0], dtype=float
             )

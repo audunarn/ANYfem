@@ -417,10 +417,16 @@ def test_an_edge_with_its_middle_on_the_tip_of_a_cone_needs_a_direction(tip_firs
         start, middle, end = (g.add_point(*at) for at in (a, arc.evaluate(.5), b))
         halves = [EllipticArc(arc.center, arc.u_vector, arc.v_vector, angle, math.pi / 4) for angle in (0., math.pi / 4)]
         both = g.add_curve(end, start, NurbsCurve(1, (0., 0., .5, 1., 1.), tuple(tuple(map(float, at)) for at in (b, tip, a))))
-        g.add_face([g.add_curve(start, middle, halves[0]), g.add_curve(middle, end, halves[1]), both], surface=cone)
+        face = g.add_face([g.add_curve(start, middle, halves[0]), g.add_curve(middle, end, halves[1]), both], surface=cone)
         project.assign_beam(both, "bar")
-        with pytest.raises(ProjectError, match="give the section a web direction"):
+        with pytest.raises(ProjectError, match="no single normal .* give the section a web direction"):
             project.beam_section_frame(both)
+        if not tip_first:            # with a direction, the automatic offset is as before: along it, and half the plate along any normal there
+            project.assign_plate(face, "skin")
+            project.beam_sections["bar"] = BeamSection("bar", "Flatbar", "S355", flange_width=.014, flange_thickness=.3,
+                                                       offset_mode="automatic", web_direction=(0., 0., 1.))
+            web = project.beam_section_frame(both)[2]
+            assert float(np.linalg.norm(project.beam_offset_vector(both) - .15 * web)) == pytest.approx(.01)
 
 
 def _pointed_plate(controls, beside, move=(0., 0., 0.), wide=1., weights=None, **section):
