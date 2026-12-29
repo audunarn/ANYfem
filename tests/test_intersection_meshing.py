@@ -432,12 +432,17 @@ def test_unadmitted_candidate_is_inspection_only(monkeypatch):
         lambda first, _fallback: (("quad_first", dict(first)),),
     )
     generate = recovery.generate_hybrid_mesh_result
+    refused = []
     def reject_admission(*args, **kwargs):
         candidate = generate(*args, **kwargs)
+        element, corners = min(candidate.mesh.tris.items())
+        refused[:] = [element]
         bad = Mesh(nodes={0:np.array([0.,0.,0.]),1:np.array([1.,0.,0.]),
                           2:np.array([.5,.001,0.])},tris={0:(0,1,2)})
         failure = S3RepairError("injected admission refusal",attempts=(),
                                 admission=evaluate_s3_admission(bad))
+        # The refusal numbers a mesh of its own (0); its triangle is found in the published mesh by its corners.
+        failure.refused_corners = (tuple(tuple(map(float, candidate.mesh.nodes[node])) for node in corners),)
         failure.inspectable_result = candidate
         raise failure
     # The improved arrangement no longer needs to fail this particular deck.
@@ -449,7 +454,7 @@ def test_unadmitted_candidate_is_inspection_only(monkeypatch):
     )
 
     assert mesh.hybrid_diagnostics["automation"]["status"] == "inspection_only"
-    assert mesh.hybrid_diagnostics["automation"]["attempts"][-1]["problem_element_ids"]
+    assert refused and mesh.hybrid_diagnostics["automation"]["attempts"][-1]["problem_element_ids"] == refused
     with pytest.raises(ValueError, match="inspection-only mesh"):
         build_fe_model(
             project, mesh, load_case=None,
