@@ -123,27 +123,6 @@ def _oriented_normals() -> Any:
     return oriented_normals
 
 
-def has_curved_plate_or_line(geometry: Any, lines: Any) -> bool:
-    """Whether one of the lines is not straight, or any plate of the model is not known to be flat."""
-
-    if any(type(geometry.edges[int(edge)].curve) is not Straight for edge in lines if int(edge) in geometry.edges):
-        return True
-    if not geometry.faces:
-        return False
-    try:
-        normals = _oriented_normals()
-    except ProjectError:
-        return True
-
-    def curved(face_id: int) -> bool:
-        try:
-            return normals.flat_face_normal(geometry, face_id) is None
-        except GeometryError:           # a plate without a normal, for which no beam ever got a direction
-            return False
-
-    return any(curved(face_id) for face_id in geometry.faces)
-
-
 class ProjectError(ValueError):
     """Raised when a model is incomplete or inconsistent."""
 
@@ -1705,6 +1684,32 @@ class Project:
                     "give the section a web direction"
                 ) from error
         return centre if float(np.max(np.abs(normal - same))) <= 1.0e-9 else normal
+
+    def beam_direction_as_before(self, edge_id: int) -> bool:
+        """Whether a web direction taken from a plate is that of the program before it was taken at the beam.
+
+        That was the normal in the middle of the first plate at the edge or, for any other line, at the middle of the straight line
+        between its ends; for a line without a plate it did not change. False also where it cannot be told.
+        """
+
+        import numpy as np
+
+        try:
+            samples = np.asarray(self.geometry.sample_edge(int(edge_id), np.asarray((0.0, 1.0))), dtype=float)
+            faces, point = self._beam_attached_faces(int(edge_id), samples)
+            if not faces:
+                return True
+            before = faces
+            if not self.geometry.faces_using_edge(int(edge_id)):
+                chord = 0.5 * (samples[0] + samples[-1])
+                before = [face for face in sorted(self.geometry.faces)
+                          if float(self.geometry.project_to_face(face, chord)[2]) <= self._plate_tolerance(face)]
+            if not before:
+                return False
+            now = self._beam_plate_normal(faces[0], int(edge_id), samples, point)
+            return float(np.max(np.abs(now - np.asarray(self.geometry.face_normal(before[0], 0.5, 0.5), dtype=float)))) <= 1.0e-9
+        except (GeometryError, ArithmeticError, AttributeError, TypeError, ValueError):
+            return False
 
     def beam_section_frame(self, edge_id: int, *, near: Any = None) -> tuple[Any, Any, Any]:
         """Return unit beam-axis, local-y and local-z vectors for one line.

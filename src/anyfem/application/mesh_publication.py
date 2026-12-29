@@ -127,14 +127,11 @@ def _same_offsets(one, two):
 
 
 def _offsets_of_every_rule(project):
-    """Whether no beam has an offset that rule 2 can have changed: one that follows a web direction taken from a plate, where the beam
-    or a plate is curved."""
-    from ..model.project import has_curved_plate_or_line
+    """Whether no beam has an offset that rule 2 changed: one that follows a web direction taken from a plate, where that is another."""
     follow = {name for name, section in project.beam_sections.items()
               if section.web_direction is None and section.offset_mode != "centerline"
               and (section.offset_mode != "manual" or section.attachment_side != "front" or section.rotation_deg)}
-    lines = [edge for edge, name in project.edge_sections.items() if name in follow]
-    return not lines or not has_curved_plate_or_line(project.geometry, lines)
+    return all(project.beam_direction_as_before(edge) for edge, name in project.edge_sections.items() if name in follow)
 
 
 def current_mesh_sources(project):

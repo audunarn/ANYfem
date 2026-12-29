@@ -187,21 +187,26 @@ def test_an_older_anygeometry_is_told_where_the_direction_is_needed(monkeypatch)
     code = ("import sys; sys.modules['anygeometry.oriented_normals'] = None\n"
             "import anyfem.model, anyfem.application.mesh_publication, anyfem.application.examples")
     assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120).stderr == ""
-    from anyfem.model.project import has_curved_plate_or_line
+    from types import SimpleNamespace
+    from anyfem.application.mesh_publication import _model_hash, beam_offsets_changed
+    out_of_date = lambda: beam_offsets_changed(
+        project, SimpleNamespace(kind="generated", source_model_hash=_model_hash(project), summary={}))
     monkeypatch.setitem(sys.modules, "anygeometry.oriented_normals", None)
     for given in (None, (0., 0., 1.)):
         project = _project(offset_mode="automatic", web_direction=given)
         g = project.geometry
         alone = g.add_line(g.add_point(0., 9., 0.), g.add_point(4., 9., 0.))
-        assert not has_curved_plate_or_line(g, [alone])                     # beams without plates never needed it
+        project.assign_beam(alone, "bar")
+        assert not out_of_date()
         edge, *rest = g.add_polyline(g.add_points(((0., 0., 0.), (4., 0., 0.), (4., 4., 0.), (0., 4., 0.))), close=True)
         project.assign_plate(g.add_face([edge, *rest]), "skin")
-        assert has_curved_plate_or_line(g, [edge])                          # not known to be flat, so an old mesh is out of date
+        assert not out_of_date()                                            # the only beam is not on the plate
         if given:
             assert np.array_equal(_web(project, edge), given)
         else:
             with pytest.raises(ProjectError, match="newer ANYgeometry"):
                 _web(project, edge)
+        assert out_of_date() is (given is None)                             # the direction from the plate is not known
 
 
 def test_the_edge_of_a_nurbs_plate_cut_by_a_plane_gives_the_direction_there():
@@ -645,9 +650,32 @@ def test_a_saved_flat_model_without_offsets_stays_up_to_date():
     assert not beam_offsets_changed(project, record)
     arc = g.add_curve(g.add_point(5., 0., 0.), g.add_point(0., 5., 0.), EllipticArc(
         (0., 0., 0.), (5., 0., 0.), (0., 5., 0.), 0., .5 * math.pi))
-    project.assign_beam(arc, "bar")
+    project.assign_beam(arc, "bar")                                         # on no plate: the direction is as before
     record.source_model_hash = _model_hash(project)
-    assert beam_offsets_changed(project, record)
+    assert not beam_offsets_changed(project, record)
+
+
+@pytest.mark.parametrize("plates", ("none", "flat", "flat, and a curved one without beams"))
+def test_a_saved_mesh_without_offsets_is_judged_by_its_own_beams(plates):
+    """Curved beams and curved plates are no reason by themselves: only a beam whose direction changed is."""
+    from types import SimpleNamespace
+    from anyfem.application.mesh_publication import _model_hash, beam_offsets_changed
+
+    project, face = _half_cylinder(offset_mode="automatic")[:2] if "curved" in plates else (_project(offset_mode="automatic"), None)
+    g = project.geometry
+    if "flat" in plates:
+        deck = g.add_polyline(g.add_points([(-9., -9., 9.), (9., -9., 9.), (9., 9., 9.), (-9., 9., 9.)]), close=True)
+        project.assign_plate(g.add_face(deck), "skin")
+        project.assign_beam(deck[0], "bar")
+    ends = g.add_points([(4., 0., 9.), (0., 4., 9.)])                       # a bent beam on the deck, if there is one
+    project.assign_beam(g.add_arc(ends[0], g.add_point(4. * math.sqrt(.5), 4. * math.sqrt(.5), 9.), ends[1]), "bar")
+    project.assign_beam(g.add_line(g.add_point(20., 0., 0.), g.add_point(20., 0., 4.)), "bar")
+    changed = lambda: beam_offsets_changed(
+        project, SimpleNamespace(kind="generated", source_model_hash=_model_hash(project), summary={}))
+    assert not changed()
+    if face is not None:
+        project.assign_beam(g.add_line(g.add_point(*_at(40.)), g.add_point(*_at(40., HEIGHT))), "bar")
+        assert changed()
 
 
 def test_a_new_mesh_records_the_rule(tmp_path):
