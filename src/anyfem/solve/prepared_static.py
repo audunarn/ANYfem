@@ -563,6 +563,11 @@ class PreparedStaticEvaluator:
         return self._iter_batches_open(load_cases, batch_size=batch_size,
             progress=progress, cancellation_token=cancellation_token, **solver_options)
 
+    def _pattern_warning(self, record):
+        """The warning of a case given by source patterns only."""
+
+        return None
+
     def _resolve_prepared_request(self, request):
         return _resolve_record(self._owned.project, self._owned, self._context,
                                _capture_request(request))
@@ -624,9 +629,11 @@ class PreparedStaticEvaluator:
                     native = getattr(record, "load_case", None)
                     labels[index] = record.case_id if native is None else native.name
                     evaluator._prepared_cases += 1
-                    # A pattern request without a canonical case names no pressed elements.
-                    warning = mesh_warnings[index] = evaluator._mesh_check(
-                        native if native is not None else getattr(record, "canonical_load_case", None))
+                    if native is None:
+                        native = getattr(record, "canonical_load_case", None)
+                    warning = mesh_warnings[index] = (
+                        evaluator._pattern_warning(record) if native is None
+                        else evaluator._mesh_check(native))
                     if warning is not None and not told:
                         told = True
                         _report(progress, "warning: " + warning)

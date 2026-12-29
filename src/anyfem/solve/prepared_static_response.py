@@ -17,6 +17,7 @@ from ..model.project import ProjectError
 from . import build as builder
 from .prepared_static import (PreparedStaticEvaluator, _CAPTURED_LOAD_LISTS,
     _capture_external_case, _capture_request, _input_storage_bytes, _prepare_linear_static_evaluator)
+from ..post.mesh_check import Noted, loaded_shells
 from .static_batch import StaticLoadRequest, _resolve_record
 
 __all__ = ["PeriodicLoadSource", "PeriodicSample", "PatternLoadRequest",
@@ -139,9 +140,32 @@ def _phase(time, origin, step, count):
     return int(position) % count
 
 
+class _Pressed:
+    """The elements each pattern presses on (slots: not part of the input storage estimate)."""
+
+    __slots__ = ("patterns", "baseline")
+
+    def __init__(self, patterns, baseline):
+        self.patterns, self.baseline = patterns, baseline
+
+
+def _take_pressed(solver_case, mesh, noted):
+    """The elements this source presses on; its notes are dropped, so they cost no memory budget."""
+
+    try:
+        return frozenset(loaded_shells(solver_case, mesh, noted))
+    except Exception:  # noting what is pressed must never stop a preparation
+        return frozenset()
+    finally:
+        for name in ("_anyfem_pressure_shells", "_anyfem_pressure_bindings"):
+            vars(solver_case).pop(name, None)
+
+
 def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory_limit=None):
     from anyfesolver.control import cancellation_safe_point
     native = {}
+    noted = Noted(owned.mesh)
+    pressed = {}
     retained = _input_storage_bytes((owned.project, owned.mesh, owned.connections))
 
     def build(request):
@@ -150,6 +174,7 @@ def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory
         context.clear_case_caches()
         try:
             result = _resolve_record(owned.project, owned, context, _capture_request(request)).load_case
+            pressed[id(result)] = _take_pressed(result, owned.mesh, noted)
             retained += _input_storage_bytes(result)
             if memory_limit is not None and retained > memory_limit:
                 raise ProjectError("prepared response input library exceeds memory_limit_bytes")
@@ -229,6 +254,9 @@ def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory
         state["periodic"] = {"source": source, "times": times, "original_times": original_times, "time_indices": indices,
             "period": period, "step": step, "origin": origin, "phase_count": count,
             "phase_times": tuple(phase_times), "wet_names": tuple(names), "direct_reason": reason}
+    state["pressed"] = _Pressed(
+        {name: pressed.get(id(case), frozenset()) for name, case in native.items()},
+        pressed.get(id(native_baseline), frozenset()))
     state["pattern_names"] = tuple(native)
     state["pattern_build_count"] = len(native)
     return {"patterns": native, "baseline_load_case": native_baseline}, state
@@ -248,6 +276,20 @@ class PreparedStaticResponseEvaluator(PreparedStaticEvaluator):
         finally:
             if hasattr(self, "_response_state"):
                 self._response_state = {**self._response_state, "periodic": None}
+
+    def _pattern_warning(self, record):
+        try:
+            values = record.coefficients
+            pairs = (values.items() if isinstance(values, Mapping)
+                     else zip(self._response_state["pattern_names"], values))
+            pressed = self._response_state["pressed"]
+            loaded = set(pressed.baseline)
+            for name, value in pairs:
+                if value:
+                    loaded |= pressed.patterns.get(name, frozenset())
+        except Exception:  # the solver refuses bad coefficients itself
+            return None
+        return self._mesh_check.elements(loaded)
 
     def diagnostics(self):
         result = super().diagnostics()

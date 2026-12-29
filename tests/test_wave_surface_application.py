@@ -497,3 +497,21 @@ def test_wave_following_pressure_assembled_as_nodal_forces_still_warns_about_a_c
     target = build._build_load_case(p, mesh, p.resolve_case(case))
     assert target.pressure_loads == {}
     assert 'too coarse for local plate bending stress' in CaseWarnings(p, mesh)(target)
+
+
+def test_cancelled_wave_following_pressure_does_not_warn(no_bem, tmp_path):
+    from anyfesolver import LoadCase as SolverLoadCase
+    from anyfem import fixed
+    from anyfem.post.mesh_check import CaseWarnings
+    from anyfem.solve import build
+    p, mesh, _ = barge()
+    for face in list(p.geometry.faces):
+        p.add_support(fixed(p.face(face)))
+    prepared = prepared_for(p, mesh, tmp_path)
+    owner = ApplyWavePressure(select_prepared_wave_window(prepared)).do(p)
+    case = p.resolve_case(p.series_children(owner.name)[0])
+    target = SolverLoadCase(name="c")
+    for factor in (1.0, -1.0):
+        build._accumulate_case(p, mesh, case, factor, target)
+    assert not any(value.any() for value in target.nodal_loads.values())
+    assert CaseWarnings(p, mesh)(target) is None

@@ -64,3 +64,20 @@ def test_beam_end_bending_stresses_have_a_unit_and_a_place_but_are_not_promised(
     assert all(entry.path == ("Live fields", "Stress", "Beam") and entry.unit == "Pa" for entry in entries)
     assert all(field_unit(name) == "Pa" for name in names)
     assert not set(names) & set(available_fields())
+
+
+def test_retained_beam_end_stresses_sit_under_beam():
+    from types import SimpleNamespace
+
+    from anyfem.presentation.result_browser import result_entries
+
+    def field(key):
+        return SimpleNamespace(descriptor=SimpleNamespace(
+            quantity_id=key, label=key, location="element", unit="Pa", components=()))
+
+    names = ["bending_stress_y_end1", "stress"]
+    dataset = SimpleNamespace(field_keys=names, field=field, history_keys=(),
+                              table_keys=tuple(f"{key}_element_ids" for key in names))
+    paths = {entry.key: entry.path for entry in result_entries(dataset=dataset) if entry.kind == "field"}
+    assert paths["bending_stress_y_end1"][:3] == ("Retained fields", "Stress", "Beam")
+    assert "Beam" not in paths["stress"]

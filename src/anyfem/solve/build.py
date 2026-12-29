@@ -9,7 +9,6 @@ node set -- happens here through the mesh association map.
 from __future__ import annotations
 
 import builtins as _builtins
-import json
 import math
 import os
 import sys
@@ -2282,10 +2281,7 @@ def _accumulate_wet_pressures(
                     else effective_prescribed_history(project,mesh,load.history))
                 nodal=history.evaluate(float(case.time))*factor*load.scale*_envelope_factor(case,load)
             except ValueError as error:raise ProjectError(str(error)) from error
-            pushed={int(node_id) for node_id,vector in zip(history.node_ids,nodal) if np.any(vector)}
-            shells=mesh.shells
-            _note_pressed(target,(int(eid) for eid in json.loads(history.binding_json)['preview_element_ids']
-                if int(eid) in shells and pushed.issuperset(mesh.corners_of(int(eid)))))
+            _note_history(target,history)
             for node_id,vector in zip(history.node_ids,nodal):
                 if node_id not in mesh.nodes:raise ProjectError('prescribed pressure node is absent from mesh')
                 _add_nodal(target,int(node_id),vector[:3],vector[3:])
@@ -2427,17 +2423,34 @@ def _accumulate_wave_surface(
         raise ProjectError(str(error)) from error
     weight = factor * scale * load.scale
     if weight != 0.0:
-        wet = (np.asarray(frame.state) > 0) & (np.asarray(frame.mean_pressure) != 0.0)
-        _note_pressed(target, np.asarray(made.history.element_ids)[wet].tolist())
+        _note_pressed(target, made.history, frame)
     for node_id in sorted(frame.nodal):
         vector = weight * frame.nodal[node_id]           # full 6-DOF consistent vector: forces AND direct moments
         _add_nodal(target, int(node_id), vector[:3], vector[3:])
 
 
-def _note_pressed(target: SolverLoadCase, element_ids: Iterable[int]) -> None:
-    """Remember elements under a pressure that is assembled as nodal forces (the mesh check asks)."""
+# The mesh check asks which elements a pressure assembled as nodal forces presses on.
+# Noting it must never stop a solve; what cannot be noted stays silent.
 
-    target._anyfem_pressure_shells = getattr(target, "_anyfem_pressure_shells", frozenset()).union(element_ids)
+
+def _note_pressed(target: SolverLoadCase, history: Any, frame: Any) -> None:
+    """Remember the wet elements of a wave-following frame."""
+
+    try:
+        wet = (np.asarray(frame.state) > 0) & (np.asarray(frame.mean_pressure) != 0.0)
+        ids = np.asarray(history.element_ids)[wet].tolist()
+    except (AttributeError, IndexError, TypeError, ValueError):
+        return
+    target._anyfem_pressure_shells = getattr(target, "_anyfem_pressure_shells", frozenset()).union(ids)
+
+
+def _note_history(target: SolverLoadCase, history: Any) -> None:
+    """Remember a prescribed history; its elements are read only when asked for."""
+
+    binding = getattr(history, "binding_json", None)
+    noted = getattr(target, "_anyfem_pressure_bindings", ())
+    if isinstance(binding, str) and binding not in noted:
+        target._anyfem_pressure_bindings = (*noted, binding)
 
 
 def _wet_pressure_values(

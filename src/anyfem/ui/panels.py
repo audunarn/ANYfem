@@ -6146,11 +6146,8 @@ class ResultsPanel(_AppearancePanel):
                     if "displacement" in keys
                     else "deformation unavailable (undeformed display)"
                 )
-                cases = summary.get("case_mesh_warnings")
-                mesh_warning = (
-                    cases[self.app.shape_index] if cases and self.app.shape_index < len(cases)
-                    else None if cases else summary.get("mesh_warning")
-                )
+                from ..post.mesh_check import stored_warning
+                mesh_warning = stored_warning(summary, self.app.shape_index)
                 self._summary.configure(
                     text=f"{text}\n{deformation}" + (f"\nwarning: {mesh_warning}" if mesh_warning else "")
                 )

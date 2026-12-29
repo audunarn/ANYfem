@@ -73,7 +73,7 @@ STRESS_FIELDS: Tuple[str, ...] = (
 )
 
 # Stresses only some solver versions report: they have a unit, but are not promised as available.
-_BEAM_END_STRESSES = frozenset(
+BEAM_END_STRESSES = tuple(
     f"bending_stress_{axis}_end{end}" for axis in "yz" for end in (1, 2)
 )
 
@@ -94,7 +94,7 @@ def available_fields() -> List[str]:
 def field_unit(name: str) -> str:
     if name in DISPLACEMENT_FIELDS:
         return "" if name in _ROTATION_FIELDS else "m"
-    if name in STRESS_FIELDS or name in _BEAM_END_STRESSES:
+    if name in STRESS_FIELDS or name in BEAM_END_STRESSES:
         return "Pa"
     if name in PLASTICITY_FIELDS:
         return "1"

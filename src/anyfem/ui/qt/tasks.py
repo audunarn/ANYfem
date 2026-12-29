@@ -14,7 +14,8 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, Q
     QDialog, QDialogButtonBox)
 
 from ...application.workflow import ANALYSES, _solution_report
-from ...post.fields import available_fields
+from ...post.fields import BEAM_END_STRESSES, available_fields
+from ...post.mesh_check import stored_warning
 from ..result_export import request_field_export, request_report_export
 from ...presentation.visualization import VisualizationStyle
 from ...presentation.scene import RESULT_COLORMAPS
@@ -938,7 +939,18 @@ class ResultsTask(QWidget):
     def live_field_names(self):
         solution=self.app.solution
         fn=getattr(solution,"available_fields",None)
-        return tuple(fn() if callable(fn) else available_fields()) if solution is not None else ()
+        if solution is None:return ()
+        names=tuple(fn() if callable(fn) else available_fields())
+        # Beam end stresses are not promised by every solver: listed once the displayed
+        # shape's recovery, already made, is seen to carry them.
+        shape=self.app.current_shape()
+        stress=getattr(shape,"_stress",None)
+        if stress is not None:
+            for element_id in shape.built.mesh.beams:
+                values=stress.element_stresses.get(element_id)
+                if values:
+                    return names+tuple(name for name in BEAM_END_STRESSES if name in values and name not in names)
+        return names
 
     def _field_changed(self,*_):
         if self._syncing_controls:return
@@ -1054,13 +1066,18 @@ class ResultsTask(QWidget):
         self._sync_frame_interval(count)
         self.frame.setMaximum(max(0,count-1))
         self._set_frame_index(self.app.shape_index)
-        if solution is not None and not getattr(self,"_inspection_active",False):self.report.setPlainText(_solution_report(solution))
+        if solution is not None and not getattr(self,"_inspection_active",False):
+            # The displayed shape's own loads decide, not the other shapes of a batch.
+            warning=(getattr(self.app.current_shape(),"info",None) or {}).get("mesh_warning")
+            self.report.setPlainText(_solution_report(solution)+(f"\nwarning: {warning}" if warning else ""))
         elif dataset is not None and not getattr(self,"_inspection_active",False):
             job=self.app.project.jobs.get(self.app.active_job_id)
             state="stale" if job is not None and self.app._job_is_stale(job) else "current"
-            summary=dataset.metadata("summary")
+            summary=dict(dataset.metadata("summary"))
+            warning=stored_warning(summary,self.app.shape_index)
+            summary.pop("mesh_warning",None);summary.pop("case_mesh_warnings",None)
             deformation="Deformation available" if "displacement" in dataset.field_keys else "Deformation unavailable (undeformed display)"
-            self.report.setPlainText(f"Retained result ({state})\n{len(dataset.frames)} frame(s)\n{deformation}\nStored solver summary:\n"+json.dumps(summary,indent=2,sort_keys=True)+"\nSelect a quantity to inspect its saved fields, histories or tables.")
+            self.report.setPlainText(f"Retained result ({state})\n{len(dataset.frames)} frame(s)\n{deformation}\nStored solver summary:\n"+json.dumps(summary,indent=2,sort_keys=True)+"\nSelect a quantity to inspect its saved fields, histories or tables."+(f"\nwarning: {warning}" if warning else ""))
         elif dataset is None and solution is None:
             self.report.clear();self.table.show_rows([],[]);self.plot.show_series([])
         self.refresh_details()

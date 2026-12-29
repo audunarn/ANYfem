@@ -383,3 +383,208 @@ def test_a_failed_check_is_told_and_does_not_cost_the_solution(monkeypatch):
     solution = solve_linear_static(strip_project(), target_size=0.3)
     assert "could not be checked" in solution.info["mesh_warning"]
     assert np.abs(solution.displacements).max() > 0.0
+
+
+# ----------------------------------------------------------------------
+# Second review.
+
+
+def _prescribed():
+    """A mapped OrcaWave pressure on a coarse, pinned 2 x 1 m plate."""
+
+    pytest.importorskip("anyhydro.orcawave_pressure")
+    from test_orcawave_pressure import fixture
+
+    return fixture()
+
+
+def _prescribed_case(project, name, history, time=0.0):
+    from anyfem.model import WetPressure
+
+    case = project.load_case(name)
+    case.time = time
+    case.wet_pressures.append(WetPressure(history=history, mapping_key="element"))
+    return case
+
+
+def test_a_history_without_preview_ids_solves_and_is_not_noted():
+    import json
+    from dataclasses import replace
+
+    from anyfem import solve_linear_static
+
+    project, mesh, history = _prescribed()
+    binding = json.loads(history.binding_json)
+    del binding["preview_element_ids"]
+    bare = replace(history, binding_json=json.dumps(binding), content_sha256="")
+    _prescribed_case(project, "bare", bare)
+    solution = solve_linear_static(project, mesh=mesh, load_case="bare")
+    assert np.abs(solution.displacements).max() > 0.0
+    assert "mesh_warning" not in solution.info
+
+
+def test_cancelled_prescribed_pressure_does_not_warn():
+    from anyfesolver import LoadCase as SolverLoadCase
+
+    from anyfem.post.mesh_check import CaseWarnings
+    from anyfem.solve import build
+
+    project, mesh, history = _prescribed()
+    case = _prescribed_case(project, "p", history)
+
+    def assembled(*factors):
+        target = SolverLoadCase(name="c")
+        for factor in factors:
+            build._accumulate_case(project, mesh, case, factor, target)
+        return target
+
+    assert "too coarse" in CaseWarnings(project, mesh)(assembled(1.0))
+    cancelled = assembled(1.0, -1.0)
+    assert not any(np.any(value) for value in cancelled.nodal_loads.values())
+    assert CaseWarnings(project, mesh)(cancelled) is None
+
+
+def test_a_prescribed_series_reads_its_binding_once_for_the_warning(monkeypatch):
+    import json
+    import sys
+
+    from anyfem.solve.run import solve_linear_static_many
+
+    project, mesh, history = _prescribed()
+    names = [_prescribed_case(project, f"t{i}", history, time).name
+             for i, time in enumerate((0.0, 0.25, 0.5, 0.75, 1.0))]
+    original, reads = json.loads, []
+
+    def counted(text, *args, **kwargs):
+        # The load assembly reads the binding itself; only what the warning adds is counted.
+        caller = sys._getframe(1).f_code.co_filename
+        if text == history.binding_json and caller.endswith(("build.py", "mesh_check.py")):
+            reads.append(caller)
+        return original(text, *args, **kwargs)
+
+    monkeypatch.setattr(json, "loads", counted)
+    batch = solve_linear_static_many(project, mesh=mesh, load_cases=names)
+    assert all("too coarse" in shape.info["mesh_warning"] for shape in batch.shapes)
+    assert len(reads) == 1
+
+
+def test_coincident_plates_are_not_a_fold():
+    mesh = plate(1, 1)
+    mesh.quads[2] = mesh.quads[1]
+    assert across_of(mesh) == {}
+    # Folded back to 170 degrees: an overlap, not a corner.
+    sharp = np.radians(170.0)
+    mesh = plate(2, 40, beams_at=(0, 2))
+    for key, point in list(mesh.nodes.items()):
+        if point[0] > 1.0:
+            mesh.nodes[key] = np.array([1.0 + np.cos(sharp), point[1], np.sin(sharp)])
+    assert across_of(mesh) == {}
+
+
+def _faceted(turn, facets, closed=False, rows=40):
+    """``facets`` unit-wide flat strips, each turned ``turn`` degrees from the one before."""
+
+    angles = np.radians(turn) * np.arange(facets)
+    section = np.concatenate((np.zeros((1, 2)), np.cumsum(np.column_stack((np.cos(angles), np.sin(angles))), axis=0)))
+    count = facets if closed else facets + 1
+    mesh = Mesh()
+    for j in range(rows + 1):
+        for i in range(count):
+            mesh.nodes[1 + i + j * count] = np.array([section[i, 0], j, section[i, 1]])
+    for j in range(rows):
+        for i in range(facets):
+            a, b = 1 + i + j * count, 1 + (i + 1) % count + j * count
+            mesh.quads[1 + i + j * facets] = (a, b, b + count, a + count)
+    return mesh
+
+
+@pytest.mark.parametrize("sides", [4, 6])
+def test_tubes_with_one_element_per_side_are_folded(sides):
+    mesh = _faceted(360.0 / sides, sides, closed=True)
+    assert counts(across_of(mesh)) == [(1, 16)]
+
+
+def test_a_single_45_degree_knuckle_carries_but_a_faceted_cylinder_does_not():
+    mesh = _faceted(45.0, 4)
+    assert across_of(mesh) == {}
+    knuckle = plate(8, 40, beams_at=(0, 8), height=lambda x, y: max(0.0, x - 4))
+    assert [across for across, _ in counts(across_of(knuckle))] == [4]
+
+
+def _held_along(mesh, nodes, direction):
+    direction = np.array(direction, float)
+    return MeshCheck(mesh, [(nodes, direction[None] / np.linalg.norm(direction))]).coarse(mesh.shells)
+
+
+def test_a_support_at_an_angle_does_not_carry():
+    mesh = plate(4, 40)
+    ends = edge_nodes(mesh, 0, 0, 4)
+    assert _held_along(mesh, ends, (1.0, 0.0, 1.0)) == {}
+    assert counts(_held_along(mesh, ends, (0.1, 0.0, 1.0))) == [(4, 16)]
+
+
+@pytest.mark.parametrize("nodes", [8, 6])
+def test_a_quadratic_edge_needs_its_middle_node_held(nodes):
+    mesh = plate(4, 40, nodes=nodes)
+    ends = edge_nodes(mesh, 0, 0, 4)
+    corners = [key for key in ends if mesh.nodes[key][1] % 1.0 == 0.0]
+    assert counts(across_of(mesh, [(ends, ALL)])) == [(4, NEEDED[nodes])]
+    assert across_of(mesh, [(corners, ALL)]) == {}
+
+
+@pytest.mark.parametrize("nodes", [4, 8])
+@pytest.mark.parametrize("end", [(0.0, 0.0, -1.0), (-1.0, 0.0, -0.2)])
+def test_a_beam_tied_at_one_point_of_each_edge_is_not_under_them(nodes, end):
+    mesh = plate(1, 1, nodes=nodes)
+    for number, (x, outward) in enumerate(((0.0, 1.0), (1.0, -1.0))):
+        ends = [key for key in edge_nodes(mesh, 0, x) if mesh.nodes[key][1] in (0.0, 1.0)]
+        tied, free = 5000 + number, 6000 + number
+        mesh.nodes[tied] = np.array([x, 0.5, -0.2])
+        mesh.nodes[free] = np.array([x + outward * end[0], 0.5, end[2] - 0.2])
+        mesh.couplings[tied] = Coupling(tied, tuple(ends), (0.5, 0.5), (0.0, 0.0, -0.2))
+        mesh.beams[8000 + number] = (tied, free)
+    assert across_of(mesh) == {}
+
+
+def test_a_tilted_post_tied_inside_an_element_is_not_a_line():
+    mesh = plate(4, 1, beams_at=(0,))
+    corners = mesh.quads[4]
+    mesh.nodes[5000] = np.array([3.5, 0.5, 0.0])
+    mesh.nodes[5001] = np.array([3.5, 0.5 + 1e-6, 2.0])
+    for key in (5000, 5001):
+        mesh.couplings[key] = Coupling(key, corners, (0.25,) * 4, (0.0, 0.0, 0.0))
+    mesh.beams[8000] = (5000, 5001)
+    assert across_of(mesh) == {}
+
+
+def test_a_crossing_beam_counts_only_up_to_where_it_crosses():
+    mesh = plate(24, 3, beams_at=(0,), rows_at=(0, 3))
+    for point in mesh.nodes.values():
+        point[1] *= 1.5
+    line = []
+    for j in range(4):
+        under = (1 + 4 + j * 25, 1 + 5 + j * 25)
+        mesh.nodes[5000 + j] = np.array([4.1, 1.5 * j, -0.2])
+        mesh.couplings[5000 + j] = Coupling(5000 + j, under, (0.9, 0.1), (0.0, 0.0, -0.2))
+        line.append(5000 + j)
+    for j in range(3):
+        mesh.beams[8000 + j] = (line[j], line[j + 1])
+    narrow = left_of(mesh, 4)
+    found = across_of(mesh, loaded=narrow)
+    assert sorted(found) == sorted(narrow) and counts(found) == [(5, 16)]
+
+
+@pytest.mark.parametrize("factor", [1.0, 0.0])
+def test_prepared_patterns_without_a_canonical_case_tell_about_their_own_loads(factor):
+    from anyfem.solve import PatternLoadRequest, prepare_linear_static_response_evaluator
+
+    told: list[str] = []
+    with prepare_linear_static_response_evaluator(
+            strip_project(), target_size=0.3, patterns={"q": "default", "n": "point"}) as evaluator:
+        blocks = list(evaluator.iter_batches(
+            [PatternLoadRequest("a", {"q": factor, "n": 1.0})], progress=told.append))
+    warning = blocks[0].mesh_warnings[0]
+    if factor:
+        assert "down to 2 elements" in warning and told.count("warning: " + warning) == 1
+    else:
+        assert warning is None
