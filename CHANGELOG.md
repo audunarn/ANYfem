@@ -7,7 +7,7 @@
   place; each load case of a batch only about its own loads. It is shown in the progress log, the Results panel and automation, and saved
   in the result. No result number changes, and nothing is blocked. The panel buckling check does not depend on it. It speaks only for
   flat, regular plating between clear supporting lines (beams along the element sides, other plates, folds, supports). Elsewhere it says
-  nothing: plating held only at points, curved or warped plating, strongly distorted elements, unpaired triangles, free edges, elements that a beam crosses. Inertia
+  nothing: plating held only at points or all over, curved or warped plating, strongly distorted elements, unpaired triangles, free edges, elements that a beam crosses. Inertia
   relief, buckling and nonlinear solves are not checked.
 - Panels view: a flat rectangular field with rectangular openings (sharp or rounded corners, with or without flat bars) is now divided
   into the rectangles around the openings, instead of being one panel that is refused with "an opening". The edges of an opening are

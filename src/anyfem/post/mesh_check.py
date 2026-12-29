@@ -402,6 +402,21 @@ class _Held:
         across = np.einsum("ni,nij,nj->n", normals, self.held[at], normals)
         return (self.keys[at] == key) & (across >= _HELD - 1e-9)
 
+    def whole(self, cells: np.ndarray, normals: np.ndarray) -> np.ndarray:
+        """Whether one support holds all corners of each cell across the plate: it does not bend."""
+
+        held = np.zeros(len(cells), dtype=bool)
+        start = np.searchsorted(self.keys, cells[:, 0] * self.groups)
+        supports = np.searchsorted(self.keys, (cells[:, 0] + 1) * self.groups) - start
+        for number in range(supports.max(initial=0)):
+            row = np.flatnonzero((supports > number) & ~held)
+            group = self.keys[start[row] + number] % self.groups
+            for corner in range(cells.shape[1]):
+                fine = self._by(group, cells[row, corner], normals[row])
+                row, group = row[fine], group[fine]
+            held[row] = True
+        return held
+
     def edge(self, first: np.ndarray, second: np.ndarray, normals: np.ndarray) -> np.ndarray:
         """Whether one support holds each edge across the plate at all of its nodes.
 
@@ -647,7 +662,7 @@ def _strips(points, cells, need, odd, under, held):
     equal = usable.all(axis=1) & (width.max(axis=1) <= _EQUAL * width.min(axis=1))
     pick = np.where(equal, np.argmax(across, axis=1), np.argmin(rank, axis=1))
     rows = np.arange(number)
-    decides = usable[rows, pick] & clean & ~(end == _BENT).any(axis=1)
+    decides = usable[rows, pick] & clean & ~(end == _BENT).any(axis=1) & ~held.whole(cells, normal)
     return np.where(decides, across[rows, pick], 0), needed[rows, pick]
 
 

@@ -223,7 +223,7 @@ def test_time_grows_with_the_mesh_and_not_with_its_square():
             for k, (x, y) in enumerate(((0, 0), (1, 0), (1, 1), (0, 1))):
                 mesh.nodes[base + k + 1] = np.array([2.0 * i + x, y, 0.0])
             mesh.quads[i + 1] = (base + 1, base + 2, base + 3, base + 4)
-        return mesh, [(list(mesh.nodes), ALL)]
+        return mesh, [([key for key in mesh.nodes if (key - 1) % 4 in side], ALL) for side in ((0, 1), (2, 3))]
 
     best = []
     for count in (8000, 128000):
@@ -719,9 +719,9 @@ def test_a_quadratic_side_needs_every_middle_node_on_it_held():
     mesh.quads[1] = (1, 2, 3, 4, 5, 6, 7, 8)
     mesh.tris[2] = (11, 1, 4, 13, 14, 15)
     mesh.tris[3] = (11, 4, 12, 15, 17, 16)
-    held = [1, 4, 14, 2, 3, 6]
-    assert across_of(mesh, [(held, ALL)], loaded=[1]) == {}
-    assert across_of(mesh, [(held + [8], ALL)], loaded=[1]) == {1: (1, 6)}
+    left, right = [1, 4, 14], [2, 3, 6]
+    assert across_of(mesh, [(left, ALL), (right, ALL)], loaded=[1]) == {}
+    assert across_of(mesh, [(left + [8], ALL), (right, ALL)], loaded=[1]) == {1: (1, 6)}
 
 
 def test_a_distorted_interior_does_not_make_the_longer_span_decide():
@@ -1131,3 +1131,30 @@ def test_a_closed_evaluator_keeps_no_pressed_elements():
         block, = evaluator.iter_batches([PatternLoadRequest("a", {"p": 1.0})])
         assert block.mesh_warnings[0] and evaluator._pressed
     assert not evaluator._pressed and evaluator._last_pattern_warning is None
+
+
+@pytest.mark.parametrize("nodes", [3, 4, 6, 8])
+def test_plating_that_a_support_holds_all_over_does_not_bend(nodes):
+    mesh = plate(4, 20, nodes=nodes, beams_at=(0, 4))
+    assert set(across_of(mesh).values()) == {(4, NEEDED[nodes])}
+    half = [key for key, point in mesh.nodes.items() if point[0] <= 2.0 + 1e-9]
+    found = across_of(mesh, [(half, ("uz",))])
+    assert set(found) == set(left_of(mesh, 5.0)) - set(left_of(mesh, 2.0))
+    assert set(found.values()) == {(2, NEEDED[nodes])}
+    # Two lines that are held do hold a plate of one element between them, which bends.
+    narrow = plate(1, 20, nodes=nodes)
+    assert set(across_of(narrow, [(edge_nodes(narrow, 0, x), ALL) for x in (0, 1)]).values()) == {(1, NEEDED[nodes])}
+
+
+def test_a_fixed_plate_face_does_not_warn():
+    from anyfem import fixed, solve_linear_static
+
+    project = strip_project(0.0)
+    first, second = sorted(project.geometry.faces)
+    project.add_support(fixed(project.face(first)))
+    project.load_case("held").add_pressure(project.face(first), 1.0e3)
+    project.load_case("free").add_pressure(project.face(second), 1.0e3)
+    told = {name: solve_linear_static(project, target_size=0.3, load_case=name).info.get("mesh_warning")
+            for name in ("held", "free")}
+    assert told["held"] is None
+    assert "down to 2 elements" in told["free"]
