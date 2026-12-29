@@ -865,6 +865,7 @@ class ResultsTask(QWidget):
         self.maximum.editingFinished.connect(self._appearance_changed)
         self.quantities.currentIndexChanged.connect(lambda *_:setattr(self,"_quantity_component",None))
         self._playback=None;self._reported_warning=None
+        self._report_text="";self._report_shown=None;self._report_source=None
         self.playback_speed.currentTextChanged.connect(self._playback_input_changed)
         self.from_frame.valueChanged.connect(self._playback_input_changed)
         self.to_frame.valueChanged.connect(self._playback_input_changed)
@@ -1081,7 +1082,8 @@ class ResultsTask(QWidget):
         return None if dataset is None else stored_warning(dataset.metadata("summary"),self.app.shape_index)
 
     def refresh_report(self):
-        if getattr(self,"_inspection_active",False):return
+        # An inspection may show its own text here; one that shows a table leaves the report.
+        if getattr(self,"_inspection_active",False) and self.report.toPlainText()!=self._report_shown:return
         solution=self.app.solution;dataset=self.app.result_datasets.get(self.app.active_job_id)
         if solution is not None:text=_solution_report(solution)
         else:
@@ -1091,8 +1093,14 @@ class ResultsTask(QWidget):
             summary.pop("mesh_warning",None);summary.pop("case_mesh_warnings",None)
             deformation="Deformation available" if "displacement" in dataset.field_keys else "Deformation unavailable (undeformed display)"
             text=f"Retained result ({state})\n{len(dataset.frames)} frame(s)\n{deformation}\nStored solver summary:\n"+json.dumps(summary,indent=2,sort_keys=True)+"\nSelect a quantity to inspect its saved fields, histories or tables."
+        self._report_text=text;self._report_source=(self.app.active_job_id,solution)
+        self._put_report()
+
+    def _put_report(self):
+        """The report with the warning of the displayed case; the rest of it is the same for every case."""
         self._reported_warning=self._case_warning()
-        self.report.setPlainText(text+(f"\nwarning: {self._reported_warning}" if self._reported_warning else ""))
+        self.report.setPlainText(self._report_text+(f"\nwarning: {self._reported_warning}" if self._reported_warning else ""))
+        self._report_shown=self.report.toPlainText()
 
     def refresh_quantities(self, *, descriptors=None):
         """Publish request-local inventory, or discover current mutable sources."""
@@ -1123,9 +1131,11 @@ class ResultsTask(QWidget):
     def refresh_details(self):
         from ...presentation.engineering_summary import outcome_text,constitutive_summary
         solution=self.app.solution;dataset=self.app.result_datasets.get(self.app.active_job_id)
-        # Playback refreshes only these details per frame; the report is rebuilt when its warning changes.
+        # Playback refreshes only these details per frame: the report's warning follows, its text stays.
         if (solution is not None or dataset is not None) and self._case_warning()!=self._reported_warning:
-            self.refresh_report()
+            job,shown=self._report_source or (None,None)
+            if job!=self.app.active_job_id or shown is not solution:self.refresh_report()
+            elif self.report.toPlainText()==self._report_shown:self._put_report()
         submitted=self.app.submitted_input_reports.get(self.app.active_job_id)
         if submitted is None and dataset is not None:
             provenance=dataset.metadata("provenance")

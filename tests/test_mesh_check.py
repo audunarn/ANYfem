@@ -1012,16 +1012,22 @@ def test_every_route_checks_a_built_model_with_the_supports_it_was_built_with(ch
     from anyfem.model.regions import ManualRegion, Region, RegionRef
     from anyfem.solve.build import build_fe_model
 
-    project = strip_project(0.0)
-    first, second = sorted(project.geometry.faces)
+    project = strip_project(0.0, bays=4)
+    first, second, _, last = sorted(project.geometry.faces)
     system = project.add_coordinate_system(CoordinateSystem(name="turned", reference=(1.0, 1.0, 0.0)))
     region = project.regions.add(Region("held", "geometry", "face", ManualRegion((project.face(first),))))
     project.add_support(replace(fixed(project.face(first)), region=RegionRef(region.id), coordinate_system_id=system.id,
                                 constraints={"uz": 0.0}))
-    for name, face in (("held", first), ("free", second)):
+    for name, face in (("held", first), ("free", last)):
         project.load_case(name).add_pressure(project.face(face), 1.0e3)
-    built = build_fe_model(project, project.generate_mesh(target_size=0.3), load_case="held")
-    assert _every_route(project, built, "held") == [None] * 5
+    mesh = project.generate_mesh(target_size=0.3)
+    built = {name: build_fe_model(project, mesh, load_case=name) for name in ("held", "free")}
+
+    def check():
+        assert _every_route(project, built["held"], "held") == [None] * 5
+        assert all("down to 2 elements" in text for text in _every_route(project, built["free"], "free"))
+
+    check()
     if change == "support":
         project.supports.clear()
     elif change == "region":
@@ -1032,7 +1038,7 @@ def test_every_route_checks_a_built_model_with_the_supports_it_was_built_with(ch
         for array, value in ((system.axis, (1.0, 0.0, 0.0)), (system.reference, (0.0, 1.0, 0.0))):
             array.flags.writeable = True
             array[:] = value
-    assert _every_route(project, built, "held") == [None] * 5
+    check()
 
 
 def test_a_warning_changes_no_displacement_in_any_batch(monkeypatch):
@@ -1218,3 +1224,91 @@ def test_a_model_that_was_not_built_here_is_silent():
     built = build_fe_model(project, project.generate_mesh(target_size=0.3))
     assert "down to 2 elements" in _solved_warning(project, None, built=built)
     assert _solved_warning(project, None, built=replace(built, quiet_nodes=None)) is None
+
+
+# ----------------------------------------------------------------------
+# Eleventh review.
+
+
+def _panel(*, rise=0.0, middle=None):
+    """A 0.6 x 2.4 m panel, or two of them, between stringers along its long sides, with clamped short ends."""
+    from anyfem import Project, fixed, steel
+    from anyfem.model import BeamSection
+
+    project = Project(name="panel")
+    project.add_material(steel("S355", 0.006))
+    project.add_plate_section("plate", thickness=0.006, material="S355")
+    project.add_beam_section(BeamSection(name="bar", profile="Flatbar", material="S355", flange_width=0.2,
+                                         flange_thickness=0.01, web_direction=(0.0, 0.0, 1.0)))
+    geometry = project.geometry
+    stations = [(0.0, 0.0), (0.6, 0.0)] if middle is None else [(0.0, 0.0), (0.6, middle), (1.2, 0.0)]
+    points = [[geometry.add_point(x, y, z) for x, z in stations] for y in (0.0, 2.4)]
+    sides = [geometry.add_line(a, b) for a, b in zip(*points)]
+    for side in (sides[0], sides[-1]):
+        project.assign_beam(side, "bar")
+    for i in range(len(stations) - 1):
+        ends = []
+        for j, (a, b) in enumerate(((i, i + 1), (i + 1, i))):
+            if rise:
+                via = geometry.add_point(0.3, 2.4 * j, rise)
+                ends.append(geometry.add_arc(points[j][a], via, points[j][b]))
+            else:
+                ends.append(geometry.add_line(points[j][a], points[j][b]))
+        face = geometry.add_face([ends[0], sides[i + 1], ends[1], sides[i]])
+        project.assign_plate(face, "plate")
+        project.load_case().add_pressure(project.face(face), 1.0e3)
+        for end in ends:
+            project.add_support(fixed(project.edge(end)))
+    return project
+
+
+@pytest.mark.parametrize("radius", [1.0, 100.0, 1000.0])
+def test_a_panel_is_curved_however_shallow(radius):
+    assert "down to 2 elements" in _solved_warning(_panel(), 0.31)
+    assert _solved_warning(_panel(rise=radius - np.sqrt(radius ** 2 - 0.09)), 0.31) is None
+
+
+@pytest.mark.parametrize("degrees", [0.3, 1.15, 3.0])
+def test_a_fold_is_a_fold_however_shallow(degrees):
+    assert "down to 4 elements" in _solved_warning(_panel(middle=0.0), 0.31)
+    assert _solved_warning(_panel(middle=0.6 * np.tan(np.radians(degrees / 2))), 0.31) is None
+
+
+@pytest.mark.parametrize("nodes", [6, 8])
+def test_a_beam_across_the_middle_nodes_of_a_cell_crosses_it(nodes):
+    mesh = plate(2, 9, nodes=nodes, beams_at=(0, 2))
+    line = [n for n in edge_nodes(mesh, 1, 4.5) if mesh.nodes[n][0] % 1.0 == 0.0 or nodes == 6]
+    tied = [_tie(mesh, mesh.nodes[n] - (0, 0, 0.2), (n,), (1.0,)) for n in line]
+    for number, (a, b) in enumerate(zip(tied, tied[1:])):
+        mesh.beams[8000 + number] = (a, b)
+    found = across_of(mesh)
+    assert {int(min(mesh.nodes[n][1] for n in mesh.shells[key])) for key in found} == {0, 1, 2, 3, 5, 6, 7, 8}
+
+
+def test_a_plate_welded_inside_the_elements_is_no_plain_bay():
+    from anyfem.solve.build import _quiet_nodes
+
+    project = strip_project()
+    mesh = project.generate_mesh(target_size=0.3)
+    key = next(k for k, nodes in mesh.shells.items() if {round(float(mesh.nodes[n][0]), 6) for n in nodes} == {0.0, 0.3})
+    corners = mesh.shells[key]
+    foot, top, other = (max(mesh.nodes) + i for i in (1, 2, 3))
+    centre = np.mean([mesh.nodes[n] for n in corners], axis=0)
+    for node, step in ((foot, (0, 0, 0)), (top, (0, 0, 0.3)), (other, (0, 0.2, 0.3))):
+        mesh.nodes[node] = centre + step
+    mesh.tris[max(mesh.shells) + 1] = (foot, top, other)
+    mesh.couplings[90000] = Coupling(foot, corners, (0.25,) * 4, (0.0, 0.0, 0.0))
+    quiet = _quiet_nodes(project, mesh, None, (), {}, {})
+    assert quiet == {foot, *corners}
+    assert key in across_of(mesh) and key not in across_of(mesh, quiet)
+    # An offset stiffener is tied too, and stays a line.
+    stiffened = plate(2, 9, beams_at=(0, 2), offset=True)
+    assert stiffened.couplings and _quiet_nodes(project, stiffened, None, (), {}, {}) == frozenset()
+
+
+def test_a_moving_patch_is_answered_without_a_look_at_the_whole_mesh():
+    check = MeshCheck(plate(200, 160, rows_at=(0, 8, 16, 24)))
+    start = time.perf_counter()
+    told = [check.worst((key,)) for key in range(1, 4001)]
+    assert time.perf_counter() - start < 1.0  # 0.1 s measured, 3 s with a mask over all elements
+    assert all(found[1:] == (8, 16, key) for key, found in enumerate(told, 1))

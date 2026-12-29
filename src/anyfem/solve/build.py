@@ -15,7 +15,7 @@ import sys
 import types
 import weakref
 from dataclasses import dataclass, field, replace
-from itertools import islice, permutations
+from itertools import chain, islice, permutations
 import warnings
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
@@ -937,7 +937,7 @@ def _add_supports(project: Project, mesh: Mesh, fe_model: FEModel) -> set[int]:
 
 
 def _is_flat(geometry: Any, face_id: int) -> bool:
-    """Whether the points of a face lie in one plane, to a thousandth of its width.
+    """Whether the points of a face lie in one plane, to a millionth of its width.
 
     The face decides and not its mesh: one element per facet of a cylinder is flat.
     """
@@ -950,14 +950,14 @@ def _is_flat(geometry: Any, face_id: int) -> bool:
     except Exception:  # a face that cannot be asked, such as one with special trims
         return False
     size = np.ptp((points - points.mean(axis=0)) @ np.linalg.svd(points - points.mean(axis=0))[2].T, axis=0)
-    return bool(size[2] <= 1.0e-3 * size[1])
+    return bool(size[2] <= 1.0e-6 * size[1])
 
 
 def _quiet_nodes(project: Project, mesh: Mesh, fe_model: FEModel, held: Iterable[int],
                  connections: Mapping[str, Any], shell_faces: Mapping[int, int]) -> Optional[frozenset]:
     """The nodes beside which the coarse-mesh check says nothing (``post.mesh_check``).
 
-    Those of supports and connections, of faces that are not flat, and those that an
+    Those of supports, connections and ties between shells, of faces that are not flat, and those that an
     imperfection moved.  None if they cannot be told: finding them never stops a build.
     """
 
@@ -965,6 +965,15 @@ def _quiet_nodes(project: Project, mesh: Mesh, fe_model: FEModel, held: Iterable
         quiet = set(map(int, held))
         for connection in connections.values():
             quiet.update(map(int, connection.node_ids))
+        if mesh.couplings:
+            # Welds of a plate edge inside other elements; a tied beam is the check's own business.
+            shell_nodes = set(chain.from_iterable(mesh.shells.values()))
+            beam_nodes = set(chain.from_iterable(mesh.beams.values()))
+            for coupling in mesh.couplings.values():
+                tied, plate = ((coupling.beam_node, coupling.plate_nodes) if hasattr(coupling, "beam_node")
+                               else (coupling[0], coupling[1:2]))
+                if tied in shell_nodes or tied not in beam_nodes:
+                    quiet.update(map(int, (tied, *plate)))
         curved = {key for key in project.geometry.faces if not _is_flat(project.geometry, key)}
         if curved:
             shells = mesh.shells

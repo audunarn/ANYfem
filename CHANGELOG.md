@@ -7,7 +7,7 @@
   worst place; each load case of a batch only about its own loads. It is shown in the progress log, the Results panel and automation, and
   saved in the result. No result number changes, and nothing is blocked. The panel buckling check does not depend on it. A supporting line is
   a stiffener along the element sides, or a place where at least three plates meet. The check says nothing about plating between other lines,
-  such as supports, free edges or a fold between two plates, nor about elements at supports, connections or built-in imperfections, on
+  such as supports, free edges or a fold between two plates, nor about elements at supports, connections, welds between separate meshes or built-in imperfections, on
   curved faces, warped or strongly distorted ones, unpaired triangles, or ones that a beam crosses. Inertia relief, buckling and nonlinear
   solves are not checked.
 - Pin ANYmesher 7dc6a45 (ANYmesher #64, #65). **Some models that Automatic refused now get a mesh**, for instance a 1.8 m pipe through two

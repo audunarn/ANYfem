@@ -19,7 +19,7 @@ Supports and folds between two plates do not count as such lines.
 A walk is given up at the edge of the plating, a fold, a warped, strongly skewed or
 curved cell, a cell a beam crosses other than along its sides, an unpaired triangle, a
 cell with a ``quiet`` node, and where the walking direction bends.  Quiet are the nodes
-of supports and connections, of curved faces, and those a built-in imperfection moved
+of supports, connections and welds between separate meshes, of curved faces, and those a built-in imperfection moved
 (``BuiltModel.quiet_nodes``).  The shorter of the two spans decides, and of two equally
 long spans the one with more elements; if a direction that was given up could be the
 shorter one, nothing is claimed.
@@ -41,15 +41,15 @@ import numpy as np
 NEEDED = {3: 16, 4: 16, 6: 8, 8: 6}
 
 _STEPS = 16  # cells walked from the start cell, each way
-_PLAIN = 2.0  # degrees: the two sides of an edge, or the two halves of a cell, are in one plane
-_CURVED = 10.0  # degrees: a walk may bend no more
+_PLAIN = 0.1  # degrees: the two sides of an edge, or the two halves of a cell, are in one plane
+_BEND = 10.0  # degrees in the plane: a walk may bend no more
 _JUNCTION = 30.0  # degrees between two of the planes that meet at a junction
 _ACROSS = np.cos(np.radians(45.0))
 _EQUAL = 1.0 + 1e-6  # spans within this ratio count as equally long
 _LONGER = 1.02  # a direction given up is not the shorter one only when walked this much further
 
 # How a walk goes on from one side of a cell, or how it ended.
-_STEP, _CARRY, _UNKNOWN, _BENT = range(4)
+_STEP, _CARRY, _UNKNOWN = range(3)
 
 
 class MeshCheck:
@@ -60,6 +60,7 @@ class MeshCheck:
         self.ids = np.array(sorted(shells), dtype=np.int64)
         connectivity = [shells[key] for key in self.ids.tolist()]
         self.count = np.zeros(0, dtype=np.int64)
+        self.low = np.zeros(0, dtype=bool)  # per shell: in a cell with too few across
         if not connectivity:
             return
         kinds = np.fromiter(map(len, connectivity), dtype=np.int64, count=len(connectivity))
@@ -73,9 +74,8 @@ class MeshCheck:
             (np.zeros_like(fourth), np.ones_like(fourth), np.full_like(fourth, 2), fourth))])
         placed = np.searchsorted(node_ids, flat)
         silent = np.isin(node_ids, np.fromiter(quiet, dtype=np.int64))
-        under, crossed = _beam_lines(mesh, node_ids, points, corners, placed)
+        under, crossed = _beam_lines(mesh, node_ids, points, corners, placed, kinds)
         cells, members = _cells(points, corners, np.isin(kinds, (3, 6)), under)
-        self.members = members  # per cell: its one or two shells (-1: none)
         table = np.zeros(10, dtype=np.int64)
         for nodes, needed in NEEDED.items():
             table[nodes] = needed
@@ -86,38 +86,40 @@ class MeshCheck:
         odd = odd[members[:, 0]] | second & odd[members[:, 1]]
         need[second] = np.maximum(need[second], table[kinds[members[second, 1]]])
         self.count, self.needed = _strips(points, cells, need, odd, under)
+        self.cell = np.empty(len(self.ids), dtype=np.int64)  # per shell
+        self.cell[members[:, 0]] = np.arange(len(members))
+        self.cell[members[second, 1]] = np.flatnonzero(second)
+        self.low = ((self.count > 0) & (self.count < self.needed))[self.cell]
 
     def coarse(self, loaded: Iterable[int]) -> dict[int, tuple[int, int]]:
         """Loaded element -> (elements across, elements needed), only where too few."""
 
-        cell, element = self._loaded_coarse(loaded)
-        found: dict[int, tuple[int, int]] = {}
-        for index, ids in zip(cell.tolist(), element.tolist()):
-            for key in ids:
-                if key >= 0:
-                    found[key] = (int(self.count[index]), int(self.needed[index]))
-        return found
+        shell = self._loaded_coarse(loaded)
+        if not len(shell):
+            return {}
+        cell = self.cell[shell]
+        return dict(zip(self.ids[shell].tolist(), zip(self.count[cell].tolist(), self.needed[cell].tolist())))
 
     def worst(self, loaded: Iterable[int]) -> tuple[float, int, int, int] | None:
         """(ratio, across, needed, element) of the strip with fewest for what it needs."""
 
-        cell, element = self._loaded_coarse(loaded)
-        if not len(cell):
+        shell = self._loaded_coarse(loaded)
+        if not len(shell):
             return None
+        cell = self.cell[shell]
         ratio = self.count[cell] / self.needed[cell]
-        first = np.where(element >= 0, element, np.iinfo(np.int64).max).min(axis=1)
-        best = np.lexsort((first, ratio))[0]
-        return (float(ratio[best]), int(self.count[cell[best]]), int(self.needed[cell[best]]), int(first[best]))
+        best = np.lexsort((self.ids[shell], ratio))[0]
+        return (float(ratio[best]), int(self.count[cell[best]]), int(self.needed[cell[best]]),
+                int(self.ids[shell[best]]))
 
-    def _loaded_coarse(self, loaded: Iterable[int]) -> tuple[np.ndarray, np.ndarray]:
-        """The too coarse cells with a loaded shell, and those shells' ids per cell."""
+    def _loaded_coarse(self, loaded: Iterable[int]) -> np.ndarray:
+        """Where in ``ids`` the loaded shells with too few across are; looks only at the loaded ones."""
 
-        if not len(self.count):
-            return np.empty(0, dtype=np.int64), np.empty((0, 2), dtype=np.int64)
-        mask = np.isin(self.ids, np.fromiter(loaded, dtype=np.int64))
-        element = np.where((self.members >= 0) & mask[self.members], self.ids[self.members], -1)
-        cell = np.flatnonzero((self.count > 0) & (self.count < self.needed) & (element >= 0).any(axis=1))
-        return cell, element[cell]
+        loaded = np.fromiter(loaded, dtype=np.int64)
+        if not len(self.low):
+            return loaded[:0]
+        at = np.minimum(np.searchsorted(self.ids, loaded), len(self.ids) - 1)
+        return at[(self.ids[at] == loaded) & self.low[at]]
 
 
 def warning_text(across: int, needed: int, element: int) -> str:
@@ -290,12 +292,12 @@ class CaseWarnings:
 
 
 # ----------------------------------------------------------------------
-def _beam_lines(mesh, node_ids, points, corners, shell_nodes):
+def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
     """Keys of the shell sides a beam runs along, and the shells a beam crosses elsewhere.
 
     A beam runs along sides when both its ends, and every node of it that sits on a
     shell corner, follow shell sides.  Any other beam crosses each shell it lies in or
-    is tied to by more than one corner.
+    is tied to by more than one node.
     """
 
     size, beams = len(node_ids), list(mesh.beams.values())
@@ -358,8 +360,8 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes):
             made.data[:] = 1
             return made
 
-        shells = np.repeat(np.arange(len(corners)), 4)
-        shared = (member(shells, corners.ravel(), (len(corners), size))
+        shells = np.repeat(np.arange(len(corners)), kinds)
+        shared = (member(shells, shell_nodes, (len(corners), size))
                   @ member(node[stray], owner[position[stray]], (size, len(beams)))).tocoo()
         normal = _normal(points[corners[shared.row]])
         lies = np.abs(np.einsum("ij,ij->i", normal, direction[shared.col])) <= _ACROSS
@@ -537,7 +539,7 @@ def _strips(points, cells, need, odd, under):
     over = np.flatnonzero(action == _STEP)
     action[over[~clean[twin[over] // 4]]] = _UNKNOWN
 
-    end, steps, last, most = _walk(action, twin ^ 2, clean, out.reshape(-1, 3), normal, need)
+    end, steps, last, most = _walk(action, twin ^ 2, clean, out.reshape(-1, 3), need)
 
     # The two directions of each cell: sides 0 and 2, sides 1 and 3.
     across = 1 + steps[:, :2] + steps[:, 2:]
@@ -554,28 +556,26 @@ def _strips(points, cells, need, odd, under):
     equal = usable.all(axis=1) & (width.max(axis=1) <= _EQUAL * width.min(axis=1))
     pick = np.where(equal, np.argmax(across, axis=1), np.argmin(rank, axis=1))
     rows = np.arange(number)
-    decides = usable[rows, pick] & clean & ~(end == _BENT).any(axis=1)
+    decides = usable[rows, pick] & clean
     return np.where(decides, across[rows, pick], 0), needed[rows, pick]
 
 
-def _walk(action, following, clean, out, normal, need):
+def _walk(action, following, clean, out, need):
     """For every side of every cell, how the walk over that side ends within ``_STEPS`` cells.
 
     Returns the end, the cells walked, the side it ended at and the largest need met.
-    A walk that has not ended is unknown, like one that bends in the plane; one that
-    leaves the plane shows curved plating.
+    A walk that has not ended is unknown, like one that bends in the plane.
     """
 
-    limit = np.cos(np.radians(_CURVED))
+    limit = np.cos(np.radians(_BEND))
     owner = np.arange(len(action)) // 4
 
-    def cosines(one, two):  # between the planes, and between the ways
-        return (np.abs(np.einsum("ij,ij->i", normal.take(owner[one], axis=0), normal.take(owner[two], axis=0))),
-                np.einsum("ij,ij->i", out.take(one, axis=0), out.take(two, axis=0)))
+    def cosine(one, two):
+        return np.einsum("ij,ij->i", out.take(one, axis=0), out.take(two, axis=0))
 
     over = np.flatnonzero(action == _STEP)
     straight = np.ones(len(action), dtype=bool)  # a step that turns nothing needs no look back at the start
-    straight[over] = np.minimum(*cosines(over, following[over])) > 1.0 - 1e-9
+    straight[over] = cosine(over, following[over]) > 1.0 - 1e-9
     turning = np.zeros(len(action), dtype=bool)
     last = np.arange(len(action))
     end = np.full(len(action), -1, dtype=np.int8)
@@ -590,8 +590,7 @@ def _walk(action, following, clean, out, normal, need):
         turning[live] |= ~straight[last[live]]
         look = np.flatnonzero(turning[live])
         if len(look):
-            plane, way = cosines(live[look], to[look])
-            end[live[look]] = np.where(plane < limit, _BENT, np.where(way < limit, _UNKNOWN, -1))
+            end[live[look]] = np.where(cosine(live[look], to[look]) < limit, _UNKNOWN, -1)
             on = end[live] < 0
             live, to = live[on], to[on]
         last[live] = to

@@ -76,7 +76,8 @@ def test_clicking_a_beam_end_stress_displays_that_stress(window,qapp,monkeypatch
     window.solution=None
 
 
-def test_cached_playback_of_saved_frames_refreshes_the_warning(window,qapp,retained,monkeypatch):
+@pytest.mark.parametrize("inspected",[False,True])
+def test_cached_playback_of_saved_frames_refreshes_the_warning(window,qapp,retained,monkeypatch,inspected):
     original=type(retained).metadata
     summary={"mesh_warning":"coarse here","case_mesh_warnings":[None,"coarse here"],"status":"ok"}
     monkeypatch.setattr(type(retained),"metadata",
@@ -91,9 +92,32 @@ def test_cached_playback_of_saved_frames_refreshes_the_warning(window,qapp,retai
     monkeypatch.setattr(panel,"_preprocess_context",lambda:"same")
     panel._cached_playback=SimpleNamespace(context="same",load=lambda index,cancel:scene)
     ready=[]
+    # Looking at a table leaves the report in place, but it still follows the case.
+    panel._inspection_active=inspected
     for index,expected in ((1,True),(0,False),(1,True)):
         panel._set_frame_index(index)
         panel._stream_frame(on_ready=lambda:ready.append(index),on_cancel=lambda:None)
         settle_result_requests(window,qapp)
         assert ready[-1]==index and ("warning: coarse here" in panel.report.toPlainText())==expected
     panel._cached_playback=None
+
+
+def test_a_changed_warning_does_not_make_the_whole_report_again_nor_replace_an_inspection(window,monkeypatch):
+    panel=window.panels["Results"]
+    shape=lambda text:SimpleNamespace(info={} if text is None else {"mesh_warning":text},label="s",value=0.0,built=SimpleNamespace())
+    window.solution=SimpleNamespace(shapes=(shape(None),shape("coarse here")),available_fields=lambda:["ux"])
+    monkeypatch.setattr(panel,"refresh_quantities",lambda *a,**k:None)
+    monkeypatch.setattr("anyfem.presentation.engineering_summary.outcome_text",lambda *a:("","#000000"))
+    monkeypatch.setattr("anyfem.presentation.engineering_summary.constitutive_summary",lambda *a:"")
+    made=[]
+    monkeypatch.setattr("anyfem.ui.qt.tasks._solution_report",lambda *_:made.append(1) or "Synthetic live result")
+    window.shape_index=0;panel.refresh()
+    assert len(made)==1
+    for index in (1,0,1):
+        window.shape_index=index;panel.refresh_details()
+        assert ("warning: coarse here" in panel.report.toPlainText())==(index==1)
+    assert len(made)==1
+    panel._inspection_active=True;panel.report.setPlainText("values of a probe")
+    window.shape_index=0;panel.refresh_details();panel.refresh_report()
+    assert panel.report.toPlainText()=="values of a probe"
+    panel._inspection_active=False;window.solution=None
