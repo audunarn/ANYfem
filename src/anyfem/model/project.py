@@ -1666,8 +1666,6 @@ class Project:
                 normal = np.asarray(geometry.face_normal_many(face_id, [uv])[0], dtype=float)
                 if not np.all(np.isfinite(normal)):
                     raise GeometryError("no finite normal")
-            # The centre has rounding of its own, so the two are compared as calculated in one way.
-            same = np.asarray(geometry.face_normal_many(face_id, [(0.5, 0.5)])[0], dtype=float)
         except (GeometryError, AttributeError, TypeError, ValueError) as reason:
             try:
                 if folds:
@@ -1675,7 +1673,7 @@ class Project:
                 # a surface without local coordinates of a point can still have a nearest one
                 _point, uv, _distance = geometry.project_to_face(
                     face_id, self._beam_middle(edge_id, samples) if point is None else point)
-                normal, same = np.asarray(geometry.face_normal(face_id, *uv), dtype=float), centre
+                normal = np.asarray(geometry.face_normal(face_id, *uv), dtype=float)
             except (GeometryError, AttributeError, TypeError, ValueError) as error:
                 if not edge_of_plate:
                     return centre
@@ -1683,7 +1681,11 @@ class Project:
                     f"beam line {edge_id}: cannot evaluate the normal of plate face {face_id} at the line ({reason.__cause__ or reason}); "
                     "give the section a web direction"
                 ) from error
-        return centre if float(np.max(np.abs(normal - same))) <= 1.0e-9 else normal
+        try:        # the centre has rounding of its own, so the two are compared as calculated in one way too
+            same = np.asarray(geometry.face_normal_many(face_id, [(0.5, 0.5)])[0], dtype=float)
+        except (GeometryError, AttributeError, TypeError, ValueError):
+            same = centre
+        return centre if min(float(np.max(np.abs(normal - middle))) for middle in (same, centre)) <= 1.0e-9 else normal
 
     def beam_direction_as_before(self, edge_id: int) -> bool:
         """Whether a web direction taken from a plate is that of the program before it was taken at the beam.

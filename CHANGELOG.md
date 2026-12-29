@@ -15,6 +15,8 @@
   a web direction, and straight beams on flat plates, give the same as before. On a plate with an inward corner or curved edges all beams
   are on the same side, also where the coordinates of the plate fold back. On a strongly folded plate where the side is not clear, a
   section without a web direction is refused at the edge of the plate; another line on it takes the direction in its middle.
+  The same can happen on a plate with two opposite spline edges that both stand still at half their length (three control points in one
+  place): its middle has no certain direction, so that the side can also be the other one there.
   A beam along a sharp bend within one plate follows one of the two sides of the bend. This direction needs an
   ANYgeometry with `oriented_normals` (after 2026-12-29); with an older one it is refused with a message that says so, and a mesh without
   recorded beam offsets (saved before 2026-11-25) counts as out of date if an offset depends on such a direction.

@@ -603,7 +603,8 @@ def _with_old_mesh(offset_mode, web=None, recorded=True):
     from types import SimpleNamespace
     from anyfem.application.mesh_publication import _model_hash, recorded_beam_offsets
 
-    project, _face, _edges = _half_cylinder(offset_mode=offset_mode, web_direction=web, attachment_side="back")
+    project, _face, _edges = _half_cylinder(offset_mode=offset_mode, web_direction=web, attachment_side="back",
+                                             eccentricity=.1 if offset_mode == "manual" else 0.)
     g = project.geometry
     line = g.add_line(g.add_point(*_at(40.)), g.add_point(*_at(40., HEIGHT)))
     project.assign_beam(line, "bar")
@@ -653,6 +654,36 @@ def test_a_saved_flat_model_without_offsets_stays_up_to_date():
     project.assign_beam(arc, "bar")                                         # on no plate: the direction is as before
     record.source_model_hash = _model_hash(project)
     assert not beam_offsets_changed(project, record)
+
+
+@pytest.mark.parametrize("eccentricity", (0., .1))
+def test_a_saved_mesh_without_offsets_is_not_judged_by_a_beam_on_its_line(eccentricity):
+    """Without eccentricity the direction does not matter to the mesh."""
+    from types import SimpleNamespace
+    from anyfem.application.mesh_publication import _model_hash, beam_offsets_changed
+
+    for how in ({"attachment_side": "back"}, {"rotation_deg": 30.}):
+        project, _face, _edges = _half_cylinder(offset_mode="manual", eccentricity=eccentricity, **how)
+        g = project.geometry
+        project.assign_beam(g.add_line(g.add_point(*_at(40.)), g.add_point(*_at(40., HEIGHT))), "bar")
+        record = SimpleNamespace(kind="generated", source_model_hash=_model_hash(project), summary={})
+        assert beam_offsets_changed(project, record) is bool(eccentricity)
+
+
+def test_the_normal_at_an_edge_counts_where_the_coordinates_stand_still_in_the_middle():
+    """The long edges stop for a moment at half their length, so that the local coordinates of the plate have no normal in its middle."""
+    project = _project(offset_mode="manual", eccentricity=.1, attachment_side="back")
+    g = project.geometry
+    a, b, c, d = (g.add_point(*at) for at in ((0., 0., 0.), (2., 0., 0.), (2., 2., 0.), (0., 2., 0.)))
+    along = lambda y: NurbsCurve(2, (0., 0., 0., .5, .5, 1., 1., 1.), tuple((x, y, 0.) for x in (0., 1., 1., 1., 2.)))
+    end = lambda x: NurbsCurve(2, (0., 0., 0., 1., 1., 1.), ((x, 0., 0.), (x, 1., 1.), (x, 2., 0.)))
+    edges = [g.add_curve(a, b, along(0.)), g.add_curve(b, c, end(2.)), g.add_curve(d, c, along(2.)), g.add_curve(a, d, end(0.))]
+    face = g.add_face(edges)
+    project.assign_plate(face, "skin")
+    up = math.copysign(1., float(g.face_normal(face, .5, .5)[2]))
+    for edge in (edges[1], edges[3]):
+        np.testing.assert_allclose(_web(project, edge), (0., 0., -up), atol=1e-9)
+        np.testing.assert_allclose(project.beam_offset_vector(edge), (0., 0., -.1 * up), atol=1e-9)
 
 
 @pytest.mark.parametrize("plates", ("none", "flat", "flat, and a curved one without beams"))

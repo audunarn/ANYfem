@@ -130,7 +130,8 @@ def _offsets_of_every_rule(project):
     """Whether no beam has an offset that rule 2 changed: one that follows a web direction taken from a plate, where that is another."""
     follow = {name for name, section in project.beam_sections.items()
               if section.web_direction is None and section.offset_mode != "centerline"
-              and (section.offset_mode != "manual" or section.attachment_side != "front" or section.rotation_deg)}
+              and (section.offset_mode != "manual"
+                   or section.eccentricity and (section.attachment_side != "front" or section.rotation_deg))}
     return all(project.beam_direction_as_before(edge) for edge, name in project.edge_sections.items() if name in follow)
 
 
