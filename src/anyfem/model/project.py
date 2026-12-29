@@ -1688,8 +1688,9 @@ class Project:
     def beam_direction_as_before(self, edge_id: int) -> bool:
         """Whether a web direction taken from a plate is that of the program before it was taken at the beam.
 
-        That was the normal in the middle of the first plate at the edge or, for any other line, at the middle of the straight line
-        between its ends; for a line without a plate it did not change. False also where it cannot be told.
+        That came from the normal in the middle of the first plate at the edge or, for any other line, at the middle of the straight
+        line between its ends; for a line without a plate it did not change. The directions are compared square to the beam, as they
+        are used: two normals can give one web. False also where it cannot be told.
         """
 
         import numpy as np
@@ -1704,10 +1705,19 @@ class Project:
                 chord = 0.5 * (samples[0] + samples[-1])
                 before = [face for face in sorted(self.geometry.faces)
                           if float(self.geometry.project_to_face(face, chord)[2]) <= self._plate_tolerance(face)]
-            if not before:
-                return False
+            axis = (samples[-1] - samples[0]) / float(np.linalg.norm(samples[-1] - samples[0]))
+            free = np.eye(3)[int(np.argmin(np.abs(axis)))]
+
+            def web(normal: Any) -> Any:        # as in _beam_section_frame_parts
+                for given in (normal, free):
+                    across = given - float(given @ axis) * axis
+                    if float(np.linalg.norm(across)) > 1.0e-12:
+                        break
+                return across / float(np.linalg.norm(across))
+
+            old = np.asarray(self.geometry.face_normal(before[0], 0.5, 0.5), dtype=float) if before else free
             now = self._beam_plate_normal(faces[0], int(edge_id), samples, point)
-            return float(np.max(np.abs(now - np.asarray(self.geometry.face_normal(before[0], 0.5, 0.5), dtype=float)))) <= 1.0e-9
+            return float(np.max(np.abs(web(now) - web(old)))) <= 1.0e-9
         except (GeometryError, ArithmeticError, AttributeError, TypeError, ValueError):
             return False
 

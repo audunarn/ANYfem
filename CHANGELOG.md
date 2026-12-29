@@ -6,9 +6,11 @@
   without joints, with 48 longitudinal stiffeners and ring girders at 4 m, all as beam elements inside the skin. Its 240 curved panels are
   4 m by 0.785 m. The loads are water pressure from outside and 100 MN axial compression, for illustration only.
 - Fixed (wrong answer): a beam on a curved or twisted plate, with a section that gives no web direction, now takes the direction square to the plate
-  where the beam is, turned as far as needed to be square to the straight line between the ends of the beam. Before, it took the direction in the middle of the
-  plate's surface. For a plate cut from a whole cylinder that place can be on the other side of the cylinder, so that webs pointed
-  sideways or outwards: in the picture, the mesh offset, the stiffness and the results. A curved beam inside a curved plate did not find its plate at all. **Results change** for such models; mesh and solve them again.
+  where the beam is, turned as far as needed to be square to the straight line between the ends of the beam. Before, it took the
+  direction in the middle of the plate's surface. For a plate cut from a whole cylinder that place can be on the other side of the
+  cylinder, so that webs pointed sideways or outwards: in the picture, the mesh offset, the stiffness and the results. A curved beam
+  inside a curved plate often did not find its plate, which was looked for at the middle of the straight line between the ends of the
+  beam. **Results change** for such models; mesh and solve them again.
   A saved mesh with other offsets than the corrected ones is out of date and is not solved, also when the model is unchanged. Sections with
   a web direction, and straight beams on flat plates, give the same as before. On a plate with an inward corner or curved edges all beams
   are on the same side, also where the coordinates of the plate fold back. On a strongly folded plate where the side is not clear, a

@@ -661,7 +661,8 @@ def test_a_saved_mesh_without_offsets_is_judged_by_its_own_beams(plates):
     from types import SimpleNamespace
     from anyfem.application.mesh_publication import _model_hash, beam_offsets_changed
 
-    project, face = _half_cylinder(offset_mode="automatic")[:2] if "curved" in plates else (_project(offset_mode="automatic"), None)
+    project, face, (bent, *_rest) = (_half_cylinder(offset_mode="automatic") if "curved" in plates
+                                     else (_project(offset_mode="automatic"), None, (None,)))
     g = project.geometry
     if "flat" in plates:
         deck = g.add_polyline(g.add_points([(-9., -9., 9.), (9., -9., 9.), (9., 9., 9.), (-9., 9., 9.)]), close=True)
@@ -674,6 +675,8 @@ def test_a_saved_mesh_without_offsets_is_judged_by_its_own_beams(plates):
         project, SimpleNamespace(kind="generated", source_model_hash=_model_hash(project), summary={}))
     assert not changed()
     if face is not None:
+        assert float(_web(project, bent) @ project.geometry.face_normal(face, .5, .5)) < .999   # another normal, but the same web and offset
+        assert not changed()
         project.assign_beam(g.add_line(g.add_point(*_at(40.)), g.add_point(*_at(40., HEIGHT))), "bar")
         assert changed()
 
