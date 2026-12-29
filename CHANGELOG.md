@@ -13,6 +13,8 @@
   a web direction, and straight beams on flat plates, give the same as before. On a plate with an inward corner or curved edges all beams
   are on the same side, also where the coordinates of the plate fold back. On a strongly folded plate where the side is not clear, a
   section without a web direction is refused at the edge of the plate; another line on it takes the direction in its middle.
+  A beam along a sharp bend within one plate is at right angles to one of the two sides of the bend. This direction needs an
+  ANYgeometry with `oriented_normals` (after 2026-12-29); with an older one it is refused with a message that says so.
   A curved beam that is not the edge of a plate
   still takes the plate at the middle of the straight line between its ends, if that plate holds one of 22 points tried along the beam. If
   not, as around an opening or where another plate crosses there, it now takes the plate that it follows at its own middle, if any. A line

@@ -1,5 +1,7 @@
 """The automatic web direction of a beam is the normal of its plate at the beam, also where the plate is curved."""
 import math
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -178,6 +180,26 @@ def test_beams_stay_on_one_side_of_a_plate_with_a_curved_edge_or_an_inward_corne
     for edge in edges:
         assert float(_web(project, edge) @ middle) > .5
         assert float(np.array(project.beam_offset_vector(edge)) @ middle) > .08
+
+
+def test_an_older_anygeometry_is_told_where_the_direction_is_needed(monkeypatch):
+    """A 0.4.7 without ``anygeometry.oriented_normals`` still satisfies the base requirement: everything else works with it."""
+    code = ("import sys; sys.modules['anygeometry.oriented_normals'] = None\n"
+            "import anyfem.model, anyfem.application.mesh_publication, anyfem.application.examples")
+    assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120).stderr == ""
+    from anyfem.model.project import has_curved_plate_or_line
+    monkeypatch.setitem(sys.modules, "anygeometry.oriented_normals", None)
+    for given in (None, (0., 0., 1.)):
+        project = _project(offset_mode="automatic", web_direction=given)
+        g = project.geometry
+        edge, *rest = g.add_polyline(g.add_points(((0., 0., 0.), (4., 0., 0.), (4., 4., 0.), (0., 4., 0.))), close=True)
+        project.assign_plate(g.add_face([edge, *rest]), "skin")
+        assert has_curved_plate_or_line(g, [edge])                          # not known to be flat, so an old mesh is out of date
+        if given:
+            assert np.array_equal(_web(project, edge), given)
+        else:
+            with pytest.raises(ProjectError, match="newer ANYgeometry"):
+                _web(project, edge)
 
 
 def test_the_edge_of_a_nurbs_plate_cut_by_a_plane_gives_the_direction_there():

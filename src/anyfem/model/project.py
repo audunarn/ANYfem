@@ -25,7 +25,6 @@ from anygeometry.curves import Straight
 from anygeometry.entities import EntityRef
 from anygeometry.errors import GeometryError
 from anygeometry.model import GeometryModel
-from anygeometry.oriented_normals import flat_face_normal, oriented_face_normal
 from anygeometry.surfaces import Cone, CoonsSurface, RuledSurface
 
 from ..mesh.mapped import ELEMENT_ORDERS, Mesh, generate_mesh as generate_mapped_mesh
@@ -113,12 +112,28 @@ def _middle_on_support(curve: Any, surface: Any) -> tuple[float, float] | None:
     return float(u), float(v)
 
 
+def _oriented_normals() -> Any:
+    """``anygeometry.oriented_normals``, which no release of ANYgeometry has yet; only the direction of beams on plates needs it."""
+
+    try:
+        import anygeometry.oriented_normals as oriented_normals
+    except ImportError as error:
+        raise ProjectError("the direction of a beam on a plate needs a newer ANYgeometry, with anygeometry.oriented_normals: "
+                           "update ANYgeometry, or give the section a web direction") from error
+    return oriented_normals
+
+
 def has_curved_plate_or_line(geometry: Any, lines: Any) -> bool:
     """Whether one of the lines is not straight, or any plate of the model is not known to be flat."""
 
+    try:
+        normals = _oriented_normals()
+    except ProjectError:
+        return True
+
     def curved(face_id: int) -> bool:
         try:
-            return flat_face_normal(geometry, face_id) is None
+            return normals.flat_face_normal(geometry, face_id) is None
         except GeometryError:           # a plate without a normal, for which no beam ever got a direction
             return False
 
@@ -1644,7 +1659,8 @@ class Project:
         geometry = self.geometry
         face = geometry.faces[face_id]
         surface = face.parameterization if face.parameterization is not None else face.surface
-        flat = flat_face_normal(geometry, face_id)
+        normals = _oriented_normals()
+        flat = normals.flat_face_normal(geometry, face_id)
         if flat is not None:
             return flat
         centre = np.asarray(geometry.face_normal(face_id, 0.5, 0.5), dtype=float)
@@ -1660,7 +1676,7 @@ class Project:
         try:
             if folds:           # the local normal turns over where the coordinates fold, as at an inward corner
                 place = self._beam_middle(edge_id, samples) if point is None else point
-                normal = oriented_face_normal(geometry, face_id, *geometry.face_local_uv(face_id, place))
+                normal = normals.oriented_face_normal(geometry, face_id, *geometry.face_local_uv(face_id, place))
             elif point is None:
                 normal = self._plate_normal_at_line(face_id, edge_id, None)
             else:
