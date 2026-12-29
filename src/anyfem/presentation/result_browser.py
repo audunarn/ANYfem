@@ -50,7 +50,10 @@ def result_entries(*, live_fields=(), live_quantities=(), dataset=None):
             prefix=next((name for name in ("membrane","bending","top","bottom","shear")
                          if key.startswith(name+"_")),None)
             # Beam bending/shear have different semantics from shell tensors.
-            if key.endswith("stress_y") or key.endswith("stress_z") or key in ("axial_stress","torsional_stress"):
+            if key.startswith("bending_stress_") and key.endswith(("_end1","_end2")):
+                path+=("Beam",)
+                label=f"Bending stress {key.split('_')[2]}, end {key[-1]}"
+            elif key.endswith("stress_y") or key.endswith("stress_z") or key in ("axial_stress","torsional_stress"):
                 path+=("Beam",)
             elif prefix:
                 path+=(prefix.capitalize()+" surface" if prefix in ("top","bottom") else prefix.capitalize(),)

@@ -52,3 +52,15 @@ def test_owner_live_quantity_descriptors_keep_every_advertised_component():
     entries=result_entries(live_quantities=(descriptor,))
     assert {entry.component for entry in entries}=={None,"xx","yy","xy"}
     assert all(entry.path[:2]==("Live quantities","Strain") for entry in entries)
+
+
+def test_beam_end_bending_stresses_have_a_unit_and_a_place_but_are_not_promised():
+    from anyfem.post.fields import available_fields, field_unit
+
+    names = [f"bending_stress_{axis}_end{end}" for axis in "yz" for end in (1, 2)]
+    entries = result_entries(live_fields=names)
+    assert [entry.label for entry in entries] == [
+        "Bending stress y, end 1", "Bending stress y, end 2", "Bending stress z, end 1", "Bending stress z, end 2"]
+    assert all(entry.path == ("Live fields", "Stress", "Beam") and entry.unit == "Pa" for entry in entries)
+    assert all(field_unit(name) == "Pa" for name in names)
+    assert not set(names) & set(available_fields())
