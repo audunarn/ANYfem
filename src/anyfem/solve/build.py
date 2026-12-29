@@ -2536,11 +2536,17 @@ def pressure_notes(target: Any) -> dict:
 
 
 def drop_pressure_notes(target: Any) -> None:
-    """Free the notes of a load case that has been checked."""
+    """Free the notes of a load case that has been checked, all but the size of what was added.
+
+    That is one number, and still tells a remaining pressure from rounding if the case is solved again.
+    """
 
     noted = _PRESSURE_NOTES.get(id(target))
     if noted is not None:
+        largest = noted.get(LARGEST)
         noted.clear()
+        if largest:
+            noted[LARGEST] = [max(largest)]
 
 
 def _wet_pressure_values(

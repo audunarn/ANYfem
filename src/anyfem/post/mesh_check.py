@@ -376,14 +376,24 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
         for axis in range(3):
             total = np.bincount(position, points[node, axis], len(along))
             way[ties > 0, axis] = total[ties > 0] / ties[ties > 0]
-        aside = float(np.linalg.norm(way - own, axis=1).max())
+        shift = float(np.linalg.norm(way - own, axis=1)[~runs[owner]].max())
         step = np.flatnonzero((owner[:-1] == owner[1:]) & ~runs[owner[:-1]])
-        crossed |= _passed(points[corners], way[step], way[step + 1], aside)
+        # Between two ties the way is on the plating; elsewhere it may be off by as much as the ties.
+        aside = np.where((ties[step] > 0) & (ties[step + 1] > 0), 0.0, shift)
+        # Cells of about one size at a time: a few large ones would make every search wide.
+        cells = points[corners]
+        size_class = np.floor(np.log2(np.ptp(cells, axis=1).max(axis=1)))
+        for one in np.unique(size_class):
+            these = np.flatnonzero(size_class == one)
+            crossed[these[_passed(cells[these], way[step], way[step + 1], aside)]] = True
     return np.sort(key[runs[beam]]), crossed
 
 
 def _passed(cells, start, end, aside) -> np.ndarray:
-    """The cells that a straight line passes over or along, at most ``aside`` off their plane."""
+    """The cells that the straight lines pass over or along, at most ``aside`` off their plane.
+
+    All of them when that is many times their size: too many would have to be looked at.
+    """
 
     from scipy.spatial import cKDTree
 
@@ -394,6 +404,8 @@ def _passed(cells, start, end, aside) -> np.ndarray:
     side = np.roll(cells, -1, axis=1) - cells
     outward = _unit(np.cross(side, normal[:, None]).reshape(-1, 3)).reshape(-1, 4, 3)
     outward *= np.where(np.einsum("ijk,ijk->ij", outward, cells - centre[:, None]) < 0.0, -1.0, 1.0)[:, :, None]
+    if len(aside) and aside.max() > 6.0 * radius.max():
+        return np.ones(len(cells), dtype=bool)
     # Pieces about as long as the cells, so that a long line has few cells to look at.
     length = np.linalg.norm(end - start, axis=1)
     parts = np.maximum(np.ceil(length / (4.0 * np.median(radius))), 1).astype(np.int64)
@@ -401,17 +413,20 @@ def _passed(cells, start, end, aside) -> np.ndarray:
     nth = np.arange(len(line)) - np.repeat(np.cumsum(parts) - parts, parts)
     way = ((end - start) / parts[:, None])[line]
     begin = start[line] + nth[:, None] * way
+    aside = aside[line]
     tree = cKDTree(centre)
-    for first in range(0, len(line), 4096):
-        a, d = begin[first:first + 4096], way[first:first + 4096]
+    reach = np.linalg.norm(way, axis=1) / 2 + radius.max() + aside
+    amount = np.cumsum(tree.query_ball_point(begin + way / 2, reach, return_length=True)) // 200_000
+    for some in np.split(np.arange(len(line)), np.flatnonzero(np.diff(amount)) + 1):
+        a, d = begin[some], way[some]
         size = np.linalg.norm(d, axis=1)
-        near = tree.query_ball_point(a + d / 2, size / 2 + radius.max() + aside)
+        near = tree.query_ball_point(a + d / 2, reach[some])
         many = np.fromiter(map(len, near), dtype=np.int64, count=len(near))
         cell = np.fromiter(chain.from_iterable(near), dtype=np.int64, count=int(many.sum()))
         piece = np.repeat(np.arange(len(near)), many)
-        a, d, size = a[piece], d[piece], size[piece]
+        a, d, size, off_plane = a[piece], d[piece], size[piece], aside[some][piece]
         lies = np.abs(np.einsum("ij,ij->i", normal[cell], d)) <= _ACROSS * size
-        cell, a, d, size = cell[lies], a[lies], d[lies], size[lies]
+        cell, a, d, size, off_plane = cell[lies], a[lies], d[lies], size[lies], off_plane[lies]
         # The part of the line between all four sides, a thousandth wider: along a side counts too.
         off = np.einsum("ijk,ijk->ij", outward[cell], a[:, None] - cells[cell]) - 1e-3 * radius[cell, None]
         rate = np.einsum("ijk,ik->ij", outward[cell], d)
@@ -425,7 +440,7 @@ def _passed(cells, start, end, aside) -> np.ndarray:
         middle = a + ((enter + leave) / 2)[:, None] * d
         height = np.abs(np.einsum("ij,ij->i", normal[cell], middle - centre[cell]))
         over = ~(flat & (off > 0.0)).any(axis=1) & ((leave - enter) * size > 1e-2 * radius[cell])
-        passed[cell[over & (height <= aside + radius[cell])]] = True
+        passed[cell[over & (height <= off_plane + radius[cell])]] = True
     return passed
 
 

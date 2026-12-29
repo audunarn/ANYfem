@@ -1419,3 +1419,34 @@ def test_the_tk_summary_shows_no_material_state_of_another_shape():
     app.shape_index = 1
     ResultsPanel._show_summary(panel)
     assert "showing yielded" in shown["text"] and "0 points yielded" not in shown["text"]
+
+
+def test_a_case_of_a_batch_solved_again_still_tells_rounding_from_pressure():
+    from anyfem import solve_linear_static, solve_linear_static_many
+
+    project = strip_project(0.0)
+    face = project.face(min(project.geometry.faces))
+    case = project.load_case("cancelled")
+    for value in (0.1, 0.2, -0.3):
+        case.add_pressure(face, value)
+    case.add_pressure(project.face(max(project.geometry.faces)), 0.0)
+    shape = solve_linear_static_many(project=project, load_cases=["cancelled"], target_size=0.3).shapes[0]
+    assert any(shape.built.load_case.pressure_loads.values())  # what rounding left
+    assert shape.info.get("mesh_warning") is None
+    assert solve_linear_static(built=shape.built).info.get("mesh_warning") is None
+
+
+def test_beams_over_cells_of_very_different_sizes_are_followed_quickly():
+    mesh = plate(120, 120)
+    first = max(mesh.nodes) + 1
+    for number, point in enumerate(((200, 0), (500, 0), (500, 300), (200, 300))):
+        mesh.nodes[first + number] = np.array([*point, 0.0], float)
+    mesh.quads[90000] = tuple(range(first, first + 4))
+    for row in range(120):
+        line = [200000 + 120 * row + x for x in range(120)]
+        mesh.nodes.update((node, np.array([x + 0.3, row + 0.5, 0.0])) for x, node in enumerate(line))
+        mesh.couplings[line[0]] = Coupling(line[0], mesh.quads[1 + 120 * row], (0.25,) * 4, (0.0, 0.0, 0.0))
+        mesh.beams.update((400000 + a, (a, b)) for a, b in zip(line, line[1:]))
+    start = time.perf_counter()
+    MeshCheck(mesh)
+    assert time.perf_counter() - start < 3.0  # 0.3 s measured
