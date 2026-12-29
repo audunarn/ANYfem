@@ -97,6 +97,30 @@ def test_qt_inspection_mesh_toggle_and_refresh(tmp_path, monkeypatch):
         window.session.mark_saved();window.close();app.processEvents()
 
 
+def test_inspection_view_colours_only_the_refused_elements_of_the_mesh_shown():
+    # Attempts as ANYmesher records them: a rejected attempt numbers the elements of its own mesh, so its 10 is another
+    # triangle than the 10 shown.  Only the inspection attempt, which is the last, names elements of the mesh shown.
+    from types import SimpleNamespace
+    from anyfem.application.workflow import WorkbenchWorkflow
+    mesh=Mesh(nodes={1:np.array((0.,0.,0.)), 2:np.array((2.,0.,0.)), 3:np.array((0.,1.,0.)), 4:np.array((2.,1.,0.)),
+                     5:np.array((4.,0.,0.))}, tris={10:(1,2,3), 11:(2,4,3), 12:(2,5,4)})
+    rejected={'status':'rejected','error_type':'S3RepairError','reason':'refused'}
+    attempts=[dict(rejected,method='auto',problem_element_ids=[10,57]), dict(rejected,method='native',problem_element_ids=[11]),
+              {'method':'native','status':'inspection_only','reason':'refused','quality_warnings':[],
+               'numbering':'published','problem_element_ids':[12]}]
+    def coloured(attempts):
+        mesh.hybrid_diagnostics={'automation':{'status':'inspection_only','attempts':attempts}}
+        shown=[]
+        WorkbenchWorkflow.show_inspection_mesh(SimpleNamespace(
+            project=Project(), _inspection_mesh=mesh, _with_attributes=lambda scene:scene, _update_view_label=lambda:None,
+            viewport=SimpleNamespace(visualization=VisualizationStyle(), show=shown.append)))
+        return {owner.id for face in shown[0].faces for colour,owners in zip(face.colors, face.polygon_owners)
+                for owner in owners if colour=='#e67459' and owner.kind=='element'}
+    assert coloured(attempts) == {12}
+    # No element of this mesh is known to be refused: nothing is marked, rather than a sound element.
+    assert coloured(attempts[:2]+[dict(attempts[2],problem_element_ids=[])]) == set()
+
+
 def test_tk_appearance_controls_preserve_mesh_node_setting():
     from types import SimpleNamespace
     from anyfem.ui.panels import VisualizationPanel, ResultsPanel
