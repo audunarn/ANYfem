@@ -654,13 +654,13 @@ def _pressures_of_loads(operator, mesh, frames, solver_cases, one_row, mean, slo
     for case, item in enumerate(solver_cases):
         if not one_row or not (item.pressure_loads or sources(item)):
             continue                        # zero, as put there already
-        found, each = pressure_over(operator.project, mesh, item, corners), known_for_each_element(item)
+        found, each = pressure_over(mesh, item, corners), known_for_each_element(mesh, item)
         for number, own in one_row.items():
             names, frame = operator.element[own].tolist(), frames[number]
             why, estimate = next((found[name] for name in names if isinstance(found[name], str)), None), None
             if each and not why:            # also beside a panel that has no such part itself
                 beside = _Beside(mesh) if beside is None else beside
-                estimate, why = _part_for_each_element(operator, mesh, item, beside, frame, names, found, [operator.area[index[name]] for name in names])
+                estimate, why = _part_for_each_element(mesh, item, each, beside, frame, names, found, [operator.area[index[name]] for name in names])
             if why:
                 yield number, case, why
                 continue
@@ -679,16 +679,16 @@ def _pressures_of_loads(operator, mesh, frames, solver_cases, one_row, mean, slo
             mean[3, number, case], slopes[3, :, number, case], beyond[number, case] = level, change, rest
 
 
-def _part_for_each_element(operator, mesh, case, beside, frame, names, found, areas):
+def _part_for_each_element(mesh, case, each, beside, frame, names, found, areas):
     """``((mean, most by which it differs) in MPa, why not)`` of the part of the pressure that is known for each element only; both ``None``: no such part here."""
     near = sorted({other for name in names for others in beside.sides(name, frame) for other, *_rest in others} - set(names))
-    around = pressure_over(operator.project, mesh, case, {name: element_corners(mesh, name) for name in near}, middle=True)
-    why = next((around[name] for name in near if isinstance(around[name], str)), None)
+    if each.isdisjoint((*names, *near)):
+        return None, None
+    around = pressure_over(mesh, case, {name: element_corners(mesh, name) for name in near if name in each}, middle=True)
+    why = next((item for item in around.values() if isinstance(item, str)), None)
     if why:
         return None, why
-    if all(item[2] is None for item in (*(found[name] for name in names), *around.values())):
-        return None, None
-    rest = {name: item[2] or 0. for name, item in (*around.items(), *((name, found[name]) for name in names))}
+    rest = dict.fromkeys(near, 0.) | {name: item[2] or 0. for name, item in (*around.items(), *((name, found[name]) for name in names))}
     mean = float(np.average([rest[name] * beside.turned(name, frame) for name in names], weights=areas)) / 1e6
     most = _estimated_pressure(rest, beside, frame, names, mean)
     return (None, PER_ELEMENT) if most is None else ((mean, most), None)
@@ -761,8 +761,11 @@ def _estimated_pressure(rest, beside, frame, names, mean):
             for other, place in others:
                 offset = place.mean(axis=0) - middle
                 straight = float(offset @ outward)
-                change = value(other) - level - float(gradient @ (offset - straight * outward))
-                changes.append(change * max(1., reach / straight))
+                if straight > .1 * reach:
+                    change = (value(other) - level - float(gradient @ (offset - straight * outward))) * max(1., reach / straight)
+                else:                       # beside the end of the side rather than beyond it
+                    change = float(gradient @ outward) * reach
+                changes.append(change)
                 if other not in own:
                     values.append(value(other))
             beyond.append((changes, any(other in own for other, _place in others)))
@@ -850,13 +853,13 @@ def _combined_bending(own: OwnBending, factors) -> OwnBending:
     return OwnBending(_sum(own.mean, factors), _sum(own.slopes, factors), own.across, own.most, {key: tuple(dict.fromkeys(why)) for key, why in reasons.items()})
 
 
-def own_bending_taken_out(loads: PanelLoads):
+def own_bending_taken_out(loads: PanelLoads, variation: bool = True):
     """``(loads, taken out, change taken out, left)``: without the stiffeners' own bending, as far as the pressure on each panel itself can cause it; MPa.
 
     RP-C201 adds the bending of that pressure.  The rest comes from pressure on other panels, and nothing else counts it: compression from
     it stays.  A mean tension from it is taken out all the same, because a stiffener with tension in its plate from bending has the more
     compression in its flange.  The second is the mean over the panel, the third the most by which it differs from that in a corner.  Where
-    the change over the panel is not known, the limit is that of the mean.
+    the change over the panel is not known, the limit is that of the mean.  Without ``variation`` the last two are of the mean alone.
     """
     own = loads.own
     if own is None:
@@ -871,8 +874,10 @@ def own_bending_taken_out(loads: PanelLoads):
     for direction, (stress, rows) in enumerate(((along, ~own.across), (across, own.across))):
         stress[rows] -= mean[rows]
         all_slopes[direction][:, rows] -= slopes[:, rows]
-    left = np.abs(own.mean - mean) + change(own.slopes - slopes)
-    return replace(loads, along=along, across=across, slopes=all_slopes), mean, change(slopes), left
+    left, taken = np.abs(own.mean - mean), np.zeros_like(mean)
+    if variation:
+        left, taken = left + change(own.slopes - slopes), change(slopes)
+    return replace(loads, along=along, across=across, slopes=all_slopes), mean, taken, left
 
 
 def stress_breaks(found: MeshPanels, frames, loads: PanelLoads) -> np.ndarray:
@@ -1114,7 +1119,7 @@ def check_panels(project, found: MeshPanels, frames, loads: PanelLoads, *, mater
     if found.attributes != now or loads.attributes not in (None, now):              # nothing else can be asked of another model
         return tuple(tuple(refused(number, case, EDITED) for case in cases) for number in range(len(found.panels)))
     edges, unclear = panel_edges(project, found, frames)
-    loads, *own_bending = own_bending_taken_out(loads)
+    loads, *own_bending = own_bending_taken_out(loads, variation)
     broken = stress_breaks(found, frames, loads) if variation else np.zeros(loads.along.shape)
     results = []
     for number, panel in enumerate(found.panels):

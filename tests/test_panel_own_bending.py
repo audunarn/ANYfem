@@ -380,3 +380,5 @@ def test_a_change_that_is_taken_out_is_reported_without_a_mean():
     loads = replace(before, along=nothing, across=nothing, shear=nothing, beyond=nothing, slopes=slopes, own=own)
     found = check_panels(strips.project, strips.found, strips.frames, loads)[wet][0]
     assert found.own_bending == 0 and any("+0.0 MPa" in note and "10.0 MPa" in note and "is taken out" in note for note in found.notes)
+    mean = check_panels(strips.project, strips.found, strips.frames, loads, variation=False)[wet][0]
+    assert not any("own bending" in note or "on other panels" in note for note in mean.notes)       # not used there

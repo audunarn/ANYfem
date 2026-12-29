@@ -39,8 +39,7 @@ class _Plate:
 @dataclass(frozen=True)
 class _Surface:
     """What the pressure needs of a wet surface, as it was when the case was built."""
-    ref: object
-    region: object
+    targets: tuple                          # the plates or elements it was on
     fluid_side: str
     interior_point: tuple | None
     name: str
@@ -99,29 +98,45 @@ def note_plate_pressure(target, elements, value) -> None:
     _noted(target).append(_Plate(frozenset(elements), float(value)))
 
 
-def note_wet_pressures(project, case, factor, target, envelope) -> None:
-    """``envelope(case, load)`` is what the load's envelope makes of it in the case.  Never stops the build of the model."""
+def note_wet_pressures(project, case, factor, target, envelope, resolve=None) -> None:
+    """``envelope(case, load)`` is what the load's envelope makes of it in the case, and ``resolve`` finds the plates or elements of a
+    scope.  Never stops the build of the model."""
     try:
-        made = _wet_notes(project, case, factor, envelope)
+        made = _wet_notes(project, case, factor, envelope, resolve)
     except Exception as error:              # any record that ANYfem can solve with, also a class of its own
         made = [_Lost(f"a pressure that cannot be evaluated again: {error}")]
     if made:
         _noted(target).extend(made)
 
 
-def _surface(item) -> _Surface:
+def _surface(project, item, resolve) -> _Surface:
     point = item.interior_point
-    return _Surface(item.ref, item.region, str(item.fluid_side), None if point is None else tuple(float(value) for value in point), str(item.name), str(item.id))
+    targets = resolve(project, item.region, item.ref, geometry_kinds=("face",), mesh_kinds=("element", "element_face"))
+    return _Surface(tuple(targets), str(item.fluid_side), None if point is None else tuple(float(value) for value in point), str(item.name), str(item.id))
 
 
-def known_for_each_element(case) -> bool:
-    """Whether a part of the pressure is known for each element only, on any element."""
-    return any(isinstance(source, _Each) for source in sources(case))
+def _on_surfaces(mesh, surfaces) -> tuple[dict, dict]:
+    """``element -> _Surface`` and ``plate -> elements``."""
+    from anygeometry import EntityRef
+    from .solve.build import _elements_on_target
+    owner, by_face = {}, {}
+    for surface in surfaces:
+        for target in surface.targets:
+            elements = _elements_on_target(mesh, target)
+            owner.update(dict.fromkeys(map(int, elements), surface))
+            if isinstance(target, EntityRef):
+                by_face.setdefault(int(target.id), []).extend(elements)
+    return owner, by_face
+
+
+def known_for_each_element(mesh, case) -> set:
+    """The elements where a part of the pressure is known for each element only."""
+    return {name for source in sources(case) if isinstance(source, _Each) for name in _on_surfaces(mesh, source.surfaces)[0]}
 
 
 def note_complete(target) -> None:
     """The case has all its loads: from here on a change of a pressure that nothing else shows is noticed.  Never stops the build."""
-    if known_for_each_element(target):
+    if any(isinstance(source, _Each) for source in sources(target)):
         try:
             _noted(target).append(_Seal(_seal(target.pressure_loads)))
         except (TypeError, ValueError):     # not one number for each element: the panels are refused
@@ -134,15 +149,17 @@ def _seal(pressures) -> str:
     return sha256(np.array(names, dtype=np.int64).tobytes() + np.array([float(pressures[name]) for name in names]).tobytes()).hexdigest()
 
 
-def _wet_notes(project, case, factor, envelope) -> list:
+def _wet_notes(project, case, factor, envelope, resolve) -> list:
+    if resolve is None:
+        from .solve.build import _attribute_targets as resolve
     made = []
     for load in case.wet_pressures:
-        surfaces = tuple(_surface(item) for item in project.wet_surfaces if not load.surfaces or item.id in load.surfaces)
         size = float(factor) * envelope(case, load)
         if not size or not load.scale:                          # no pressure, wherever it would be
             continue
         if load.mapping is not None and not any(load.mapping.values()):
             continue
+        surfaces = tuple(_surface(project, item, resolve) for item in project.wet_surfaces if not load.surfaces or item.id in load.surfaces)
         try:
             if load.history is not None or (load.mapping is not None and load.mapping_key != "face"):
                 made.append(_Each(surfaces))
@@ -166,7 +183,7 @@ def _places(corners) -> np.ndarray:
     return np.vstack([np.mean(corners, axis=0), weights @ corners])
 
 
-def pressure_over(project, mesh, case, corners: dict, middle: bool = False) -> dict:
+def pressure_over(mesh, case, corners: dict, middle: bool = False) -> dict:
     """``element -> (points, pressures, rest)`` along the element's normal in Pa, or a reason; the element's middle is the first point.
 
     The rest is the part of the pressure that is known for each element only, one number, and None without such a part.
@@ -174,7 +191,7 @@ def pressure_over(project, mesh, case, corners: dict, middle: bool = False) -> d
     """
     from anyloads import LoadError
     from .model.wetfield import fluid_sign
-    from .solve.build import _element_centroid_normal, _wet_elements
+    from .solve.build import _element_centroid_normal
     names = sorted(corners)
     points = {name: np.mean(corners[name], axis=0)[None] if middle else _places(corners[name]) for name in names}
     values = {name: np.zeros(len(points[name])) for name in names}
@@ -198,7 +215,7 @@ def pressure_over(project, mesh, case, corners: dict, middle: bool = False) -> d
             parts = {name: np.full(len(points[name]), source.value) for name in names if name in source.elements}
         else:
             try:
-                owner, by_face = _wet_elements(project, mesh, source.surfaces)
+                owner, by_face = _on_surfaces(mesh, source.surfaces)
                 wet = [name for name in names if name in owner]
                 if not wet:
                     continue
@@ -231,7 +248,7 @@ def pressure_over(project, mesh, case, corners: dict, middle: bool = False) -> d
                             parts[name] = source.factor * fluid_sign(owner[name], *_element_centroid_normal(mesh, name)) * part
                         except (LoadError, ValueError) as error:
                             reasons[name] = f"a pressure that cannot be evaluated again: {error}"
-            except (LoadError, ValueError) as error:        # also code that is not trusted any more, and a surface that is gone
+            except (LoadError, ValueError) as error:        # also code that is not trusted any more
                 return dict.fromkeys(names, f"a pressure that cannot be evaluated again: {error}")
         for name, part in parts.items():
             values[name] += part

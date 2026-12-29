@@ -1451,7 +1451,7 @@ def _accumulate_case(
         _accumulate_wet_pressures(
             project, mesh, case, case_factor, target, _load_context=_load_context
         )
-        note_wet_pressures(project, case, case_factor, target, _envelope_factor)
+        note_wet_pressures(project, case, case_factor, target, _envelope_factor, attribute_targets)
 
     if case.connection_loads:
         _accumulate_connection_loads(

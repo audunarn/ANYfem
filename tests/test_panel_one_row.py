@@ -641,8 +641,11 @@ def test_a_combination_with_a_pressure_for_each_element_in_any_order(names):
     project.combinations["both"] = Combination("both", {name: 1. for name in names})
     built = build_fe_model(project, mesh)
     made = _build_combination(project, mesh, built.fe_model, "both", _register=False)
-    loads = panel_loads(MembraneOperator(built, found, frames), found, frames, np.zeros((6 * len(mesh.nodes), 1)), [made], mesh)
-    assert check_panels(project, found, frames, loads)[number][0].use is not None
+    single = _build_load_case(project, mesh, LoadCase("one", wet_pressures=[each.wet_pressures[0], wet("5000").wet_pressures[0]]))
+    loads = panel_loads(MembraneOperator(built, found, frames), found, frames, np.zeros((6 * len(mesh.nodes), 4)),
+                        [made, single, *(_build_load_case(project, mesh, project.load_cases[name]) for name in ("map", "field"))], mesh)
+    both, one, only_map, only_field = check_panels(project, found, frames, loads)[number]
+    assert both.use == pytest.approx(one.use, rel=1e-12) and both.use > max(only_map.use, only_field.use) * 1.1
 
 
 def test_a_field_is_needed_beside_the_panel_only_in_the_middle_of_an_element():
@@ -655,4 +658,70 @@ def test_a_field_is_needed_beside_the_panel_only_in_the_middle_of_an_element():
     parts = [wet(f"1000/({'xyz'[axis]} - {far!r})**2").wet_pressures[0], by_element(project, mesh, lambda x, y, z: 1e4).wet_pressures[0]]
     result = check_panels(project, found, frames, make(LoadCase("both", wet_pressures=parts)))[number][0]
     assert result.use is not None and ESTIMATED in result.notes
+
+
+def element_scope(project, name, elements):
+    """A wet surface of these elements of the floor."""
+    project.mesh_numbering = replace(project.mesh_numbering, active_mesh_id="this")
+    region = region_from_selection(project, name, tuple(MeshEntityRef("element", element) for element in elements), "element", mesh_id="this")
+    project.regions.add(region)
+    project.add_wet_surface(replace(project.wet_surfaces[0], id=name, name=name, region=RegionRef(region.id)))
+    return region
+
+
+def test_a_scope_that_is_edited_after_the_solve_changes_nothing():
+    """A field and an opposite value for each element: the solver's pressure is zero in the middle of each."""
+    project, mesh, found, frames, number, _make = strips()
+    built, names = build_fe_model(project, mesh), sorted(name for elements in found.elements for name in elements)
+    region = element_scope(project, "all", names)
+    against = by_element(project, mesh, lambda x, y, z: -4e4 - 8e4 * y).wet_pressures[0]
+    parts = [replace(item, surfaces=("all",)) for item in (wet("4e4 + 8e4*y").wet_pressures[0], against)]
+    case = _build_load_case(project, mesh, LoadCase("both", wet_pressures=parts))
+    operator = MembraneOperator(built, found, frames)
+    result = lambda: check_panels(project, found, frames, panel_loads(operator, found, frames, np.zeros((6 * len(mesh.nodes), 1)), [case], mesh))[number][0]
+    before = result().use
+    far = found.elements[max((at for at in range(len(found.panels)) if at != number), key=lambda at: np.linalg.norm(frames[at].origin - frames[number].origin))]
+    left = region_from_selection(project, "all", tuple(MeshEntityRef("element", name) for name in far), "element", mesh_id="this")
+    project.regions.replace(replace(left, id=region.id))
+    assert before > 1 and result().use == before
+
+
+def test_a_triangle_with_its_middle_beside_the_end_of_the_side():
+    nodes = {name: np.array([*place, 0.]) for name, place in {1: (0., 0.), 2: (3., 0.), 3: (1., 1.), 4: (0., 1.), 5: (4., 0.), 6: (4., 1.), 7: (5., 2.5), 8: (3., -1.), 9: (4., -1.)}.items()}
+    mesh = SimpleNamespace(nodes=nodes, quads={1: (1, 2, 3, 4), 2: (2, 5, 6, 3), 4: (8, 9, 5, 2)}, tris={3: (4, 3, 7)})
+    value = lambda x, y: 1e3 * (10 + x + 2 * y)
+    rest = {name: value(*element_corners(mesh, name).mean(axis=0)[:2]) for name in (1, 2, 3, 4)}
+    areas = [np.linalg.norm(polygon_measures(element_corners(mesh, name), np.zeros(3))[0]) for name in (1, 2)]
+    mean = np.average([rest[1], rest[2]], weights=areas)
+    corners = [value(x, y) for x in (0, 4) for y in (0, 1)]
+    most = _estimated_pressure(rest, _Beside(mesh), PanelFrame(np.zeros(3), *np.eye(3), 4., 1.), (1, 2), mean / 1e6) * 1e6
+    assert max(max(corners) - mean, mean - min(corners)) * (1 - 1e-9) <= most < 2e4
+
+
+def test_a_pressure_for_each_element_far_away_changes_nothing():
+    """And a field beside the panel that cannot be noted stays without influence."""
+    project, mesh, found, frames, number, _make = strips()
+    distance = lambda at: np.linalg.norm((frames[at].origin - frames[number].origin))
+    others = sorted((at for at in range(len(found.panels)) if at != number), key=distance)
+    element_scope(project, "near", [name for at in others[:-1] for name in found.elements[at]])
+    element_scope(project, "far", found.elements[others[-1]])
+
+    class Own(WetPressure):
+        @property
+        def field(self):
+            raise RuntimeError("no copy")
+
+    near = Own(value=1000., surfaces=("near",))
+    far = WetPressure(mapping={name: 2000. for name in found.elements[others[-1]]}, mapping_key="element", surfaces=("far",))
+    built = build_fe_model(project, mesh)
+    field = WetPressure(value=1000., surfaces=("near",))
+    cases = [_build_load_case(project, mesh, LoadCase(str(at), wet_pressures=parts)) for at, parts in enumerate(([field], [field, far]))]
+    for case, parts in zip(cases, ([near], [near, far])):           # the notes of a pressure that ANYfem solved with, but cannot copy
+        from anyfem import panel_pressure
+        panel_pressure._SOURCES.pop(id(case))
+        panel_pressure.note_wet_pressures(project, LoadCase("again", wet_pressures=parts), 1., case, lambda _case, _load: 1.)
+        panel_pressure.note_complete(case)
+    loads = panel_loads(MembraneOperator(built, found, frames), found, frames, np.zeros((6 * len(mesh.nodes), 2)), cases, mesh)
+    one, two = check_panels(project, found, frames, loads)[number]
+    assert one.use is not None and two.use == one.use and ESTIMATED not in two.notes
 
