@@ -1559,6 +1559,15 @@ class Project:
     def beam_edges(self) -> List[int]:
         return sorted(self.edge_sections)
 
+    def _plate_tolerance(self, face_id: int) -> float:
+        """Largest distance from a plate at which a point counts as on it."""
+
+        import numpy as np
+
+        bounds = self.geometry.conservative_face_bounds(face_id)
+        extent = 1.0 if bounds is None else float(np.linalg.norm(np.asarray(bounds[3:]) - np.asarray(bounds[:3])))
+        return self.geometry.tolerance.effective_surface_residual(extent)
+
     def _beam_attached_faces(
         self, edge_id: int, samples: Any, near: Any = None
     ) -> tuple[tuple[int, ...], Any]:
@@ -1597,20 +1606,7 @@ class Project:
                 _point, _uv, distance = self.geometry.project_to_face(
                     face_id, point
                 )
-                bounds = self.geometry.conservative_face_bounds(face_id)
-                extent = (
-                    1.0
-                    if bounds is None
-                    else float(
-                        np.linalg.norm(
-                            np.asarray(bounds[3:]) - np.asarray(bounds[:3])
-                        )
-                    )
-                )
-                tolerance = self.geometry.tolerance.effective_surface_residual(
-                    extent
-                )
-                if float(distance) <= tolerance:
+                if float(distance) <= self._plate_tolerance(face_id):
                     attached.append(int(face_id))
             return attached
 
@@ -1654,6 +1650,29 @@ class Project:
             return 0.5 * (samples[0] + samples[-1])
         return np.asarray(self.geometry.sample_edge(edge_id, np.asarray((0.5,))), dtype=float)[0]
 
+    def _require_one_normal(self, face_id: int, uv: Any) -> None:
+        """Raise GeometryError where a plate's surface ends in a point and has other normals around it, as at the tip of a cone.
+
+        The local coordinates of such a point can be beside it by rounding, and rounding would then choose the normal.
+        """
+
+        import numpy as np
+
+        geometry, errors = self.geometry, (GeometryError, AttributeError, TypeError, ValueError)
+        try:                        # an ordinary place is told by its derivatives alone
+            low, high = sorted(float(np.linalg.norm(along[0])) for along in geometry.face_derivatives_many(face_id, [uv]))
+            if low > 1.0e-3 * high:
+                return
+        except errors:
+            pass
+        tolerance = self._plate_tolerance(face_id)
+        place, steps = geometry.face_point(face_id, *uv), (0.0, 0.25, 0.5, 0.75, 1.0)
+        for line in ([(step, uv[1]) for step in steps], [(uv[0], step) for step in steps]):
+            if all(float(np.linalg.norm(geometry.face_point(face_id, *at) - place)) <= tolerance for at in line):
+                normals = np.asarray([geometry.face_normal(face_id, *at) for at in line], dtype=float)
+                if not float(np.max(np.abs(normals - normals[0]))) <= 1.0e-6:
+                    raise GeometryError(f"face {face_id} ends in a point there and has no single normal")
+
     def _beam_plate_normal(self, face_id: int, edge_id: int, samples: Any, point: Any = None) -> Any:
         """Unit normal of a plate at the middle of a beam line on it, or at a point of the plate.
 
@@ -1675,6 +1694,7 @@ class Project:
                 normal = self._plate_normal_at_line(face_id, edge_id, None)
             else:
                 uv = geometry.face_local_uv(face_id, point)
+                self._require_one_normal(face_id, uv)
                 normal = np.asarray(geometry.face_normal_many(face_id, [uv])[0], dtype=float)
                 if not np.all(np.isfinite(normal)):
                     raise GeometryError("no finite normal")
@@ -1684,6 +1704,7 @@ class Project:
             try:        # a surface without local coordinates of a point can still have a nearest one
                 _point, uv, _distance = geometry.project_to_face(
                     face_id, self._beam_middle(edge_id, samples) if point is None else point)
+                self._require_one_normal(face_id, uv)
                 normal, same = np.asarray(geometry.face_normal(face_id, *uv), dtype=float), centre
             except (GeometryError, AttributeError, TypeError, ValueError) as error:
                 if face_id not in geometry.faces_using_edge(edge_id):
@@ -1853,6 +1874,7 @@ class Project:
                         dtype=float,
                     )[0]
                     uv = geometry.face_local_uv(int(face_id), midpoint)
+                self._require_one_normal(int(face_id), uv)
             normal = np.asarray(
                 geometry.face_normal_many(int(face_id), [uv])[0], dtype=float
             )

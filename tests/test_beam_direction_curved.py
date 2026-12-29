@@ -12,7 +12,7 @@ from anygeometry.surfaces import Cone, Cylinder, Plane, RuledSurface
 from anygeometry.operations import trim_face
 
 from anyfem.model.materials import steel
-from anyfem.model.project import Project
+from anyfem.model.project import Project, ProjectError
 from anyfem.model.sections import BeamSection, PlateSection
 
 R, HEIGHT = 6., 4.
@@ -373,6 +373,68 @@ def test_a_bar_with_its_own_middle_on_the_tip_of_a_cone_keeps_a_direction(curved
     normal = g.face_normal(face, .5, .5)
     across = normal - float(normal @ axis) * axis
     np.testing.assert_allclose(_web(project, line), across / float(np.linalg.norm(across)), atol=1e-12)
+
+
+CONES = (((1., 1., 0.), (0., 0., 1.)), ((1., 2., 2.), (0., 1., -1.)), ((-1., 2., 0.), (2., 1., 0.)), ((2., 1., 2.), (1., 0., -1.)))
+
+
+def _tilted_cone(directions, tip_first):
+    """A quarter of a cone, its tip, the ends of its wide side and the arc between them."""
+    cone = Cone((0., 0., 0.), *directions, *((0., 2.) if tip_first else (2., 0.)), 2., start_angle=0., sweep_angle=math.pi / 2)
+    wide = 1. if tip_first else 0.
+    tip, a, b = (cone.evaluate(*at) for at in ((0., 1. - wide), (0., wide), (1., wide)))
+    centre = cone.origin + wide * 2. * cone.axis
+    return cone, tip, a, b, EllipticArc(tuple(centre), tuple(a - centre), tuple(b - centre), 0., math.pi / 2)
+
+
+@pytest.mark.parametrize("tip_first", (True, False))
+@pytest.mark.parametrize("curved", (True, False))
+def test_rounding_at_the_tip_of_a_cone_does_not_choose_the_direction(curved, tip_first):
+    """Beside the tip of a tilted cone, by the last bit, there is a normal, but any around the cone."""
+    for directions in CONES:
+        project = _project()
+        g = project.geometry
+        cone, tip, a, b, arc = _tilted_cone(directions, tip_first)
+        points = [g.add_point(*at) for at in (tip, a, b)]
+        face = g.add_face([g.add_line(points[0], points[1]), g.add_curve(points[1], points[2], arc), g.add_line(points[2], points[0])], surface=cone)
+        along = cone.radial_direction
+        ends = [g.add_point(*(tip + side * along)) for side in (-1., 1.)]
+        if curved:                   # the line between its ends has its middle on the tip
+            line = g.add_curve(*ends, EllipticArc(tuple(tip), tuple(-along), tuple((1. if tip_first else -1.) * -cone.axis), 0., math.pi))
+        else:
+            line = g.add_line(*ends)
+        normal = g.face_normal(face, .5, .5)
+        across = normal - float(normal @ along) * along
+        np.testing.assert_allclose(_web(project, line), across / float(np.linalg.norm(across)), atol=1e-9, err_msg=str(directions))
+
+
+@pytest.mark.parametrize("tip_first", (True, False))
+def test_an_edge_with_its_middle_on_the_tip_of_a_cone_needs_a_direction(tip_first):
+    for directions in CONES:
+        project = _project()
+        g = project.geometry
+        cone, tip, a, b, arc = _tilted_cone(directions, tip_first)
+        start, middle, end = (g.add_point(*at) for at in (a, arc.evaluate(.5), b))
+        halves = [EllipticArc(arc.center, arc.u_vector, arc.v_vector, angle, math.pi / 4) for angle in (0., math.pi / 4)]
+        both = g.add_curve(end, start, NurbsCurve(1, (0., 0., .5, 1., 1.), tuple(tuple(map(float, at)) for at in (b, tip, a))))
+        g.add_face([g.add_curve(start, middle, halves[0]), g.add_curve(middle, end, halves[1]), both], surface=cone)
+        project.assign_beam(both, "bar")
+        with pytest.raises(ProjectError, match="give the section a web direction"):
+            project.beam_section_frame(both)
+
+
+def test_beside_the_tip_of_a_cone_the_direction_is_that_of_the_place():
+    """A micrometre from the tip there is one normal, and it is taken."""
+    project = _project()
+    g = project.geometry
+    cone, tip, a, b, arc = _tilted_cone(CONES[0], True)
+    points = [g.add_point(*at) for at in (tip, a, b)]
+    face = g.add_face([g.add_line(points[0], points[1]), g.add_curve(points[1], points[2], arc), g.add_line(points[2], points[0])], surface=cone)
+    at = cone.evaluate(.2, 1e-6)
+    line = g.add_line(*(g.add_point(*(at + side * cone.circumferential_direction)) for side in (-1., 1.)))
+    normal, axis = g.face_normal(face, .2, .5), cone.circumferential_direction
+    across = normal - float(normal @ axis) * axis
+    np.testing.assert_allclose(_web(project, line), across / float(np.linalg.norm(across)), atol=1e-6)
 
 
 def test_a_nurbs_plate_at_the_middle_of_a_curved_bar_does_not_stop_the_search():
