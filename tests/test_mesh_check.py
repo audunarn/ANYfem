@@ -197,7 +197,7 @@ def test_a_narrow_neck_is_not_hidden_by_a_wide_region():
     assert {found[k] for k in neck if max(mesh.nodes[n][1] for n in mesh.quads[k]) < 40} == {(2, 16)}
 
 
-def test_a_beam_tied_across_elements_splits_the_plate():
+def test_a_beam_tied_across_elements_makes_them_unknown():
     mesh = plate(24, 40, beams_at=(0, 24))
     line = []
     for j in range(41):
@@ -207,9 +207,7 @@ def test_a_beam_tied_across_elements_splits_the_plate():
         line.append(5000 + j)
     for j in range(40):
         mesh.beams[8000 + j] = (line[j], line[j + 1])
-    narrow = [k for k in left_of(mesh, 4)]
-    found = across_of(mesh, loaded=narrow)
-    assert sorted(found) == sorted(narrow) and counts(found) == [(5, 16)]
+    assert across_of(mesh, loaded=left_of(mesh, 4)) == {}
 
 
 def test_a_plate_too_long_to_walk_does_not_let_a_longer_span_decide():
@@ -557,7 +555,7 @@ def test_a_tilted_post_tied_inside_an_element_is_not_a_line():
     assert across_of(mesh) == {}
 
 
-def test_a_crossing_beam_counts_only_up_to_where_it_crosses():
+def test_a_crossing_beam_is_no_line_and_no_longer_span_decides():
     mesh = plate(24, 3, beams_at=(0,), rows_at=(0, 3))
     for point in mesh.nodes.values():
         point[1] *= 1.5
@@ -569,9 +567,8 @@ def test_a_crossing_beam_counts_only_up_to_where_it_crosses():
         line.append(5000 + j)
     for j in range(3):
         mesh.beams[8000 + j] = (line[j], line[j + 1])
-    narrow = left_of(mesh, 4)
-    found = across_of(mesh, loaded=narrow)
-    assert sorted(found) == sorted(narrow) and counts(found) == [(5, 16)]
+    # The beam is 4.1 away and the rows are 4.5 apart: the row count would be the wrong answer.
+    assert across_of(mesh, loaded=left_of(mesh, 4)) == {}
 
 
 @pytest.mark.parametrize("factor", [1.0, 0.0])
@@ -588,3 +585,211 @@ def test_prepared_patterns_without_a_canonical_case_tell_about_their_own_loads(f
         assert "down to 2 elements" in warning and told.count("warning: " + warning) == 1
     else:
         assert warning is None
+
+
+# ----------------------------------------------------------------------
+# Third review: only flat, regular plating between clear lines.
+
+
+def _along_the_plate(mesh, target):
+    """A force in the plane at every node, as a surface traction gives."""
+
+    from anyfem.solve import build
+
+    for node in mesh.nodes:
+        build._add_nodal(target, node, (1.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+
+
+@pytest.mark.parametrize("factors, pressed", [
+    ((1.0, -1.0), False), ((0.1, 0.2, -0.3), False), ((1.0, -0.5), True)])
+def test_a_traction_does_not_revive_a_cancelled_prescribed_pressure(factors, pressed):
+    from anyfesolver import LoadCase as SolverLoadCase
+
+    from anyfem.post.mesh_check import CaseWarnings
+    from anyfem.solve import build
+
+    project, mesh, history = _prescribed()
+    case = _prescribed_case(project, "p", history)
+    target = SolverLoadCase(name="c")
+    for factor in factors:
+        build._accumulate_case(project, mesh, case, factor, target)
+    _along_the_plate(mesh, target)
+    assert (CaseWarnings(project, mesh)(target) is not None) == pressed
+
+
+def test_the_same_history_at_two_times_does_not_cancel():
+    from anyfesolver import LoadCase as SolverLoadCase
+
+    from anyfem.post.mesh_check import CaseWarnings
+    from anyfem.solve import build
+
+    project, mesh, history = _prescribed()
+    target = SolverLoadCase(name="c")
+    for factor, time_ in ((1.0, 0.0), (-1.0, 0.25)):
+        build._accumulate_case(project, mesh, _prescribed_case(project, f"t{time_}", history, time_), factor, target)
+    assert "too coarse" in CaseWarnings(project, mesh)(target)
+
+
+def test_noting_a_pressure_never_raises():
+    from types import SimpleNamespace
+
+    from anyfem.post.mesh_check import loaded_shells
+    from anyfem.solve import build
+
+    target = SimpleNamespace(pressure_loads={})
+    build._note_pressure(target, lambda: (("not json", "id", 0.0), 1.0))
+    build._note_pressure(target, lambda: (("[1, 2]", "id", 0.0), 1.0))
+    build._note_pressure(target, lambda: 1 / 0)
+    build._note_pressure(target, lambda: ([], 1.0))
+    assert loaded_shells(target) == set()
+
+
+def _tie(mesh, position, nodes=(), weights=()):
+    key = max(max(mesh.nodes) + 1, 5000)
+    mesh.nodes[key] = np.array(position, float)
+    if nodes:
+        mesh.couplings[key] = Coupling(key, tuple(nodes), tuple(weights), (0.0, 0.0, 0.0))
+    return key
+
+
+@pytest.mark.parametrize("other", [(0.0, 1.5, 0.0), (0.0, 0.9, 0.0)])
+def test_a_beam_attached_at_one_point_of_an_edge_does_not_carry_it(other):
+    mesh = plate(1, 1)  # nodes 1 2 / 3 4
+    mesh.beams[8000] = (_tie(mesh, (0, 0.5, 0), (1, 3), (0.5, 0.5)), _tie(mesh, other))
+    assert across_of(mesh, [((2, 4), ALL)]) == {}
+
+
+def test_a_short_beam_over_a_corner_does_not_stop_a_walk_beside_it():
+    mesh = plate(2, 1, beams_at=(0,))  # nodes 1 2 3 / 4 5 6
+    mesh.beams[8000] = (_tie(mesh, (1.0, 0.6, 0), (2, 5), (0.4, 0.6)), _tie(mesh, (1.1, 1.0, 0), (5, 6), (0.9, 0.1)))
+    assert across_of(mesh) == {}
+
+
+def test_sheets_folded_back_over_a_plate_are_no_junction():
+    mesh = plate(1, 1)
+    number = 10
+    for x, inward, ends in ((0.0, 1.0, (1, 3)), (1.0, -1.0, (2, 4))):
+        for degrees in (12.0, 25.0):
+            up = np.radians(degrees)
+            far = [_tie(mesh, (x + inward * np.cos(up), y, np.sin(up))) for y in (0.0, 1.0)]
+            number += 1
+            mesh.quads[number] = (ends[0], ends[1], far[1], far[0])
+    assert across_of(mesh, loaded=[1]) == {}
+
+
+@pytest.mark.parametrize("degrees, carries", [(20.0, False), (40.0, True)])
+def test_a_junction_carries_only_between_clearly_different_planes(degrees, carries):
+    mesh = plate(4, 40)
+    number, up = 1000, np.radians(degrees)
+    for x, outward in ((0.0, -1.0), (4.0, 1.0)):
+        line = [key for key in edge_nodes(mesh, 0, x)]
+        for angle in (0.0, up):
+            far = [_tie(mesh, mesh.nodes[n] + (outward * np.cos(angle), 0, np.sin(angle))) for n in line]
+            for j in range(40):
+                number += 1
+                mesh.quads[number] = (line[j], line[j + 1], far[j + 1], far[j])
+    inside = left_of(plate(4, 40), 4)
+    assert counts(across_of(mesh, loaded=inside)) == ([(4, 16)] if carries else [])
+
+
+def test_saddle_shaped_cells_are_not_flat_plating():
+    mesh = plate(4, 4)
+    for point in mesh.nodes.values():
+        point[2] = 0.5 * (-1) ** int(point[0] + point[1])
+    assert across_of(mesh, [(edge_nodes(mesh, 0, 0, 4), ALL)]) == {}
+
+
+def test_quadratic_shells_that_bulge_are_not_flat_plating():
+    mesh = plate(4, 40, nodes=8, beams_at=(0, 1, 2, 3, 4))
+    assert counts(across_of(mesh)) == [(1, 6)]
+    for point in mesh.nodes.values():
+        point[2] = 0.1 * (point[0] % 1.0 > 0.25)
+    assert across_of(mesh) == {}
+
+
+def test_a_quadratic_side_needs_every_middle_node_on_it_held():
+    mesh = Mesh()
+    where = {1: (0, 0), 2: (1, 0), 3: (1, 1), 4: (0, 1), 5: (.5, 0), 6: (1, .5), 7: (.5, 1), 8: (0, .5),
+             11: (-1, 0), 12: (-1, 1), 13: (-.5, 0), 14: (0, .5), 15: (-.5, .5), 16: (-1, .5), 17: (-.5, 1)}
+    for key, (x, y) in where.items():
+        mesh.nodes[key] = np.array([x, y, 0.0])
+    mesh.quads[1] = (1, 2, 3, 4, 5, 6, 7, 8)
+    mesh.tris[2] = (11, 1, 4, 13, 14, 15)
+    mesh.tris[3] = (11, 4, 12, 15, 17, 16)
+    held = [1, 4, 14, 2, 3, 6]
+    assert across_of(mesh, [(held, ALL)], loaded=[1]) == {}
+    assert across_of(mesh, [(held + [8], ALL)], loaded=[1]) == {1: (1, 6)}
+
+
+def test_a_distorted_interior_does_not_make_the_longer_span_decide():
+    mesh = plate(5, 3)
+    for point in mesh.nodes.values():
+        inside = 0 < point[0] < 5 and 0 < point[1] < 3
+        point[1] = point[1] * 5.2 / 3 + (0.65 * (-1) ** int(point[0]) if inside else 0.0)
+    rim = edge_nodes(mesh, 0, 0, 5) + edge_nodes(mesh, 1, 0, 5.2)
+    assert set(across_of(mesh, [(rim, ALL)]).values()) <= {(5, 16)}
+
+
+@pytest.mark.parametrize("nodes, triangles", [(4, False), (4, True), (8, False)])
+def test_skewed_and_graded_plating_still_works(nodes, triangles):
+    mesh = plate(6, 40, nodes=nodes, triangles=triangles, beams_at=(0, 6))
+    need = NEEDED[nodes]
+    want = [(6, need)] if need > 6 else []
+    for point in mesh.nodes.values():
+        point[0] += np.tan(np.radians(15.0)) * point[1]
+    assert counts(across_of(mesh)) == want
+    mesh = plate(5, 40, nodes=nodes, triangles=triangles, beams_at=(0, 5))
+    at = np.concatenate(([0.0], np.cumsum(1.3 ** np.arange(5))))
+    for point in mesh.nodes.values():
+        point[0] = np.interp(point[0], np.arange(6), at)
+    assert counts(across_of(mesh)) == [(5, need)]
+
+
+def test_a_direction_that_cannot_be_told_may_be_the_shorter_one():
+    # Rows 4 apart, columns 12 apart; a post stands inside one cell of a middle row.
+    mesh = plate(12, 4, beams_at=(0, 12), rows_at=(0, 4))
+    assert counts(across_of(mesh)) == [(4, 16)]
+    corners = mesh.quads[1 + 5 + 2 * 12]
+    mesh.beams[8000] = (_tie(mesh, (5.5, 2.5, 0.0), corners, (0.25,) * 4), _tie(mesh, (5.5, 2.5, 2.0)))
+    found = across_of(mesh)
+    column = {1 + 5 + 12 * row for row in range(4)}
+    assert counts(found) == [(4, 16)] and not column & set(found)  # not 12 in the column of the post
+
+
+def test_many_supports_in_local_coordinates_are_read_quickly():
+    mesh = plate(200, 160)
+    turn = np.linalg.qr(np.array([[1.0, 2, 3], [0, 1, 4], [5, 6, 1]]))[0]
+    supports = [([node], turn) for node in list(mesh.nodes)[:32000]]
+    MeshCheck(plate(2, 2), supports[:2])
+    bare, full = [], []
+    for given, times in (((), bare), (supports, full)) * 3:
+        start = time.perf_counter()
+        MeshCheck(mesh, given)
+        times.append(time.perf_counter() - start)
+    assert min(full) - min(bare) < 0.5  # 0.15 s measured, 2.9 s with a search per node
+
+
+@pytest.mark.parametrize("kind", ["cartesian", "cylindrical"])
+def test_support_frames_are_the_same_all_at_once(kind):
+    from anyfem.model import CoordinateSystem
+
+    system = CoordinateSystem(name="c", kind=kind, origin=(1.0, 2.0, 3.0), axis=(0.0, 1.0, 1.0),
+                              reference=(1.0, 0.0, 0.0))
+    points = np.random.default_rng(1).normal(size=(50, 3))
+    points[0] = (1.0, 2.0, 3.0)  # on the axis: the reference decides
+    assert np.allclose(system.bases_at(points), [system.basis_at(point) for point in points], atol=1e-14)
+    points = np.random.default_rng(2).normal(size=(32000, 3))
+    start = time.perf_counter()
+    system.bases_at(points)
+    assert time.perf_counter() - start < 0.2
+
+
+def test_what_the_patterns_press_on_is_part_of_the_input_estimate():
+    from anyfem.solve import prepare_linear_static_response_evaluator
+    from anyfem.solve.prepared_static import _input_storage_bytes
+
+    with prepare_linear_static_response_evaluator(
+            strip_project(), target_size=0.05, patterns={"q": "default", "n": "point"}) as evaluator:
+        state = evaluator._response_state
+        shells = len(evaluator._owned.mesh.shells)
+        assert _input_storage_bytes(state) - _input_storage_bytes({**state, "pressed": None}) >= 8 * shells

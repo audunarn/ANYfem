@@ -81,3 +81,29 @@ def test_retained_beam_end_stresses_sit_under_beam():
     paths = {entry.key: entry.path for entry in result_entries(dataset=dataset) if entry.kind == "field"}
     assert paths["bending_stress_y_end1"][:3] == ("Retained fields", "Stress", "Beam")
     assert "Beam" not in paths["stress"]
+
+
+def test_beam_end_stresses_of_a_written_and_reopened_artifact_sit_under_beam(tmp_path):
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from anyfem import solve_linear_static
+    from anyfem.io.artifacts import ArtifactStore
+    from anyfem.io.result_artifact import result_artifact_payload
+    from test_mesh_check import strip_project
+
+    solution = solve_linear_static(strip_project(), target_size=0.6)
+    stresses = {key: dict(values) for key, values in solution.stresses().element_stresses.items()}
+    for key in solution.built.mesh.beams:  # not every solver version reports them
+        stresses[key]["bending_stress_y_end1"] = np.array([1.0e6])
+    solution._stress = SimpleNamespace(element_stresses=stresses)
+    store = ArtifactStore(tmp_path / "ends.anyfem")
+    artifact = store.write_result(job_id="job", document_id="document", mesh_id="mesh", model_hash="model",
+                                  mesh_hash="mesh", analysis_hash="analysis",
+                                  **result_artifact_payload(solution).write_result_inputs())
+    entries = [entry for entry in result_entries(dataset=store.open_result(artifact))
+               if entry.key == "stress_bending_stress_y_end1"]
+    assert entries and all(entry.unit == "Pa" for entry in entries)
+    assert all(entry.path[:3] == ("Retained fields", "Stress", "Beam") for entry in entries)
+    assert {entry.path[3] for entry in entries if len(entry.path) > 3} == {"Bending stress y, end 1"}

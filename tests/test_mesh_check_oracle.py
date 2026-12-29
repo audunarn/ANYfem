@@ -1,0 +1,208 @@
+"""The coarse-mesh check against counts taken from the line positions a deck was made from.
+
+Nothing here uses the check's own geometry: a random rectangular deck knows between
+which lines each of its elements lies.  A clean deck must give exactly those counts; a
+damaged one must per element give the same count or nothing.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from anymesher.mesh import Coupling, Mesh
+
+from anyfem.post.mesh_check import NEEDED, MeshCheck
+
+DAMAGES = ("warped", "shifted", "tied", "duplicate", "point")
+
+
+class Deck:
+    """Cells between random lines; every array is indexed (column, row)."""
+
+    def __init__(self, seed: int) -> None:
+        self.rng = rng = np.random.default_rng(seed)
+        self.nodes = int(rng.choice([3, 4, 6, 8]))
+        both = rng.random() < 0.5
+        self.lines, self.at, self.edges = [], [], []
+        for axis in range(2):
+            bays = int(rng.integers(1, 5)) if both or axis == 0 else 1
+            cells = [int(rng.integers(1, 9 if bays > 1 else 17)) for _ in range(bays)]
+            if sum(cells) == 1:
+                cells = [2]
+            steps = [rng.uniform(0.7, 1.3, n) * rng.uniform(0.5, 1.5) for n in cells]
+            self.at.append(np.concatenate(([0.0], np.cumsum(np.concatenate(steps)))) * rng.uniform(0.2, 2.0))
+            kind = [str(rng.choice(["beam", "clamp", "free"], p=[0.45, 0.35, 0.2])) for _ in range(2)]
+            self.edges.append(kind)
+            stations = np.concatenate(([0], np.cumsum(cells)))
+            keep = [kind[0] != "free"] + [True] * (len(stations) - 2) + [kind[1] != "free"]
+            self.lines.append(stations[np.array(keep)])
+        self.shape = tuple(len(at) - 1 for at in self.at)
+        self.point = {}  # (2 i, 2 j) -> plane position; odd ones are middle nodes
+        for i in range(2 * self.shape[0] + 1):
+            for j in range(2 * self.shape[1] + 1):
+                self.point[i, j] = np.array([self._half(0, i), self._half(1, j), 0.0])
+        self.extra: list = []  # beams the damage adds: per beam two ends (position, tied corners, weights)
+        self.twice: list = []  # cells that get a second sheet
+        self.size = min(np.diff(at).min() for at in self.at)
+
+    def _half(self, axis, index):
+        at = self.at[axis]
+        return (at[index // 2] + at[(index + 1) // 2]) / 2
+
+    def expected(self, cell):
+        """(elements across, needed) of the span that decides at a cell, or None."""
+
+        spans = []
+        for axis in range(2):
+            lines, index = self.lines[axis], cell[axis]
+            below, above = lines[lines <= index], lines[lines > index]
+            if len(below) and len(above):
+                width = self.at[axis][above[0]] - self.at[axis][below[-1]]
+                spans.append((width, int(above[0] - below[-1])))
+        if not spans:
+            return None
+        spans.sort()
+        nearly = [count for width, count in spans if width <= 1.02 * spans[0][0]]
+        return max(nearly), NEEDED[self.nodes]
+
+    def damage(self, kind):
+        rng, (nx, ny) = self.rng, self.shape
+        corners = [(2 * i, 2 * j) for i in range(nx + 1) for j in range(ny + 1)]
+        cells = [(i, j) for i in range(nx) for j in range(ny)]
+        some = [cells[k] for k in rng.choice(len(cells), min(len(cells), int(rng.integers(1, 5))), replace=False)]
+        if kind == "warped":
+            for k in rng.choice(len(corners), min(len(corners), int(rng.integers(1, 6))), replace=False):
+                self.point[corners[k]] = self.point[corners[k]] + (0, 0, rng.uniform(-1, 1) * self.size)
+        elif kind == "shifted":
+            amount = rng.uniform(0.05, 0.45)
+            for i, j in corners:
+                for axis, index in enumerate((i // 2, j // 2)):
+                    if 0 < index < self.shape[axis] and index not in self.lines[axis]:
+                        move = np.zeros(3)
+                        move[axis] = rng.uniform(-amount, amount) * np.diff(self.at[axis])[index - 1:index + 1].min()
+                        self.point[i, j] = self.point[i, j] + move
+        elif kind == "duplicate":
+            self.twice = some if rng.random() < 0.5 else cells
+        else:
+            for i, j in some:
+                around = [(2 * i, 2 * j), (2 * i + 2, 2 * j), (2 * i + 2, 2 * j + 2), (2 * i, 2 * j + 2)]
+                ends = []
+                for _ in range(2):
+                    u, v = rng.uniform(0.0, 1.0, 2)
+                    if kind == "point" and rng.random() < 0.5:
+                        u = 0.0  # on a side
+                    weights = np.array([(1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v])
+                    ends.append((sum(w * self.point[c] for w, c in zip(weights, around)), around, weights))
+                if kind == "point":
+                    ends[1] = (ends[0][0] + rng.uniform(-1, 1, 3) * self.size, None, None)
+                self.extra.append(ends)
+        # Sides stay straight: a middle node lies halfway between its corners.
+        for (i, j) in self.point:
+            if i % 2 or j % 2:
+                a, b = (i - i % 2, j - j % 2), (i + i % 2, j + j % 2)
+                self.point[i, j] = (self.point[a] + self.point[b]) / 2
+
+    def build(self):
+        rng, (nx, ny) = self.rng, self.shape
+        turn, _ = np.linalg.qr(rng.normal(size=(3, 3)))
+        shift = rng.uniform(-50, 50, 3)
+        place = lambda point: turn @ np.asarray(point, float) + shift
+        mesh = Mesh()
+        middle = self.nodes in (6, 8)
+        names = [key for key in self.point if middle or not (key[0] % 2 or key[1] % 2)]
+        if self.nodes == 8:
+            names = [key for key in names if not (key[0] % 2 and key[1] % 2)]
+        ids = dict(zip(names, (rng.permutation(len(names)) + 1).tolist()))
+        for key in sorted(ids, key=ids.get):
+            mesh.nodes[ids[key]] = place(self.point[key])
+        self.cell_of = {}
+
+        def shell(cell, corners):
+            corners = [corners[(k + start) % len(corners)] for start in [int(rng.integers(len(corners)))]
+                       for k in range(len(corners))]
+            if rng.random() < 0.5:
+                corners = corners[::-1]
+            nodes = [ids[c] for c in corners]
+            if middle:
+                nodes += [ids[(a[0] + b[0]) // 2, (a[1] + b[1]) // 2]
+                          for a, b in zip(corners, corners[1:] + corners[:1])]
+            key = len(self.cell_of) + 1
+            self.cell_of[key] = cell
+            (mesh.tris if len(corners) == 3 else mesh.quads)[key] = tuple(nodes)
+
+        for i, j in [(i, j) for i in range(nx) for j in range(ny)] + self.twice:
+            a, b, c, d = (2 * i, 2 * j), (2 * i + 2, 2 * j), (2 * i + 2, 2 * j + 2), (2 * i, 2 * j + 2)
+            if self.nodes in (4, 8):
+                shell((i, j), [a, b, c, d])
+            elif (i, j) in self.twice or rng.random() < 0.5:
+                shell((i, j), [a, b, c]), shell((i, j), [a, c, d])
+            else:
+                shell((i, j), [a, b, d]), shell((i, j), [b, c, d])
+
+        clamped = []
+        number, extra = 10 ** 6, 10 ** 6
+        for axis in range(2):
+            for line in self.lines[axis].tolist():
+                nodes = [ids[(2 * line, k) if axis == 0 else (k, 2 * line)]
+                         for k in range(0, 2 * self.shape[1 - axis] + 1, 1 if middle else 2)]
+                end = {0: 0, self.shape[axis]: 1}.get(line)
+                if end is not None and self.edges[axis][end] == "clamp":
+                    clamped += nodes
+                    continue
+                if rng.random() < 0.5:  # an offset beam, coupled node to node
+                    below = []
+                    for node in nodes:
+                        extra += 1
+                        mesh.nodes[extra] = mesh.nodes[node] + turn @ (0, 0, -0.2)
+                        mesh.couplings[extra] = Coupling(extra, (node,), (1.0,), (0.0, 0.0, -0.2))
+                        below.append(extra)
+                    nodes = below
+                step = 2 if middle else 1
+                for k in range(0, len(nodes) - step, step):
+                    number += 1
+                    part = nodes[k:k + step + 1]
+                    mesh.beams[number] = tuple(part if rng.random() < 0.5 else part[::-1])
+        for ends in self.extra:
+            made = []
+            for position, around, weights in ends:
+                extra += 1
+                mesh.nodes[extra] = place(position)
+                if around is not None:
+                    mesh.couplings[extra] = Coupling(
+                        extra, tuple(ids[c] for c in around), tuple(weights.tolist()), (0.0, 0.0, 0.0))
+                made.append(extra)
+            number += 1
+            mesh.beams[number] = tuple(made)
+        return mesh, [(clamped, np.eye(3))] if clamped else []
+
+
+def _found(deck):
+    mesh, supports = deck.build()
+    # Some rows of elements carry no pressure.
+    dry = set(np.flatnonzero(deck.rng.random(deck.shape[1]) < 0.2).tolist())
+    loaded = [key for key, cell in deck.cell_of.items() if cell[1] not in dry]
+    return loaded, MeshCheck(mesh, supports).coarse(loaded)
+
+
+@pytest.mark.parametrize("block", range(4))
+def test_clean_decks_give_the_counts_of_their_lines(block):
+    for seed in range(1000 * block, 1000 * block + 40):
+        deck = Deck(seed)
+        loaded, found = _found(deck)
+        wanted = {key: deck.expected(deck.cell_of[key]) for key in loaded}
+        assert found == {key: value for key, value in wanted.items() if value and value[0] < value[1]}, seed
+
+
+@pytest.mark.parametrize("damage", DAMAGES)
+def test_damaged_decks_give_the_right_count_or_nothing(damage):
+    told = 0
+    for seed in range(10000, 10120):
+        deck = Deck(seed)
+        deck.damage(damage)
+        loaded, found = _found(deck)
+        told += len(found)
+        wrong = {key: (value, deck.expected(deck.cell_of[key])) for key, value in found.items()
+                 if value != deck.expected(deck.cell_of[key])}
+        assert not wrong, (seed, deck.nodes, deck.shape, wrong)
+    assert told  # silence everywhere would pass the comparison

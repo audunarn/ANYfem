@@ -515,3 +515,27 @@ def test_cancelled_wave_following_pressure_does_not_warn(no_bem, tmp_path):
         build._accumulate_case(p, mesh, case, factor, target)
     assert not any(value.any() for value in target.nodal_loads.values())
     assert CaseWarnings(p, mesh)(target) is None
+
+
+def test_a_traction_does_not_revive_a_cancelled_wave_following_pressure(no_bem, tmp_path):
+    from anyfesolver import LoadCase as SolverLoadCase
+    from anyfem import fixed
+    from anyfem.post.mesh_check import CaseWarnings, loaded_shells
+    from anyfem.solve import build
+    p, mesh, _ = barge()
+    for face in list(p.geometry.faces):
+        p.add_support(fixed(p.face(face)))
+    prepared = prepared_for(p, mesh, tmp_path)
+    owner = ApplyWavePressure(select_prepared_wave_window(prepared)).do(p)
+    case = p.resolve_case(p.series_children(owner.name)[0])
+
+    def told(*factors):
+        target = SolverLoadCase(name="c")
+        for factor in factors:
+            build._accumulate_case(p, mesh, case, factor, target)
+        for node in mesh.nodes:
+            build._add_nodal(target, node, (1., 0., 0.), (0., 0., 0.))
+        return loaded_shells(target), CaseWarnings(p, mesh)(target)
+    assert told(.1, .2, -.3) == (set(), None)
+    pressed, warning = told(1., -.5)
+    assert pressed and pressed == told(1.)[0] and 'too coarse' in warning

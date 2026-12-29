@@ -864,7 +864,7 @@ class ResultsTask(QWidget):
         self.minimum.editingFinished.connect(self._appearance_changed)
         self.maximum.editingFinished.connect(self._appearance_changed)
         self.quantities.currentIndexChanged.connect(lambda *_:setattr(self,"_quantity_component",None))
-        self._playback=None
+        self._playback=None;self._reported_warning=None
         self.playback_speed.currentTextChanged.connect(self._playback_input_changed)
         self.from_frame.valueChanged.connect(self._playback_input_changed)
         self.to_frame.valueChanged.connect(self._playback_input_changed)
@@ -941,11 +941,11 @@ class ResultsTask(QWidget):
         fn=getattr(solution,"available_fields",None)
         if solution is None:return ()
         names=tuple(fn() if callable(fn) else available_fields())
-        # Beam end stresses are not promised by every solver: listed once the displayed
-        # shape's recovery, already made, is seen to carry them.
-        shape=self.app.current_shape()
-        stress=getattr(shape,"_stress",None)
-        if stress is not None:
+        # Beam end stresses are not promised by every solver: listed once a recovery already
+        # made for this solution, the displayed shape's first, is seen to carry them.
+        for shape in (self.app.current_shape(),*(getattr(solution,"shapes",None) or ())):
+            stress=getattr(shape,"_stress",None)
+            if stress is None:continue
             for element_id in shape.built.mesh.beams:
                 values=stress.element_stresses.get(element_id)
                 if values:
@@ -1066,22 +1066,33 @@ class ResultsTask(QWidget):
         self._sync_frame_interval(count)
         self.frame.setMaximum(max(0,count-1))
         self._set_frame_index(self.app.shape_index)
-        if solution is not None and not getattr(self,"_inspection_active",False):
-            # The displayed shape's own loads decide, not the other shapes of a batch.
-            warning=(getattr(self.app.current_shape(),"info",None) or {}).get("mesh_warning")
-            self.report.setPlainText(_solution_report(solution)+(f"\nwarning: {warning}" if warning else ""))
-        elif dataset is not None and not getattr(self,"_inspection_active",False):
-            job=self.app.project.jobs.get(self.app.active_job_id)
-            state="stale" if job is not None and self.app._job_is_stale(job) else "current"
-            summary=dict(dataset.metadata("summary"))
-            warning=stored_warning(summary,self.app.shape_index)
-            summary.pop("mesh_warning",None);summary.pop("case_mesh_warnings",None)
-            deformation="Deformation available" if "displacement" in dataset.field_keys else "Deformation unavailable (undeformed display)"
-            self.report.setPlainText(f"Retained result ({state})\n{len(dataset.frames)} frame(s)\n{deformation}\nStored solver summary:\n"+json.dumps(summary,indent=2,sort_keys=True)+"\nSelect a quantity to inspect its saved fields, histories or tables."+(f"\nwarning: {warning}" if warning else ""))
-        elif dataset is None and solution is None:
+        if solution is not None or dataset is not None:
+            self.refresh_report()
+        else:
             self.report.clear();self.table.show_rows([],[]);self.plot.show_series([])
         self.refresh_details()
         self.refresh_quantities()
+
+    def _case_warning(self):
+        """The coarse-mesh warning of the displayed shape or saved case, not of the others."""
+        if self.app.solution is not None:
+            return (getattr(self.app.current_shape(),"info",None) or {}).get("mesh_warning")
+        dataset=self.app.result_datasets.get(self.app.active_job_id)
+        return None if dataset is None else stored_warning(dataset.metadata("summary"),self.app.shape_index)
+
+    def refresh_report(self):
+        if getattr(self,"_inspection_active",False):return
+        solution=self.app.solution;dataset=self.app.result_datasets.get(self.app.active_job_id)
+        if solution is not None:text=_solution_report(solution)
+        else:
+            job=self.app.project.jobs.get(self.app.active_job_id)
+            state="stale" if job is not None and self.app._job_is_stale(job) else "current"
+            summary=dict(dataset.metadata("summary"))
+            summary.pop("mesh_warning",None);summary.pop("case_mesh_warnings",None)
+            deformation="Deformation available" if "displacement" in dataset.field_keys else "Deformation unavailable (undeformed display)"
+            text=f"Retained result ({state})\n{len(dataset.frames)} frame(s)\n{deformation}\nStored solver summary:\n"+json.dumps(summary,indent=2,sort_keys=True)+"\nSelect a quantity to inspect its saved fields, histories or tables."
+        self._reported_warning=self._case_warning()
+        self.report.setPlainText(text+(f"\nwarning: {self._reported_warning}" if self._reported_warning else ""))
 
     def refresh_quantities(self, *, descriptors=None):
         """Publish request-local inventory, or discover current mutable sources."""
@@ -1112,6 +1123,9 @@ class ResultsTask(QWidget):
     def refresh_details(self):
         from ...presentation.engineering_summary import outcome_text,constitutive_summary
         solution=self.app.solution;dataset=self.app.result_datasets.get(self.app.active_job_id)
+        # Playback refreshes only these details per frame; the report is rebuilt when its warning changes.
+        if (solution is not None or dataset is not None) and self._case_warning()!=self._reported_warning:
+            self.refresh_report()
         submitted=self.app.submitted_input_reports.get(self.app.active_job_id)
         if submitted is None and dataset is not None:
             provenance=dataset.metadata("provenance")
@@ -1382,8 +1396,7 @@ class ResultsTask(QWidget):
         if solution is None and dataset is None:return self.field.currentText()
         if self.use_retained() and dataset is not None:choices=list(dataset.field_keys)
         else:
-            fn=getattr(solution,"available_fields",None)
-            choices=list(fn() if callable(fn) else available_fields())
+            choices=list(self.live_field_names())
         if choices and [self.field.itemText(i) for i in range(self.field.count())]!=choices:
             blocker=QSignalBlocker(self.field)
             current=self.field.currentText();self.field.clear();self.field.addItems(choices)

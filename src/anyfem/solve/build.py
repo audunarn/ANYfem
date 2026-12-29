@@ -944,9 +944,8 @@ def support_directions(project: Project, mesh: Mesh) -> list[tuple[list[int], np
         if system.id == "global":
             found.append((nodes, np.eye(3)[axes]))
             continue
-        for node_id in nodes:
-            basis = np.asarray(system.basis_at(mesh.nodes[node_id]), dtype=float)
-            found.append(([node_id], basis[:, axes].T))
+        rows = np.swapaxes(system.bases_at([mesh.nodes[node_id] for node_id in nodes])[:, :, axes], 1, 2)
+        found.extend(([node_id], row) for node_id, row in zip(nodes, rows))
     return found
 
 
@@ -2279,9 +2278,12 @@ def _accumulate_wet_pressures(
                 validate_prescribed_scope(project,load)
                 history=(_load_context.effective_prescribed_history(project,mesh,load) if _load_context is not None
                     else effective_prescribed_history(project,mesh,load.history))
-                nodal=history.evaluate(float(case.time))*factor*load.scale*_envelope_factor(case,load)
+                nodal=history.evaluate(float(case.time))*factor*load.scale
+                envelope=_envelope_factor(case,load);nodal=nodal*envelope
             except ValueError as error:raise ProjectError(str(error)) from error
-            _note_history(target,history)
+            if np.any(nodal):
+                _note_pressure(target,lambda:((history.binding_json,history.content_sha256,float(case.time)),
+                                              factor*load.scale*envelope))
             for node_id,vector in zip(history.node_ids,nodal):
                 if node_id not in mesh.nodes:raise ProjectError('prescribed pressure node is absent from mesh')
                 _add_nodal(target,int(node_id),vector[:3],vector[3:])
@@ -2422,35 +2424,27 @@ def _accumulate_wave_surface(
     except (SurfaceTargetError, ValueError) as error:
         raise ProjectError(str(error)) from error
     weight = factor * scale * load.scale
-    if weight != 0.0:
-        _note_pressed(target, made.history, frame)
+    _note_pressure(target, lambda: (None, (
+        np.asarray(made.history.element_ids),
+        weight * np.where(np.asarray(frame.state) > 0, frame.mean_pressure, 0.0))))
     for node_id in sorted(frame.nodal):
         vector = weight * frame.nodal[node_id]           # full 6-DOF consistent vector: forces AND direct moments
         _add_nodal(target, int(node_id), vector[:3], vector[3:])
 
 
-# The mesh check asks which elements a pressure assembled as nodal forces presses on.
-# Noting it must never stop a solve; what cannot be noted stays silent.
+def _note_pressure(target: SolverLoadCase, source: Any) -> None:
+    """Remember a pressure assembled as nodal forces, for the coarse-mesh check only.
 
-
-def _note_pressed(target: SolverLoadCase, history: Any, frame: Any) -> None:
-    """Remember the wet elements of a wave-following frame."""
+    ``source()`` gives what is remembered: a prescribed history (binding, identity,
+    time) with its weight, or None with element ids and their pressures.  What cannot
+    be noted stays silent; noting never stops a solve.
+    """
 
     try:
-        wet = (np.asarray(frame.state) > 0) & (np.asarray(frame.mean_pressure) != 0.0)
-        ids = np.asarray(history.element_ids)[wet].tolist()
-    except (AttributeError, IndexError, TypeError, ValueError):
-        return
-    target._anyfem_pressure_shells = getattr(target, "_anyfem_pressure_shells", frozenset()).union(ids)
-
-
-def _note_history(target: SolverLoadCase, history: Any) -> None:
-    """Remember a prescribed history; its elements are read only when asked for."""
-
-    binding = getattr(history, "binding_json", None)
-    noted = getattr(target, "_anyfem_pressure_bindings", ())
-    if isinstance(binding, str) and binding not in noted:
-        target._anyfem_pressure_bindings = (*noted, binding)
+        key, amount = source()
+        vars(target).setdefault("_anyfem_pressures", {}).setdefault(key, []).append(amount)
+    except Exception:
+        pass
 
 
 def _wet_pressure_values(

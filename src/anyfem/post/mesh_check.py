@@ -10,12 +10,15 @@ The limits were measured on 2026-12-28 with flat plates clamped at all edges, si
 ratio 1 to 4 and thickness 6 to 25 mm: with ``NEEDED`` elements across, the largest
 reported von Mises stress was at most about 20 % below the converged one.
 
-The method is a strip walk.  From every cell (a quadrilateral, or two triangles
-sharing their longest edge) and in both its directions, neighbour by neighbour, until
-a line that carries the plate (a beam, another plate, a fold, a support across the
-plate) or something else (a free edge, curved plating, an unpaired triangle).  A
-direction is a span only when both ends carry, and the shorter span decides.  Where
-the walk cannot tell, nothing is claimed.
+It speaks only for flat, regular plating between clear supporting lines, and is
+silent everywhere else.  From every cell (a quadrilateral, or two triangles sharing
+their longest edge) it walks both ways in both directions, to a line that carries the
+plate: a beam along the cell sides, another plate, a fold, a support across the plate.
+A walk is given up at a warped, strongly skewed or curved cell, at a cell a beam
+crosses other than along its sides, at an unpaired triangle, and where the walking
+direction bends.  The shorter of the two spans decides, and of two nearly equal
+spans the one with more elements; if a direction that was given up could be the
+shorter one, nothing is claimed.
 
 Only linear static solves use this: inertia relief, buckling and nonlinear routes
 do not check the mesh.
@@ -32,16 +35,18 @@ import numpy as np
 # Elements between supporting lines, by the number of nodes of the shell element.
 NEEDED = {3: 16, 4: 16, 6: 8, 8: 6}
 
-_STEPS = 16  # cells walked from the start cell, each way; a power of two
-_PLAIN = 2.0  # degrees: the two sides of an edge are in one plane
-_CURVED = 10.0  # degrees: from here a turn may be an isolated knuckle
+_STEPS = 16  # cells walked from the start cell, each way
+_PLAIN = 2.0  # degrees: the two sides of an edge, or the two halves of a cell, are in one plane
+_CURVED = 10.0  # degrees: from here a turn may be an isolated knuckle; a walk may bend no more
+_JUNCTION = 30.0  # degrees between two of the planes that meet at a junction
 _FOLD = 60.0 - 1e-6  # degrees: always a fold (a hexagonal tube of one element a side)
 _OVERLAP = 150.0  # degrees: beyond this the two sides lie on each other, which is no corner
 _HELD = 0.9  # of the direction across the plate that a support must hold
 _ACROSS = np.cos(np.radians(45.0))
+_EQUAL = 1.02  # spans within this ratio count as equally long
 
-# How a walk goes on from one side of a cell.
-_STEP, _CARRY, _FREE, _UNKNOWN, _NOEND, _BENT = range(6)
+# How a walk goes on from one side of a cell, or how it ended.
+_STEP, _CARRY, _FREE, _UNKNOWN, _BENT = range(5)
 
 
 class MeshCheck:
@@ -67,17 +72,20 @@ class MeshCheck:
         fourth = np.where(np.isin(kinds, (4, 8)), 3, 2)
         corners = np.searchsorted(node_ids, flat[offset[:, None] + np.column_stack(
             (np.zeros_like(fourth), np.ones_like(fourth), np.full_like(fourth, 2), fourth))])
-        beams = _Beams(mesh, node_ids, points, corners)
-        held = _Held(supports, node_ids, _middles(node_ids, flat, offset, kinds, corners))
-        cells, members = _cells(points, corners, np.isin(kinds, (3, 6)), beams, held)
+        middles, bowed = _middles(node_ids, points, flat, offset, kinds, corners)
+        under, crossed = _beam_lines(mesh, node_ids, points, corners, np.searchsorted(node_ids, flat))
+        held = _Held(supports, node_ids, middles)
+        cells, members = _cells(points, corners, np.isin(kinds, (3, 6)), under, held)
         self.members = members  # per cell: its one or two shells (-1: none)
         table = np.zeros(10, dtype=np.int64)
         for nodes, needed in NEEDED.items():
             table[nodes] = needed
         need = table[kinds[members[:, 0]]]
         second = members[:, 1] >= 0
+        odd = bowed | crossed
+        odd = odd[members[:, 0]] | second & odd[members[:, 1]]
         need[second] = np.maximum(need[second], table[kinds[members[second, 1]]])
-        self.count, self.needed = _strips(points, cells, need, beams, held)
+        self.count, self.needed = _strips(points, cells, need, odd, under, held)
 
     def coarse(self, loaded: Iterable[int]) -> dict[int, tuple[int, int]]:
         """Loaded element -> (elements across, elements needed), only where too few."""
@@ -121,62 +129,41 @@ def warning_text(across: int, needed: int, element: int) -> str:
     )
 
 
-class Noted:
-    """What the noted pressures of one mesh need, read once and not per load case."""
-
-    def __init__(self, mesh: Any) -> None:
-        self.mesh = mesh
-        self._shells: Any = None
-        self._corners: dict[int, tuple[int, ...]] = {}
-        self._bindings: dict[str, tuple[int, ...]] = {}
-
-    def preview(self, binding: str) -> tuple[int, ...]:
-        """The elements a prescribed history says it presses on; none where it does not say."""
-
-        found = self._bindings.get(binding)
-        if found is None:
-            try:
-                found = tuple(int(key) for key in json.loads(binding).get("preview_element_ids") or ())
-            except (AttributeError, TypeError, ValueError):
-                found = ()
-            self._bindings[binding] = found
-        return found
-
-    def pushed(self, element: int, nodes: set[int]) -> bool:
-        """Whether every corner of the element is in ``nodes``."""
-
-        corners = self._corners.get(element)
-        if corners is None:
-            if self._shells is None:
-                self._shells = self.mesh.shells
-            corners = self._corners[element] = (
-                tuple(self.mesh.corners_of(element)) if element in self._shells else ())
-        return bool(corners) and nodes.issuperset(corners)
-
-
-def loaded_shells(solver_case: Any, mesh: Any = None, noted: Noted | None = None) -> set[int]:
+def loaded_shells(solver_case: Any, previews: dict[str, tuple[int, ...]] | None = None) -> set[int]:
     """The elements a solver load case presses on.
 
-    ``pressure_loads`` with a non-zero value, and the elements the builder noted for
-    the pressures it assembled as nodal forces (wave-following and prescribed).  A
-    noted element counts only while each of its corners still has a force: loads may
-    cancel.  Without a mesh the noted elements cannot be judged and are left out.
+    ``pressure_loads`` with a non-zero value, and the elements of the pressures the
+    builder assembled as nodal forces and noted (``build._note_pressure``) whose
+    weights do not cancel.  ``previews`` keeps what was read from the bindings of
+    prescribed histories, so a series reads each of them once.
     """
 
-    loaded = set()
-    for key, value in (getattr(solver_case, "pressure_loads", None) or {}).items():
-        if np.any(np.asarray(value)):
-            loaded.add(int(key))
-    named = set(getattr(solver_case, "_anyfem_pressure_shells", ()))
-    bindings = getattr(solver_case, "_anyfem_pressure_bindings", ())
-    if (named or bindings) and mesh is not None:
-        noted = Noted(mesh) if noted is None else noted
-        for binding in bindings:
-            named.update(noted.preview(binding))
-        forced = {int(node) for node, vector in solver_case.nodal_loads.items()
-                  if np.any(np.asarray(vector)[:3])}
-        loaded.update(key for key in named if noted.pushed(key, forced))
+    loaded = {int(key) for key, value in (getattr(solver_case, "pressure_loads", None) or {}).items()
+              if np.any(np.asarray(value))}
+    noted = getattr(solver_case, "_anyfem_pressures", None) or {}
+    waves = [pair for source, pairs in noted.items() if source is None for pair in pairs]
+    if waves:
+        ids, at = np.unique(np.concatenate([ids for ids, _ in waves]), return_inverse=True)
+        loaded.update(ids[_remains(at, np.concatenate([values for _, values in waves]), len(ids))].tolist())
+    previews = {} if previews is None else previews
+    for source, weights in noted.items():
+        if source is None or not _remains(np.zeros(len(weights), dtype=np.int64), np.array(weights), 1)[0]:
+            continue
+        binding = source[0]
+        if binding not in previews:
+            try:
+                previews[binding] = tuple(map(int, json.loads(binding).get("preview_element_ids") or ()))
+            except (AttributeError, TypeError, ValueError):  # it does not say where it presses
+                previews[binding] = ()
+        loaded.update(previews[binding])
     return loaded
+
+
+def _remains(at: np.ndarray, values: np.ndarray, count: int) -> np.ndarray:
+    """Whether the sum of the values of each index is more than rounding."""
+
+    gross = np.bincount(at, np.abs(values), count)
+    return np.abs(np.bincount(at, values, count)) > 1e-9 * gross
 
 
 def stored_warning(summary: Any, index: int) -> str | None:
@@ -198,10 +185,10 @@ class CaseWarnings:
         self.project, self.mesh = project, mesh
         self._check: MeshCheck | None = None
         self.worst: tuple[float, str] | None = None  # over all cases asked for
-        self.noted = Noted(mesh)
+        self.previews: dict[str, tuple[int, ...]] = {}
 
     def __call__(self, solver_case: Any) -> str | None:
-        return self._tell(lambda: loaded_shells(solver_case, self.mesh, self.noted))
+        return self._tell(lambda: loaded_shells(solver_case, self.previews))
 
     def elements(self, loaded: Iterable[int]) -> str | None:
         """The warning for a pressure on these elements."""
@@ -230,81 +217,99 @@ class CaseWarnings:
 
 
 # ----------------------------------------------------------------------
-class _Beams:
-    """Which plate corner nodes each beam element holds."""
+def _beam_lines(mesh, node_ids, points, corners, shell_nodes):
+    """Keys of the shell sides a beam runs along, and the shells a beam crosses elsewhere.
 
-    def __init__(self, mesh: Any, node_ids: np.ndarray, points: np.ndarray, corners: np.ndarray) -> None:
-        self.size = len(node_ids)
-        self.count = len(mesh.beams)
-        lengths = np.fromiter(map(len, mesh.beams.values()), dtype=np.int64, count=self.count)
-        along = np.fromiter(chain.from_iterable(mesh.beams.values()), dtype=np.int64, count=int(lengths.sum()))
-        owner = np.repeat(np.arange(self.count), lengths)
-        # A beam node stands for itself, or for the plate nodes it is coupled to.
-        tied: list[tuple[int, int]] = []
-        coupled: list[int] = []
-        for coupling in mesh.couplings.values():
-            if hasattr(coupling, "beam_node"):
-                coupled.append(coupling.beam_node)
-                tied.extend((coupling.beam_node, node)
-                            for node, weight in zip(coupling.plate_nodes, coupling.weights) if abs(weight) > 1e-12)
-            else:
-                coupled.append(coupling[0])
-                tied.append((coupling[0], coupling[1]))
-        table = np.array(tied, dtype=np.int64).reshape(-1, 2)
-        table = table[np.argsort(table[:, 0], kind="stable")]
-        direct = ~np.isin(along, np.array(coupled, dtype=np.int64))
-        low = np.searchsorted(table[:, 0], along, side="left")
-        many = np.where(direct, 0, np.searchsorted(table[:, 0], along, side="right") - low)
-        total = int(many.sum())
-        at = np.repeat(low - np.cumsum(many) + many, many) + np.arange(total)
-        position = np.concatenate((np.flatnonzero(direct), np.repeat(np.arange(len(along)), many)))
-        held = np.concatenate((along[direct], table[at, 1]))
-        plate = np.zeros(self.size, dtype=bool)
-        plate[corners] = True
-        node = np.minimum(np.searchsorted(node_ids, held), self.size - 1)
-        keep = (node_ids[node] == held) & plate[node]
-        self.row, self.node = owner[position[keep]], node[keep]
-        touching = np.zeros(len(along), dtype=bool)
-        touching[position[keep]] = True
-        last = np.cumsum(lengths) - 1
-        first = last - lengths + 1
-        ends = np.searchsorted(node_ids, np.column_stack((along[first], along[last])))
-        self.origin = points[ends[:, 0]]
-        self.direction = points[ends[:, 1]] - points[ends[:, 0]]
-        self.attached = touching[first] & touching[last]  # both ends on the plate
-        self.keys = self.row * self.size + self.node
+    A beam runs along sides when both its ends, and every node of it that sits on a
+    shell corner, follow shell sides.  Any other beam crosses each shell it lies in or
+    is tied to by more than one corner.
+    """
 
-    def incidence(self, node: np.ndarray, other: np.ndarray, count: int):
-        """Sparse nodes x ``count`` table of which node belongs to which."""
+    size, beams = len(node_ids), list(mesh.beams.values())
+    crossed = np.zeros(len(corners), dtype=bool)
+    if not beams:
+        return np.empty(0, dtype=np.int64), crossed
+    lengths = np.fromiter(map(len, beams), dtype=np.int64, count=len(beams))
+    along = np.fromiter(chain.from_iterable(beams), dtype=np.int64, count=int(lengths.sum()))
+    owner = np.repeat(np.arange(len(beams)), lengths)
+    last = np.cumsum(lengths) - 1
+    first = last - lengths + 1
+    # A beam node stands for itself, or for the plate nodes it is coupled to.
+    tied: list[tuple[int, int]] = []
+    coupled: list[int] = []
+    for coupling in mesh.couplings.values():
+        if hasattr(coupling, "beam_node"):
+            coupled.append(coupling.beam_node)
+            tied.extend((coupling.beam_node, node)
+                        for node, weight in zip(coupling.plate_nodes, coupling.weights) if abs(weight) > 1e-12)
+        else:
+            coupled.append(coupling[0])
+            tied.append((coupling[0], coupling[1]))
+    table = np.unique(np.array(tied, dtype=np.int64).reshape(-1, 2), axis=0)  # a tie may be given twice
+    direct = ~np.isin(along, np.array(coupled, dtype=np.int64))
+    low = np.searchsorted(table[:, 0], along, side="left")
+    many = np.where(direct, 0, np.searchsorted(table[:, 0], along, side="right") - low)
+    at = np.repeat(low - np.cumsum(many) + many, many) + np.arange(int(many.sum()))
+    position = np.concatenate((np.flatnonzero(direct), np.repeat(np.arange(len(along)), many)))
+    held = np.concatenate((along[direct], table[at, 1]))
+    node = np.minimum(np.searchsorted(node_ids, held), size - 1)
+    plate = np.zeros(size, dtype=bool)
+    plate[shell_nodes] = True
+    keep = (node_ids[node] == held) & plate[node]
+    position, node = position[keep], node[keep]
 
+    # The one shell corner each beam node sits on (-1: none, or several), and the steps between them.
+    corner = np.zeros(size, dtype=bool)
+    corner[corners] = True
+    alone = (np.bincount(position, minlength=len(along))[position] == 1) & corner[node]
+    sits = np.full(len(along), -1, dtype=np.int64)
+    sits[position[alone]] = node[alone]
+    on = np.flatnonzero(sits >= 0)
+    on, after = on[:-1], on[1:]
+    same = owner[on] == owner[after]
+    beam, a, b = owner[on[same]], sits[on[same]], sits[after[same]]
+    key = np.minimum(a, b) * size + np.maximum(a, b)
+    ends = points[np.searchsorted(node_ids, np.column_stack((along[first], along[last])))]
+    direction = _unit(ends[:, 1] - ends[:, 0])
+    follows = np.isin(key, _side_keys(corners, size))
+    follows &= np.abs(np.einsum("ij,ij->i", _unit(points[b] - points[a]), direction[beam])) >= _ACROSS
+    runs = (sits[first] >= 0) & (sits[last] >= 0)
+    runs[beam[~follows]] = False
+
+    stray = ~runs[owner[position]]
+    if stray.any():
         from scipy.sparse import csr_matrix
 
-        made = csr_matrix((np.ones(len(node), dtype=np.int32), (node, other)), shape=(self.size, count))
-        made.data[:] = 1
-        return made
+        def member(rows, columns, shape):
+            made = csr_matrix((np.ones(len(rows), dtype=np.int32), (rows, columns)), shape=shape)
+            made.data[:] = 1
+            return made
 
-    def on_one(self, first: np.ndarray, second: np.ndarray) -> np.ndarray:
-        """Whether each pair of nodes is held by one and the same beam element."""
-
-        if not self.count or not len(first):
-            return np.zeros(len(first), dtype=bool)
-        table = self.incidence(self.node, self.row, self.count)
-        return np.asarray(table[first].multiply(table[second]).sum(axis=1)).ravel() > 0
+        shells = np.repeat(np.arange(len(corners)), 4)
+        shared = (member(shells, corners.ravel(), (len(corners), size))
+                  @ member(node[stray], owner[position[stray]], (size, len(beams)))).tocoo()
+        normal = _normal(points[corners[shared.row]])
+        lies = np.abs(np.einsum("ij,ij->i", normal, direction[shared.col])) <= _ACROSS
+        crossed[shared.row[(shared.data >= 2) | lies]] = True
+    return np.unique(key[runs[beam]]), crossed
 
 
 class _Held:
-    """What the supports hold: per node, and per side of a quadratic shell its middle node."""
+    """What the supports hold: per node, and per side of a quadratic shell its middle nodes."""
 
     def __init__(self, supports: Sequence[tuple[Iterable[int], Any]], node_ids: np.ndarray,
                  middles: tuple[np.ndarray, np.ndarray]) -> None:
         self.size = len(node_ids)
         self.keys, self.middle = middles
         total = np.zeros((self.size, 3, 3))
-        for nodes, directions in supports:
-            nodes = np.fromiter(nodes, dtype=np.int64)
-            directions = np.asarray(directions, dtype=float).reshape(-1, 3)
-            at = np.searchsorted(node_ids, nodes[np.isin(nodes, node_ids)])
-            np.add.at(total, at, directions.T @ directions)
+        if len(supports):
+            nodes = [np.fromiter(nodes, dtype=np.int64) for nodes, _ in supports]
+            rows = [np.asarray(directions, dtype=float).reshape(-1, 3) for _, directions in supports]
+            entry = np.repeat(np.arange(len(nodes)), [len(some) for some in nodes])
+            nodes = np.concatenate(nodes)
+            known = np.isin(nodes, node_ids)
+            np.add.at(total, np.searchsorted(node_ids, nodes[known]),
+                      np.array([some.T @ some for some in rows])[entry[known]])
         # Supports along global axes are already projectors once clipped; only others need the eigenvectors.
         diagonal = np.einsum("nii->ni", total)
         mixed = np.abs(total).sum(axis=(1, 2)) - np.abs(diagonal).sum(axis=1) > 0.0
@@ -323,27 +328,37 @@ class _Held:
         """Whether each edge is held across the plate at all of its nodes."""
 
         held = self.node(first, normals) & self.node(second, normals)
-        if len(self.keys):
-            key = np.minimum(first, second) * self.size + np.maximum(first, second)
-            at = np.minimum(np.searchsorted(self.keys, key), len(self.keys) - 1)
-            quadratic = np.flatnonzero(self.keys[at] == key)
-            held[quadratic] &= self.node(self.middle[at[quadratic]], normals[quadratic])
+        key = np.minimum(first, second) * self.size + np.maximum(first, second)
+        at = np.searchsorted(self.keys, key, side="left")
+        many = np.searchsorted(self.keys, key, side="right") - at
+        for step in range(many.max(initial=0)):  # shells that meet there may have separate middle nodes
+            more = np.flatnonzero(many > step)
+            held[more] &= self.node(self.middle[at[more] + step], normals[more])
         return held
 
 
-def _middles(node_ids, flat, offset, kinds, corners) -> tuple[np.ndarray, np.ndarray]:
-    """Sorted side keys of the quadratic shells, and the middle node of each."""
+def _middles(node_ids, points, flat, offset, kinds, corners):
+    """Side keys of the quadratic shells, sorted, with every distinct middle node of each,
+    and the shells a middle node lies out of the plane of."""
 
     size = len(node_ids)
-    keys, middles = [np.empty(0, dtype=np.int64)], [np.empty(0, dtype=np.int64)]
+    pairs = [np.empty((0, 2), dtype=np.int64)]
+    bowed = np.zeros(len(kinds), dtype=bool)
     for nodes, sides in ((6, 3), (8, 4)):
         row = np.flatnonzero(kinds == nodes)
         for side in range(sides):
             first, second = corners[row, side], corners[row, (side + 1) % sides]
-            keys.append(np.minimum(first, second) * size + np.maximum(first, second))
-            middles.append(np.searchsorted(node_ids, flat[offset[row] + sides + side]))
-    key, at = np.unique(np.concatenate(keys), return_index=True)
-    return key, np.concatenate(middles)[at]
+            middle = np.searchsorted(node_ids, flat[offset[row] + sides + side])
+            pairs.append(np.column_stack(
+                (np.minimum(first, second) * size + np.maximum(first, second), middle)))
+            rise = np.einsum("ij,ij->i", points[middle] - points[first], _normal(points[corners[row]]))
+            half = np.linalg.norm(points[second] - points[first], axis=1) / 2
+            bowed[row] |= np.abs(rise) > np.tan(np.radians(_PLAIN)) * half
+    pairs = np.concatenate(pairs)
+    pairs = pairs[np.lexsort((pairs[:, 1], pairs[:, 0]))]
+    new = np.ones(len(pairs), dtype=bool)
+    new[1:] = (pairs[1:] != pairs[:-1]).any(axis=1)
+    return (pairs[new, 0], pairs[new, 1]), bowed
 
 
 def _unit(vectors: np.ndarray) -> np.ndarray:
@@ -368,19 +383,19 @@ def _turn(points, first, second, one, two) -> np.ndarray:
     return np.degrees(np.arctan2(sine, -np.einsum("ni,ni->n", out[0], out[1])))
 
 
-def _side_keys(corners, triangle, size) -> np.ndarray:
-    """Per shell or cell, the four side keys (-1: no side)."""
-
-    first = corners.copy()
-    second = np.roll(corners, -1, axis=1)
-    second[triangle, 2] = corners[triangle, 0]
-    first[triangle, 3] = -1
-    key = np.minimum(first, second) * size + np.maximum(first, second)
-    return np.where((first >= 0) & (first != second), key, -1)
+def _normal(xyz: np.ndarray) -> np.ndarray:
+    return _unit(np.cross(xyz[:, 2] - xyz[:, 0], xyz[:, 3] - xyz[:, 1]))
 
 
-def _cells(points, corners, triangle, beams, held):
-    """Corner nodes (-1: no fourth corner) and shells of every cell."""
+def _side_keys(corners, size) -> np.ndarray:
+    """The four side keys per shell or cell (-1: no side; a triangle repeats its third corner)."""
+
+    after = np.roll(corners, -1, axis=1)
+    return np.where(corners != after, np.minimum(corners, after) * size + np.maximum(corners, after), -1)
+
+
+def _cells(points, corners, triangle, under, held):
+    """Corner nodes and shells (-1: no second one) of every cell."""
 
     shells = len(corners)
     partner = np.full(shells, -1, dtype=np.int64)
@@ -394,7 +409,7 @@ def _cells(points, corners, triangle, beams, held):
         longest = length >= length.max(axis=1, keepdims=True) * (1.0 - 1e-6)
         key = np.minimum(first, second) * size + np.maximum(first, second)
         # An edge shared by more than two shells joins no pair.
-        every = _side_keys(corners, triangle, size).ravel()
+        every = _side_keys(corners, size).ravel()
         unique, number = np.unique(every[every >= 0], return_counts=True)
         row, local = np.nonzero(longest & (number[np.searchsorted(unique, key)] == 2))
         order = np.argsort(key[row, local], kind="stable")
@@ -405,8 +420,10 @@ def _cells(points, corners, triangle, beams, held):
         centre = points[corners[tri]][:, :3].mean(axis=1)
         normal = _unit(np.cross(points[v] - points[u], centre[a] - points[u]))
         fine = _turn(points, u, v, centre[a], centre[b]) < _PLAIN
-        fine &= ~beams.on_one(u, v)
-        fine &= ~held.edge(u, v, normal)
+        fine &= ~np.isin(key[a, ea], under)
+        # Held at both ends is a support along it, but not where it cuts the corner of two held sides.
+        apex = np.roll(corners[tri][:, :3], 1, axis=1)  # opposite each local edge
+        fine &= ~held.edge(u, v, normal) | held.node(apex[a, ea], normal) | held.node(apex[b, eb], normal)
         a, ea, b, eb = a[fine], ea[fine], b[fine], eb[fine]
         # Equal longest edges give a triangle several candidates: mutual first choices pair.
         taken = np.zeros(len(tri), dtype=bool)
@@ -429,7 +446,6 @@ def _cells(points, corners, triangle, beams, held):
     index = np.flatnonzero(~triangle | (partner < 0) | (np.arange(shells) < partner))
     cells = corners[index].copy()
     members = np.column_stack((index, partner[index]))
-    cells[triangle[index] & (partner[index] < 0), 3] = -1
     pair = np.flatnonzero(partner[index] >= 0)
     if len(pair):
         one, two = index[pair], partner[index[pair]]
@@ -442,26 +458,31 @@ def _cells(points, corners, triangle, beams, held):
     return cells, members
 
 
-def _strips(points, cells, need, beams, held):
+def _strips(points, cells, need, odd, under, held):
     """Per cell, elements across the deciding span (0: none) and elements needed."""
 
     number = len(cells)
-    size = len(points)
-    single = cells[:, 3] < 0  # an unpaired triangle
-    keys = _side_keys(cells, single, size).ravel()
+    keys = _side_keys(cells, len(points)).ravel()
     slot = np.flatnonzero(keys >= 0)  # a slot is one side of one cell: 4 * cell + side
     edges, edge_of, count = np.unique(keys[slot], return_inverse=True, return_counts=True)
     edge = np.full(4 * number, -1, dtype=np.int64)
     edge[slot] = edge_of
     order = slot[np.argsort(edge_of, kind="stable")]
     start = np.concatenate(([0], np.cumsum(count)[:-1]))
-    ends = np.column_stack((edges // size, edges % size))
+    ends = np.column_stack((edges // len(points), edges % len(points)))
 
-    xyz = points[np.where(cells < 0, cells[:, 2:3], cells)]
-    normal = _unit(np.cross(xyz[:, 2] - xyz[:, 0], xyz[:, 3] - xyz[:, 1]))
-    normal[single] = _unit(np.cross(xyz[single, 1] - xyz[single, 0], xyz[single, 2] - xyz[single, 0]))
-    centre = xyz.mean(axis=1)
-    centre[single] = xyz[single, :3].mean(axis=1)
+    # Flat cells: both ways of halving them give two halves in one plane (never so for a triangle).
+    xyz = points[cells]
+    normal, centre = _normal(xyz), xyz.mean(axis=1)
+    side = np.roll(xyz, -1, axis=1) - xyz
+    halves = [_unit(np.cross(side[:, i], side[:, (i + 1) % 4])) for i in range(4)]
+    flat = np.ones(number, dtype=bool)
+    for i in (0, 1):
+        flat &= np.einsum("ij,ij->i", halves[i], halves[i + 2]) >= np.cos(np.radians(_PLAIN))
+    # The ways from side to opposite side, out over each side.
+    middle = xyz + side / 2
+    out = _unit(middle - np.roll(middle, 2, axis=1))
+    clean = flat & ~odd & (np.abs(np.einsum("ij,ij->i", out[:, 0], out[:, 1])) <= _ACROSS)
 
     two = np.flatnonzero(count == 2)
     one_slot, two_slot = order[start[two]], order[start[two] + 1]
@@ -476,8 +497,6 @@ def _strips(points, cells, need, beams, held):
     apart = np.zeros(len(edges))
     np.maximum.at(apart, edge[order], np.degrees(np.arccos(np.clip(cosine, 0.0, 1.0))))
 
-    carried, crossing = _beam_lines(points, cells, single, beams, edge, len(edges))
-
     # How a walk goes on over each side; later lines overrule earlier ones.
     action = np.full(4 * number, _UNKNOWN, dtype=np.int8)
     times = np.where(edge >= 0, count[edge], 0)
@@ -486,149 +505,86 @@ def _strips(points, cells, need, beams, held):
     action[shared & (degrees < _PLAIN)] = _STEP
     action[shared & (degrees >= _FOLD) & (degrees <= _OVERLAP)] = _CARRY
     # A knuckle carries when the next sides of both neighbours turn less than half as much.
-    facing = (np.arange(4 * number) // 4) * 4 + (np.arange(4 * number) + 2) % 4
+    facing = np.arange(4 * number) ^ 2
     next_turn = np.where(times[facing] == 2, degrees[facing], 0.0)
-    next_turn[np.repeat(single, 4)] = np.inf
+    next_turn[np.repeat(~flat, 4)] = np.inf
     knuckle = np.flatnonzero(shared & (degrees >= _CURVED) & (degrees < _FOLD))
     alone = (next_turn[knuckle] < degrees[knuckle] / 2) & (next_turn[twin[knuckle]] < degrees[knuckle] / 2)
     action[knuckle[alone]] = _CARRY
+    action[(times > 2) & (apart[edge] >= _JUNCTION)] = _CARRY
+    # A warped cell has no plane to fold or meet at an angle.
+    warped = ~flat & (cells[:, 2] != cells[:, 3])
+    action[(np.bincount(edge_of, warped[slot // 4], len(edges)) > 0)[edge]] = _UNKNOWN
     action[times == 1] = _FREE
-    n = normal[slot // 4]
-    supported = held.edge(ends[edge[slot], 0], ends[edge[slot], 1], n)
+    supported = held.edge(ends[edge[slot], 0], ends[edge[slot], 1], normal[slot // 4])
     action[slot[supported]] = _CARRY
-    junction = slot[times[slot] > 2]
-    action[junction] = np.where(apart[edge[junction]] >= _CURVED, _CARRY, _UNKNOWN)
-    action[slot[carried[edge[slot]]]] = _CARRY
-    curved = shared & (degrees >= _PLAIN) & (action != _CARRY)
+    action[np.isin(keys, under)] = _CARRY
+    clean &= ~(shared & (degrees >= _PLAIN) & (action != _CARRY)).reshape(number, 4).any(axis=1)
+    over = np.flatnonzero(action == _STEP)
+    action[over[~clean[twin[over] // 4]]] = _UNKNOWN
 
-    # What a walk meets when it enters a cell over each side.
-    middle = np.zeros((4 * number, 3))
-    middle[slot] = (points[ends[edge[slot], 0]] + points[ends[edge[slot], 1]]) / 2
-    paired = slot[~single[slot // 4]]
-    way = np.zeros((4 * number, 3))
-    way[paired] = middle[facing[paired]] - middle[paired]
-    length = np.linalg.norm(way, axis=1)
-    enter = np.where(np.repeat(single, 4), _UNKNOWN, _STEP).astype(np.int8)
-    cell_of, beam_of = crossing
-    crossed = np.zeros(number, dtype=bool)
-    crossed[cell_of] = True
-    reach = length.copy()  # what a walk that enters over a side still covers in that cell
-    if len(cell_of):
-        flat = normal[cell_of]
-        direction = beams.direction[beam_of]
-        direction = direction - np.einsum("ij,ij->i", direction, flat)[:, None] * flat
-        # A beam that stands out of the plate is a point on it, not a line across it.
-        lies = np.linalg.norm(direction, axis=1) > _ACROSS * np.linalg.norm(beams.direction[beam_of], axis=1)
-        usable = beams.attached[beam_of] & lies & ~single[cell_of]
-        for side in range(4):
-            at = 4 * cell_of + side
-            over = usable & (np.abs(np.einsum("ij,ij->i", _unit(way[at]), _unit(direction))) < _ACROSS)
-            enter[at[~over & (enter[at] != _CARRY)]] = _UNKNOWN
-            enter[at[over]] = _CARRY  # crossing any beam carries, whatever else crosses
-        # How far across the cell the first of these beams lies.
-        first = np.full(4 * number, np.inf)
-        for side in range(4):
-            at = 4 * cell_of + side
-            below = np.einsum("ij,ij->i", np.cross(way[at], direction), flat)
-            offset = np.einsum("ij,ij->i", np.cross(beams.origin[beam_of] - middle[at], direction), flat)
-            over = usable & (np.abs(np.einsum("ij,ij->i", _unit(way[at]), _unit(direction))) < _ACROSS)
-            over &= below != 0.0
-            np.minimum.at(first, at[over], offset[over] / below[over])
-        met = np.isfinite(first)
-        reach[met] = np.clip(first[met], 0.0, 1.0) * length[met]
-
-    end, walked, distance, most = _walk(action, enter, twin, facing, degrees, reach, np.repeat(need, 4))
+    end, steps, last, most = _walk(action, facing[twin], clean, out.reshape(-1, 3), normal, need)
 
     # The two directions of each cell: sides 0 and 2, sides 1 and 3.
-    end = end.reshape(number, 4)
-    walked = walked.reshape(number, 4)
-    far = distance.reshape(number, 4)
-    most = most.reshape(number, 4)
-    across = 1 + walked[:, :2] + walked[:, 2:]
-    total = length.reshape(number, 4)[:, :2] + far[:, :2] + far[:, 2:]
+    across = 1 + steps[:, :2] + steps[:, 2:]
     needed = np.maximum(most[:, :2], most[:, 2:])
+    # The width between the last sides, square to them: a crooked way there does not add to it.
+    middle, rim = middle.reshape(-1, 3), _unit(side).reshape(-1, 3)
+    way = middle[last[:, :2]] - middle[last[:, 2:]]
+    width = (np.linalg.norm(np.cross(way, rim[last[:, :2]]), axis=2)
+             + np.linalg.norm(np.cross(way, rim[last[:, 2:]]), axis=2)) / 2
     span = (end[:, :2] == _CARRY) & (end[:, 2:] == _CARRY)
-    open_ended = (end[:, :2] == _NOEND) | (end[:, 2:] == _NOEND)
-    # A direction that did not end rules out a span longer than what was walked there.
-    usable = span & ~(open_ended[:, ::-1] & (total > total[:, ::-1]))
-    rank = np.where(usable, total, np.inf)
-    pick = np.where(
-        np.isclose(rank[:, 0], rank[:, 1], rtol=1e-9, atol=0.0),
-        np.argmax(across, axis=1),
-        np.argmin(rank, axis=1),
-    )
+    settled = span | (end[:, :2] == _FREE) | (end[:, 2:] == _FREE)
+    # A direction that was given up may be the shorter one, unless it was already walked further.
+    usable = span & (settled | (width > _EQUAL * width[:, ::-1]))[:, ::-1]
+    rank = np.where(usable, width, np.inf)
+    equal = usable.all(axis=1) & (width.max(axis=1) <= _EQUAL * width.min(axis=1))
+    pick = np.where(equal, np.argmax(across, axis=1), np.argmin(rank, axis=1))
     rows = np.arange(number)
-    # Curved plating: the limits were not measured for it, so nothing is claimed there.
-    bent = curved.reshape(number, 4).any(axis=1) | (end == _BENT).any(axis=1)
-    decides = usable[rows, pick] & ~single & ~crossed & ~bent
+    decides = usable[rows, pick] & clean & ~(end == _BENT).any(axis=1)
     return np.where(decides, across[rows, pick], 0), needed[rows, pick]
 
 
-def _walk(action, enter, twin, facing, degrees, length, need):
+def _walk(action, following, clean, out, normal, need):
     """For every side of every cell, how the walk over that side ends within ``_STEPS`` cells.
 
-    Returns the end, the cells walked, their length and the largest need met.  The
-    steps are doubled (1, 2, 4 ... cells at a time) rather than taken one by one.
+    Returns the end, the cells walked, the side it ended at and the largest need met.
+    A walk that has not ended is unknown, like one that bends in the plane; one that
+    leaves the plane shows curved plating.
     """
 
-    slots = len(action)
-    sink = slots  # a walk that entered a cell crossed by a beam: it stops there, carried
-    jump = np.arange(slots + 1)
-    kind = np.append(action, np.int8(_CARRY))
-    gain = np.zeros((3, slots + 1))  # cells, length, turn
-    most = np.append(need, 0)
+    limit = np.cos(np.radians(_CURVED))
+    owner = np.arange(len(action)) // 4
+
+    def cosines(one, two):  # between the planes, and between the ways
+        return (np.abs(np.einsum("ij,ij->i", normal.take(owner[one], axis=0), normal.take(owner[two], axis=0))),
+                np.einsum("ij,ij->i", out.take(one, axis=0), out.take(two, axis=0)))
+
     over = np.flatnonzero(action == _STEP)
-    entry = twin[over]
-    meets = enter[entry]
-    kind[over[meets == _UNKNOWN]] = _UNKNOWN
-    counted = meets != _UNKNOWN
-    over, entry, meets = over[counted], entry[counted], meets[counted]
-    jump[over] = np.where(meets == _STEP, facing[entry], sink)
-    gain[0, over] = 1.0
-    gain[1, over] = length[entry]
-    gain[2, over] = degrees[over]
-    most[over] = np.maximum(most[over], need[entry])
-    for _ in range(_STEPS.bit_length() - 1):
-        gain += gain.take(jump, axis=1)
-        most = np.maximum(most, most[jump])
-        jump = jump[jump]
-    end = kind[jump[:slots]]
-    end[end == _STEP] = _NOEND
-    end[gain[2, :slots] > _CURVED] = _BENT  # many small turns add up to a curve
-    return end, gain[0, :slots].astype(np.int64), gain[1, :slots], most[:slots]
-
-
-def _beam_lines(points, cells, single, beams, edge, edges):
-    """Edges under a beam, and the (cell, beam) pairs where a beam crosses a cell."""
-
-    carried = np.zeros(edges, dtype=bool)
-    nothing = np.empty(0, dtype=np.int64)
-    if not beams.count:
-        return carried, (nothing, nothing)
-    present = cells >= 0
-    of_cells = beams.incidence(cells[present], np.nonzero(present)[0], len(cells))
-    shared = (of_cells.T @ beams.incidence(beams.node, beams.row, beams.count)).tocoo()
-    two = shared.data >= 2
-    cell, beam = shared.row[two].astype(np.int64), shared.col[two].astype(np.int64)
-    if not len(cell):
-        return carried, (nothing, nothing)
-    member = (cells[cell] >= 0) & np.isin(beam[:, None] * beams.size + cells[cell], beams.keys)
-    held = member.sum(axis=1)
-    diagonal = (held == 2) & ~single[cell] & ((member[:, 0] & member[:, 2]) | (member[:, 1] & member[:, 3]))
-    crossed = (held >= 3) | diagonal
-
-    following = np.roll(member, -1, axis=1)
-    following[single[cell], 2] = member[single[cell], 0]
-    side = member & following
-    # Only a beam that runs along a side lies under it, not one tied to both its ends at one point.
-    after = np.roll(cells[cell], -1, axis=1)
-    after[single[cell], 2] = cells[cell[single[cell]], 0]
-    run = _unit(points[after] - points[cells[cell]])
-    side &= np.abs(np.einsum("nki,ni->nk", run, _unit(beams.direction[beam]))) >= _ACROSS - 1e-9
-    edge_at = edge.reshape(len(cells), 4)[cell]
-    code = beam[:, None] * edges + edge_at
-    # A side of a cell the same beam crosses is not under it: the beam runs beside it.
-    beside = code[crossed][edge_at[crossed] >= 0]
-    under = side & ~crossed[:, None] & (edge_at >= 0)
-    carried[edge_at[under & ~np.isin(code, beside)]] = True
-    return carried, (cell[crossed], beam[crossed])
+    straight = np.ones(len(action), dtype=bool)  # a step that turns nothing needs no look back at the start
+    straight[over] = np.minimum(*cosines(over, following[over])) > 1.0 - 1e-9
+    turning = np.zeros(len(action), dtype=bool)
+    last = np.arange(len(action))
+    end = np.full(len(action), -1, dtype=np.int8)
+    steps = np.zeros(len(action), dtype=np.int64)
+    most = np.repeat(need, 4)
+    live = np.flatnonzero(np.repeat(clean, 4))
+    for _ in range(_STEPS):
+        live = live[action[last[live]] == _STEP]
+        if not len(live):
+            break
+        to = following[last[live]]
+        turning[live] |= ~straight[last[live]]
+        look = np.flatnonzero(turning[live])
+        if len(look):
+            plane, way = cosines(live[look], to[look])
+            end[live[look]] = np.where(plane < limit, _BENT, np.where(way < limit, _UNKNOWN, -1))
+            on = end[live] < 0
+            live, to = live[on], to[on]
+        last[live] = to
+        steps[live] += 1
+        most[live] = np.maximum(most[live], need[owner[to]])
+    ended = end < 0
+    end[ended] = action[last[ended]]
+    end[end == _STEP] = _UNKNOWN
+    return tuple(values.reshape(-1, 4) for values in (end, steps, last, most))

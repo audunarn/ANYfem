@@ -5,8 +5,10 @@
 - Linear static solves (single, batch, prepared and streamed) now warn when the mesh is too coarse for the local plate bending stress under
   pressure: fewer than 16 3-/4-node, 8 six-node or 6 eight-node elements between supporting lines. One message per result, about the worst
   place; each load case of a batch only about its own loads. It is shown in the progress log, the Results panel and automation, and saved
-  in the result. No result number changes, and nothing is blocked. The panel buckling check does not depend on it. Where the check cannot
-  tell (curved plating, unpaired triangles, free edges) it says nothing. Inertia relief, buckling and nonlinear solves are not checked.
+  in the result. No result number changes, and nothing is blocked. The panel buckling check does not depend on it. It speaks only for
+  flat, regular plating between clear supporting lines (beams along the element sides, other plates, folds, supports). Elsewhere it says
+  nothing: curved or warped plating, strongly distorted elements, unpaired triangles, free edges, elements that a beam crosses. Inertia
+  relief, buckling and nonlinear solves are not checked.
 - Panels view: a flat rectangular field with rectangular openings (sharp or rounded corners, with or without flat bars) is now divided
   into the rectangles around the openings, instead of being one panel that is refused with "an opening". The edges of an opening are
   extended along the stiffeners, or else along the longer side of the field. Each new panel shows its own size, sides and reasons, and can

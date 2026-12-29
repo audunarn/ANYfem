@@ -89,6 +89,24 @@ class CoordinateSystem:
         x_axis /= np.linalg.norm(x_axis)
         return np.column_stack((x_axis, y_axis, z_axis))
 
+    def bases_at(self, positions) -> np.ndarray:
+        """:meth:`basis_at` for many positions at once (n x 3 x 3)."""
+
+        points = np.asarray(positions, dtype=float).reshape(-1, 3)
+        if self.kind == "cartesian":
+            return np.broadcast_to(self.basis_at(), (len(points), 3, 3))
+        radial = points - self.origin
+        radial = radial - (radial @ self.axis)[:, None] * self.axis
+        length = np.linalg.norm(radial, axis=1)
+        off = length > 1.0e-12
+        x_axis = np.tile(np.asarray(self.reference, dtype=float), (len(points), 1))
+        x_axis[off] = radial[off] / length[off, None]
+        y_axis = np.cross(self.axis, x_axis)
+        y_axis /= np.linalg.norm(y_axis, axis=1, keepdims=True)
+        x_axis = np.cross(y_axis, self.axis)
+        x_axis /= np.linalg.norm(x_axis, axis=1, keepdims=True)
+        return np.stack((x_axis, y_axis, np.broadcast_to(self.axis, x_axis.shape)), axis=2)
+
     def to_global(self, vector: Sequence[float], position=None) -> np.ndarray:
         return self.basis_at(position) @ _vector(vector, "local vector")
 

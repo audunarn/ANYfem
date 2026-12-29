@@ -42,7 +42,9 @@ def component_label(key):
 
 
 def _end_stress_label(key):
-    return f"Bending stress {key.split('_')[2]}, end {key[-1]}"
+    """The label of a beam end stress, or None; saved keys have a prefix (``stress_...``)."""
+    if not key.endswith(BEAM_END_STRESSES):return None
+    return f"Bending stress {key.split('_')[-2]}, end {key[-1]}"
 
 
 def result_entries(*, live_fields=(), live_quantities=(), dataset=None):
@@ -76,8 +78,8 @@ def result_entries(*, live_fields=(), live_quantities=(), dataset=None):
             descriptor=dataset.field(key).descriptor
             family=result_family(getattr(descriptor,"quantity_id",key),descriptor.label)
             path=("Retained fields",family,descriptor.label)
-            if key in BEAM_END_STRESSES:
-                path=("Retained fields","Stress","Beam",_end_stress_label(key))
+            end=_end_stress_label(key)
+            if end:path=("Retained fields","Stress","Beam",end)
             location=descriptor.location;unit=descriptor.unit
             # Tensor parents inspect the full table; component leaves color
             # exact saved columns. A component norm is never called Von Mises.
