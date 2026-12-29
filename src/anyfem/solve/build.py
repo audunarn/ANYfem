@@ -2347,12 +2347,8 @@ def _accumulate_wet_pressures(
                 validate_prescribed_scope(project,load)
                 history=(_load_context.effective_prescribed_history(project,mesh,load) if _load_context is not None
                     else effective_prescribed_history(project,mesh,load.history))
-                nodal=history.evaluate(float(case.time))*factor*load.scale
-                envelope=_envelope_factor(case,load);nodal=nodal*envelope
+                nodal=history.evaluate(float(case.time))*factor*load.scale*_envelope_factor(case,load)
             except ValueError as error:raise ProjectError(str(error)) from error
-            if np.any(nodal):
-                _note_pressure(target,lambda:(history.binding_json,
-                                              (np.asarray(history.node_ids,dtype=np.int64),np.array(nodal,dtype=float))))
             for node_id,vector in zip(history.node_ids,nodal):
                 if node_id not in mesh.nodes:raise ProjectError('prescribed pressure node is absent from mesh')
                 _add_nodal(target,int(node_id),vector[:3],vector[3:])
@@ -2512,9 +2508,8 @@ LARGEST = ("largest",)  # the key of the largest element pressures that were add
 def _note_pressure(target: SolverLoadCase, source: Any) -> None:
     """Remember a pressure assembled as nodal forces, for the coarse-mesh check only.
 
-    ``source()`` gives what is remembered: a prescribed history's binding with its
-    node ids and nodal forces, None with element ids and their pressures, or
-    ``LARGEST`` with the size that tells a remaining pressure from rounding.  What
+    ``source()`` gives what is remembered: None with element ids and their pressures,
+    or ``LARGEST`` with the size that tells a remaining pressure from rounding.  What
     cannot be noted stays silent; noting never stops a solve.
     """
 
@@ -2533,20 +2528,6 @@ def pressure_notes(target: Any) -> dict:
     """What was noted while ``target`` was assembled."""
 
     return _PRESSURE_NOTES.get(id(target), {})
-
-
-def drop_pressure_notes(target: Any) -> None:
-    """Free the notes of a load case that has been checked, all but the size of what was added.
-
-    That is one number, and still tells a remaining pressure from rounding if the case is solved again.
-    """
-
-    noted = _PRESSURE_NOTES.get(id(target))
-    if noted is not None:
-        largest = noted.get(LARGEST)
-        noted.clear()
-        if largest:
-            noted[LARGEST] = [max(largest)]
 
 
 def _wet_pressure_values(

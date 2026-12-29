@@ -12,7 +12,7 @@ class ResultPlayback:
         self.invalidate=invalidate;self.stop_canvas=stop_canvas;self.changed=changed;self.failed=failed;self.clock=clock
         self.active=False;self.inflight=False;self.timer=None;self.generation=0
         self.index=0;self.count=0;self.interval_ms=250;self.expected=None
-        self.completed_frames=0;self.shown=None  # the frame that was displayed last
+        self.completed_frames=0
 
     def start(self,count,fps,index=0,*,first=0,last=None):
         count=int(count);fps=float(fps)
@@ -64,7 +64,7 @@ class ResultPlayback:
             if waiting:completed=True;return
             settled=True
             if not self._current(token):return
-            self.inflight=False;self.completed_frames+=1;self.shown=self.index
+            self.inflight=False;self.completed_frames+=1
             self.index=self.first if self.index>=self.last else self.index+1
             self.changed()
             # Start-to-start pacing, with a UI yield even when this frame is late.

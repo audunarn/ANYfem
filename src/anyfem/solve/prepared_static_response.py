@@ -140,15 +140,13 @@ def _phase(time, origin, step, count):
     return int(position) % count
 
 
-def _take_pressed(solver_case, mesh, previews):
-    """The ids of the elements this source presses on; they replace its notes."""
+def _take_pressed(solver_case):
+    """The ids of the elements this source presses on."""
 
     try:
-        return np.array(sorted(loaded_shells(solver_case, mesh, previews)), dtype=np.int64)
+        return np.array(sorted(loaded_shells(solver_case)), dtype=np.int64)
     except Exception:  # noting what is pressed must never stop a preparation
         return np.empty(0, dtype=np.int64)
-    finally:
-        builder.drop_pressure_notes(solver_case)
 
 
 def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory_limit=None, pressed=None):
@@ -159,7 +157,6 @@ def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory
 
     from anyfesolver.control import cancellation_safe_point
     native = {}
-    previews = {}
     taken = {}
     retained = _input_storage_bytes((owned.project, owned.mesh, owned.connections))
 
@@ -169,7 +166,7 @@ def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory
         context.clear_case_caches()
         try:
             result = _resolve_record(owned.project, owned, context, _capture_request(request)).load_case
-            taken[id(result)] = _take_pressed(result, owned.mesh, previews)
+            taken[id(result)] = _take_pressed(result)
             retained += _input_storage_bytes(result)
             if memory_limit is not None and retained > memory_limit:
                 raise ProjectError("prepared response input library exceeds memory_limit_bytes")

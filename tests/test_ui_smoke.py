@@ -1391,37 +1391,21 @@ def test_animating_a_transient_walks_every_step(app, root):
 
 
 @pytest.mark.parametrize("saved", [False, True])
-def test_playback_shows_the_mesh_warning_of_the_displayed_case(app, root, monkeypatch, saved):
-    from types import SimpleNamespace
-
+def test_the_results_summary_tells_the_mesh_warning(app, root, monkeypatch, saved):
     solvable_plate(app)
     run_analysis(app, root, "Linear static")
     results = app.panels["Results"]
     if saved:
-        summary = {"text": "saved", "mesh_warning": "coarse here", "case_mesh_warnings": ["coarse here", None]}
+        dataset = app.result_datasets[app.active_job_id]
+        original = type(dataset).metadata
+        monkeypatch.setattr(type(dataset), "metadata", lambda self, name, *rest: (
+            {**original(self, name, *rest), "mesh_warning": "coarse here"} if name == "summary"
+            else original(self, name, *rest)))
         app.solution = None
-        app.result_datasets[app.active_job_id] = SimpleNamespace(metadata=lambda name: summary)
-        monkeypatch.setattr(results, "_show", lambda **_: None)
-        monkeypatch.setattr(results, "_update_frame_details", lambda: None)
-        results._summary_parts = ("saved", "")
     else:
-        first = app.solution
-        shapes = [SimpleNamespace(info={"mesh_warning": "coarse here"}, label="pressed"),
-                  SimpleNamespace(info={}, label="point")]
-        monkeypatch.setattr(app, "current_shape", lambda: shapes[app.shape_index])
-        monkeypatch.setattr(app, "show_results", lambda: None)
-        assert first is app.solution
-    monkeypatch.setattr(results, "_shape_count", lambda: 2)
-    results._shape_box.configure(values=["pressed", "point"])
-    results._animation_index = 0
-    for warned in (True, False):
-        results._animation_step()
-        results.after_cancel(results._animation_after)
-        text = results._summary.cget("text")
-        assert ("warning: coarse here" in text) == warned
-        assert saved or ("showing pressed" if warned else "showing point") in text
-    results._animation_after = None
-    app.result_datasets.clear()
+        app.solution.info["mesh_warning"] = "coarse here"
+    results.refresh()
+    assert results._summary.cget("text").count("warning: coarse here") == 1
 
 
 def test_animating_a_static_result_is_reported(app, root):

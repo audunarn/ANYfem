@@ -2367,9 +2367,6 @@ def _base_summary(solution: Any, builder: _Builder) -> dict[str, Any]:
     info = getattr(solution, "info", None)
     if isinstance(info, Mapping) and info.get("mesh_warning"):
         summary["mesh_warning"] = str(info["mesh_warning"])
-        if type(solution).__name__ == "LinearBatchSolution":
-            summary["case_mesh_warnings"] = [
-                (getattr(shape, "info", None) or {}).get("mesh_warning") for shape in solution.shapes]
     return summary
 
 

@@ -4,12 +4,12 @@
 
 - Linear static solves (single, batch, prepared and streamed) now warn when the mesh is too coarse for the local plate bending stress under
   pressure: fewer than 16 3-/4-node, 8 six-node or 6 eight-node elements between two supporting lines. One message per result, about the
-  worst place; each load case of a batch only about its own loads. It is shown in the progress log, the Results panel and automation, and
+  worst place, naming the load case where there are several. It is shown in the progress log, the Results panel and automation, and
   saved in the result. No result number changes, and nothing is blocked. The panel buckling check does not depend on it. A supporting line is
   a stiffener along the element sides, or a place where at least three plates meet. The check says nothing about plating between other lines,
   such as supports, free edges or a fold between two plates, nor about elements at supports, connections, welds between separate meshes or built-in imperfections, on
-  curved faces, warped or strongly distorted ones, unpaired triangles, or ones that a beam crosses. Inertia relief, buckling and nonlinear
-  solves are not checked.
+  curved faces, warped or strongly distorted ones, unpaired triangles, or near a beam that lies across the elements. Prescribed OrcaWave pressure, inertia relief, buckling and
+  nonlinear solves are not checked.
 - New example, File > Examples > Tripod leg section: an idealised straight middle part of one tripod leg, 12 m in diameter and 20 m long,
   without joints, with 48 longitudinal stiffeners and ring girders at 4 m, all as beam elements inside the skin. Its 240 curved panels are
   4 m by 0.785 m. The loads are water pressure from outside and 100 MN axial compression, for illustration only.

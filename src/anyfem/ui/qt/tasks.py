@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, Q
 
 from ...application.workflow import ANALYSES, _solution_report
 from ...post.fields import BEAM_END_STRESSES, available_fields
-from ...post.mesh_check import stored_warning
 from ..result_export import request_field_export, request_report_export
 from ...presentation.visualization import VisualizationStyle
 from ...presentation.scene import RESULT_COLORMAPS
@@ -833,7 +832,7 @@ class ResultsTask(QWidget):
         show=QPushButton("Show results");show.setProperty("primary",True);show.clicked.connect(app.guarded(self.show_results));layout.addWidget(show)
         playback=QHBoxLayout();playback.setSpacing(6)
         play=QPushButton("Play retained frames");play.clicked.connect(app.guarded(self.play));playback.addWidget(play)
-        stop=QPushButton("Stop playback");stop.clicked.connect(self._stop_pressed);playback.addWidget(stop)
+        stop=QPushButton("Stop playback");stop.clicked.connect(self.stop_playback);playback.addWidget(stop)
         self.playback_status=QLabel("Playback idle");layout.addWidget(self.playback_status)
         layout.addLayout(playback)
         self.outcome=QLabel();self.outcome.setWordWrap(True);layout.addWidget(self.outcome)
@@ -864,8 +863,7 @@ class ResultsTask(QWidget):
         self.minimum.editingFinished.connect(self._appearance_changed)
         self.maximum.editingFinished.connect(self._appearance_changed)
         self.quantities.currentIndexChanged.connect(lambda *_:setattr(self,"_quantity_component",None))
-        self._playback=None;self._reported_warning=None
-        self._report_text="";self._report_shown=None;self._report_source=None
+        self._playback=None
         self.playback_speed.currentTextChanged.connect(self._playback_input_changed)
         self.from_frame.valueChanged.connect(self._playback_input_changed)
         self.to_frame.valueChanged.connect(self._playback_input_changed)
@@ -1067,40 +1065,17 @@ class ResultsTask(QWidget):
         self._sync_frame_interval(count)
         self.frame.setMaximum(max(0,count-1))
         self._set_frame_index(self.app.shape_index)
-        if solution is not None or dataset is not None:
-            self.refresh_report()
-        else:
+        if solution is not None and not getattr(self,"_inspection_active",False):self.report.setPlainText(_solution_report(solution))
+        elif dataset is not None and not getattr(self,"_inspection_active",False):
+            job=self.app.project.jobs.get(self.app.active_job_id)
+            state="stale" if job is not None and self.app._job_is_stale(job) else "current"
+            summary=dict(dataset.metadata("summary"));warning=summary.pop("mesh_warning",None)
+            deformation="Deformation available" if "displacement" in dataset.field_keys else "Deformation unavailable (undeformed display)"
+            self.report.setPlainText(f"Retained result ({state})\n{len(dataset.frames)} frame(s)\n{deformation}\nStored solver summary:\n"+json.dumps(summary,indent=2,sort_keys=True)+"\nSelect a quantity to inspect its saved fields, histories or tables."+(f"\nwarning: {warning}" if warning else ""))
+        elif dataset is None and solution is None:
             self.report.clear();self.table.show_rows([],[]);self.plot.show_series([])
         self.refresh_details()
         self.refresh_quantities()
-
-    def _case_warning(self):
-        """The coarse-mesh warning of the displayed shape or saved case, not of the others."""
-        if self.app.solution is not None:
-            return (getattr(self.app.current_shape(),"info",None) or {}).get("mesh_warning")
-        dataset=self.app.result_datasets.get(self.app.active_job_id)
-        return None if dataset is None else stored_warning(dataset.metadata("summary"),self.app.shape_index)
-
-    def refresh_report(self):
-        # An inspection may show its own text here; one that shows a table leaves the report.
-        if getattr(self,"_inspection_active",False) and self.report.toPlainText()!=self._report_shown:return
-        solution=self.app.solution;dataset=self.app.result_datasets.get(self.app.active_job_id)
-        if solution is not None:text=_solution_report(solution)
-        else:
-            job=self.app.project.jobs.get(self.app.active_job_id)
-            state="stale" if job is not None and self.app._job_is_stale(job) else "current"
-            summary=dict(dataset.metadata("summary"))
-            summary.pop("mesh_warning",None);summary.pop("case_mesh_warnings",None)
-            deformation="Deformation available" if "displacement" in dataset.field_keys else "Deformation unavailable (undeformed display)"
-            text=f"Retained result ({state})\n{len(dataset.frames)} frame(s)\n{deformation}\nStored solver summary:\n"+json.dumps(summary,indent=2,sort_keys=True)+"\nSelect a quantity to inspect its saved fields, histories or tables."
-        self._report_text=text;self._report_source=(self.app.active_job_id,id(solution))  # never the solution itself
-        self._put_report()
-
-    def _put_report(self):
-        """The report with the warning of the displayed case; the rest of it is the same for every case."""
-        self._reported_warning=self._case_warning()
-        self.report.setPlainText(self._report_text+(f"\nwarning: {self._reported_warning}" if self._reported_warning else ""))
-        self._report_shown=self.report.toPlainText()
 
     def refresh_quantities(self, *, descriptors=None):
         """Publish request-local inventory, or discover current mutable sources."""
@@ -1131,11 +1106,6 @@ class ResultsTask(QWidget):
     def refresh_details(self):
         from ...presentation.engineering_summary import outcome_text,constitutive_summary
         solution=self.app.solution;dataset=self.app.result_datasets.get(self.app.active_job_id)
-        # Playback refreshes only these details per frame: the report's warning follows, its text stays.
-        if (solution is not None or dataset is not None) and self._case_warning()!=self._reported_warning:
-            job,shown=self._report_source or (None,None)
-            if job!=self.app.active_job_id or shown!=id(solution):self.refresh_report()
-            elif self.report.toPlainText()==self._report_shown:self._put_report()
         submitted=self.app.submitted_input_reports.get(self.app.active_job_id)
         if submitted is None and dataset is not None:
             provenance=dataset.metadata("provenance")
@@ -1385,7 +1355,6 @@ class ResultsTask(QWidget):
         self._display_source=None;self._selected_entry=None;self._quantity_component=None;self._live_quantity_descriptors=()
         self.component.setText("");self.selection_details.clear()
         self.app.viewport.canvas.stop_animation()
-        self._report_text="";self._report_shown=None;self._report_source=None;self._reported_warning=None
         self.report.clear();self.table.show_rows([],[]);self.plot.show_series([])
 
     def export_csv(self):
@@ -1597,21 +1566,6 @@ class ResultsTask(QWidget):
         else:self.app.viewport.canvas.stop_animation()
         self.playback_status.setText("Playback stopped")
 
-    def _stop_pressed(self,*_):
-        """Stop, and return to the displayed frame when the next one was still loading."""
-        playback=getattr(self,"_playback",None)
-        shown=playback.shown if playback is not None and playback.inflight else None
-        self.stop_playback()
-        self._return_to(shown)
-
-    def _return_to(self,shown):
-        if shown is None or shown==self.app.shape_index:return
-        self._set_frame_index(shown);self.refresh_details()
-
-    def _playback_failed(self,error):
-        self._return_to(self._playback.shown)
-        self.app.set_status(f"Playback stopped: {error}",error=True)
-
     def play(self):
         dataset=self.app.result_datasets.get(self.app.active_job_id)
         if self.use_retained() and dataset is not None and self.app.prepare_result_dataset(dataset):
@@ -1630,11 +1584,10 @@ class ResultsTask(QWidget):
             self._playback=ResultPlayback(scheduler=self.app.scheduler,request=self._stream_frame,
                 set_frame=self._set_frame_index,context=self._playback_context,
                 invalidate=self.app.invalidate_result_requests,stop_canvas=lambda:self.app.viewport.canvas.stop_animation(),
-                changed=self._playback_changed,failed=self._playback_failed)
+                changed=self._playback_changed,failed=lambda error:self.app.set_status(f"Playback stopped: {error}",error=True))
         self.cancel_pending_display()
         # Clear legacy cached geometry once; streaming never captures snapshots.
         self.app.viewport.canvas.begin_animation_cache()
-        self._playback.shown=self.frame.value()
         self._playback.start(count,fps,frames[0],first=frames[0],last=frames[-1])
 
     def _preparation_changed(self,message):

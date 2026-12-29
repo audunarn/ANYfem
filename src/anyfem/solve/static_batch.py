@@ -315,11 +315,10 @@ def iter_linear_static_batches(
                                      "load construction")
                 labels[index] = record.load_case.name
                 mesh_warnings[index] = mesh_check(record.load_case)
-                builder.drop_pressure_notes(record.load_case)
                 if mesh_warnings[index] is not None and not told:
                     told = True
                     try:
-                        _report(progress, "warning: " + mesh_warnings[index])
+                        _report(progress, f"warning: load case {labels[index]}: {mesh_warnings[index]}")
                     finally:
                         _checked_cleanup(lambda: context.require_unchanged("progress callback"),
                                          "progress callback")

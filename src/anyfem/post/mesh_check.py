@@ -24,14 +24,16 @@ of supports, connections and welds between separate meshes, of curved faces, and
 long spans the one with more elements; if a direction that was given up could be the
 shorter one, nothing is claimed.
 
+A beam that does not follow the cell sides holds the plating only where it is fastened
+to it; near one that lies along the plating nothing is said.  Prescribed (imported
+OrcaWave) pressure is not checked.  A result has one warning, about its worst load case.
+
 Only linear static solves use this: inertia relief, buckling and nonlinear routes
 do not check the mesh.
 """
 
 from __future__ import annotations
 
-import json
-from collections import Counter
 from itertools import chain
 from typing import Any, Iterable
 
@@ -131,31 +133,27 @@ def warning_text(across: int, needed: int, element: int) -> str:
     )
 
 
-def loaded_shells(solver_case: Any, mesh: Any = None,
-                  previews: dict[str, tuple[int, ...]] | None = None) -> set[int]:
+def loaded_shells(solver_case: Any) -> set[int]:
     """The elements a solver load case presses on.
 
-    ``pressure_loads`` with a non-zero value, and the elements of the pressures the
-    builder assembled as nodal forces and noted (``build._note_pressure``) that do
-    not cancel.  The prescribed ones are found on ``mesh``; ``previews`` keeps what
-    was read from their bindings, so a series reads each of them once.
+    ``pressure_loads`` with a non-zero value, and the elements of the wave pressures the
+    builder assembled as nodal forces and noted (``build._note_pressure``) that do not
+    cancel.  Prescribed (imported) nodal pressures are not known by element: they count
+    as no pressure.
 
-    Known limit: pressures given in different ways (on elements, prescribed, wave
-    following) are looked at apart, so where one cancels another they still count.
+    Known limit: the two kinds are looked at apart, so where one cancels the other they
+    still count.
     """
 
     from ..solve.build import LARGEST, pressure_notes
 
-    noted = dict(pressure_notes(solver_case))
+    noted = pressure_notes(solver_case)
     loaded = _nonzero(getattr(solver_case, "pressure_loads", None) or {},
-                      _ROUNDING * max(noted.pop(LARGEST, ()), default=0.0))
+                      _ROUNDING * max(noted.get(LARGEST, ()), default=0.0))
     waves = noted.get(None, ())
     if waves:
         ids, at = np.unique(np.concatenate([ids for ids, _ in waves]), return_inverse=True)
         loaded.update(ids[_remains(at, np.concatenate([values for _, values in waves]), len(ids))].tolist())
-    prescribed = {binding: parts for binding, parts in noted.items() if binding is not None}
-    if prescribed and mesh is not None:
-        loaded.update(_prescribed(prescribed, mesh, {} if previews is None else previews))
     return loaded
 
 
@@ -172,57 +170,11 @@ def _nonzero(loads: Any, rounding: float = 0.0) -> set[int]:
         return {int(key) for key, value in loads.items() if np.any(np.asarray(value))}
 
 
-def _prescribed(noted: dict, mesh: Any, previews: dict) -> set[int]:
-    """The elements the bindings name whose corners all keep a force from the prescribed pressures.
-
-    Only these contributions are summed, so other loads cannot bring back a cancelled
-    pressure; histories that give equal and opposite forces cancel.  Pressures on
-    different sets of elements are summed apart, since they also press on shared nodes:
-    an element in more than one such set cannot be told and is left out.
-    """
-
-    scopes: dict[tuple[int, ...], list] = {}
-    for binding, parts in noted.items():
-        if binding not in previews:
-            try:
-                named = json.loads(binding).get("preview_element_ids") or ()
-                previews[binding] = tuple(sorted(set(map(int, named))))
-            except (AttributeError, TypeError, ValueError):  # it does not say where it presses
-                previews[binding] = ()
-        if previews[binding]:
-            scopes.setdefault(previews[binding], []).extend(parts)
-    times = Counter(chain.from_iterable(scopes))
-    quads, tris = mesh.quads, mesh.tris  # ``mesh.shells`` copies them all, for every case
-    pressed: set[int] = set()
-    for scope, parts in scopes.items():
-        nodes, at = np.unique(np.concatenate([ids for ids, _ in parts]), return_inverse=True)
-        vectors = np.concatenate([values for _, values in parts])
-        net = np.zeros((len(nodes), vectors.shape[1]))
-        np.add.at(net, at, vectors)
-        largest = np.zeros(len(nodes))
-        np.maximum.at(largest, at, np.linalg.norm(vectors, axis=1))
-        kept = set(nodes[np.linalg.norm(net, axis=1) > 1e-9 * largest].tolist())
-        for key in scope:
-            corners = tris[key][:3] if key in tris else quads.get(key, ())[:4]
-            if times[key] == 1 and corners and kept.issuperset(corners):
-                pressed.add(key)
-    return pressed
-
-
 def _remains(at: np.ndarray, values: np.ndarray, count: int) -> np.ndarray:
     """Whether the sum of the values of each index is more than rounding."""
 
     gross = np.bincount(at, np.abs(values), count)
     return np.abs(np.bincount(at, values, count)) > 1e-9 * gross
-
-
-def stored_warning(summary: Any, index: int) -> str | None:
-    """The warning of the displayed case in a result artifact's summary."""
-
-    cases = summary.get("case_mesh_warnings")
-    if not cases:
-        return summary.get("mesh_warning")
-    return cases[index] if 0 <= index < len(cases) else None
 
 
 class CaseWarnings:
@@ -237,7 +189,6 @@ class CaseWarnings:
         self.mesh, self.quiet = mesh, quiet
         self._check: MeshCheck | None = None
         self.worst: tuple[float, str] | None = None  # over all cases asked for
-        self.previews: dict[str, tuple[int, ...]] = {}
         self._last: tuple[frozenset[int], str | None] = (frozenset(), None)
         self._plain: tuple[Any, frozenset[int]] | None = None  # element pressure keys, all loaded
 
@@ -259,7 +210,7 @@ class CaseWarnings:
                     return self._plain[1]
             except (TypeError, ValueError):  # values that are not plain numbers
                 pass
-        loaded = loaded_shells(solver_case, self.mesh, self.previews)
+        loaded = loaded_shells(solver_case)
         if loads and plain and len(loaded) == len(loads):
             loaded = frozenset(loaded)
             self._plain = (dict.fromkeys(loads).keys(), loaded)
@@ -298,8 +249,10 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
     """Keys of the shell sides a beam runs along, and the shells a beam crosses elsewhere.
 
     A beam runs along sides when both its ends, and every node of it that sits on a
-    shell corner, follow shell sides.  Any other beam crosses each shell it lies in, is
-    tied to by more than one node or passes over between its ties.
+    shell corner, follow shell sides.  Any other beam holds the plating only where it is
+    fastened: it crosses the shells it lies in or is fastened to by more than one node.
+    One that lies along the plating with both ends fastened to it crosses every shell in
+    the ball around the plate nodes it is fastened to; its way there is not followed.
     """
 
     size, beams = len(node_ids), list(mesh.beams.values())
@@ -369,79 +322,31 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
         lies = np.abs(np.einsum("ij,ij->i", normal, direction[shared.col])) <= _ACROSS
         crossed[shared.row[(shared.data >= 2) | lies]] = True
 
-        # The way of these beams along the plating: through the plate nodes they are tied to.
-        own = points[np.searchsorted(node_ids, along)]
-        ties = np.bincount(position, minlength=len(along))
-        way = own.copy()
-        for axis in range(3):
-            total = np.bincount(position, points[node, axis], len(along))
-            way[ties > 0, axis] = total[ties > 0] / ties[ties > 0]
-        shift = float(np.linalg.norm(way - own, axis=1)[~runs[owner]].max())
-        step = np.flatnonzero((owner[:-1] == owner[1:]) & ~runs[owner[:-1]])
-        # Between two ties the way is on the plating; elsewhere it may be off by as much as the ties.
-        aside = np.where((ties[step] > 0) & (ties[step + 1] > 0), 0.0, shift)
-        # Cells of about one size at a time: a few large ones would make every search wide.
-        cells = points[corners]
-        size_class = np.floor(np.log2(np.ptp(cells, axis=1).max(axis=1)))
-        for one in np.unique(size_class):
-            these = np.flatnonzero(size_class == one)
-            crossed[these[_passed(cells[these], way[step], way[step + 1], aside)]] = True
+        held_at = np.bincount(position, minlength=len(along)) > 0
+        along_plating = ~runs & held_at[first] & held_at[last]
+        along_plating[shared.col[~lies]] = False
+        middle = ends.mean(axis=1)
+        reach = np.zeros(len(beams))
+        np.maximum.at(reach, owner[position], np.linalg.norm(points[node] - middle[owner[position]], axis=1))
+        some = np.flatnonzero(along_plating & (reach > 0.0))
+        crossed |= _within(points[corners], middle[some], reach[some])
     return np.sort(key[runs[beam]]), crossed
 
 
-def _passed(cells, start, end, aside) -> np.ndarray:
-    """The cells that the straight lines pass over or along, at most ``aside`` off their plane.
-
-    All of them when that is many times their size: too many would have to be looked at.
-    """
+def _within(cells, middle, reach) -> np.ndarray:
+    """The cells that may come within ``reach`` of a ``middle``: a few too many, never too few."""
 
     from scipy.spatial import cKDTree
 
-    passed = np.zeros(len(cells), dtype=bool)
     centre = cells.mean(axis=1)
     radius = np.linalg.norm(cells - centre[:, None], axis=2).max(axis=1)
-    normal = _normal(cells)
-    side = np.roll(cells, -1, axis=1) - cells
-    outward = _unit(np.cross(side, normal[:, None]).reshape(-1, 3)).reshape(-1, 4, 3)
-    outward *= np.where(np.einsum("ijk,ijk->ij", outward, cells - centre[:, None]) < 0.0, -1.0, 1.0)[:, :, None]
-    if len(aside) and aside.max() > 6.0 * radius.max():
-        return np.ones(len(cells), dtype=bool)
-    # Pieces about as long as the cells, so that a long line has few cells to look at.
-    length = np.linalg.norm(end - start, axis=1)
-    parts = np.maximum(np.ceil(length / (4.0 * np.median(radius))), 1).astype(np.int64)
-    line = np.repeat(np.arange(len(start)), parts)
-    nth = np.arange(len(line)) - np.repeat(np.cumsum(parts) - parts, parts)
-    way = ((end - start) / parts[:, None])[line]
-    begin = start[line] + nth[:, None] * way
-    aside = aside[line]
-    tree = cKDTree(centre)
-    reach = np.linalg.norm(way, axis=1) / 2 + radius.max() + aside
-    amount = np.cumsum(tree.query_ball_point(begin + way / 2, reach, return_length=True)) // 200_000
-    for some in np.split(np.arange(len(line)), np.flatnonzero(np.diff(amount)) + 1):
-        a, d = begin[some], way[some]
-        size = np.linalg.norm(d, axis=1)
-        near = tree.query_ball_point(a + d / 2, reach[some])
-        many = np.fromiter(map(len, near), dtype=np.int64, count=len(near))
-        cell = np.fromiter(chain.from_iterable(near), dtype=np.int64, count=int(many.sum()))
-        piece = np.repeat(np.arange(len(near)), many)
-        a, d, size, off_plane = a[piece], d[piece], size[piece], aside[some][piece]
-        lies = np.abs(np.einsum("ij,ij->i", normal[cell], d)) <= _ACROSS * size
-        cell, a, d, size, off_plane = cell[lies], a[lies], d[lies], size[lies], off_plane[lies]
-        # The part of the line between all four sides, a thousandth wider: along a side counts too.
-        off = np.einsum("ijk,ijk->ij", outward[cell], a[:, None] - cells[cell]) - 1e-3 * radius[cell, None]
-        rate = np.einsum("ijk,ik->ij", outward[cell], d)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            at = -off / rate
-        flat = np.abs(rate) <= 1e-12 * size[:, None]
-        enters = np.where(rate < 0.0, at, 0.0)
-        leaves = np.where(rate > 0.0, at, 1.0)
-        enters[flat], leaves[flat] = 0.0, 1.0
-        enter, leave = np.maximum(enters.max(axis=1), 0.0), np.minimum(leaves.min(axis=1), 1.0)
-        middle = a + ((enter + leave) / 2)[:, None] * d
-        height = np.abs(np.einsum("ij,ij->i", normal[cell], middle - centre[cell]))
-        over = ~(flat & (off > 0.0)).any(axis=1) & ((leave - enter) * size > 1e-2 * radius[cell])
-        passed[cell[over & (height <= off_plane + radius[cell])]] = True
-    return passed
+    within = np.zeros(len(cells), dtype=bool)
+    # Balls of about one size at a time: then the nearest one is enough to look at.
+    size = np.ceil(np.log2(reach))
+    for one in np.unique(size):
+        these = size == one
+        within |= cKDTree(middle[these]).query(centre)[0] <= reach[these].max() + radius
+    return within
 
 
 def _bowed(points, nodes, offset, kinds, corners) -> np.ndarray:
