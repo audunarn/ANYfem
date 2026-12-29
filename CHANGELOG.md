@@ -13,9 +13,9 @@
   ANYfem, ANYmesher or ANYgeometry version. The rebuilt mesh gets new permanent numbers. Which models can be updated locally is unchanged.
   The last record of an inspection-only mesh lists the refused triangles it knows under the numbers of that mesh.
 - Fixed (wrong display): the view of a refused mesh could colour sound elements as refused. It also used the element numbers of rejected
-  attempts, which can belong to other meshes. For meshes made from now on, only elements listed for the mesh shown are coloured. A refused
-  mesh saved by an earlier version keeps its old colours, because its record does not tell the numbers apart; generate it again to get
-  the right ones. No mesh changes.
+  attempts, which can belong to other meshes. Now only elements listed for the mesh
+  shown are coloured. A refused mesh made before the ANYmesher 7dc6a45 pin above keeps its old colours, because its record does not tell
+  the numbers apart; generate it again to get the right ones. No mesh changes.
 - Panels view: a flat rectangular field with rectangular openings (sharp or rounded corners, with or without flat bars) is now divided
   into the rectangles around the openings, instead of being one panel that is refused with "an opening". The edges of an opening are
   extended along the stiffeners, or else along the longer side of the field. Each new panel shows its own size, sides and reasons, and can
