@@ -172,7 +172,7 @@ ANY3dView checkout at candidate commit
 Install this exact source candidate before the ANYfem GUI extra:
 
 ```bash
-python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@2a1016f56ab13a1fa98ec9743671de2fa5a9713e" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@9a0c228ce31cadc36e2c8f76826d3b13a54ee966" "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@44c8a87d3d43daea6a8284462afb95a3b16084c1"
+python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@2a1016f56ab13a1fa98ec9743671de2fa5a9713e" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@75bccb35643d78989f7bfd1b05ec5273a450f85b" "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@7dc6a45e2d7615215268583b07a6dadc46f286a2"
 python -m pip install "ANY3dView[gpu,qt] @ git+https://github.com/audunarn/ANY3dView.git@9f88d1aff6ee26d100829c89b0a22104c3eebb5d"
 python -m pip install -e ".[gui]"
 ```
@@ -737,6 +737,11 @@ T-bar stiffeners on the bulkheads between the openings; `floating_barge_section`
 `bulkheads`, `girders`, `openings` (`BulkheadOpening`, with a corner `radius`) and `bulkhead_stiffener`
 to build other variants. Its default mesh target is 250 mm (about 10 500 elements; meshing takes a
 couple of minutes) because the mesher's divisions per stiffener bay depend on the model size.
+
+`tripod_leg_section()` in `anyfem.application.leg_example` (File > Examples > Tripod leg section) is an idealised
+straight middle part of a tripod leg, without joints: a cylinder of 12 m diameter and 20 m length, with 48 longitudinal stiffeners and ring girders at
+4 m, all as beam elements. It has water pressure from outside and an axial compression. `LegDimensions` changes the sizes, spacings,
+sections and force. The mesh has 4 320 quads and 2 736 beam elements; making it takes about two minutes.
 
 `floating_barge_seaway()` is the expanded example, built on a load series (below): the barge in a
 regular head sea as a quasi-static time history, **600 steps over 60 s at 0.1 s** by default,

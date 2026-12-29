@@ -100,7 +100,7 @@
       "bundled": false,
       "license_expression": "MPL-2.0",
       "name": "ANYgeometry",
-      "requirement": "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@9a0c228ce31cadc36e2c8f76826d3b13a54ee966",
+      "requirement": "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@75bccb35643d78989f7bfd1b05ec5273a450f85b",
       "scope": "optional:gui",
       "upstream": "https://github.com/audunarn/ANYgeometry"
     },
@@ -148,7 +148,7 @@
       "bundled": false,
       "license_expression": "MPL-2.0",
       "name": "ANYmesher",
-      "requirement": "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@44c8a87d3d43daea6a8284462afb95a3b16084c1",
+      "requirement": "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@7dc6a45e2d7615215268583b07a6dadc46f286a2",
       "scope": "optional:gui",
       "upstream": "https://github.com/audunarn/ANYmesher"
     },
@@ -388,7 +388,7 @@
       "bundled": false,
       "license_expression": "MPL-2.0",
       "name": "ANYmesher",
-      "requirement": "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@44c8a87d3d43daea6a8284462afb95a3b16084c1",
+      "requirement": "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@7dc6a45e2d7615215268583b07a6dadc46f286a2",
       "scope": "optional:orcawave",
       "upstream": "https://github.com/audunarn/ANYmesher"
     },

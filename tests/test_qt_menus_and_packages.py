@@ -23,6 +23,7 @@ EXAMPLES = [
     "Floating barge section — 15 m with bulkhead openings…",
     "Drawing barge — 60 m structural example…",
     "Floating tripod — 12 m columns, 16 m draft…",
+    "Tripod leg section — ring girders at 4 m…",
 ]
 
 
