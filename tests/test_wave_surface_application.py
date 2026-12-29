@@ -482,15 +482,25 @@ def test_surface_envelope_evaluates_in_bounded_chunks():
     assert report['min_eta_m'] == 0. and report['max_eta_m'] == .15
 
 
+def hold_plates_along_their_edges(p, mesh):
+    """For the barge with one element per plate, whose hand-made mesh knows no edges."""
+
+    from anyfem import fixed
+    for number, face in p.geometry.faces.items():
+        element, = mesh.elements_of_face[number]
+        nodes = mesh.quads[element]
+        for side, oriented in enumerate(face.loop):
+            mesh.nodes_of_edge[oriented.edge] = [nodes[side], nodes[(side + 1) % 4]]
+            p.add_support(fixed(p.edge(oriented.edge)))
+
+
 def test_wave_following_pressure_assembled_as_nodal_forces_still_warns_about_a_coarse_mesh(no_bem, tmp_path):
     """The mesh check sees pressure that never enters ``pressure_loads``."""
 
-    from anyfem import fixed
     from anyfem.post.mesh_check import CaseWarnings
     from anyfem.solve import build
     p, mesh, _ = barge()
-    for face in list(p.geometry.faces):                     # hold the barge's one-element plates
-        p.add_support(fixed(p.face(face)))
+    hold_plates_along_their_edges(p, mesh)
     prepared = prepared_for(p, mesh, tmp_path)
     owner = ApplyWavePressure(select_prepared_wave_window(prepared)).do(p)
     case = p.series_children(owner.name)[0]
@@ -501,12 +511,10 @@ def test_wave_following_pressure_assembled_as_nodal_forces_still_warns_about_a_c
 
 def test_cancelled_wave_following_pressure_does_not_warn(no_bem, tmp_path):
     from anyfesolver import LoadCase as SolverLoadCase
-    from anyfem import fixed
     from anyfem.post.mesh_check import CaseWarnings
     from anyfem.solve import build
     p, mesh, _ = barge()
-    for face in list(p.geometry.faces):
-        p.add_support(fixed(p.face(face)))
+    hold_plates_along_their_edges(p, mesh)
     prepared = prepared_for(p, mesh, tmp_path)
     owner = ApplyWavePressure(select_prepared_wave_window(prepared)).do(p)
     case = p.resolve_case(p.series_children(owner.name)[0])
@@ -519,12 +527,10 @@ def test_cancelled_wave_following_pressure_does_not_warn(no_bem, tmp_path):
 
 def test_a_traction_does_not_revive_a_cancelled_wave_following_pressure(no_bem, tmp_path):
     from anyfesolver import LoadCase as SolverLoadCase
-    from anyfem import fixed
     from anyfem.post.mesh_check import CaseWarnings, loaded_shells
     from anyfem.solve import build
     p, mesh, _ = barge()
-    for face in list(p.geometry.faces):
-        p.add_support(fixed(p.face(face)))
+    hold_plates_along_their_edges(p, mesh)
     prepared = prepared_for(p, mesh, tmp_path)
     owner = ApplyWavePressure(select_prepared_wave_window(prepared)).do(p)
     case = p.resolve_case(p.series_children(owner.name)[0])

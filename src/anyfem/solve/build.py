@@ -82,6 +82,8 @@ class BuiltModel:
     # it as the build element map (stored format /2): the mesh store keeps no
     # face order, so it cannot be recovered after the build.
     shell_faces: Optional[Dict[int, int]] = field(default=None, compare=False, repr=False)
+    # The supports it was built with: the project may be edited before a later solve.
+    supports: Optional[tuple] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         policy = getattr(self.project, "shell_formulation_policy", None)
@@ -90,6 +92,8 @@ class BuiltModel:
                 "shell_formulation_policy must be a ShellFormulationPolicy"
             )
         self.shell_formulation_policy = policy
+        if self.supports is None:
+            self.supports = tuple(getattr(self.project, "supports", ()))
 
     def node_dofs(self, node_id: int) -> List[int]:
         return self.fe_model.mesh.dof_manager.get_node_dofs(node_id)
@@ -925,16 +929,18 @@ def _add_supports(project: Project, mesh: Mesh, fe_model: FEModel) -> None:
 
 
 
-def support_directions(project: Project, mesh: Mesh) -> list[tuple[list[int], np.ndarray]]:
+def support_directions(project: Project, mesh: Mesh,
+                       supports: Iterable[Any] | None = None) -> list[tuple[list[int], np.ndarray]]:
     """Per line or face that is held, its nodes and the global directions (rows) they cannot move in.
 
     The rows are per node where the frame differs from node to node.  The same nodes
     and coordinate frames as :func:`_add_supports`, but each place apart and without
     single points: held places near each other are no supporting line together.
+    ``supports`` are those of a built model, if not the project's present ones.
     """
 
     found: list[tuple[list[int], np.ndarray]] = []
-    for support in project.supports:
+    for support in project.supports if supports is None else supports:
         axes = ["xyz".index(name[1]) for name in support.constraints if name.startswith("u")]
         if not axes:
             continue

@@ -138,6 +138,9 @@ def loaded_shells(solver_case: Any, mesh: Any = None,
     builder assembled as nodal forces and noted (``build._note_pressure``) that do
     not cancel.  The prescribed ones are found on ``mesh``; ``previews`` keeps what
     was read from their bindings, so a series reads each of them once.
+
+    Known limit: pressures given in different ways (on elements, prescribed, wave
+    following) are looked at apart, so where one cancels another they still count.
     """
 
     from ..solve.build import LARGEST, pressure_notes
@@ -217,11 +220,12 @@ def stored_warning(summary: Any, index: int) -> str | None:
 class CaseWarnings:
     """The warning of each load case on one model; the strips are built once.
 
+    ``supports`` are those the model was built with; without them, the project's.
     A failed check is told as text: it never costs the solution.
     """
 
-    def __init__(self, project: Any, mesh: Any) -> None:
-        self.project, self.mesh = project, mesh
+    def __init__(self, project: Any, mesh: Any, supports: Iterable[Any] | None = None) -> None:
+        self.project, self.mesh, self.supports = project, mesh, supports
         self._check: MeshCheck | None = None
         self.worst: tuple[float, str] | None = None  # over all cases asked for
         self.previews: dict[str, tuple[int, ...]] = {}
@@ -267,7 +271,7 @@ class CaseWarnings:
             if self._check is None:
                 from ..solve.build import support_directions
 
-                self._check = MeshCheck(self.mesh, support_directions(self.project, self.mesh))
+                self._check = MeshCheck(self.mesh, support_directions(self.project, self.mesh, self.supports))
             found = self._check.worst(loaded)
             text = None if found is None else warning_text(*found[1:])
             self._last = (frozenset(loaded), text)

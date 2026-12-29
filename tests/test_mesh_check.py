@@ -1158,3 +1158,23 @@ def test_a_fixed_plate_face_does_not_warn():
             for name in ("held", "free")}
     assert told["held"] is None
     assert "down to 2 elements" in told["free"]
+
+
+def test_a_reused_built_model_is_checked_with_the_supports_it_was_built_with():
+    from anyfem import fixed, solve_linear_static
+    from anyfem.solve.build import build_fe_model
+
+    project = strip_project(0.0)
+    first = min(project.geometry.faces)
+    project.add_support(fixed(project.face(first)))
+    project.load_case("held").add_pressure(project.face(first), 1.0e3)
+    built = build_fe_model(project, project.generate_mesh(target_size=0.3), load_case="held")
+    before = solve_linear_static(project, built=built)
+    project.supports.pop()
+    after = solve_linear_static(project, built=built)
+    assert np.array_equal(before.displacements, after.displacements)
+    assert before.info.get("mesh_warning") is after.info.get("mesh_warning") is None
+    fresh = strip_project()
+    built = build_fe_model(fresh, fresh.generate_mesh(target_size=0.3))
+    fresh.supports.clear()
+    assert "down to 2 elements" in solve_linear_static(fresh, built=built).info["mesh_warning"]
