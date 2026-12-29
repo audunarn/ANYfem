@@ -119,6 +119,11 @@ def test_inspection_view_colours_only_the_refused_elements_of_the_mesh_shown():
     assert coloured(attempts) == {12}
     # No element of this mesh is known to be refused: nothing is marked, rather than a sound element.
     assert coloured(attempts[:2]+[dict(attempts[2],problem_element_ids=[])]) == set()
+    # A record from before the mark: the last attempt can repeat another mesh's 99, and miss the 12 that its own candidate
+    # was refused for.  Nothing tells them apart, so no known refusal is hidden.
+    old={name:value for name,value in attempts[2].items() if name!='numbering'}
+    assert coloured([dict(rejected,method='native',problem_element_ids=[99]),
+                     dict(rejected,method='quad_first',problem_element_ids=[12]), dict(old,problem_element_ids=[99])]) == {12}
 
 
 def test_tk_appearance_controls_preserve_mesh_node_setting():

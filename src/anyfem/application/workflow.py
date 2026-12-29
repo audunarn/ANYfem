@@ -2161,12 +2161,14 @@ class WorkbenchWorkflow:
             show_nodes=self.viewport.visualization.show_mesh_nodes,
         )
         details = self._inspection_mesh.hybrid_diagnostics.get("automation", {})
-        # A rejected attempt numbers the elements of its own mesh, so only the
-        # inspection attempt names elements of the mesh shown here.
+        attempts = details.get("attempts", ())
+        # A rejected attempt numbers the elements of its own mesh.  ANYmesher marks the
+        # attempt that names elements of the mesh shown.  Records saved before that mark
+        # mix the numbers of several meshes in every attempt, so all of them are shown.
+        published = [attempt for attempt in attempts if attempt.get("numbering") == "published"]
         problem_ids = {
             int(element_id)
-            for attempt in details.get("attempts", ())
-            if attempt.get("status") == "inspection_only"
+            for attempt in published or attempts
             for element_id in attempt.get("problem_element_ids", ())
         }
         for face in scene.faces:
