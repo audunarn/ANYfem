@@ -113,17 +113,19 @@ def test_when_there_is_a_warning(use, one_row, linear, broken, expected):
 
 
 @pytest.mark.parametrize("linear, first", [(True, .95), (False, .90)])
-def test_a_warning_changes_nothing_in_the_result(linear, first):
+def test_a_warning_changes_nothing_in_the_result(linear, first, monkeypatch):
     project, found, frames, loads, number = bent_plate(1., width=.6)
     assert loads.one_row >= {number} and number not in loads.linear
     loads = replace(loads, linear=frozenset({number} if linear else ()))
     factors = np.linspace(.1, 3., 150)
     results = check_panels(project, found, frames, combined(loads, factors[:, None]))[number]
-    plain = check_panels(project, found, frames, replace(combined(loads, factors[:, None]), one_row=frozenset()))[number]
+    monkeypatch.setattr("anyfem.panel_buckling.NEAR_LIMIT", dict.fromkeys(NEAR_LIMIT, 2.))
+    monkeypatch.setattr("anyfem.panel_buckling.stress_breaks", lambda _found, _frames, given: np.zeros(given.along.shape))
+    plain = check_panels(project, found, frames, combined(loads, factors[:, None]))[number]
     assert [replace(item, warnings=()) for item in results] == [replace(item, warnings=()) for item in plain]
     near = [any(text.startswith(NEAR) for text in item.warnings) for item in results]
     assert near == [first <= item.use <= 1 for item in results] and any(near) and not all(near)
-    assert not any(text.startswith(NEAR) for item in plain for text in item.warnings)
+    assert not any(item.warnings for item in plain)
 
 
 @pytest.mark.parametrize("size, order, rows", [(.2, "linear", 3), (1., "linear", 1), (.2, "quadratic", 3), (1., "quadratic", 1)])

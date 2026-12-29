@@ -26,6 +26,7 @@ PER_ELEMENT = ("one row of elements, a pressure that is known for each element o
 CHANGED = "one row of elements and a pressure on them that is not what its loads give: solve again"
 NOT_NOTED = "one row of elements and a load case that does not say where its pressure comes from: solve again"
 SAME = 1e-9                                 # relative difference between two evaluations of one pressure
+NOTHING = 1e-6                              # Pa, left by rounding where parts cancel
 POINTS = np.linspace(0., 1., 9)             # places in each direction of an element
 
 
@@ -265,7 +266,7 @@ def pressure_over(mesh, case, corners: dict, middle: bool = False) -> dict:
             made[name] = reasons.get(name, NOT_NOTED)
         elif name in each and np.ndim(given) == 0 and np.isfinite(given):
             rest = float(given) - values[name][0]
-            made[name] = points[name], values[name], rest if abs(rest) > SAME * max(size[name], abs(float(given))) else 0.
+            made[name] = points[name], values[name], rest if abs(rest) > NOTHING else 0.
         elif np.ndim(given) or not abs(values[name][0] - float(given)) <= SAME * max(size[name], abs(float(given))):      # also NaN
             made[name] = CHANGED
         else:

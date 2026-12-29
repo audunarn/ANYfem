@@ -716,8 +716,9 @@ class _Beside:
 
     def place(self, name, frame):
         """The corners along the length and the width of the panel, or None out of its plane."""
-        offsets = element_corners(self.mesh, name) - frame.origin
-        flat, out = offsets @ np.column_stack([frame.along, frame.across]), offsets @ frame.normal
+        nodes = self.mesh.quads.get(name) or self.mesh.tris[name]                   # also those in the middle of the sides
+        flat = (element_corners(self.mesh, name) - frame.origin) @ np.column_stack([frame.along, frame.across])
+        out = (np.array([self.mesh.nodes[node] for node in nodes]) - frame.origin) @ frame.normal
         far = np.abs(out).max() > 1e-4 * frame.width or np.ptp(out) > 1e-4 * np.ptp(flat, axis=0).min()      # beside it, or at an angle
         return None if far else flat
 
@@ -754,7 +755,7 @@ def _estimated_pressure(rest, beside, frame, names, mean):
         near = [(value(other), place.mean(axis=0) - middle) for others in around[name] for other, place in others]
         size = np.ptp(corners, axis=0)
         places = np.array([offset / size for _value, offset in near]).reshape(-1, 2)
-        if len(places) < 2 or np.linalg.matrix_rank(places / np.linalg.norm(places, axis=1)[:, None], tol=.1) < 2:       # two directions
+        if len(places) < 2 or np.linalg.matrix_rank(places / np.linalg.norm(places, axis=1)[:, None], tol=1e-3) < 2:     # two directions
             return None
         gradient = np.linalg.lstsq(places, np.array([item - level for item, _offset in near]), rcond=None)[0] / size
         beyond = []                         # of each side: change of the pressure to the place twice as far away as the side

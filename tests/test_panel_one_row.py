@@ -758,10 +758,31 @@ def test_a_map_over_the_whole_floor_counts_only_where_it_has_a_value():
     assert panel_pressure.known_for_each_element(mesh, case) == set(found.elements[far])
 
 
-def test_two_elements_beside_an_element_show_the_change_in_both_directions():
+@pytest.mark.parametrize("top", [(15., 2.), (20., 2.), (200., 2.)])
+def test_two_elements_beside_an_element_show_the_change_in_both_directions(top):
     """A narrow one at one side, and a triangle whose middle is far along the other."""
-    places = {1: (0., 0.), 2: (1., 0.), 3: (1., 1.), 4: (0., 1.), 5: (1.1, 0.), 6: (1.1, 1.), 7: (15., 2.)}
+    places = {1: (0., 0.), 2: (1., 0.), 3: (1., 1.), 4: (0., 1.), 5: (1.1, 0.), 6: (1.1, 1.), 7: top}
     mesh = SimpleNamespace(nodes={name: np.array([*place, 0.]) for name, place in places.items()}, quads={1: (1, 2, 3, 4), 2: (2, 5, 6, 3)}, tris={3: (4, 3, 7)})
     rest = {name: 1e3 * (10 + element_corners(mesh, name).mean(axis=0)[1]) for name in (1, 2, 3)}
     assert _estimated_pressure(rest, _Beside(mesh), PanelFrame(np.zeros(3), *np.eye(3), 1., 1.), (1,), rest[1] / 1e6) >= .0005 * (1 - 1e-9)
+
+
+def test_a_map_beside_large_fields_that_cancel_keeps_its_value():
+    project, mesh, found, frames, number, make = strips()
+    each = by_element(project, mesh, lambda x, y, z: 6e4 + 1e4 * y).wet_pressures[0]
+    against = [wet(text).wet_pressures[0] for text in ("1e14", "-1e14")]
+    alone, three = check_panels(project, found, frames, make(LoadCase("map", wet_pressures=[each]), LoadCase("all", wet_pressures=[*against, each])))[number]
+    assert alone.use > 1 and three.use == pytest.approx(alone.use, rel=1e-3)
+
+
+def test_a_curved_element_beside_the_panel_does_not_show_the_pressure():
+    """Its corners are in the plane, its middle nodes are not."""
+    places = {1: (0, 0, 0), 2: (1, 0, 0), 3: (1, 1, 0), 4: (0, 1, 0), 5: (2, 0, 0), 6: (2, 1, 0), 7: (1, 2, 0), 8: (0, 2, 0), 9: (.5, 1, 0), 10: (1, 1.5, .2), 11: (.5, 2, .2), 12: (0, 1.5, .2)}
+    nodes = {name: np.array(place, dtype=float) for name, place in places.items()}
+    mesh = SimpleNamespace(nodes=nodes, quads={1: (1, 2, 3, 4), 2: (2, 5, 6, 3), 3: (4, 3, 7, 8, 9, 10, 11, 12)}, tris={})
+    frame, rest = PanelFrame(np.zeros(3), *np.eye(3), 1., 1.), {1: 1e4, 2: 1e4, 3: 2e4}
+    assert _estimated_pressure(rest, _Beside(mesh), frame, (1,), .01) is None
+    for name in (10, 11, 12):
+        nodes[name][2] = 0.
+    assert _estimated_pressure(rest, _Beside(mesh), frame, (1,), .01) == pytest.approx(.01)
 
