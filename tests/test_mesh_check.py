@@ -1369,9 +1369,10 @@ def test_a_beam_is_followed_between_its_ties():
         assert set(before) == set(rows)
         assert {rows[key] for key in found} == {0, 1, 2, 3, 5, 6, 7, 8}
         assert {rows[key] for key in set(before) - set(found)} == {3, 4, 5}
-        # A pillar, and a beam far below, are no lines of this plating.
+        # A pillar is left out only where it stands, and a beam far below nowhere.
         mesh.beams[90000] = (ends[0], _tie(mesh, (0, 4.5, 5.0)))
-        mesh.beams[90001] = tuple(_tie(mesh, (x, 4.5, -4.0)) for x in (0, 6, 12))
+        assert set(before) - set(across_of(mesh)) == {49, 50}
+        mesh.beams[90000] = tuple(_tie(mesh, (x, 4.5, -4.0)) for x in (0, 6, 12))
         assert across_of(mesh) == before
 
 
