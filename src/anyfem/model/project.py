@@ -1653,7 +1653,8 @@ class Project:
     def _require_one_normal(self, face_id: int, uv: Any) -> None:
         """Raise GeometryError where a plate's surface ends in a point and has other normals around it, as at the tip of a cone.
 
-        The local coordinates of such a point can be beside it by rounding, and rounding would then choose the normal.
+        The local coordinates of such a point can be beside it by rounding, and rounding would then choose the normal. The normals are
+        compared a little away from the point, where rounding does not matter: they differ around a tip, but not on a smooth plate.
         """
 
         import numpy as np
@@ -1669,8 +1670,14 @@ class Project:
         place, steps = geometry.face_point(face_id, *uv), (0.0, 0.25, 0.5, 0.75, 1.0)
         for line in ([(step, uv[1]) for step in steps], [(uv[0], step) for step in steps]):
             if all(float(np.linalg.norm(geometry.face_point(face_id, *at) - place)) <= tolerance for at in line):
-                normals = np.asarray([geometry.face_normal(face_id, *at) for at in line], dtype=float)
-                if not float(np.max(np.abs(normals - normals[0]))) <= 1.0e-6:
+                other = 0 if line[0][0] == line[-1][0] else 1           # the coordinate that leads away from the point
+                away = np.asarray(line, dtype=float)
+                away[:, other] += 1.0e-5 if away[0, other] < 0.5 else -1.0e-5
+                try:
+                    normals = np.asarray(geometry.face_normal_many(face_id, away), dtype=float)
+                except errors:
+                    continue
+                if float(np.max(np.abs(normals - normals[0]))) > 1.0e-2:
                     raise GeometryError(f"face {face_id} ends in a point there and has no single normal")
 
     def _beam_plate_normal(self, face_id: int, edge_id: int, samples: Any, point: Any = None) -> Any:
@@ -1700,7 +1707,7 @@ class Project:
                     raise GeometryError("no finite normal")
             # The centre has rounding of its own, so the two are compared as calculated in one way.
             same = np.asarray(geometry.face_normal_many(face_id, [(0.5, 0.5)])[0], dtype=float)
-        except (GeometryError, AttributeError, TypeError, ValueError):
+        except (GeometryError, AttributeError, TypeError, ValueError) as reason:
             try:        # a surface without local coordinates of a point can still have a nearest one
                 _point, uv, _distance = geometry.project_to_face(
                     face_id, self._beam_middle(edge_id, samples) if point is None else point)
@@ -1710,7 +1717,7 @@ class Project:
                 if face_id not in geometry.faces_using_edge(edge_id):
                     return centre
                 raise ProjectError(
-                    f"beam line {edge_id}: cannot evaluate the normal of plate face {face_id} at the line ({error}); "
+                    f"beam line {edge_id}: cannot evaluate the normal of plate face {face_id} at the line ({reason.__cause__ or reason}); "
                     "give the section a web direction"
                 ) from error
         return centre if float(np.max(np.abs(normal - same))) <= 1.0e-9 else normal
