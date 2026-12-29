@@ -21,7 +21,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 import anyfesolver
 import numpy as np
-from anygeometry import Plane
+from anygeometry import CoonsSurface, Plane, RuledSurface
 from anygeometry.entities import EntityRef
 from anyloads import LoadError
 from anyfesolver import (
@@ -937,19 +937,34 @@ def _add_supports(project: Project, mesh: Mesh, fe_model: FEModel) -> set[int]:
 
 
 def _is_flat(geometry: Any, face_id: int) -> bool:
-    """Whether the points of a face lie in one plane, to a millionth of its width.
+    """Whether a face lies in one plane, to a millionth of its width, by the points that define it.
 
-    The face decides and not its mesh: one element per facet of a cylinder is flat.
+    Neither its mesh nor points on it can tell: they may miss a local bulge.  A surface
+    lies within the hull of these points; one of another kind counts as not flat.
     """
 
-    if isinstance(geometry.faces[face_id].surface, Plane):
+    from ..application.plate_curves import edge_spans
+
+    face = geometry.faces[face_id]
+    surface = face.surface
+    if isinstance(surface, Plane):
         return True
-    at = (0.0, 0.13, 0.31, 0.5, 0.69, 0.87, 1.0)
-    try:
-        points = geometry.evaluate_face_many(face_id, [(u, v) for u in at for v in at])
-    except Exception:  # a face that cannot be asked, such as one with special trims
+    if getattr(surface, "controls", None) is not None:  # NURBS
+        points = np.reshape(surface.controls, (-1, 3))
+    elif isinstance(surface, RuledSurface):
+        points = np.vstack((surface.first_boundary, surface.second_boundary))
+    elif isinstance(surface, CoonsSurface) and surface.bottom is not None:
+        points = np.vstack((surface.bottom, surface.right, surface.top, surface.left))
+    elif isinstance(surface, CoonsSurface):
+        try:
+            spans = [span for oriented in face.loop for span in edge_spans(geometry, oriented.edge)]
+        except Exception:  # a curve without control points
+            return False
+        points = np.vstack([span[:, :3] / span[:, 3:] for span in spans])
+    else:
         return False
-    size = np.ptp((points - points.mean(axis=0)) @ np.linalg.svd(points - points.mean(axis=0))[2].T, axis=0)
+    points = points - points.mean(axis=0)
+    size = np.ptp(points @ np.linalg.svd(points, full_matrices=False)[2].T, axis=0)
     return bool(size[2] <= 1.0e-6 * size[1])
 
 

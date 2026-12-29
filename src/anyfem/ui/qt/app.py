@@ -681,6 +681,9 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         action=self._action(examples,"Floating tripod — 12 m columns, 16 m draft…",self.open_tripod_example)
         action.setToolTip("Generic semi-submersible tripod: three Ø12 m columns on a 46 m radius, 45° transitions and crossbeams meeting at a centre hub, 48 longitudinal webs per turn and rounded-hexagon heave plates; one 1 kPa uplift load on arm 1's heave plate and a linear static inertia-relief analysis (mesh preset: quad-first, 0.5 m, linear; ring-split seam placement is attempted per face and may be declined by the owner)")
         action.setStatusTip(action.toolTip())
+        action=self._action(examples,"Tripod leg section — ring girders at 4 m…",self.open_leg_example)
+        action.setToolTip("An idealised straight middle part of one Ø12 m tripod leg, 20 m long, with 48 longitudinal stiffeners and ring girders at 4 m, all as beam elements; water pressure from outside and 100 MN axial compression")
+        action.setStatusTip(action.toolTip())
         help_menu=self.menuBar().addMenu("Help")
         action=self._action(help_menu,"Copy diagnosis",self.copy_diagnosis)
         action.setToolTip("Copy the support report, with an on-demand Qt runtime snapshot, to the clipboard")
@@ -1218,6 +1221,22 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         solve.load_settings(next(iter(self.project.analyses.values())).settings)
         self.show_geometry(reset_view=True)
         self.set_status(f"{TRIPOD_NAME}: one uplift load on arm 1's heave plate, no supports; generate mesh, then solve linear static (inertia relief)")
+        self._schedule_autosave()
+
+    def open_leg_example(self):
+        from PySide6.QtWidgets import QMessageBox
+        from ...application.leg_example import LEG_NAME, leg_description, tripod_leg_section
+        answer=QMessageBox.question(self,"Tripod leg section",leg_description()+"\n\nCreate this example as a new project?",
+                                   QMessageBox.Ok|QMessageBox.Cancel,QMessageBox.Cancel)
+        if answer!=QMessageBox.Ok or not self._confirm_discard():return
+        self._set_project(tripod_leg_section())
+        plan_shelf(self).clear(example="leg")
+        self.session.dirty=True
+        self.refresh_all()
+        solve=self.panels["Solve"];solve.analysis.setCurrentText("Linear static")
+        solve.load_settings(next(iter(self.project.analyses.values())).settings)
+        self.show_geometry(reset_view=True)
+        self.set_status(f"{LEG_NAME}: water pressure and 100 MN axial compression, fixed at the bottom; generate mesh, then solve linear static")
         self._schedule_autosave()
 
     def open_support_drawing_example(self):

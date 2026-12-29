@@ -121,3 +121,47 @@ def test_a_changed_warning_does_not_make_the_whole_report_again_nor_replace_an_i
     window.shape_index=0;panel.refresh_details();panel.refresh_report()
     assert panel.report.toPlainText()=="values of a probe"
     panel._inspection_active=False;window.solution=None
+
+
+@pytest.mark.parametrize("ending",["stop","failure"])
+def test_ending_playback_while_a_frame_loads_returns_to_the_displayed_frame(window,monkeypatch,ending):
+    panel=window.panels["Results"]
+    shape=lambda text:SimpleNamespace(info={} if text is None else {"mesh_warning":text},label="s",value=0.0,built=SimpleNamespace())
+    window.solution=SimpleNamespace(shapes=(shape(None),shape("coarse here")),available_fields=lambda:["ux"])
+    monkeypatch.setattr(panel,"refresh_quantities",lambda *a,**k:None)
+    monkeypatch.setattr("anyfem.presentation.engineering_summary.outcome_text",lambda *a:("","#000000"))
+    monkeypatch.setattr("anyfem.ui.qt.tasks._solution_report",lambda *_:"Synthetic live result")
+    window.shape_index=0;panel.refresh()
+    asked=[]
+    def display(*,on_ready,on_cancel):
+        panel.refresh_details();asked.append(window.shape_index)
+        if len(asked)==2 and ending=="failure":raise RuntimeError("no contour")
+        if len(asked)==1:on_ready()
+    monkeypatch.setattr(panel,"_stream_frame",display)
+    monkeypatch.setattr(panel,"_playback_context",lambda:"same")
+    later=[]
+    monkeypatch.setattr(window.scheduler,"call_later",lambda delay,call:later.append(call) or 1)
+    monkeypatch.setattr(window.scheduler,"cancel_call",lambda timer:None)
+    panel._start_playback((0,1),4.0)
+    playback=panel._playback
+    while asked!=[0,1]:later.pop()()
+    if ending=="stop":
+        assert playback.inflight and "warning: coarse here" in panel.report.toPlainText()
+        panel._stop_pressed()
+    assert not playback.active and window.shape_index==0 and panel.frame.value()==0
+    assert "warning:" not in panel.report.toPlainText()
+    panel._playback=None;window.solution=None
+
+
+def test_a_cleared_panel_keeps_no_solution_alive(window,monkeypatch):
+    import gc,weakref
+    class Solution(SimpleNamespace):pass
+    panel=window.panels["Results"]
+    window.solution=Solution(shapes=(SimpleNamespace(info={},label="s",value=0.0),),available_fields=lambda:["ux"])
+    for name in ("refresh_details","refresh_quantities"):
+        monkeypatch.setattr(panel,name,lambda *a,**k:None)
+    monkeypatch.setattr("anyfem.ui.qt.tasks._solution_report",lambda *_:"Synthetic live result")
+    window.shape_index=0;panel.refresh()
+    alive=weakref.ref(window.solution)
+    window.solution=None;panel.reset();gc.collect()
+    assert alive() is None

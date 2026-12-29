@@ -192,7 +192,7 @@ def _prescribed(noted: dict, mesh: Any, previews: dict) -> set[int]:
         if previews[binding]:
             scopes.setdefault(previews[binding], []).extend(parts)
     times = Counter(chain.from_iterable(scopes))
-    shells = mesh.shells
+    quads, tris = mesh.quads, mesh.tris  # ``mesh.shells`` copies them all, for every case
     pressed: set[int] = set()
     for scope, parts in scopes.items():
         nodes, at = np.unique(np.concatenate([ids for ids, _ in parts]), return_inverse=True)
@@ -202,8 +202,10 @@ def _prescribed(noted: dict, mesh: Any, previews: dict) -> set[int]:
         largest = np.zeros(len(nodes))
         np.maximum.at(largest, at, np.linalg.norm(vectors, axis=1))
         kept = set(nodes[np.linalg.norm(net, axis=1) > 1e-9 * largest].tolist())
-        pressed.update(key for key in scope if times[key] == 1 and key in shells
-                       and kept.issuperset(shells[key][:3 if len(shells[key]) in (3, 6) else 4]))
+        for key in scope:
+            corners = tris[key][:3] if key in tris else quads.get(key, ())[:4]
+            if times[key] == 1 and corners and kept.issuperset(corners):
+                pressed.add(key)
     return pressed
 
 
@@ -296,8 +298,8 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
     """Keys of the shell sides a beam runs along, and the shells a beam crosses elsewhere.
 
     A beam runs along sides when both its ends, and every node of it that sits on a
-    shell corner, follow shell sides.  Any other beam crosses each shell it lies in or
-    is tied to by more than one node.
+    shell corner, follow shell sides.  Any other beam crosses each shell it lies in, is
+    tied to by more than one node or passes over between its ties.
     """
 
     size, beams = len(node_ids), list(mesh.beams.values())
@@ -366,7 +368,65 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
         normal = _normal(points[corners[shared.row]])
         lies = np.abs(np.einsum("ij,ij->i", normal, direction[shared.col])) <= _ACROSS
         crossed[shared.row[(shared.data >= 2) | lies]] = True
+
+        # The way of these beams along the plating: through the plate nodes they are tied to.
+        own = points[np.searchsorted(node_ids, along)]
+        ties = np.bincount(position, minlength=len(along))
+        way = own.copy()
+        for axis in range(3):
+            total = np.bincount(position, points[node, axis], len(along))
+            way[ties > 0, axis] = total[ties > 0] / ties[ties > 0]
+        aside = float(np.linalg.norm(way - own, axis=1).max())
+        step = np.flatnonzero((owner[:-1] == owner[1:]) & ~runs[owner[:-1]])
+        crossed |= _passed(points[corners], way[step], way[step + 1], aside)
     return np.sort(key[runs[beam]]), crossed
+
+
+def _passed(cells, start, end, aside) -> np.ndarray:
+    """The cells that a straight line passes over or along, at most ``aside`` off their plane."""
+
+    from scipy.spatial import cKDTree
+
+    passed = np.zeros(len(cells), dtype=bool)
+    centre = cells.mean(axis=1)
+    radius = np.linalg.norm(cells - centre[:, None], axis=2).max(axis=1)
+    normal = _normal(cells)
+    side = np.roll(cells, -1, axis=1) - cells
+    outward = _unit(np.cross(side, normal[:, None]).reshape(-1, 3)).reshape(-1, 4, 3)
+    outward *= np.where(np.einsum("ijk,ijk->ij", outward, cells - centre[:, None]) < 0.0, -1.0, 1.0)[:, :, None]
+    # Pieces about as long as the cells, so that a long line has few cells to look at.
+    length = np.linalg.norm(end - start, axis=1)
+    parts = np.maximum(np.ceil(length / (4.0 * np.median(radius))), 1).astype(np.int64)
+    line = np.repeat(np.arange(len(start)), parts)
+    nth = np.arange(len(line)) - np.repeat(np.cumsum(parts) - parts, parts)
+    way = ((end - start) / parts[:, None])[line]
+    begin = start[line] + nth[:, None] * way
+    tree = cKDTree(centre)
+    for first in range(0, len(line), 4096):
+        a, d = begin[first:first + 4096], way[first:first + 4096]
+        size = np.linalg.norm(d, axis=1)
+        near = tree.query_ball_point(a + d / 2, size / 2 + radius.max() + aside)
+        many = np.fromiter(map(len, near), dtype=np.int64, count=len(near))
+        cell = np.fromiter(chain.from_iterable(near), dtype=np.int64, count=int(many.sum()))
+        piece = np.repeat(np.arange(len(near)), many)
+        a, d, size = a[piece], d[piece], size[piece]
+        lies = np.abs(np.einsum("ij,ij->i", normal[cell], d)) <= _ACROSS * size
+        cell, a, d, size = cell[lies], a[lies], d[lies], size[lies]
+        # The part of the line between all four sides, a thousandth wider: along a side counts too.
+        off = np.einsum("ijk,ijk->ij", outward[cell], a[:, None] - cells[cell]) - 1e-3 * radius[cell, None]
+        rate = np.einsum("ijk,ik->ij", outward[cell], d)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            at = -off / rate
+        flat = np.abs(rate) <= 1e-12 * size[:, None]
+        enters = np.where(rate < 0.0, at, 0.0)
+        leaves = np.where(rate > 0.0, at, 1.0)
+        enters[flat], leaves[flat] = 0.0, 1.0
+        enter, leave = np.maximum(enters.max(axis=1), 0.0), np.minimum(leaves.min(axis=1), 1.0)
+        middle = a + ((enter + leave) / 2)[:, None] * d
+        height = np.abs(np.einsum("ij,ij->i", normal[cell], middle - centre[cell]))
+        over = ~(flat & (off > 0.0)).any(axis=1) & ((leave - enter) * size > 1e-2 * radius[cell])
+        passed[cell[over & (height <= aside + radius[cell])]] = True
+    return passed
 
 
 def _bowed(points, nodes, offset, kinds, corners) -> np.ndarray:

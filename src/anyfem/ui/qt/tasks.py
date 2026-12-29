@@ -833,7 +833,7 @@ class ResultsTask(QWidget):
         show=QPushButton("Show results");show.setProperty("primary",True);show.clicked.connect(app.guarded(self.show_results));layout.addWidget(show)
         playback=QHBoxLayout();playback.setSpacing(6)
         play=QPushButton("Play retained frames");play.clicked.connect(app.guarded(self.play));playback.addWidget(play)
-        stop=QPushButton("Stop playback");stop.clicked.connect(self.stop_playback);playback.addWidget(stop)
+        stop=QPushButton("Stop playback");stop.clicked.connect(self._stop_pressed);playback.addWidget(stop)
         self.playback_status=QLabel("Playback idle");layout.addWidget(self.playback_status)
         layout.addLayout(playback)
         self.outcome=QLabel();self.outcome.setWordWrap(True);layout.addWidget(self.outcome)
@@ -1093,7 +1093,7 @@ class ResultsTask(QWidget):
             summary.pop("mesh_warning",None);summary.pop("case_mesh_warnings",None)
             deformation="Deformation available" if "displacement" in dataset.field_keys else "Deformation unavailable (undeformed display)"
             text=f"Retained result ({state})\n{len(dataset.frames)} frame(s)\n{deformation}\nStored solver summary:\n"+json.dumps(summary,indent=2,sort_keys=True)+"\nSelect a quantity to inspect its saved fields, histories or tables."
-        self._report_text=text;self._report_source=(self.app.active_job_id,solution)
+        self._report_text=text;self._report_source=(self.app.active_job_id,id(solution))  # never the solution itself
         self._put_report()
 
     def _put_report(self):
@@ -1134,7 +1134,7 @@ class ResultsTask(QWidget):
         # Playback refreshes only these details per frame: the report's warning follows, its text stays.
         if (solution is not None or dataset is not None) and self._case_warning()!=self._reported_warning:
             job,shown=self._report_source or (None,None)
-            if job!=self.app.active_job_id or shown is not solution:self.refresh_report()
+            if job!=self.app.active_job_id or shown!=id(solution):self.refresh_report()
             elif self.report.toPlainText()==self._report_shown:self._put_report()
         submitted=self.app.submitted_input_reports.get(self.app.active_job_id)
         if submitted is None and dataset is not None:
@@ -1385,6 +1385,7 @@ class ResultsTask(QWidget):
         self._display_source=None;self._selected_entry=None;self._quantity_component=None;self._live_quantity_descriptors=()
         self.component.setText("");self.selection_details.clear()
         self.app.viewport.canvas.stop_animation()
+        self._report_text="";self._report_shown=None;self._report_source=None;self._reported_warning=None
         self.report.clear();self.table.show_rows([],[]);self.plot.show_series([])
 
     def export_csv(self):
@@ -1596,6 +1597,21 @@ class ResultsTask(QWidget):
         else:self.app.viewport.canvas.stop_animation()
         self.playback_status.setText("Playback stopped")
 
+    def _stop_pressed(self,*_):
+        """Stop, and return to the displayed frame when the next one was still loading."""
+        playback=getattr(self,"_playback",None)
+        shown=playback.shown if playback is not None and playback.inflight else None
+        self.stop_playback()
+        self._return_to(shown)
+
+    def _return_to(self,shown):
+        if shown is None or shown==self.app.shape_index:return
+        self._set_frame_index(shown);self.refresh_details()
+
+    def _playback_failed(self,error):
+        self._return_to(self._playback.shown)
+        self.app.set_status(f"Playback stopped: {error}",error=True)
+
     def play(self):
         dataset=self.app.result_datasets.get(self.app.active_job_id)
         if self.use_retained() and dataset is not None and self.app.prepare_result_dataset(dataset):
@@ -1614,10 +1630,11 @@ class ResultsTask(QWidget):
             self._playback=ResultPlayback(scheduler=self.app.scheduler,request=self._stream_frame,
                 set_frame=self._set_frame_index,context=self._playback_context,
                 invalidate=self.app.invalidate_result_requests,stop_canvas=lambda:self.app.viewport.canvas.stop_animation(),
-                changed=self._playback_changed,failed=lambda error:self.app.set_status(f"Playback stopped: {error}",error=True))
+                changed=self._playback_changed,failed=self._playback_failed)
         self.cancel_pending_display()
         # Clear legacy cached geometry once; streaming never captures snapshots.
         self.app.viewport.canvas.begin_animation_cache()
+        self._playback.shown=self.frame.value()
         self._playback.start(count,fps,frames[0],first=frames[0],last=frames[-1])
 
     def _preparation_changed(self,message):

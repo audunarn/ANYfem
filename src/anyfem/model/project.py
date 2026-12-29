@@ -21,9 +21,11 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 import numpy as np
 from anymaterial import MaterialSpec
 from anygeometry.closure import extract_model_closure
+from anygeometry.curves import Straight
 from anygeometry.entities import EntityRef
 from anygeometry.errors import GeometryError
 from anygeometry.model import GeometryModel
+from anygeometry.surfaces import Cone, CoonsSurface, RuledSurface
 
 from ..mesh.mapped import ELEMENT_ORDERS, Mesh, generate_mesh as generate_mapped_mesh
 from ..mesh_numbering import MeshNumbering
@@ -95,6 +97,30 @@ def _same_support(first: Any, second: Any) -> bool:
         return bool(first == second)
     except (TypeError, ValueError):
         return False
+
+
+def _middle_on_support(curve: Any, surface: Any) -> tuple[float, float] | None:
+    """Local coordinates of a curve's middle on a surface that the curve is defined on; None for any other curve."""
+
+    chart = getattr(curve, "chart", None)
+    own = getattr(curve, "support", None) if hasattr(curve, "support") else getattr(curve, "surface", None)
+    transform = getattr(curve, "transform", None)
+    if (not callable(chart) or not _same_support(own, surface)
+            or transform is not None and not np.array_equal(np.asarray(transform, dtype=float), np.eye(4))):
+        return None
+    u, v = chart(np.asarray([0.5]))[0]          # of the normalized edge parameter
+    return float(u), float(v)
+
+
+def _oriented_normals() -> Any:
+    """``anygeometry.oriented_normals``, which no release of ANYgeometry has yet; only the direction of beams on plates needs it."""
+
+    try:
+        import anygeometry.oriented_normals as oriented_normals
+    except ImportError as error:
+        raise ProjectError("the direction of a beam on a plate needs a newer ANYgeometry, with anygeometry.oriented_normals: "
+                           "update ANYgeometry, or give the section a web direction") from error
+    return oriented_normals
 
 
 class ProjectError(ValueError):
@@ -1508,53 +1534,204 @@ class Project:
     def beam_edges(self) -> List[int]:
         return sorted(self.edge_sections)
 
-    def _beam_attached_face_ids(
+    def _plate_tolerance(self, face_id: int) -> float:
+        """Largest distance from a plate at which a point counts as on it."""
+
+        import numpy as np
+
+        bounds = self.geometry.conservative_face_bounds(face_id)
+        extent = 1.0 if bounds is None else float(np.linalg.norm(np.asarray(bounds[3:]) - np.asarray(bounds[:3])))
+        return self.geometry.tolerance.effective_surface_residual(extent)
+
+    def _beam_attached_faces(
         self, edge_id: int, samples: Any, near: Any = None
-    ) -> tuple[int, ...]:
-        """Faces that define a beam's section frame (first one wins).
+    ) -> tuple[tuple[int, ...], Any]:
+        """Faces that define a beam's section frame (first one wins), and where they were found if not at the middle of the line.
 
         Faces that use the line come first (sorted); a line that is not part
         of any face topology takes the faces its midpoint lies on within the
         geometry's surface tolerance. ``near`` may give the faces to look at
         for a point: all that can hold it, so that the answer, where the full
         search has one, is the same.
+
+        For a curved line that is the middle of the straight line between its
+        ends. The face found there stands if it holds any of the points tried
+        along the curve; its ends and its exact middle are not among them,
+        because a face often only crosses there. If it holds none, or no
+        face was found, the curve takes the face that it follows farthest
+        from its own middle outwards, counted in steps, on the better side
+        (a joint between two faces may be there). A face that crosses or
+        touches the curve there is as a rule lost at the first step. A face
+        that cannot tell whether it holds the middle of the curve is left out
+        there; for any other point, and in the first search, that is an
+        error, as for a straight line. If there is none, the first answer
+        stands. The point where a face was found is returned if the middle of
+        the curve is not on it.
         """
 
         import numpy as np
 
         face_ids = tuple(sorted(self.geometry.faces_using_edge(int(edge_id))))
-        if not face_ids:
-            midpoint = 0.5 * (samples[0] + samples[-1])
+        if face_ids:
+            return face_ids, None
+
+        def held(point: Any, faces: Any) -> list[int]:
             attached: list[int] = []
-            for face_id in sorted(self.geometry.faces if near is None else near(midpoint)):
+            for face_id in sorted(faces):
                 _point, _uv, distance = self.geometry.project_to_face(
-                    face_id, midpoint
+                    face_id, point
                 )
-                bounds = self.geometry.conservative_face_bounds(face_id)
-                extent = (
-                    1.0
-                    if bounds is None
-                    else float(
-                        np.linalg.norm(
-                            np.asarray(bounds[3:]) - np.asarray(bounds[:3])
-                        )
-                    )
-                )
-                tolerance = self.geometry.tolerance.effective_surface_residual(
-                    extent
-                )
-                if float(distance) <= tolerance:
+                if float(distance) <= self._plate_tolerance(face_id):
                     attached.append(int(face_id))
-            face_ids = tuple(attached)
-        return face_ids
+            return attached
+
+        def nearby(point: Any) -> Any:
+            return self.geometry.faces if near is None else near(point)
+
+        midpoint = 0.5 * (samples[0] + samples[-1])
+        found = tuple(held(midpoint, nearby(midpoint)))
+        if type(self.geometry.edges[int(edge_id)].curve) is Straight:
+            return found, None
+        steps = (0.0004, 0.002, 0.01, 0.05, 0.2, 0.35, 0.45)
+        middle, *points = np.asarray(self.geometry.sample_edge(int(edge_id), np.asarray(
+            (0.5, *(0.5 - step for step in steps), *(0.5 + step for step in steps), 0.02, 0.08, 0.23, 0.39, 0.58, 0.74, 0.91, 0.98))), dtype=float)
+        old = found, None if held(middle, found[:1]) else midpoint
+        if found and any(held(point, found[:1]) for point in points):
+            return old
+        faces = []
+        for face_id in nearby(middle):
+            try:
+                faces += held(middle, (face_id,))
+            except (GeometryError, ArithmeticError, TypeError, ValueError):
+                continue
+        reach: dict[int, int] = {}
+        for side in (points[:len(steps)], points[len(steps):2 * len(steps)]):
+            follow = faces
+            for count, point in enumerate(side, 1):
+                follow = held(point, follow) if follow else follow
+                reach.update((face_id, max(count, reach.get(face_id, 0))) for face_id in follow)
+                if len(faces) == 1:          # nothing to choose between
+                    break
+        if reach:
+            return tuple(sorted(reach, key=lambda face_id: (-reach[face_id], face_id))), None
+        return old
+
+    def _beam_middle(self, edge_id: int, samples: Any) -> Any:
+        """The point in the middle of a beam line; ``samples`` starts and ends with its ends."""
+
+        import numpy as np
+
+        if type(self.geometry.edges[edge_id].curve) is Straight:
+            return 0.5 * (samples[0] + samples[-1])
+        return np.asarray(self.geometry.sample_edge(edge_id, np.asarray((0.5,))), dtype=float)[0]
+
+    def _beam_plate_normal(self, face_id: int, edge_id: int, samples: Any, point: Any = None) -> Any:
+        """Unit normal of a plate at the middle of a beam line on it, or at a point of the plate.
+
+        Where it is that of the middle of the plate's surface, as on every flat plate, the answer is that one, to the last bit.
+        The point is given for a beam whose own middle is not on the plate. If there is no normal at the place, as at the tip of a
+        cone, a beam that is not an edge of the plate takes that of the middle of the surface.
+
+        The tip of a cone is told by its distance from the axis: by rounding, its local coordinates can be beside it, and rounding
+        would then choose the normal. No other surface is asked, as it can be smooth where it ends in a point.
+        """
+
+        import numpy as np
+
+        geometry = self.geometry
+        face = geometry.faces[face_id]
+        surface = face.parameterization if face.parameterization is not None else face.surface
+        normals = _oriented_normals()
+        flat = normals.flat_face_normal(geometry, face_id)
+        if flat is not None:
+            return flat
+        centre = np.asarray(geometry.face_normal(face_id, 0.5, 0.5), dtype=float)
+        edge_of_plate = face_id in geometry.faces_using_edge(edge_id)
+        cone = face.surface if type(face.surface) is Cone else surface
+        if type(cone) is Cone:
+            away = (self._beam_middle(edge_id, samples) if point is None else point) - cone.origin
+            if float(np.linalg.norm(away - float(away @ cone.axis) * cone.axis)) <= self._plate_tolerance(face_id):
+                if not edge_of_plate:
+                    return centre
+                raise ProjectError(f"beam line {edge_id}: plate face {face_id} has no single normal at the line, which is on the tip of its "
+                                   "cone; give the section a web direction")
+        folds = surface is None or isinstance(surface, (CoonsSurface, RuledSurface))
+        try:
+            if folds:           # the local normal turns over where the coordinates fold, as at an inward corner
+                place = self._beam_middle(edge_id, samples) if point is None else point
+                normal = normals.oriented_face_normal(geometry, face_id, *geometry.face_local_uv(face_id, place))
+            elif point is None:
+                normal = self._plate_normal_at_line(face_id, edge_id, None)
+            else:
+                uv = geometry.face_local_uv(face_id, point)
+                normal = np.asarray(geometry.face_normal_many(face_id, [uv])[0], dtype=float)
+                if not np.all(np.isfinite(normal)):
+                    raise GeometryError("no finite normal")
+        except (GeometryError, AttributeError, TypeError, ValueError) as reason:
+            try:
+                if folds:
+                    raise reason
+                # a surface without local coordinates of a point can still have a nearest one
+                _point, uv, _distance = geometry.project_to_face(
+                    face_id, self._beam_middle(edge_id, samples) if point is None else point)
+                normal = np.asarray(geometry.face_normal(face_id, *uv), dtype=float)
+            except (GeometryError, AttributeError, TypeError, ValueError) as error:
+                if not edge_of_plate:
+                    return centre
+                raise ProjectError(
+                    f"beam line {edge_id}: cannot evaluate the normal of plate face {face_id} at the line ({reason.__cause__ or reason}); "
+                    "give the section a web direction"
+                ) from error
+        try:        # the centre has rounding of its own, so the two are compared as calculated in one way too
+            same = np.asarray(geometry.face_normal_many(face_id, [(0.5, 0.5)])[0], dtype=float)
+        except (GeometryError, AttributeError, TypeError, ValueError):
+            same = centre
+        return centre if min(float(np.max(np.abs(normal - middle))) for middle in (same, centre)) <= 1.0e-9 else normal
+
+    def beam_direction_as_before(self, edge_id: int) -> bool:
+        """Whether a web direction taken from a plate is that of the program before it was taken at the beam.
+
+        That came from the normal in the middle of the first plate at the edge or, for any other line, at the middle of the straight
+        line between its ends; for a line without a plate it did not change. The directions are compared square to the beam, as they
+        are used: two normals can give one web. False also where it cannot be told.
+        """
+
+        import numpy as np
+
+        try:
+            samples = np.asarray(self.geometry.sample_edge(int(edge_id), np.asarray((0.0, 1.0))), dtype=float)
+            faces, point = self._beam_attached_faces(int(edge_id), samples)
+            if not faces:
+                return True
+            before = faces
+            if not self.geometry.faces_using_edge(int(edge_id)):
+                chord = 0.5 * (samples[0] + samples[-1])
+                before = [face for face in sorted(self.geometry.faces)
+                          if float(self.geometry.project_to_face(face, chord)[2]) <= self._plate_tolerance(face)]
+            axis = (samples[-1] - samples[0]) / float(np.linalg.norm(samples[-1] - samples[0]))
+            free = np.eye(3)[int(np.argmin(np.abs(axis)))]
+
+            def web(normal: Any) -> Any:        # as in _beam_section_frame_parts
+                for given in (normal, free):
+                    across = given - float(given @ axis) * axis
+                    if float(np.linalg.norm(across)) > 1.0e-12:
+                        break
+                return across / float(np.linalg.norm(across))
+
+            old = np.asarray(self.geometry.face_normal(before[0], 0.5, 0.5), dtype=float) if before else free
+            now = self._beam_plate_normal(faces[0], int(edge_id), samples, point)
+            return float(np.max(np.abs(web(now) - web(old)))) <= 1.0e-9
+        except (GeometryError, ArithmeticError, AttributeError, TypeError, ValueError):
+            return False
 
     def beam_section_frame(self, edge_id: int, *, near: Any = None) -> tuple[Any, Any, Any]:
         """Return unit beam-axis, local-y and local-z vectors for one line.
 
         Local z is the web direction. By default it follows the first attached
-        plate normal; Front/Back and the section's axial rotation are then
-        applied deterministically. An explicit ``web_direction`` remains the
-        advanced override for beam-only models.
+        plate's normal at the middle of the line; Front/Back and the section's
+        axial rotation are then applied deterministically. An explicit
+        ``web_direction`` remains the advanced override for beam-only models.
+        A line has one direction, also when it is curved.
         """
 
         axis, local_y, local_z, _side, _faces = self._beam_section_frame_parts(
@@ -1589,11 +1766,9 @@ class Project:
         if section.web_direction is not None:
             local_z = np.asarray(section.web_direction, dtype=float)
         else:
-            face_ids = self._beam_attached_face_ids(int(edge_id), samples, near)
+            face_ids, point = self._beam_attached_faces(int(edge_id), samples, near)
             if face_ids:
-                local_z = np.asarray(
-                    self.geometry.face_normal(face_ids[0], 0.5, 0.5), dtype=float
-                )
+                local_z = self._beam_plate_normal(face_ids[0], int(edge_id), samples, point)
             else:
                 # A free beam still needs a stable frame. Choose the global
                 # direction least parallel to its axis.
@@ -1699,21 +1874,10 @@ class Project:
             if planar:
                 uv = (0.5, 0.5)
             else:
-                curve = geometry.edges[int(edge_id)].curve
-                if (
-                    face.parameterization is None
-                    and int(face_id) in geometry.faces_using_edge(int(edge_id))
-                    and getattr(curve, "pcurve", None) is not None
-                    and _same_support(getattr(curve, "support", None), face.surface)
-                    and np.array_equal(
-                        np.asarray(curve.transform, dtype=float), np.eye(4)
-                    )
-                ):
-                    # ``chart`` takes the normalized edge parameter.
-                    uv = tuple(
-                        float(value) for value in curve.chart(np.asarray([0.5]))[0]
-                    )
-                else:
+                uv = None
+                if face.parameterization is None and int(face_id) in geometry.faces_using_edge(int(edge_id)):
+                    uv = _middle_on_support(geometry.edges[int(edge_id)].curve, face.surface)
+                if uv is None:
                     midpoint = np.asarray(
                         geometry.sample_edge(int(edge_id), np.asarray((0.5,))),
                         dtype=float,
@@ -1726,12 +1890,12 @@ class Project:
             raise ProjectError(
                 f"automatic offset of beam line {edge_id}: cannot evaluate the "
                 f"normal of plate face {face_id} at the line ({error}); "
-                "use a manual or centerline offset"
+                "use a manual or centerline offset, with a web direction"
             ) from error
         if not np.all(np.isfinite(normal)):
             raise ProjectError(
                 f"automatic offset of beam line {edge_id}: plate face {face_id} "
-                "has no finite normal at the line; use a manual or centerline offset"
+                "has no finite normal at the line; use a manual or centerline offset, with a web direction"
             )
         if planar and normals is not None:
             normals[face_id] = normal

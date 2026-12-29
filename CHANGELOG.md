@@ -10,6 +10,32 @@
   such as supports, free edges or a fold between two plates, nor about elements at supports, connections, welds between separate meshes or built-in imperfections, on
   curved faces, warped or strongly distorted ones, unpaired triangles, or ones that a beam crosses. Inertia relief, buckling and nonlinear
   solves are not checked.
+- New example, File > Examples > Tripod leg section: an idealised straight middle part of one tripod leg, 12 m in diameter and 20 m long,
+  without joints, with 48 longitudinal stiffeners and ring girders at 4 m, all as beam elements inside the skin. Its 240 curved panels are
+  4 m by 0.785 m. The loads are water pressure from outside and 100 MN axial compression, for illustration only.
+- Fixed (wrong answer): a beam on a curved or twisted plate, with a section that gives no web direction, now takes the direction square to the plate
+  where the beam is, turned as far as needed to be square to the straight line between the ends of the beam. Before, it took the
+  direction in the middle of the plate's surface. For a plate cut from a whole cylinder that place can be on the other side of the
+  cylinder, so that webs pointed sideways or outwards: in the picture, the mesh offset, the stiffness and the results. A curved beam
+  inside a curved plate often did not find its plate, which was looked for at the middle of the straight line between the ends of the
+  beam. **Results change** for such models; mesh and solve them again.
+  A saved mesh with other offsets than the corrected ones is out of date and is not solved, also when the model is unchanged. Sections with
+  a web direction, and straight beams on flat plates, give the same as before. On a plate with an inward corner or curved edges all beams
+  are on the same side, also where the coordinates of the plate fold back between its edges; a fold of a freely curved (NURBS)
+  surface is not looked for. On a strongly folded plate where the side is not clear, a section without a web direction is refused at
+  the edge of the plate; another line on it takes the direction in its middle.
+  The same can happen on a plate with two opposite spline edges that both stand still at half their length (three control points in one
+  place): its middle has no certain direction, so that the side can also be the other one there.
+  A beam along a sharp bend within one plate follows one of the two sides of the bend. This direction needs an
+  ANYgeometry with `oriented_normals` (75bccb3 or later); with an older one it is refused with a message that says so, and a mesh without
+  recorded beam offsets (saved before 2026-11-25) counts as out of date if an offset depends on such a direction.
+  A curved beam that is not the edge of a plate
+  still takes the plate at the middle of the straight line between its ends, if that plate holds one of 22 points tried along the beam. If
+  not, as around an opening or where another plate crosses there, it now takes the plate that it follows at its own middle, if any. A line
+  inside a freely curved (NURBS) plate still needs a web direction. Where the normal at the edge of a curved plate cannot be calculated,
+  as at the tip of a cone, a section without a web direction is now refused; a line on the plate that is not its edge takes the
+  direction in the middle of the plate's surface there. A line still has one direction, so divide a ring into short
+  lines.
 - Pin ANYmesher 7dc6a45 (ANYmesher #64, #65). **Some models that Automatic refused now get a mesh**, for instance a 1.8 m pipe through two
   plate walls each way, or a 4 m pipe with a wall each way and a deck through it, both at 0.25 m. When every method refuses, and one of the
   refused meshes misses the limits only because a few neighbouring elements differ too much in size, Automatic can try to move a few of
@@ -53,6 +79,11 @@
   does Automatic with refined panels where the refusal decides whether it tries again. Where the check is left out and a plate element
   also has a direction that cannot be determined, the refusal names the triangle repair and not that element. In 39 model setups
   compared, the 12 that give a mesh give the same mesh, and the 27 that are refused are refused for the same reason.
+- Pin ANYgeometry 75bccb3 (ANYgeometry #161-#164). Contacts that were missed without a message are now found, so that **some models get
+  new contacts, and some that were meshed before are now refused** with a message: a flat plate that crosses a cone through or near its axis,
+  a beam that ends on the wall of a pipe or cone, and a plate, shell or beam that crosses a freely curved plate in its bulge, away from its
+  edges, or a cone between its rim and its apex. Such a refusal can also come where the parts are very close without touching.
+  Points on trimmed pipes and cones are found faster, with the same results.
 - Pin ANYgeometry 9a0c228 (ANYgeometry #156-#160). The Panels view now takes the fields of the plates, and their division around openings,
   from ANYgeometry instead of code of its own. Some answers change in ANYgeometry: flat plates in one plane that share only a part of an
   edge are connected along all of it, also in turned models, where a part of the joint could be missing without a message; a hole of a

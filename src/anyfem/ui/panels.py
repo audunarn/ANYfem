@@ -6204,15 +6204,18 @@ class ResultsPanel(_AppearancePanel):
         # Summary refresh must not scan every nodal DOF on the owner thread.
         displacement_text = "Translation statistics load with the requested result field."
         constitutive = self._constitutive_summary(shape)
-        self._summary_parts = (f"{solution.summary()}\n", f"{displacement_text}\n{constitutive}")
+        self._summary_parts = (f"{solution.summary()}\n", f"{displacement_text}\n")
+        self._summary_material = (self.app.shape_index, constitutive)
         self._show_summary()
 
     _summary_parts = ("", "")  # what the summary says before and after the displayed shape
+    _summary_material = (0, "")  # the material state, and the index of the shape it belongs to
 
     def _show_summary(self) -> None:
         """The summary with the name and the warning of the displayed shape or saved case.
 
-        Playback calls this per frame: the parts that need a look at the model stay.
+        Playback calls this per frame: the material state needs a look at the whole model,
+        so that of another shape is left out until playback stops.
         """
 
         before, after = self._summary_parts
@@ -6226,6 +6229,10 @@ class ResultsPanel(_AppearancePanel):
             # The displayed shape's own loads decide, not the other shapes of a batch.
             warning = (getattr(shape, "info", None) or {}).get("mesh_warning")
             showing = f"showing {getattr(shape, 'label', 'static')}\n"
+            index, material = self._summary_material
+            if index != self.app.shape_index and material:
+                material = "The material state of this shape is shown when playback stops."
+            after += material
         self._summary.configure(text=before + showing + after + (f"\nwarning: {warning}" if warning else ""))
 
     @staticmethod
@@ -6378,6 +6385,9 @@ class ResultsPanel(_AppearancePanel):
             self._animation_after = None
             self._play_button.configure(text="▶ Play")
             self.app.set_status("playback stopped")
+            if self.app.solution is not None:
+                self._summary_material = (self.app.shape_index, self._constitutive_summary(self.app.current_shape()))
+            self._show_summary()
             return
         self._animation_index = (
             0 if self.app.shape_index + 1 >= count else self.app.shape_index + 1

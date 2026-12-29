@@ -19,7 +19,7 @@ import numpy as np
 from ..mesh.mapped import Mesh
 from ..model.attributes import LoadCase
 from ..model.project import Project, ProjectError
-from .build import BuiltModel, build_fe_model
+from .build import BuiltModel, build_fe_model, drop_pressure_notes
 from .static_options import StaticConstraintMode, allows_free_static
 
 if TYPE_CHECKING:
@@ -370,6 +370,8 @@ def solve_linear_static_many(
         )
     mesh_info, case_warnings = (({}, (None,) * len(solver_cases)) if inertia_relief
                                 else _coarse_mesh_info(progress, built, solver_cases))
+    for solver_case in solver_cases:  # made here, and checked: the results need not keep the notes
+        drop_pressure_notes(solver_case)
     info = {**info, **mesh_info}
     shapes = []
     case_results = info.get("case_results", ()) if constraint_mode == "nullspace" or inertia_relief else ()

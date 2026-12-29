@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -1093,7 +1094,7 @@ def test_elements_in_two_different_prescribed_scopes_are_left_out():
 
     from anyfem.post.mesh_check import _prescribed as found
 
-    mesh = SimpleNamespace(shells={1: (1, 2, 3, 4), 2: (2, 5, 6, 3)})
+    mesh = SimpleNamespace(quads={1: (1, 2, 3, 4), 2: (2, 5, 6, 3)}, tris={})
     push = lambda nodes: [(np.array(nodes), np.ones((len(nodes), 6)))]
     noted = {json.dumps({"preview_element_ids": [1, 2]}): push([1, 2, 3, 4, 5, 6]),
              json.dumps({"preview_element_ids": [2]}): push([2, 5, 6, 3])}
@@ -1312,3 +1313,108 @@ def test_a_moving_patch_is_answered_without_a_look_at_the_whole_mesh():
     told = [check.worst((key,)) for key in range(1, 4001)]
     assert time.perf_counter() - start < 1.0  # 0.1 s measured, 3 s with a mask over all elements
     assert all(found[1:] == (8, 16, key) for key, found in enumerate(told, 1))
+
+
+# ----------------------------------------------------------------------
+# Twelfth review.
+
+
+@pytest.mark.parametrize("kind", ["nurbs", "ruled", "coons"])
+@pytest.mark.parametrize("rise", [0.0, 0.0005])
+def test_a_local_bulge_is_seen_wherever_it_is(kind, rise):
+    from anygeometry import CoonsSurface, RuledSurface
+    from anygeometry.nurbs import NurbsSurface
+    from anyfem.solve.build import _is_flat
+
+    at = np.linspace(0.0, 1.0, 21)
+    side = lambda y, up: np.column_stack((0.6 * at, np.full(21, y), np.where(np.arange(21) == 4, up, 0.0)))
+    if kind == "ruled":
+        surface = RuledSurface(side(0.0, rise), side(2.4, rise))
+    elif kind == "coons":
+        cross = lambda x: np.column_stack((np.full(21, x), 2.4 * at, np.zeros(21)))
+        surface = CoonsSurface(side(0.0, rise), cross(0.6), side(2.4, rise), cross(0.0))
+    else:
+        knots = (0.0, 0.0, *np.linspace(0.05, 0.95, 19).tolist(), 1.0, 1.0)
+        rows = tuple((tuple(a), tuple(b)) for a, b in zip(side(0.0, rise).tolist(), side(2.4, rise).tolist()))
+        surface = NurbsSurface(1, 1, knots, (0.0, 0.0, 1.0, 1.0), rows)
+    assert abs(surface.evaluate(0.2, 0.5)[2] - rise) < 1e-9
+    geometry = SimpleNamespace(faces={1: SimpleNamespace(surface=surface, loop=())}, evaluate_face_many=lambda _, uv: np.array(
+        [surface.evaluate(u, v) for u, v in uv]))
+    assert _is_flat(geometry, 1) == (rise == 0.0)
+
+
+def test_a_flat_plate_with_a_curved_side_is_flat():
+    from anyfem.solve.build import _is_flat
+
+    for lift in (0.0, 0.01):
+        geometry = strip_project().geometry
+        a, b, c, d, via = (geometry.add_point(*point) for point in (
+            (5, 0, 0), (6, 0, 0), (6, 2, 0), (5, 2, 0), (6.2, 1, lift)))
+        face = geometry.add_face([geometry.add_line(a, b), geometry.add_arc(b, via, c),
+                                  geometry.add_line(c, d), geometry.add_line(d, a)])
+        assert _is_flat(geometry, face) == (lift == 0.0)
+
+
+def test_a_beam_is_followed_between_its_ties():
+    # Six bays of two cells, and one long beam above the row 4 < y < 5 with ties in three places.
+    for nodes in (4, 8):
+        mesh = plate(12, 9, nodes=nodes, beams_at=range(0, 13, 2))
+        before = across_of(mesh)
+        ends = [_tie(mesh, (x, 4.5, 0.3), edge, (0.5, 0.5))
+                for x in (0, 6, 12) for edge in [[key for key in edge_nodes(mesh, 0, x) if mesh.nodes[key][1] in (4, 5)]]]
+        mesh.beams[90000] = tuple(ends)
+        found = across_of(mesh)
+        # Beside its ties the neighbours are left out too.
+        rows = {key: min(mesh.nodes[n][1] for n in shell) for key, shell in mesh.shells.items()}
+        assert set(before) == set(rows)
+        assert {rows[key] for key in found} == {0, 1, 2, 3, 5, 6, 7, 8}
+        assert {rows[key] for key in set(before) - set(found)} == {3, 4, 5}
+        # A pillar, and a beam far below, are no lines of this plating.
+        mesh.beams[90000] = (ends[0], _tie(mesh, (0, 4.5, 5.0)))
+        mesh.beams[90001] = tuple(_tie(mesh, (x, 4.5, -4.0)) for x in (0, 6, 12))
+        assert across_of(mesh) == before
+
+
+def test_a_beam_longer_than_the_sides_it_follows_is_not_overlooked():
+    mesh = plate(4, 8, beams_at=(0, 4))
+    assert set(across_of(mesh).values()) == {(4, 16)}
+    mesh.beams[90000] = tuple(key for y in (0, 8) for key in edge_nodes(mesh, 0, 2) if mesh.nodes[key][1] == y)
+    assert across_of(mesh) == {}
+
+
+def test_a_prescribed_history_does_not_copy_the_shells_for_every_case(monkeypatch):
+    from anyfem.post import mesh_check
+
+    mesh = plate(4, 4)
+    copies = []
+    monkeypatch.setattr(Mesh, "shells", property(lambda self: copies.append(1) or {**self.quads, **self.tris}))
+    noted = {json.dumps({"preview_element_ids": [6]}): [(np.array(mesh.quads[6]), np.ones((4, 6)))]}
+    previews = {}
+    assert all(mesh_check._prescribed(noted, mesh, previews) == {6} for _ in range(20))
+    assert not copies
+
+
+def test_a_batch_that_was_checked_keeps_no_pressure_notes():
+    from anyfem import solve_linear_static_many
+    from anyfem.solve.build import pressure_notes
+
+    project, mesh, history = _prescribed()
+    names = [_prescribed_case(project, f"wave{i}", history, time=0.5 * i).name for i in range(3)]
+    shapes = solve_linear_static_many(project=project, load_cases=names, mesh=mesh).shapes
+    assert len(shapes) == 3 and all(shape.info.get("mesh_warning") for shape in shapes[::2])
+    assert [pressure_notes(shape.built.load_case) for shape in shapes] == [{}] * 3
+
+
+def test_the_tk_summary_shows_no_material_state_of_another_shape():
+    from anyfem.ui.panels import ResultsPanel
+
+    shapes = [SimpleNamespace(label=name, info={}) for name in ("elastic", "yielded")]
+    app = SimpleNamespace(solution=object(), shape_index=0, current_shape=lambda: shapes[app.shape_index])
+    shown = {}
+    panel = SimpleNamespace(app=app, _summary_parts=("solved\n", "statistics\n"), _summary_material=(0, "0 points yielded"),
+                            _summary=SimpleNamespace(configure=shown.update))
+    ResultsPanel._show_summary(panel)
+    assert "showing elastic" in shown["text"] and "0 points yielded" in shown["text"]
+    app.shape_index = 1
+    ResultsPanel._show_summary(panel)
+    assert "showing yielded" in shown["text"] and "0 points yielded" not in shown["text"]
