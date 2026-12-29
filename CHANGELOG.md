@@ -4,7 +4,8 @@
 
 - Intersections view: which lines are dashed and which points are crosses now comes from ANYgeometry, which marks what it calculated for display
   only, instead of from the names of the plates concerned. An exact line stays solid if its two plates are refused for another place. No model is
-  known where the drawing changes. With an ANYgeometry that does not mark them, every line and point that can be approximate is drawn as such.
+  known where the drawing changes with the pinned ANYgeometry. With an older one, which does not mark them, every line and point that can be
+  approximate is drawn as such, also some exact ones.
 - New example, File > Examples > Tripod leg section: an idealised straight middle part of one tripod leg, 12 m in diameter and 20 m long,
   without joints, with 48 longitudinal stiffeners and ring girders at 4 m, all as beam elements inside the skin. Its 240 curved panels are
   4 m by 0.785 m. The loads are water pressure from outside and 100 MN axial compression, for illustration only.

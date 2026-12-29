@@ -446,7 +446,7 @@ def test_only_crossings_with_the_warped_plate_are_approximate(monkeypatch, given
 
 
 def test_an_exact_line_is_not_dashed_when_its_pair_is_refused_for_another_place(monkeypatch):
-    """Neither is an exact contact.  The names of a pair do not tell which lines are approximate; the marks of the survey do."""
+    """The names of a pair do not tell which lines are approximate; the marks of the survey do.  An exact contact is a dot, as before."""
     import anygeometry
     from dataclasses import replace
     survey = anygeometry.survey_intersections
