@@ -352,6 +352,29 @@ def test_a_curved_bar_around_the_tip_of_a_cone_keeps_a_direction():
     np.testing.assert_allclose(_web(project, line), across / float(np.linalg.norm(across)), atol=1e-12)
 
 
+@pytest.mark.parametrize("curved", (True, False))
+def test_a_bar_with_its_own_middle_on_the_tip_of_a_cone_keeps_a_direction(curved):
+    """The plate has no normal there, so the bar has that of the middle of its surface, as before."""
+    project = _project()
+    g = project.geometry
+    tip, a, b = g.add_point(0., 0., 0.), g.add_point(2., 0., 2.), g.add_point(0., 2., 2.)
+    arc = g.add_curve(a, b, EllipticArc((0., 0., 2.), (2., 0., 0.), (0., 2., 0.), 0., math.pi / 2))
+    face = g.add_face([g.add_line(tip, a), arc, g.add_line(b, tip)], surface=Cone(
+        (0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 0., 2., 2., start_angle=0., sweep_angle=math.pi / 2))
+    if curved:                       # both the middle of the bar and that of the line between its ends lie on the cone
+        c = np.array([1., 1., math.sqrt(2.)])
+        curve = EllipticArc(tuple(c), tuple(-c), (1., -1., 0.), -math.pi / 2, math.pi)
+        line = g.add_curve(g.add_point(*curve.evaluate(0.)), g.add_point(*curve.evaluate(1.)), curve)
+        np.testing.assert_allclose(g.sample_edge(line, np.array([.5]))[0], (0., 0., 0.), atol=1e-12)
+    else:
+        line = g.add_line(g.add_point(1., 0., 0.), g.add_point(-1., 0., 0.))
+    ends = g.sample_edge(line, np.array([0., 1.]))
+    axis = (ends[1] - ends[0]) / np.linalg.norm(ends[1] - ends[0])
+    normal = g.face_normal(face, .5, .5)
+    across = normal - float(normal @ axis) * axis
+    np.testing.assert_allclose(_web(project, line), across / float(np.linalg.norm(across)), atol=1e-12)
+
+
 def test_a_nurbs_plate_at_the_middle_of_a_curved_bar_does_not_stop_the_search():
     """Such a plate cannot tell whether it holds a point. With the plates near a point given, as in the Panels view, it was not asked."""
     project = _project()

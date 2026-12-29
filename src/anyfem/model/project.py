@@ -1577,11 +1577,12 @@ class Project:
         face was found, the curve takes the face that it follows farthest
         from its own middle outwards, counted in steps, on the better side
         (a joint between two faces may be there). A face that crosses or
-        touches the curve there is as a rule lost at the first step. In this
-        second search, a face that cannot tell whether it holds a point is
-        left out; in the first it is an error, as for a straight line. If
-        there is none, the first answer stands. The point where a face was found is
-        returned if the middle of the curve is not on it.
+        touches the curve there is as a rule lost at the first step. A face
+        that cannot tell whether it holds the middle of the curve is left out
+        there; for any other point, and in the first search, that is an
+        error, as for a straight line. If there is none, the first answer
+        stands. The point where a face was found is returned if the middle of
+        the curve is not on it.
         """
 
         import numpy as np
@@ -1657,8 +1658,8 @@ class Project:
         """Unit normal of a plate at the middle of a beam line on it, or at a point of the plate.
 
         Where it is that of the middle of the plate's surface, as on every flat plate, the answer is that one, to the last bit.
-        The point is given for a beam whose own middle is not on the plate. If there is no normal at the point, as at the tip of a
-        cone, that of the middle of the surface is taken.
+        The point is given for a beam whose own middle is not on the plate. If there is no normal at the place, as at the tip of a
+        cone, a beam that is not an edge of the plate takes that of the middle of the surface.
         """
 
         import numpy as np
@@ -1685,7 +1686,7 @@ class Project:
                     face_id, self._beam_middle(edge_id, samples) if point is None else point)
                 normal, same = np.asarray(geometry.face_normal(face_id, *uv), dtype=float), centre
             except (GeometryError, AttributeError, TypeError, ValueError) as error:
-                if point is not None:
+                if face_id not in geometry.faces_using_edge(edge_id):
                     return centre
                 raise ProjectError(
                     f"beam line {edge_id}: cannot evaluate the normal of plate face {face_id} at the line ({error}); "
