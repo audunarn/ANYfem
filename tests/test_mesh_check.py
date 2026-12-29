@@ -636,7 +636,10 @@ def test_noting_a_pressure_never_raises():
     from anyfem.post.mesh_check import loaded_shells
     from anyfem.solve import build
 
-    target = SimpleNamespace(pressure_loads={})
+    class Target(SimpleNamespace):  # notes are held beside a load case, which can be weakly referenced
+        pass
+
+    target = Target(pressure_loads={})
     build._note_pressure(target, lambda: (("not json", "id", 0.0), 1.0))
     build._note_pressure(target, lambda: (("[1, 2]", "id", 0.0), 1.0))
     build._note_pressure(target, lambda: 1 / 0)
@@ -784,12 +787,161 @@ def test_support_frames_are_the_same_all_at_once(kind):
     assert time.perf_counter() - start < 0.2
 
 
-def test_what_the_patterns_press_on_is_part_of_the_input_estimate():
-    from anyfem.solve import prepare_linear_static_response_evaluator
-    from anyfem.solve.prepared_static import _input_storage_bytes
+# ----------------------------------------------------------------------
+# Fourth review.
 
-    with prepare_linear_static_response_evaluator(
-            strip_project(), target_size=0.05, patterns={"q": "default", "n": "point"}) as evaluator:
-        state = evaluator._response_state
-        shells = len(evaluator._owned.mesh.shells)
-        assert _input_storage_bytes(state) - _input_storage_bytes({**state, "pressed": None}) >= 8 * shells
+
+def test_the_warning_takes_nothing_from_the_solver_memory_limit(monkeypatch):
+    from anyfesolver import ResourceConfig
+    from anyfesolver.recovery import ResourcePolicyError
+
+    from anyfem.model.project import ProjectError
+    from anyfem.solve import PatternLoadRequest, build, prepare_linear_static_response_evaluator
+    from anyfem.solve import prepared_static_response as response
+
+    def run(cap=None):
+        resources = None if cap is None else ResourceConfig(memory_limit_bytes=cap)
+        with prepare_linear_static_response_evaluator(
+                strip_project(), target_size=0.3, patterns={f"p{i}": "default" for i in range(20)},
+                resource_config=resources) as evaluator:
+            block, = evaluator.iter_batches([PatternLoadRequest("a", {"p0": 1.0})])
+            return evaluator.diagnostics(), block
+
+    def estimate(diagnostics):
+        return diagnostics["snapshot"]["application_retained_input_bytes"]
+
+    with monkeypatch.context() as without:  # the check left out altogether
+        without.setattr(build, "_note_pressure", lambda *args: None)
+        without.setattr(response, "loaded_shells", lambda *args, **kwargs: set())
+        for _ in range(3):  # warm up: the estimate settles after the first runs of a process
+            run()
+        plain = estimate(run()[0])
+
+        def fits(cap):
+            try:
+                run(cap)
+            except (ProjectError, ResourcePolicyError):
+                return False
+            return True
+
+        refused, accepted = plain, 2 * plain  # then: the smallest cap the solve is accepted at
+        while not fits(accepted):
+            refused, accepted = accepted, 2 * accepted
+        while accepted - refused > 256:
+            middle = (refused + accepted) // 2
+            refused, accepted = (refused, middle) if fits(middle) else (middle, accepted)
+        plain = estimate(run(accepted)[0])
+    diagnostics, block = run(accepted)
+    assert estimate(diagnostics) == plain
+    assert "down to 2 elements" in block.mesh_warnings[0]
+
+
+@pytest.mark.parametrize("factors, pressed", [((1.0, -1.0), False), ((0.1, -0.1), False), ((1.0, -0.5), True)])
+def test_equal_prescribed_pressures_of_different_histories_cancel(factors, pressed):
+    from anyfesolver import LoadCase as SolverLoadCase
+
+    from anyfem.application.orcawave_pressure import prepare_prescribed_pressure
+    from anyfem.post.mesh_check import CaseWarnings
+    from anyfem.solve import build
+
+    project, mesh, history = _prescribed()
+    other = _other_window(project, mesh, history)
+    assert other.content_sha256 != history.content_sha256
+    target = SolverLoadCase(name="c")
+    for factor, made in zip(factors, (history, other)):
+        build._accumulate_case(project, mesh, _prescribed_case(project, f"h{made.content_sha256[:6]}", made, 0.5),
+                               factor, target)
+    if not pressed:
+        assert not any(np.any(value) for value in target.nodal_loads.values())
+    assert (CaseWarnings(project, mesh)(target) is not None) == pressed
+
+
+def _other_window(project, mesh, history):
+    """The same pressure as ``history``, sampled over another set of times."""
+
+    import json
+
+    from anyhydro.orcawave_pressure import ImportedPressureBank
+    from anyloads.orcawave_spectrum import regular_realization
+
+    from anyfem.application.orcawave_pressure import prepare_prescribed_pressure
+
+    bank = ImportedPressureBank.from_dict(json.loads(history.source_payload_json))
+    return prepare_prescribed_pressure(
+        project, mesh, bank, regular_realization(bank, omega=1.0, height=2.0, phase=0.0),
+        times=(0.0, 0.25, 0.5, 1.0), surfaces=tuple(s.id for s in project.wet_surfaces), source_to_project=np.eye(4),
+        limits=dict(gap_m=1e-8, max_angle=0.01, coverage_tolerance=1e-6, convergence_tolerance=1e-5),
+        force_relative_limit=1e-6, moment_relative_limit=1e-6, force_absolute_limit=1e-8, moment_absolute_limit=1e-8)
+
+
+@pytest.mark.parametrize("long", [4.0001, 4.04, 4.079])
+def test_the_shorter_span_decides_although_the_other_is_nearly_as_long(long):
+    mesh = plate(4, 8)
+    for point in mesh.nodes.values():
+        point[1] *= long / 8.0
+    rim = edge_nodes(mesh, 0, 0, 4) + edge_nodes(mesh, 1, 0, long)
+    assert counts(across_of(mesh, [(rim, ALL)])) == [(4, 16)]
+
+
+def test_support_frames_all_at_once_are_the_same_bit_for_bit():
+    from anyfem.model import CoordinateSystem
+
+    rng = np.random.default_rng(3)
+    frames = [((0.0, 0.0, 0.0), (1.0, 2.0, 3.0), (1.0, 0.0, 0.0))]
+    frames += [tuple(rng.normal(size=(3, 3))) for _ in range(20)]
+    for origin, axis, reference in frames:
+        system = CoordinateSystem(name="c", kind="cylindrical", origin=origin, axis=axis, reference=reference)
+        along = system.origin + np.outer((0.0, 1.0, 4096.0, -4096.0, 1.0e6), system.axis)
+        near = system.origin + 10.0 ** rng.uniform(-13, -11, (100, 1)) * rng.normal(size=(100, 3))
+        points = np.concatenate((system.axis[None] * 4096.0, along, near, rng.normal(size=(200, 3)) * 100.0))
+        made = system.bases_at(points)
+        for point, basis in zip(points, made):
+            assert np.array_equal(basis, system.basis_at(point)), point
+
+
+def test_the_live_report_warns_for_the_displayed_case(monkeypatch):
+    from types import SimpleNamespace
+
+    from anyfem import solve_linear_static_many
+    from anyfem.ui import result_export
+
+    project = strip_project()
+    project.load_case("unloaded")
+    solution = solve_linear_static_many(project, target_size=0.3, load_cases=("unloaded", "default"))
+    rendered = []
+    monkeypatch.setattr(result_export, "_request_text_export",
+                        lambda app, path, dataset, source, render: rendered.append(render()))
+    for index in (0, 1):
+        app = SimpleNamespace(project=project, session=None, shape_index=index,
+                              current_shape=lambda: solution.shapes[app.shape_index])
+        result_export.request_report_export(app, "r.md", None, None, solution, make_context=None, html_error="")
+    assert "too coarse" not in rendered[0]
+    assert "- warning: " + solution.shapes[1].info["mesh_warning"] in rendered[1]
+
+
+def test_repeated_cases_on_the_same_elements_are_answered_quickly():
+    from types import SimpleNamespace
+
+    from anyfem.post.mesh_check import CaseWarnings
+
+    mesh = plate(200, 160, rows_at=(0, 8, 16, 24))
+    check = CaseWarnings(None, mesh)
+    check._check = MeshCheck(mesh)
+    loaded = set(mesh.shells)
+    first = check.elements(loaded)
+    assert "down to 8 elements" in first
+    copies = [set(loaded) for _ in range(5)]
+    start = time.perf_counter()
+    for i in range(500):
+        assert check.elements(copies[i % 5]) == first
+    assert time.perf_counter() - start < 0.5
+    assert check.elements(loaded - set(range(1, 200 * 24 + 1))) is None
+    # A series of load cases: the same elements under other values.
+    cases = [SimpleNamespace(pressure_loads={key: 1.0 + i for key in mesh.shells}) for i in range(5)]
+    assert check(cases[0]) == first
+    start = time.perf_counter()
+    for i in range(500):
+        assert check(cases[i % 5]) == first
+    assert time.perf_counter() - start < 1.0
+    dry = SimpleNamespace(pressure_loads={key: 0.0 for key in mesh.shells})
+    assert check(dry) is None and check(cases[0]) == first

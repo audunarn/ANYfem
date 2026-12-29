@@ -55,6 +55,8 @@ def request_report_export(app, path, job_id, dataset, solution, *, make_context,
     revision = getattr(app.session, "revision", None)
     document_hash = str(getattr(revision, "document_hash", ""))
     html = str(path).casefold().endswith((".html", ".htm"))
+    current = getattr(app, "current_shape", None)
+    displayed = current() if dataset is None and solution is not None and current is not None else None
 
     def render():
         from ..post.report import report_markdown, result_report_html, result_report_markdown
@@ -62,7 +64,7 @@ def request_report_export(app, path, job_id, dataset, solution, *, make_context,
         if dataset is None:
             if html:
                 raise ValueError(html_error)
-            return report_markdown(solution)
+            return report_markdown(solution, displayed=displayed)
         context = make_context(dataset, project=project, job=job,
                                current_document_hash=document_hash, stale=stale)
         formatter = result_report_html if html else result_report_markdown

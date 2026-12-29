@@ -634,6 +634,8 @@ class PreparedStaticEvaluator:
                     warning = mesh_warnings[index] = (
                         evaluator._pattern_warning(record) if native is None
                         else evaluator._mesh_check(native))
+                    if native is not None:
+                        builder.drop_pressure_notes(native)
                     if warning is not None and not told:
                         told = True
                         _report(progress, "warning: " + warning)

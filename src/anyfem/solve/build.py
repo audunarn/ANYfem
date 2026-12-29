@@ -13,6 +13,7 @@ import math
 import os
 import sys
 import types
+import weakref
 from dataclasses import dataclass, field, replace
 from itertools import islice, permutations
 import warnings
@@ -2282,8 +2283,8 @@ def _accumulate_wet_pressures(
                 envelope=_envelope_factor(case,load);nodal=nodal*envelope
             except ValueError as error:raise ProjectError(str(error)) from error
             if np.any(nodal):
-                _note_pressure(target,lambda:((history.binding_json,history.content_sha256,float(case.time)),
-                                              factor*load.scale*envelope))
+                _note_pressure(target,lambda:(history.binding_json,
+                                              (np.asarray(history.node_ids,dtype=np.int64),np.array(nodal,dtype=float))))
             for node_id,vector in zip(history.node_ids,nodal):
                 if node_id not in mesh.nodes:raise ProjectError('prescribed pressure node is absent from mesh')
                 _add_nodal(target,int(node_id),vector[:3],vector[3:])
@@ -2432,19 +2433,42 @@ def _accumulate_wave_surface(
         _add_nodal(target, int(node_id), vector[:3], vector[3:])
 
 
+# Notes for the coarse-mesh check, held beside the load cases and never on them: the
+# solver is asked exactly the same, and they count in no memory estimate or limit.
+_PRESSURE_NOTES: dict[int, dict] = {}
+
+
 def _note_pressure(target: SolverLoadCase, source: Any) -> None:
     """Remember a pressure assembled as nodal forces, for the coarse-mesh check only.
 
-    ``source()`` gives what is remembered: a prescribed history (binding, identity,
-    time) with its weight, or None with element ids and their pressures.  What cannot
-    be noted stays silent; noting never stops a solve.
+    ``source()`` gives what is remembered: a prescribed history's binding with its
+    node ids and nodal forces, or None with element ids and their pressures.  What
+    cannot be noted stays silent; noting never stops a solve.
     """
 
     try:
         key, amount = source()
-        vars(target).setdefault("_anyfem_pressures", {}).setdefault(key, []).append(amount)
+        noted = _PRESSURE_NOTES.get(id(target))
+        if noted is None:
+            weakref.finalize(target, _PRESSURE_NOTES.pop, id(target), None)
+            noted = _PRESSURE_NOTES[id(target)] = {}
+        noted.setdefault(key, []).append(amount)
     except Exception:
         pass
+
+
+def pressure_notes(target: Any) -> dict:
+    """What was noted while ``target`` was assembled."""
+
+    return _PRESSURE_NOTES.get(id(target), {})
+
+
+def drop_pressure_notes(target: Any) -> None:
+    """Free the notes of a load case that has been checked."""
+
+    noted = _PRESSURE_NOTES.get(id(target))
+    if noted is not None:
+        noted.clear()
 
 
 def _wet_pressure_values(

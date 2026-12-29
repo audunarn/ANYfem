@@ -140,22 +140,27 @@ def _phase(time, origin, step, count):
     return int(position) % count
 
 
-def _take_pressed(solver_case, previews):
+def _take_pressed(solver_case, mesh, previews):
     """The ids of the elements this source presses on; they replace its notes."""
 
     try:
-        return np.array(sorted(loaded_shells(solver_case, previews)), dtype=np.int64)
+        return np.array(sorted(loaded_shells(solver_case, mesh, previews)), dtype=np.int64)
     except Exception:  # noting what is pressed must never stop a preparation
         return np.empty(0, dtype=np.int64)
     finally:
-        vars(solver_case).pop("_anyfem_pressures", None)
+        builder.drop_pressure_notes(solver_case)
 
 
-def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory_limit=None):
+def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory_limit=None, pressed=None):
+    """``pressed`` receives what each source presses on, for the coarse-mesh check only.
+
+    It is kept out of the returned state and out of every memory estimate.
+    """
+
     from anyfesolver.control import cancellation_safe_point
     native = {}
     previews = {}
-    pressed = {}
+    taken = {}
     retained = _input_storage_bytes((owned.project, owned.mesh, owned.connections))
 
     def build(request):
@@ -164,8 +169,8 @@ def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory
         context.clear_case_caches()
         try:
             result = _resolve_record(owned.project, owned, context, _capture_request(request)).load_case
-            ids = pressed[id(result)] = _take_pressed(result, previews)
-            retained += _input_storage_bytes(result) + _input_storage_bytes(ids)
+            taken[id(result)] = _take_pressed(result, owned.mesh, previews)
+            retained += _input_storage_bytes(result)
             if memory_limit is not None and retained > memory_limit:
                 raise ProjectError("prepared response input library exceeds memory_limit_bytes")
             return result
@@ -244,14 +249,19 @@ def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory
         state["periodic"] = {"source": source, "times": times, "original_times": original_times, "time_indices": indices,
             "period": period, "step": step, "origin": origin, "phase_count": count,
             "phase_times": tuple(phase_times), "wet_names": tuple(names), "direct_reason": reason}
-    state["pressed"] = {name: pressed[id(case)] for name, case in native.items()}
-    state["pressed_baseline"] = () if native_baseline is None else pressed[id(native_baseline)]
+    if pressed is not None:
+        pressed.update({name: taken[id(case)] for name, case in native.items()})
+        if native_baseline is not None:
+            pressed[None] = taken[id(native_baseline)]
     state["pattern_names"] = tuple(native)
     state["pattern_build_count"] = len(native)
     return {"patterns": native, "baseline_load_case": native_baseline}, state
 
 
 class PreparedStaticResponseEvaluator(PreparedStaticEvaluator):
+    _pressed: Mapping = {}  # per source name (None: the baseline), the ids of the pressed elements
+    _last_pattern_warning = None  # (the sources of the last case, its warning)
+
     def _configure_prepared(self, state):
         self._response_state = state
         self._response_counts = {"periodic_pattern_samples": 0, "periodic_direct_samples": 0}
@@ -271,14 +281,17 @@ class PreparedStaticResponseEvaluator(PreparedStaticEvaluator):
             values = record.coefficients
             pairs = (values.items() if isinstance(values, Mapping)
                      else zip(self._response_state["pattern_names"], values))
-            state = self._response_state
-            loaded = set(state["pressed_baseline"])
-            for name, value in pairs:
-                if value:
-                    loaded.update(state["pressed"].get(name, ()))
+            names = (None, *(name for name, value in pairs if value))
+            if self._last_pattern_warning is not None and self._last_pattern_warning[0] == names:
+                return self._last_pattern_warning[1]
+            loaded = set()
+            for name in names:
+                loaded.update(np.asarray(self._pressed.get(name, ()), dtype=np.int64).tolist())
         except Exception:  # the solver refuses bad coefficients itself
             return None
-        return self._mesh_check.elements(loaded)
+        warning = self._mesh_check.elements(loaded)
+        self._last_pattern_warning = (names, warning)
+        return warning
 
     def diagnostics(self):
         result = super().diagnostics()
@@ -352,7 +365,11 @@ def prepare_linear_static_response_evaluator(project=None, *, patterns: Mapping[
         raise ValueError("periodic source already defines its full canonical load; supply its baseline within the source")
     resources = kwargs.get("resource_config")
     memory_limit = None if resources is None else resources.memory_limit_bytes
+    pressed = {}
     def prepare(owned, context, token):
-        return _prepare_sources(owned, context, token, patterns, baseline_load_case, periodic_source, memory_limit)
-    return _prepare_linear_static_evaluator(project, _factory_name="prepare_static_response_evaluator",
+        return _prepare_sources(owned, context, token, patterns, baseline_load_case, periodic_source, memory_limit,
+                                pressed)
+    evaluator = _prepare_linear_static_evaluator(project, _factory_name="prepare_static_response_evaluator",
         _prepare_application=prepare, _adapter_type=PreparedStaticResponseEvaluator, **kwargs)
+    evaluator._pressed = pressed
+    return evaluator

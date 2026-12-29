@@ -16,7 +16,7 @@ their longest edge) it walks both ways in both directions, to a line that carrie
 plate: a beam along the cell sides, another plate, a fold, a support across the plate.
 A walk is given up at a warped, strongly skewed or curved cell, at a cell a beam
 crosses other than along its sides, at an unpaired triangle, and where the walking
-direction bends.  The shorter of the two spans decides, and of two nearly equal
+direction bends.  The shorter of the two spans decides, and of two equally long
 spans the one with more elements; if a direction that was given up could be the
 shorter one, nothing is claimed.
 
@@ -43,7 +43,8 @@ _FOLD = 60.0 - 1e-6  # degrees: always a fold (a hexagonal tube of one element a
 _OVERLAP = 150.0  # degrees: beyond this the two sides lie on each other, which is no corner
 _HELD = 0.9  # of the direction across the plate that a support must hold
 _ACROSS = np.cos(np.radians(45.0))
-_EQUAL = 1.02  # spans within this ratio count as equally long
+_EQUAL = 1.0 + 1e-6  # spans within this ratio count as equally long
+_LONGER = 1.02  # a direction given up is not the shorter one only when walked this much further
 
 # How a walk goes on from one side of a cell, or how it ended.
 _STEP, _CARRY, _FREE, _UNKNOWN, _BENT = range(5)
@@ -129,34 +130,68 @@ def warning_text(across: int, needed: int, element: int) -> str:
     )
 
 
-def loaded_shells(solver_case: Any, previews: dict[str, tuple[int, ...]] | None = None) -> set[int]:
+def loaded_shells(solver_case: Any, mesh: Any = None,
+                  previews: dict[str, tuple[int, ...]] | None = None) -> set[int]:
     """The elements a solver load case presses on.
 
     ``pressure_loads`` with a non-zero value, and the elements of the pressures the
-    builder assembled as nodal forces and noted (``build._note_pressure``) whose
-    weights do not cancel.  ``previews`` keeps what was read from the bindings of
-    prescribed histories, so a series reads each of them once.
+    builder assembled as nodal forces and noted (``build._note_pressure``) that do
+    not cancel.  The prescribed ones are found on ``mesh``; ``previews`` keeps what
+    was read from their bindings, so a series reads each of them once.
     """
 
-    loaded = {int(key) for key, value in (getattr(solver_case, "pressure_loads", None) or {}).items()
-              if np.any(np.asarray(value))}
-    noted = getattr(solver_case, "_anyfem_pressures", None) or {}
-    waves = [pair for source, pairs in noted.items() if source is None for pair in pairs]
+    from ..solve.build import pressure_notes
+
+    loaded = _nonzero(getattr(solver_case, "pressure_loads", None) or {})
+    noted = pressure_notes(solver_case)
+    waves = noted.get(None, ())
     if waves:
         ids, at = np.unique(np.concatenate([ids for ids, _ in waves]), return_inverse=True)
         loaded.update(ids[_remains(at, np.concatenate([values for _, values in waves]), len(ids))].tolist())
-    previews = {} if previews is None else previews
-    for source, weights in noted.items():
-        if source is None or not _remains(np.zeros(len(weights), dtype=np.int64), np.array(weights), 1)[0]:
-            continue
-        binding = source[0]
+    prescribed = {binding: parts for binding, parts in noted.items() if binding is not None}
+    if prescribed and mesh is not None:
+        loaded.update(_prescribed(prescribed, mesh, {} if previews is None else previews))
+    return loaded
+
+
+def _nonzero(loads: Any) -> set[int]:
+    """The keys with a value that is not zero."""
+
+    try:
+        values = np.fromiter(loads.values(), dtype=float, count=len(loads))
+        return set(np.fromiter(loads, dtype=np.int64, count=len(loads))[values != 0.0].tolist())
+    except (TypeError, ValueError):  # values that are not plain numbers
+        return {int(key) for key, value in loads.items() if np.any(np.asarray(value))}
+
+
+def _prescribed(noted: dict, mesh: Any, previews: dict) -> set[int]:
+    """The elements the bindings name whose corners all keep a force from the prescribed pressures.
+
+    Only these contributions are summed, so other loads cannot bring back a
+    cancelled pressure; histories that give equal and opposite forces cancel.
+    """
+
+    named: set[int] = set()
+    for binding in noted:
         if binding not in previews:
             try:
                 previews[binding] = tuple(map(int, json.loads(binding).get("preview_element_ids") or ()))
             except (AttributeError, TypeError, ValueError):  # it does not say where it presses
                 previews[binding] = ()
-        loaded.update(previews[binding])
-    return loaded
+        named.update(previews[binding])
+    if not named:
+        return named
+    parts = [part for some in noted.values() for part in some]
+    nodes, at = np.unique(np.concatenate([ids for ids, _ in parts]), return_inverse=True)
+    vectors = np.concatenate([values for _, values in parts])
+    net = np.zeros((len(nodes), vectors.shape[1]))
+    np.add.at(net, at, vectors)
+    largest = np.zeros(len(nodes))
+    np.maximum.at(largest, at, np.linalg.norm(vectors, axis=1))
+    kept = set(nodes[np.linalg.norm(net, axis=1) > 1e-9 * largest].tolist())
+    shells = mesh.shells
+    return {key for key in named
+            if key in shells and kept.issuperset(shells[key][:3 if len(shells[key]) in (3, 6) else 4])}
 
 
 def _remains(at: np.ndarray, values: np.ndarray, count: int) -> np.ndarray:
@@ -186,28 +221,53 @@ class CaseWarnings:
         self._check: MeshCheck | None = None
         self.worst: tuple[float, str] | None = None  # over all cases asked for
         self.previews: dict[str, tuple[int, ...]] = {}
+        self._last: tuple[frozenset[int], str | None] = (frozenset(), None)
+        self._plain: tuple[Any, frozenset[int]] | None = None  # element pressure keys, all loaded
 
     def __call__(self, solver_case: Any) -> str | None:
-        return self._tell(lambda: loaded_shells(solver_case, self.previews))
+        return self._tell(lambda: self._pressed(solver_case))
+
+    def _pressed(self, solver_case: Any) -> Any:
+        """:func:`loaded_shells`, without reading the same element pressures again."""
+
+        from ..solve.build import pressure_notes
+
+        loads = getattr(solver_case, "pressure_loads", None) or {}
+        noted = pressure_notes(solver_case)
+        if self._plain is not None and not noted and loads.keys() == self._plain[0]:
+            try:
+                if all(loads.values()):
+                    return self._plain[1]
+            except (TypeError, ValueError):  # values that are not plain numbers
+                pass
+        loaded = loaded_shells(solver_case, self.mesh, self.previews)
+        if loads and not noted and len(loaded) == len(loads):
+            loaded = frozenset(loaded)
+            self._plain = (dict.fromkeys(loads).keys(), loaded)
+        return loaded
 
     def elements(self, loaded: Iterable[int]) -> str | None:
         """The warning for a pressure on these elements."""
 
-        return self._tell(lambda: set(loaded))
+        return self._tell(lambda: loaded if isinstance(loaded, (set, frozenset)) else set(loaded))
 
     def _tell(self, pressed: Any) -> str | None:
         try:
             loaded = pressed()
             if not loaded:
                 return None
+            if loaded is self._last[0] or loaded == self._last[0]:  # a series presses on the same elements case after case
+                return self._last[1]
             if self._check is None:
                 from ..solve.build import support_directions
 
                 self._check = MeshCheck(self.mesh, support_directions(self.project, self.mesh))
             found = self._check.worst(loaded)
+            text = None if found is None else warning_text(*found[1:])
+            self._last = (frozenset(loaded), text)
             if found is None:
                 return None
-            ratio, text = found[0], warning_text(*found[1:])
+            ratio = found[0]
         except Exception as exc:
             ratio, text = np.inf, (
                 f"the mesh could not be checked for local plate bending stress ({type(exc).__name__}: {exc})")
@@ -536,7 +596,7 @@ def _strips(points, cells, need, odd, under, held):
     span = (end[:, :2] == _CARRY) & (end[:, 2:] == _CARRY)
     settled = span | (end[:, :2] == _FREE) | (end[:, 2:] == _FREE)
     # A direction that was given up may be the shorter one, unless it was already walked further.
-    usable = span & (settled | (width > _EQUAL * width[:, ::-1]))[:, ::-1]
+    usable = span & (settled | (width > _LONGER * width[:, ::-1]))[:, ::-1]
     rank = np.where(usable, width, np.inf)
     equal = usable.all(axis=1) & (width.max(axis=1) <= _EQUAL * width.min(axis=1))
     pick = np.where(equal, np.argmax(across, axis=1), np.argmin(rank, axis=1))

@@ -314,6 +314,7 @@ def iter_linear_static_batches(
                                      "load construction")
                 labels[index] = record.load_case.name
                 mesh_warnings[index] = mesh_check(record.load_case)
+                builder.drop_pressure_notes(record.load_case)
                 if mesh_warnings[index] is not None and not told:
                     told = True
                     try:

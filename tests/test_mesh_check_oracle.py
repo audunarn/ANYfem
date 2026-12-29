@@ -12,9 +12,11 @@ import pytest
 
 from anymesher.mesh import Coupling, Mesh
 
-from anyfem.post.mesh_check import NEEDED, MeshCheck
+from anyfem.post.mesh_check import MeshCheck
 
 DAMAGES = ("warped", "shifted", "tied", "duplicate", "point")
+# The measured limits, written out here: the elements needed, by the number of nodes.
+NEEDS = {3: 16, 4: 16, 6: 8, 8: 6}
 
 
 class Deck:
@@ -63,8 +65,8 @@ class Deck:
         if not spans:
             return None
         spans.sort()
-        nearly = [count for width, count in spans if width <= 1.02 * spans[0][0]]
-        return max(nearly), NEEDED[self.nodes]
+        nearly = [count for width, count in spans if width <= (1.0 + 1e-6) * spans[0][0]]
+        return max(nearly), NEEDS[self.nodes]
 
     def damage(self, kind):
         rng, (nx, ny) = self.rng, self.shape
