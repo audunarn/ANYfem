@@ -1065,7 +1065,9 @@ class ResultsTask(QWidget):
         self._sync_frame_interval(count)
         self.frame.setMaximum(max(0,count-1))
         self._set_frame_index(self.app.shape_index)
-        if solution is not None and not getattr(self,"_inspection_active",False):self.report.setPlainText(_solution_report(solution))
+        if solution is not None and not getattr(self,"_inspection_active",False):
+            warning=(getattr(solution,"info",None) or {}).get("mesh_warning")
+            self.report.setPlainText(_solution_report(solution)+(f"\nwarning: {warning}" if warning else ""))
         elif dataset is not None and not getattr(self,"_inspection_active",False):
             job=self.app.project.jobs.get(self.app.active_job_id)
             state="stale" if job is not None and self.app._job_is_stale(job) else "current"

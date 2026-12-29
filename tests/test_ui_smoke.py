@@ -1392,17 +1392,20 @@ def test_animating_a_transient_walks_every_step(app, root):
 
 @pytest.mark.parametrize("saved", [False, True])
 def test_the_results_summary_tells_the_mesh_warning(app, root, monkeypatch, saved):
+    from types import SimpleNamespace
+
+    from anyfem import solve_linear_static
+
     solvable_plate(app)
-    run_analysis(app, root, "Linear static")
     results = app.panels["Results"]
     if saved:
-        dataset = app.result_datasets[app.active_job_id]
-        original = type(dataset).metadata
-        monkeypatch.setattr(type(dataset), "metadata", lambda self, name, *rest: (
-            {**original(self, name, *rest), "mesh_warning": "coarse here"} if name == "summary"
-            else original(self, name, *rest)))
-        app.solution = None
+        monkeypatch.setitem(app.result_datasets, app.active_job_id, SimpleNamespace(
+            field_keys=("displacement",), frames=(), identity={},
+            metadata=lambda name: {"text": "saved", "mesh_warning": "coarse here"}))
+        for name in ("prepare_result_dataset", "_refresh_quantities", "_update_frame_details"):
+            monkeypatch.setattr(app if name.startswith("prep") else results, name, lambda *_: None)
     else:
+        app.solution = solve_linear_static(app.project, mesh=app.mesh)
         app.solution.info["mesh_warning"] = "coarse here"
     results.refresh()
     assert results._summary.cget("text").count("warning: coarse here") == 1

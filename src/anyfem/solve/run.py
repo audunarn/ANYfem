@@ -233,7 +233,7 @@ def solve_linear_static(
             **solver_options,
         )
     if not inertia_relief:
-        info = {**info, **_coarse_mesh_info(progress, built, (built.load_case,))}
+        info = {**info, **_coarse_mesh_info(progress, built, (built.load_case,), cancellation_token)}
     return LinearSolution(
         displacements=displacements, built=built, info=info,
         label="static (inertia relief)" if inertia_relief else "static"
@@ -369,7 +369,7 @@ def solve_linear_static_many(
             **solver_options,
         )
     if not inertia_relief:
-        info = {**info, **_coarse_mesh_info(progress, built, solver_cases)}
+        info = {**info, **_coarse_mesh_info(progress, built, solver_cases, cancellation_token)}
     shapes = []
     case_results = info.get("case_results", ()) if constraint_mode == "nullspace" or inertia_relief else ()
     if inertia_relief:
@@ -486,11 +486,14 @@ def _report_inertia_relief(progress: Progress, summaries: Sequence[Mapping[str, 
             f"{max(d['elastic_backward_error'] for d in diagnostics):.3e}")
 
 
-def _coarse_mesh_info(progress: Progress, built: BuiltModel, cases: Sequence[Any]) -> Dict[str, Any]:
+def _coarse_mesh_info(progress: Progress, built: BuiltModel, cases: Sequence[Any],
+                      cancellation_token: Optional["CancellationToken"] = None) -> Dict[str, Any]:
     """The one warning of a solve about too few elements under pressure; changes no number.
 
     It is about the worst load case, and names it where there are several.
     """
+
+    from anyfesolver.control import cancellation_safe_point
 
     from ..post.mesh_check import CaseWarnings
 
@@ -500,6 +503,7 @@ def _coarse_mesh_info(progress: Progress, built: BuiltModel, cases: Sequence[Any
         check(case)
         if check.worst is not before and len(cases) > 1:
             named = f"load case {case.name}: "
+    cancellation_safe_point(cancellation_token, "static.mesh_check")
     if check.worst is None:
         return {}
     text = named + check.worst[1]

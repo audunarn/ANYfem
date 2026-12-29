@@ -39,7 +39,7 @@ import numpy as np
 
 from ..model.attributes import LoadCase
 from ..model.project import Project, ProjectError
-from ..post.mesh_check import CaseWarnings
+from ..post.mesh_check import CaseWarnings, first_warning
 from . import build as builder
 from .static_batch import (
     StaticLoadRequest,
@@ -605,7 +605,6 @@ class PreparedStaticEvaluator:
         told = False
 
         def records():
-            nonlocal told
             source = None
             index = 0
             try:
@@ -631,12 +630,9 @@ class PreparedStaticEvaluator:
                     evaluator._prepared_cases += 1
                     if native is None:
                         native = getattr(record, "canonical_load_case", None)
-                    warning = mesh_warnings[index] = (
+                    mesh_warnings[index] = (
                         evaluator._pattern_warning(record) if native is None
                         else evaluator._mesh_check(native))
-                    if warning is not None and not told:
-                        told = True
-                        _report(progress, f"warning: load case {labels[index]}: {warning}")
                     index += 1
                     yield record
             finally:
@@ -663,10 +659,13 @@ class PreparedStaticEvaluator:
             self._active.append(active)
             for block in iterator:
                 block_labels = tuple(labels.pop(index) for index in block.input_indices)
+                block_warnings = tuple(mesh_warnings.pop(index, None) for index in block.input_indices)
+                if not told and any(block_warnings):
+                    told = True
+                    _report(progress, first_warning(block_labels, block_warnings))
                 yield PreparedStaticBlock(
                     block, self._connections, block_labels, self._node_dofs,
-                    self._provenance,
-                    tuple(mesh_warnings.pop(index, None) for index in block.input_indices),
+                    self._provenance, block_warnings,
                 )
         finally:
             if iterator is not None:

@@ -4625,9 +4625,6 @@ def _solution_report(solution) -> str:
         "",
         solution.summary(),
     ]
-    warning = (getattr(solution, "info", None) or {}).get("mesh_warning")
-    if warning:
-        lines.append(f"warning: {warning}")
 
     shapes = getattr(solution, "shapes", None)
     if shapes:

@@ -307,14 +307,14 @@ def test_a_batch_has_one_warning_that_names_its_worst_case_and_is_saved():
     # The same whichever case is looked at, and wherever the result is told or saved.
     assert [shape.info["mesh_warning"] for shape in batch.shapes] == [warning] * 3
     assert report_markdown(batch).count("- warning: " + warning) == 1
-    assert _solution_report(batch).count("warning: " + warning) == 1
+    assert "warning" not in _solution_report(batch)  # it follows the progress log, which has told it
     assert result_artifact_payload(batch).summary["mesh_warning"] == warning
     single = solve_linear_static(project, target_size=0.3)
     assert single.info["mesh_warning"].startswith("The mesh is too coarse")
     assert result_artifact_payload(single).summary["mesh_warning"] == single.info["mesh_warning"]
     quiet = solve_linear_static(project, target_size=0.3, load_case="point")
     assert "mesh_warning" not in result_artifact_payload(quiet).summary
-    assert "warning" not in report_markdown(quiet) and "warning" not in _solution_report(quiet)
+    assert "warning" not in report_markdown(quiet)
 
 
 def test_the_worst_case_of_a_batch_is_the_one_with_fewest_elements():
@@ -1206,14 +1206,14 @@ def test_nothing_is_said_near_a_beam_that_lies_across_the_elements(nodes):
     # All it can pass over and its surroundings, but not the rest of the deck.
     assert {key for key in before if _starts(mesh, 1, [key]) == {6} and _starts(mesh, 0, [key]) <= {2, 3, 4, 5}} <= silent
     assert set(range(12, 30)) <= _starts(mesh, 1, found) and max(_starts(mesh, 1, silent)) <= 9
-    # A pillar is left out only where it stands, and a beam that is not fastened nowhere.
+    # A pillar is left out only at the nodes it is fastened to, and a beam that is not fastened nowhere.
     mesh.beams[90000] = (ends[0], _tie(mesh, (2, 6.9, 5.0)))
-    assert _starts(mesh, 1, set(before) - set(across_of(mesh))) == {6}
+    assert _starts(mesh, 1, set(before) - set(across_of(mesh))) == {5, 6, 7}
     mesh.beams[90000] = tuple(_tie(mesh, (x, 6.5, 0.3)) for x in (2, 6))
     assert across_of(mesh) == before
 
 
-def test_a_pillar_between_two_decks_silences_only_where_it_stands():
+def test_a_pillar_between_two_decks_silences_the_cells_it_stands_on():
     mesh = plate(4, 12, beams_at=(0, 2, 4))
     size, deck = max(mesh.nodes), dict(mesh.quads)
     mesh.nodes.update({key + size: point + (0, 0, 6.0) for key, point in list(mesh.nodes.items())})
@@ -1222,7 +1222,9 @@ def test_a_pillar_between_two_decks_silences_only_where_it_stands():
     before = across_of(mesh)
     inside = next(n for n in edge_nodes(mesh, 0, 1) if mesh.nodes[n][1] == 6)
     mesh.beams[90000] = (inside, inside + size)
-    assert before == across_of(mesh) and len(before) == 2 * len(deck)
+    assert len(before) == 2 * len(deck)
+    around = {key for key, nodes in mesh.quads.items() if {inside, inside + size} & set(nodes)}
+    assert len(around) == 8 and set(before) - set(across_of(mesh)) == around
 
 
 def test_the_way_of_a_beam_is_not_taken_from_unweighted_ties():
@@ -1282,3 +1284,51 @@ def test_a_small_fine_patch_does_not_slow_the_check_of_distant_beams():
     start = time.perf_counter()
     MeshCheck(mesh)
     assert time.perf_counter() - start < 1.0  # 0.1 s measured
+
+
+# ----------------------------------------------------------------------
+# Fourteenth review.
+
+
+def test_a_solve_cancelled_during_the_check_returns_no_result(monkeypatch):
+    from anyfesolver import CancellationToken, SolveCancelled
+
+    from anyfem import solve_linear_static, solve_linear_static_many
+    from anyfem.post import mesh_check
+
+    for solve in (solve_linear_static, solve_linear_static_many):
+        token = CancellationToken()
+        with monkeypatch.context() as patch:
+            patch.setattr(mesh_check.CaseWarnings, "__call__", lambda self, case: token.cancel())
+            with pytest.raises(SolveCancelled):
+                solve(strip_project(), target_size=0.3, cancellation_token=token)
+
+
+def test_a_request_changed_while_the_warning_is_told_was_already_solved():
+    from anyfem.solve import PatternLoadRequest, prepare_linear_static_response_evaluator
+
+    values = {"q": 1.0, "n": 0.0}
+    with prepare_linear_static_response_evaluator(
+            strip_project(), target_size=0.3, patterns={"q": "default", "n": "point"}) as evaluator:
+        first, = evaluator.iter_batches([PatternLoadRequest("a", dict(values))])
+        again, = evaluator.iter_batches(
+            [PatternLoadRequest("a", values)],
+            progress=lambda text: values.update(q=0.0) if text.startswith("warning:") else None)
+    assert values["q"] == 0.0 and first.mesh_warnings == again.mesh_warnings != (None,)
+    assert np.array_equal(first.block.displacements, again.block.displacements)
+
+
+def test_the_check_keeps_one_number_of_the_wet_pressures():
+    from anyfem.model import WetPressure, WetSurface
+    from anyfem.solve import build
+
+    project = strip_project(0.0)
+    mesh = project.generate_mesh(target_size=0.3)
+    for face in project.geometry.faces:
+        project.add_wet_surface(WetSurface(ref=project.face(face)))
+    case = project.load_case("wet")
+    case.wet_pressures += [WetPressure(value=-7.0), WetPressure(value=3.0)]
+    sizes = []
+    build._wet_pressure_accumulation(project, mesh, case, limit=None, _load_context=None, sizes=sizes)
+    assert sizes == [7.0, 3.0]
+    assert build.pressure_notes(build._build_load_case(project, mesh, case)) == {build.LARGEST: [7.0]}

@@ -1935,7 +1935,7 @@ def _wet_pressure_accumulation(
     """Element id -> (pressure, centroid, normal, shared) for a case's wet
     pressures; ``shared`` marks geometry held by a prepared context's cache
     (read-only). The arithmetic and accumulation order of wet_element_pressures.
-    ``sizes`` receives the pressures of each load, for the coarse-mesh check only."""
+    ``sizes`` receives the largest pressure of each load, for the coarse-mesh check only."""
 
     if not project.wet_surfaces:
         raise ProjectError(
@@ -2042,7 +2042,7 @@ def _wet_pressure_accumulation(
                     case, load, element_ids, by_face, pick, sampled
                 )
                 if sizes is not None:
-                    sizes.append(magnitude)
+                    sizes.append(_largest(magnitude))
                 _load_context.require_unchanged("wet pressure evaluation")
                 # M31c: decided after the pressure source ran (it may run caller code);
                 # from here to the end of the loop only this module's code and, when
@@ -2103,7 +2103,7 @@ def _wet_pressure_accumulation(
                 case, load, element_ids, by_face, pick, centroids
             )
             if sizes is not None:
-                sizes.append(magnitude)
+                sizes.append(_largest(magnitude))
             if _load_context is not None:
                 _load_context.require_unchanged("wet pressure evaluation")
             for element_id, value in zip(element_ids[pick], magnitude):
@@ -2328,8 +2328,7 @@ def _accumulate_wet_pressures(
         surface_mode="skip", sizes=(sizes := []),
     )
     if sizes and (len(sizes) > 1 or target.pressure_loads):
-        _note_pressure(target, lambda: (LARGEST, abs(factor) * max(
-            float(np.abs(np.asarray(some, dtype=float)).max(initial=0.0)) for some in sizes)))
+        _note_pressure(target, lambda: (LARGEST, abs(factor) * max(sizes)))
     for key in sorted(accumulated):
         target.pressure_loads[key] = (
             target.pressure_loads.get(key, 0.0)
@@ -2490,7 +2489,7 @@ def _accumulate_wave_surface(
         raise ProjectError(str(error)) from error
     weight = factor * scale * load.scale
     _note_pressure(target, lambda: (None, (
-        np.asarray(made.history.element_ids),
+        made.history.element_ids,  # shared by all frames
         weight * np.where(np.asarray(frame.state) > 0, frame.mean_pressure, 0.0))))
     for node_id in sorted(frame.nodal):
         vector = weight * frame.nodal[node_id]           # full 6-DOF consistent vector: forces AND direct moments
@@ -2522,6 +2521,15 @@ def _note_pressure(target: SolverLoadCase, source: Any) -> None:
         noted.setdefault(key, []).append(amount)
     except Exception:
         pass
+
+
+def _largest(values: Any) -> float:
+    """The largest of some pressures, whatever their sign; 0 when they are not plain numbers."""
+
+    try:
+        return float(np.abs(np.asarray(values, dtype=float)).max(initial=0.0))
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def pressure_notes(target: Any) -> dict:

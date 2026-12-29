@@ -133,6 +133,12 @@ def warning_text(across: int, needed: int, element: int) -> str:
     )
 
 
+def first_warning(labels: Iterable[str], warnings: Iterable[str | None]) -> str:
+    """The line for the progress log about the first case of a block that has a warning."""
+
+    return next(f"warning: load case {label}: {text}" for label, text in zip(labels, warnings) if text)
+
+
 def loaded_shells(solver_case: Any) -> set[int]:
     """The elements a solver load case presses on.
 
@@ -152,7 +158,7 @@ def loaded_shells(solver_case: Any) -> set[int]:
                       _ROUNDING * max(noted.get(LARGEST, ()), default=0.0))
     waves = noted.get(None, ())
     if waves:
-        ids, at = np.unique(np.concatenate([ids for ids, _ in waves]), return_inverse=True)
+        ids, at = np.unique(np.concatenate([np.asarray(ids, dtype=np.int64) for ids, _ in waves]), return_inverse=True)
         loaded.update(ids[_remains(at, np.concatenate([values for _, values in waves]), len(ids))].tolist())
     return loaded
 
@@ -249,8 +255,8 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
     """Keys of the shell sides a beam runs along, and the shells a beam crosses elsewhere.
 
     A beam runs along sides when both its ends, and every node of it that sits on a
-    shell corner, follow shell sides.  Any other beam holds the plating only where it is
-    fastened: it crosses the shells it lies in or is fastened to by more than one node.
+    shell corner, follow shell sides.  Any other beam, a pillar for instance, holds the
+    plating only where it is fastened: it crosses the shells there.
     One that lies along the plating with both ends fastened to it crosses every shell in
     the ball around the plate nodes it is fastened to; its way there is not followed.
     """
@@ -320,7 +326,7 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
                   @ member(node[stray], owner[position[stray]], (size, len(beams)))).tocoo()
         normal = _normal(points[corners[shared.row]])
         lies = np.abs(np.einsum("ij,ij->i", normal, direction[shared.col])) <= _ACROSS
-        crossed[shared.row[(shared.data >= 2) | lies]] = True
+        crossed[shared.row] = True
 
         held_at = np.bincount(position, minlength=len(along)) > 0
         along_plating = ~runs & held_at[first] & held_at[last]
