@@ -273,6 +273,7 @@ class PreparedStaticResponseEvaluator(PreparedStaticEvaluator):
         try:
             super().close()
         finally:
+            self._pressed, self._last_pattern_warning = {}, None
             if hasattr(self, "_response_state"):
                 self._response_state = {**self._response_state, "periodic": None}
 

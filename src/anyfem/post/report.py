@@ -52,8 +52,8 @@ def report_markdown(
 ) -> str:
     """A Markdown summary of one result.
 
-    ``displayed`` is the case on screen, whose coarse-mesh warning is told under
-    its name; without one it is the first.
+    The coarse-mesh warning is told, under its name, for the case of the tables and
+    for ``displayed``, the case on screen.
     """
 
     built = solution.built
@@ -78,10 +78,10 @@ def report_markdown(
         lines.append(f"- load case: {built.load_case.name}")
     if project.imperfections:
         lines.append(f"- imperfections: {len(project.imperfections)}")
-    warned = shape if displayed is None else displayed
-    warning = (getattr(warned, "info", None) or {}).get("mesh_warning")
-    if warning:
-        lines.append(f"- warning for {getattr(warned, 'label', 'result')}: {warning}")
+    for item in (shape,) if displayed is None or displayed is shape else (shape, displayed):
+        warning = (getattr(item, "info", None) or {}).get("mesh_warning")
+        if warning:
+            lines.append(f"- warning for {getattr(item, 'label', 'result')}: {warning}")
 
     lines += ["", "## Summary", "", solution.summary()]
 

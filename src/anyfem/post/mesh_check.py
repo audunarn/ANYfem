@@ -53,8 +53,8 @@ _STEP, _CARRY, _FREE, _UNKNOWN, _BENT = range(5)
 class MeshCheck:
     """The strips of one mesh with one set of supports; ask it per load case.
 
-    ``supports`` holds, per entry, node ids and the global unit directions (one
-    per row) in which those nodes cannot move.
+    ``supports`` holds, per place that is held, node ids and the global unit
+    directions (one per row, or such rows per node) in which those nodes cannot move.
     """
 
     def __init__(self, mesh: Any, supports: Sequence[tuple[Iterable[int], Any]] = ()) -> None:
@@ -140,14 +140,11 @@ def loaded_shells(solver_case: Any, mesh: Any = None,
     was read from their bindings, so a series reads each of them once.
     """
 
-    from ..solve.build import CANCELLED, pressure_notes
+    from ..solve.build import LARGEST, pressure_notes
 
-    loads = getattr(solver_case, "pressure_loads", None) or {}
-    loaded = _nonzero(loads)
     noted = dict(pressure_notes(solver_case))
-    for sizes in noted.pop(CANCELLED, ()):
-        loaded.difference_update(
-            [key for key, size in sizes.items() if key in loaded and abs(loads[key]) <= 1e-9 * size])
+    loaded = _nonzero(getattr(solver_case, "pressure_loads", None) or {},
+                      _ROUNDING * max(noted.pop(LARGEST, ()), default=0.0))
     waves = noted.get(None, ())
     if waves:
         ids, at = np.unique(np.concatenate([ids for ids, _ in waves]), return_inverse=True)
@@ -158,12 +155,15 @@ def loaded_shells(solver_case: Any, mesh: Any = None,
     return loaded
 
 
-def _nonzero(loads: Any) -> set[int]:
-    """The keys with a value that is not zero."""
+_ROUNDING = 1e-12  # of the largest pressure that was added: what cancelled pressures can leave
+
+
+def _nonzero(loads: Any, rounding: float = 0.0) -> set[int]:
+    """The keys with a value that is not zero, nor the rounding of a sum."""
 
     try:
         values = np.fromiter(loads.values(), dtype=float, count=len(loads))
-        return set(np.fromiter(loads, dtype=np.int64, count=len(loads))[values != 0.0].tolist())
+        return set(np.fromiter(loads, dtype=np.int64, count=len(loads))[np.abs(values) > rounding].tolist())
     except (TypeError, ValueError):  # values that are not plain numbers
         return {int(key) for key, value in loads.items() if np.any(np.asarray(value))}
 
@@ -234,18 +234,20 @@ class CaseWarnings:
     def _pressed(self, solver_case: Any) -> Any:
         """:func:`loaded_shells`, without reading the same element pressures again."""
 
-        from ..solve.build import pressure_notes
+        from ..solve.build import LARGEST, pressure_notes
 
         loads = getattr(solver_case, "pressure_loads", None) or {}
         noted = pressure_notes(solver_case)
-        if self._plain is not None and not noted and loads.keys() == self._plain[0]:
+        plain = noted.keys() <= {LARGEST}
+        if self._plain is not None and plain and loads.keys() == self._plain[0]:
+            largest = max(noted.get(LARGEST, ()), default=0.0)
             try:
-                if all(loads.values()):
+                if (min(map(abs, loads.values())) > _ROUNDING * largest) if largest else all(loads.values()):
                     return self._plain[1]
             except (TypeError, ValueError):  # values that are not plain numbers
                 pass
         loaded = loaded_shells(solver_case, self.mesh, self.previews)
-        if loads and not noted and len(loaded) == len(loads):
+        if loads and plain and len(loaded) == len(loads):
             loaded = frozenset(loaded)
             self._plain = (dict.fromkeys(loads).keys(), loaded)
         return loaded
@@ -359,46 +361,86 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes):
 
 
 class _Held:
-    """What the supports hold: per node, and per side of a quadratic shell its middle nodes."""
+    """What the supports hold: per node, and per side of a shell within one support."""
 
     def __init__(self, supports: Sequence[tuple[Iterable[int], Any]], node_ids: np.ndarray,
                  middles: tuple[np.ndarray, np.ndarray]) -> None:
-        self.size = len(node_ids)
-        self.keys, self.middle = middles
-        total = np.zeros((self.size, 3, 3))
-        if len(supports):
-            nodes = [np.fromiter(nodes, dtype=np.int64) for nodes, _ in supports]
-            rows = [np.asarray(directions, dtype=float).reshape(-1, 3) for _, directions in supports]
-            entry = np.repeat(np.arange(len(nodes)), [len(some) for some in nodes])
-            nodes = np.concatenate(nodes)
-            known = np.isin(nodes, node_ids)
-            np.add.at(total, np.searchsorted(node_ids, nodes[known]),
-                      np.array([some.T @ some for some in rows])[entry[known]])
-        # Supports along global axes are already projectors once clipped; only others need the eigenvectors.
-        diagonal = np.einsum("nii->ni", total)
-        mixed = np.abs(total).sum(axis=(1, 2)) - np.abs(diagonal).sum(axis=1) > 0.0
-        diagonal[~mixed] = diagonal[~mixed] > 0.0
-        some = np.flatnonzero(mixed)
-        if len(some):
-            values, vectors = np.linalg.eigh(total[some])
-            keep = vectors * (values > 1e-9)[:, None, :]
-            total[some] = keep @ np.swapaxes(keep, 1, 2)
-        self.projector = total  # on the translations fixed at each node
+        self.size, self.groups = len(node_ids), max(len(supports), 1)
+        self.sides, self.middle = middles
+        self.keys = np.empty(0, dtype=np.int64)  # node * groups + support, sorted
+        self.held = np.zeros((0, 3, 3))  # on the translations that support fixes there
+        self.projector = np.zeros((self.size, 3, 3))  # on those that all supports fix at each node
+        if not len(supports):
+            return
+        nodes = [np.fromiter(nodes, dtype=np.int64) for nodes, _ in supports]
+        many = [len(some) for some in nodes]
+        group = np.repeat(np.arange(len(nodes)), many)
+        nodes = np.concatenate(nodes)
+        rows = [np.asarray(directions, dtype=float) for _, directions in supports]
+        fixed = np.empty((len(nodes), 3, 3))
+        start = 0
+        for some, count in zip(rows, many):
+            fixed[start:start + count] = np.swapaxes(some, -1, -2) @ some
+            start += count
+        known = np.isin(nodes, node_ids)
+        at = np.searchsorted(node_ids, nodes[known])
+        self.keys, entry = np.unique(at * self.groups + group[known], return_inverse=True)
+        self.held = np.zeros((len(self.keys), 3, 3))
+        np.add.at(self.held, entry, fixed[known])
+        self.held = _projectors(self.held)
+        np.add.at(self.projector, self.keys // self.groups, self.held)
+        self.projector = _projectors(self.projector)
 
     def node(self, nodes: np.ndarray, normals: np.ndarray) -> np.ndarray:
         return np.einsum("ni,nij,nj->n", normals, self.projector[nodes], normals) >= _HELD - 1e-9
 
-    def edge(self, first: np.ndarray, second: np.ndarray, normals: np.ndarray) -> np.ndarray:
-        """Whether each edge is held across the plate at all of its nodes."""
+    def _by(self, group: np.ndarray, nodes: np.ndarray, normals: np.ndarray) -> np.ndarray:
+        """Whether that support holds each node across the plate."""
 
-        held = self.node(first, normals) & self.node(second, normals)
-        key = np.minimum(first, second) * self.size + np.maximum(first, second)
-        at = np.searchsorted(self.keys, key, side="left")
-        many = np.searchsorted(self.keys, key, side="right") - at
-        for step in range(many.max(initial=0)):  # shells that meet there may have separate middle nodes
-            more = np.flatnonzero(many > step)
-            held[more] &= self.node(self.middle[at[more] + step], normals[more])
+        key = nodes * self.groups + group
+        at = np.minimum(np.searchsorted(self.keys, key), len(self.keys) - 1)
+        across = np.einsum("ni,nij,nj->n", normals, self.held[at], normals)
+        return (self.keys[at] == key) & (across >= _HELD - 1e-9)
+
+    def edge(self, first: np.ndarray, second: np.ndarray, normals: np.ndarray) -> np.ndarray:
+        """Whether one support holds each edge across the plate at all of its nodes.
+
+        Two supports that each hold one end, such as posts, do not hold what is between.
+        """
+
+        held = np.zeros(len(first), dtype=bool)
+        start = np.searchsorted(self.keys, first * self.groups)
+        supports = np.searchsorted(self.keys, (first + 1) * self.groups) - start
+        side = np.minimum(first, second) * self.size + np.maximum(first, second)
+        at = np.searchsorted(self.sides, side, side="left")
+        many = np.searchsorted(self.sides, side, side="right") - at
+        for number in range(supports.max(initial=0)):
+            edge = np.flatnonzero((supports > number) & ~held)
+            group = self.keys[start[edge] + number] % self.groups
+            whole = self._by(group, first[edge], normals[edge]) & self._by(group, second[edge], normals[edge])
+            edge, group = edge[whole], group[whole]
+            for step in range(many[edge].max(initial=0)):  # shells that meet there may have separate middle nodes
+                more = many[edge] > step
+                fine = ~more
+                fine[more] = self._by(group[more], self.middle[at[edge[more]] + step], normals[edge[more]])
+                edge, group = edge[fine], group[fine]
+            held[edge] = True
         return held
+
+
+def _projectors(total: np.ndarray) -> np.ndarray:
+    """The projectors on the ranges of these sums of projectors."""
+
+    # Supports along global axes are already projectors once clipped; only others need the eigenvectors.
+    diagonal = np.einsum("nii->ni", total)
+    mixed = np.abs(total).sum(axis=(1, 2)) - np.abs(diagonal).sum(axis=1) > 0.0
+    diagonal[~mixed] = diagonal[~mixed] > 0.0
+    some = np.flatnonzero(mixed)
+    if len(some):
+        values, vectors = np.linalg.eigh(total[some])
+        keep = vectors * (values > 1e-9)[:, None, :]
+        total[some] = keep @ np.swapaxes(keep, 1, 2)
+    return total
 
 
 def _middles(node_ids, points, flat, offset, kinds, corners):

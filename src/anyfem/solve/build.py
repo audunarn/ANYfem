@@ -926,10 +926,11 @@ def _add_supports(project: Project, mesh: Mesh, fe_model: FEModel) -> None:
 
 
 def support_directions(project: Project, mesh: Mesh) -> list[tuple[list[int], np.ndarray]]:
-    """Per support and frame, its nodes and the global directions (rows) they cannot move in.
+    """Per line or face that is held, its nodes and the global directions (rows) they cannot move in.
 
-    The same nodes and coordinate frames as :func:`_add_supports`, without the
-    supports at single points: they are no supporting line, however near each other.
+    The rows are per node where the frame differs from node to node.  The same nodes
+    and coordinate frames as :func:`_add_supports`, but each place apart and without
+    single points: held places near each other are no supporting line together.
     """
 
     found: list[tuple[list[int], np.ndarray]] = []
@@ -937,20 +938,18 @@ def support_directions(project: Project, mesh: Mesh) -> list[tuple[list[int], np
         axes = ["xyz".index(name[1]) for name in support.constraints if name.startswith("u")]
         if not axes:
             continue
-        nodes = sorted({
-            node_id
-            for target in _attribute_targets(project, support.region, support.ref)
-            if getattr(target, "kind", None) not in ("vertex", "node")
-            for node_id in _nodes_on_target(mesh, target, constrained=True)
-        })
-        if not nodes:
-            continue
         system = _coordinate_system(project, support.coordinate_system_id)
-        if system.id == "global":
-            found.append((nodes, np.eye(3)[axes]))
-            continue
-        rows = np.swapaxes(system.bases_at([mesh.nodes[node_id] for node_id in nodes])[:, :, axes], 1, 2)
-        found.extend(([node_id], row) for node_id, row in zip(nodes, rows))
+        for target in _attribute_targets(project, support.region, support.ref):
+            if getattr(target, "kind", None) in ("vertex", "node"):
+                continue
+            nodes = sorted(set(_nodes_on_target(mesh, target, constrained=True)))
+            if not nodes:
+                continue
+            rows = np.eye(3)[axes]
+            if system.id != "global":
+                bases = system.bases_at([mesh.nodes[node_id] for node_id in nodes])
+                rows = np.swapaxes(bases[:, :, axes], 1, 2)
+            found.append((nodes, rows))
     return found
 
 
@@ -1445,6 +1444,7 @@ def _accumulate_case(
                 factor * share * moment,
             )
 
+    largest = 0.0  # of the element pressures that were added to others
     for load in case.pressures:
         factor = case_factor * _envelope_factor(case, load)
         if factor == 0.0:
@@ -1468,7 +1468,14 @@ def _accumulate_case(
                 f"pressure {load.id!r} has an empty or unresolved scope in the "
                 "active mesh"
             )
-        _add_pressures(target, dict.fromkeys(element_ids, factor * load.value), {})
+        if target.pressure_loads:
+            largest = max(largest, abs(factor * load.value))
+        for element_id in element_ids:
+            target.pressure_loads[element_id] = (
+                target.pressure_loads.get(element_id, 0.0) + factor * load.value
+            )
+    if largest:
+        _note_pressure(target, lambda: (LARGEST, largest))
 
     if case.wet_pressures:
         _accumulate_wet_pressures(
@@ -1872,12 +1879,12 @@ def _wet_pressure_accumulation(
     limit: int | None,
     _load_context: Any,
     surface_mode: str = "average",
-    cancelled: Dict[int, float] | None = None,
+    sizes: list | None = None,
 ) -> Dict[int, tuple]:
     """Element id -> (pressure, centroid, normal, shared) for a case's wet
     pressures; ``shared`` marks geometry held by a prepared context's cache
     (read-only). The arithmetic and accumulation order of wet_element_pressures.
-    ``cancelled``: see :func:`_cancels`."""
+    ``sizes`` receives the pressures of each load, for the coarse-mesh check only."""
 
     if not project.wet_surfaces:
         raise ProjectError(
@@ -1983,6 +1990,8 @@ def _wet_pressure_accumulation(
                 magnitude = scale * _wet_pressure_values(
                     case, load, element_ids, by_face, pick, sampled
                 )
+                if sizes is not None:
+                    sizes.append(magnitude)
                 _load_context.require_unchanged("wet pressure evaluation")
                 # M31c: decided after the pressure source ran (it may run caller code);
                 # from here to the end of the loop only this module's code and, when
@@ -2016,8 +2025,6 @@ def _wet_pressure_accumulation(
                         normal,
                         reuse,
                     )
-                    if previous is not None and cancelled is not None and _cancels(accumulated[key][0], signed):
-                        cancelled[key] = abs(signed)
             except WetFieldError as error:
                 raise ProjectError(str(error)) from None
             continue
@@ -2044,6 +2051,8 @@ def _wet_pressure_accumulation(
             magnitude = scale * _wet_pressure_values(
                 case, load, element_ids, by_face, pick, centroids
             )
+            if sizes is not None:
+                sizes.append(magnitude)
             if _load_context is not None:
                 _load_context.require_unchanged("wet pressure evaluation")
             for element_id, value in zip(element_ids[pick], magnitude):
@@ -2060,8 +2069,6 @@ def _wet_pressure_accumulation(
                     normal,
                     False,
                 )
-                if previous is not None and cancelled is not None and _cancels(accumulated[key][0], signed):
-                    cancelled[key] = abs(signed)
         except WetFieldError as error:
             raise ProjectError(str(error)) from None
     return accumulated
@@ -2253,32 +2260,6 @@ class _BatchLoadContext:
         return value
 
 
-def _cancels(total: float, added: float) -> bool:
-    """Whether a sum of pressures left only rounding when ``added`` came to it.
-
-    The solver gets the sum as it is.  The size of ``added`` is noted, so that the
-    coarse-mesh check does not take the rounding for a pressure.
-    """
-
-    return abs(total) <= 1e-9 * abs(added)
-
-
-def _add_pressures(target: SolverLoadCase, pressures: Mapping[int, float], cancelled: Dict[int, float]) -> None:
-    """Add element pressures; ``cancelled`` has the sizes that cancelled within them already."""
-
-    loads = target.pressure_loads
-    for key, added in pressures.items():
-        previous = loads.get(key)
-        if previous is None:
-            loads[key] = 0.0 + added
-            continue
-        loads[key] = total = previous + added
-        if _cancels(total, added):
-            cancelled[key] = abs(added)
-    if cancelled:
-        _note_pressure(target, lambda: (CANCELLED, cancelled))
-
-
 def _accumulate_wet_pressures(
     project: Project,
     mesh: Mesh,
@@ -2293,10 +2274,16 @@ def _accumulate_wet_pressures(
     # M31b: pressures only (no geometry arrays leave the accumulation).
     accumulated = _wet_pressure_accumulation(
         project, mesh, case, limit=None, _load_context=_load_context,
-        surface_mode="skip", cancelled=(cancelled := {}),
+        surface_mode="skip", sizes=(sizes := []),
     )
-    _add_pressures(target, {key: factor * accumulated[key][0] for key in sorted(accumulated)},
-                   {key: abs(factor) * size for key, size in cancelled.items()})
+    if sizes and (len(sizes) > 1 or target.pressure_loads):
+        _note_pressure(target, lambda: (LARGEST, abs(factor) * max(
+            float(np.abs(np.asarray(some, dtype=float)).max(initial=0.0)) for some in sizes)))
+    for key in sorted(accumulated):
+        target.pressure_loads[key] = (
+            target.pressure_loads.get(key, 0.0)
+            + factor * accumulated[key][0]
+        )
     for load in case.wet_pressures:
         if load.history is not None and _is_surface_history(load.history):
             _accumulate_wave_surface(project, mesh, case, factor, target, load, _load_context)
@@ -2468,7 +2455,7 @@ def _accumulate_wave_surface(
 _PRESSURE_NOTES: dict[int, dict] = {}
 
 
-CANCELLED = ("cancelled",)  # the key of the element pressures that cancelled, with their size
+LARGEST = ("largest",)  # the key of the largest element pressures that were added to others
 
 
 def _note_pressure(target: SolverLoadCase, source: Any) -> None:
@@ -2476,7 +2463,7 @@ def _note_pressure(target: SolverLoadCase, source: Any) -> None:
 
     ``source()`` gives what is remembered: a prescribed history's binding with its
     node ids and nodal forces, None with element ids and their pressures, or
-    ``CANCELLED`` with the sizes of element pressures that cancelled.  What
+    ``LARGEST`` with the size that tells a remaining pressure from rounding.  What
     cannot be noted stays silent; noting never stops a solve.
     """
 

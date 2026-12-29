@@ -1050,3 +1050,84 @@ def test_the_live_report_names_the_case_it_warns_about():
     solution = solve_linear_static_many(project, target_size=0.3, load_cases=("unloaded", "default"))
     text = report_markdown(solution, displayed=solution.shapes[1])
     assert "- warning for static: default: The mesh is too coarse" in text
+
+
+# ----------------------------------------------------------------------
+# Fifth review.
+
+
+def test_separate_supports_do_not_join_into_a_line():
+    """Four clamped posts under the corners of a plate, with and without two clamped edges."""
+    from anyfem import Project, fixed, solve_linear_static, steel
+    from anyfem.model import BeamSection
+
+    def solve(edges=()):
+        project = Project(name="posts")
+        project.add_material(steel("S355", 0.006))
+        project.add_plate_section("plate", thickness=0.006, material="S355")
+        project.add_beam_section(BeamSection(
+            name="post", profile="Flatbar", material="S355", flange_width=0.05, flange_thickness=0.05,
+            web_direction=(1.0, 0.0, 0.0)))
+        geometry = project.geometry
+        at = ((0, 0), (1, 0), (1, 4), (0, 4))
+        points = [geometry.add_point(x, y, 0.0) for x, y in at]
+        lines = [geometry.add_line(points[i], points[(i + 1) % 4]) for i in range(4)]
+        face = geometry.add_face(lines)
+        project.assign_plate(face, "plate")
+        for point, (x, y) in zip(points, at):
+            post = geometry.add_line(geometry.add_point(x, y, -0.5), point)
+            project.assign_beam(post, "post")
+            project.add_support(fixed(project.edge(post)))
+        for index in edges:
+            project.add_support(fixed(project.edge(lines[index])))
+        project.load_case().add_pressure(project.face(face), 1.0e3)
+        return solve_linear_static(project, target_size=1.0).info.get("mesh_warning")
+
+    assert solve() is None
+    assert "down to 4 elements" in solve((0, 2))
+
+
+def test_a_support_carries_only_between_its_own_nodes():
+    mesh = plate(4, 40)
+    low, high = edge_nodes(mesh, 0, 0), edge_nodes(mesh, 0, 4)
+    assert counts(across_of(mesh, [(low, ALL), (high, ALL)])) == [(4, 16)]
+    assert across_of(mesh, [([key], ALL) for key in low + high]) == {}
+    # In a frame that differs per node.
+    turned = [np.tile(np.eye(3), (len(nodes), 1, 1)) for nodes in (low, high)]
+    assert counts(MeshCheck(mesh, list(zip((low, high), turned))).coarse(mesh.shells)) == [(4, 16)]
+
+
+def test_the_live_report_warns_for_the_case_of_its_tables_and_the_displayed_one():
+    from anyfem import solve_linear_static_many
+    from anyfem.post.report import report_markdown
+
+    project = strip_project()
+    project.load_case("unloaded")
+    solution = solve_linear_static_many(project, target_size=0.3, load_cases=("default", "unloaded"))
+    for displayed in (None, *solution.shapes):
+        assert report_markdown(solution, displayed=displayed).count("- warning for static: default: The mesh") == 1
+
+
+def test_a_small_pressure_after_a_large_one_that_cancelled_is_a_load():
+    from anyfesolver import LoadCase as SolverLoadCase
+
+    from anyfem.post.mesh_check import CaseWarnings
+    from anyfem.solve import build
+
+    project = strip_project(1.0)
+    mesh = project.generate_mesh(target_size=0.3)
+    target = SolverLoadCase(name="c")
+    for factor in (1.0e9, -1.0e9, 0.5):
+        build._accumulate_case(project, mesh, project.load_case("default"), factor, target)
+    assert set(target.pressure_loads.values()) == {0.5}
+    assert "down to 2 elements" in CaseWarnings(project, mesh)(target)
+
+
+def test_a_closed_evaluator_keeps_no_pressed_elements():
+    from anyfem.solve import PatternLoadRequest, prepare_linear_static_response_evaluator
+
+    with prepare_linear_static_response_evaluator(
+            strip_project(), target_size=0.3, patterns={"p": "default"}) as evaluator:
+        block, = evaluator.iter_batches([PatternLoadRequest("a", {"p": 1.0})])
+        assert block.mesh_warnings[0] and evaluator._pressed
+    assert not evaluator._pressed and evaluator._last_pattern_warning is None
