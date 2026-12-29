@@ -16,7 +16,7 @@ on:
         default: all
       mesher_ref:
         type: string
-        default: '64f9b57c561e8320a341e805ebf16104d8dfdab7'
+        default: '44c8a87d3d43daea6a8284462afb95a3b16084c1'
       backend:
         type: string
         default: software
@@ -104,7 +104,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: audunarn/ANYgeometry
-          ref: 791d282c446041e05621cd4e4a0a2c81e5a268f5
+          ref: 9a0c228ce31cadc36e2c8f76826d3b13a54ee966
           path: .ecosystem/ANYgeometry
       - uses: actions/checkout@v4
         with:

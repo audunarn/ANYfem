@@ -59,6 +59,7 @@ INSTALLED_LICENSE_ALIASES = {
     "h5py": {"BSD-3-Clause", "BSD License"},
     "numpy": {
         "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
+        "BSD-3-Clause AND 0BSD AND MIT AND CC0-1.0",                # from 2.6.0 on
         "BSD-3-Clause AND bundled-component-licenses",
         "BSD-3-Clause",
         "BSD License",

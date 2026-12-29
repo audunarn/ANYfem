@@ -44,7 +44,7 @@ dependencies = [
 
 [project.optional-dependencies]
 orcawave = [
-  "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@64f9b57c561e8320a341e805ebf16104d8dfdab7",
+  "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@44c8a87d3d43daea6a8284462afb95a3b16084c1",
   "ANYloads @ git+https://github.com/audunarn/ANYloads.git@1fad22f8508fc822b356acd3f916fc4b19cb04f4",
   "ANYhydro[orcawave] @ git+https://github.com/audunarn/ANYhydro.git@05758642b29aa492d9f983de11301df91b197c39",
 ]
@@ -57,9 +57,10 @@ post = ["ANYpostFE[results]>=0.1.3,<0.2"]
 # The 3D viewport is only needed by anyfem.ui; the modelling, meshing,
 # solving and postprocessing layers stay importable without a display.
 gui = [
-  "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@791d282c446041e05621cd4e4a0a2c81e5a268f5",
+  # The Panels view needs anygeometry.plate_fields and anygeometry.plate_openings, which no release has yet.
+  "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@9a0c228ce31cadc36e2c8f76826d3b13a54ee966",
   "ANY3dView[gpu,qt]>=0.5.6,<0.6",
-  "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@64f9b57c561e8320a341e805ebf16104d8dfdab7",
+  "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@44c8a87d3d43daea6a8284462afb95a3b16084c1",
   "Pillow>=10,<13",
   "PySide6>=6.10.1,<6.11",
 ]
