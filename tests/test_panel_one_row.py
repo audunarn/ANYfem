@@ -856,6 +856,9 @@ def test_several_maps_on_elements_of_uneven_shape_are_refused():
     mesh.nodes[free] = mesh.nodes[free] + .02 * frames[number].along
     from anyfem.panel_buckling import _uneven
     assert _uneven(beside, frames[number], (side,)) and not _uneven(beside, frames[number], found.elements[number])
-    results = check_panels(project, found, frames, make(*cases))[number]
+    near = {*found.elements[number], *(other for name in found.elements[number] for others in beside.sides(name, frames[number]) for other, _corners in others)}
+    far = replace(one, mapping={name: value * (name not in near) for name, value in one.mapping.items()})
+    results = check_panels(project, found, frames, make(*cases, LoadCase("far", wet_pressures=[one, far])))[number]
     assert results[0].use is not None and results[1].use is None and "uneven" in results[1].reasons[0]
+    assert results[2].use == results[0].use                      # the second one is not on the panel or beside it
 

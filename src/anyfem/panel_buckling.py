@@ -692,7 +692,7 @@ def _part_for_each_element(mesh, case, each, beside, frame, names, found, areas)
     near = sorted({other for name in names for others in beside.sides(name, frame) for other, *_rest in others} - set(names))
     if each.isdisjoint((*names, *near)):
         return None, None
-    if several_for_each_element(case) and _uneven(beside, frame, (*names, *near)):
+    if _uneven(beside, frame, (*names, *near)) and several_for_each_element(mesh, case, (*names, *near)):
         return None, UNEVEN
     around = pressure_over(mesh, case, {name: element_corners(mesh, name) for name in near if name in each}, middle=True)
     why = next((item for item in around.values() if isinstance(item, str)), None)
@@ -1282,7 +1282,7 @@ def _result(number, case, made, names, linear=False, one_row=False, four_nodes=F
         notes += (f"{own:+.1f} MPa of the stiffeners' own bending under the pressure{most} is taken out of the stress along them, because "
                   "RP-C201 adds that bending itself",)
     if left >= .05:
-        notes += (f"up to {left:.1f} MPa of the stiffeners' bending under pressure stays in the stress along them: more than the pressure on this panel itself can cause",)
+        notes += (f"up to {left:.1f} MPa of the stiffeners' bending under pressure stays in the stress along them: more than the mean pressure on this panel accounts for",)
     # Those of the check itself, such as a pressure close to the limit p0 of (7.8)
     more += tuple(text + f" (before the {ONE_ROW_LINEAR:.0%} are added)" * linear for text in getattr(made, "warnings", ()))
     if use <= 1:

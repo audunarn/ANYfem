@@ -137,8 +137,10 @@ def forces_on(mesh, case) -> set:
     return {name for source in sources(case) if isinstance(source, _Forces) for name in _on_surfaces(mesh, source.surfaces)[0]}
 
 
-def several_for_each_element(case) -> bool:
-    return sum(isinstance(source, _Each) for source in sources(case)) > 1
+def several_for_each_element(mesh, case, names) -> bool:
+    """Whether more than one pressure is known for each element only, on these elements."""
+    given = (_on_surfaces(mesh, source.surfaces)[0] if source.elements is None else source.elements for source in sources(case) if isinstance(source, _Each))
+    return sum(any(name in elements for name in names) for elements in given) > 1
 
 
 def _on_surfaces(mesh, surfaces) -> tuple[dict, dict]:
