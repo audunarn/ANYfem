@@ -282,7 +282,7 @@ def iter_linear_static_batches(
         if load_cases is None else load_cases
     )
     labels: dict[int, str] = {}
-    mesh_check = CaseWarnings(project, built.mesh, built.supports)
+    mesh_check = CaseWarnings(project, built.mesh, built.held_places)
     mesh_warnings: dict[int, str | None] = {}
     told = False
 

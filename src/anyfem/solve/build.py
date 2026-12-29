@@ -17,7 +17,7 @@ import weakref
 from dataclasses import dataclass, field, replace
 from itertools import islice, permutations
 import warnings
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
 
 import anyfesolver
 import numpy as np
@@ -82,8 +82,9 @@ class BuiltModel:
     # it as the build element map (stored format /2): the mesh store keeps no
     # face order, so it cannot be recovered after the build.
     shell_faces: Optional[Dict[int, int]] = field(default=None, compare=False, repr=False)
-    # The supports it was built with: the project may be edited before a later solve.
-    supports: Optional[tuple] = field(default=None, compare=False, repr=False)
+    # Per line or face its supports hold, as built (:func:`_held_places`): the
+    # project may be edited before a later solve.  None: not recorded.
+    held_places: Optional[tuple] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         policy = getattr(self.project, "shell_formulation_policy", None)
@@ -92,8 +93,6 @@ class BuiltModel:
                 "shell_formulation_policy must be a ShellFormulationPolicy"
             )
         self.shell_formulation_policy = policy
-        if self.supports is None:
-            self.supports = tuple(getattr(self.project, "supports", ()))
 
     def node_dofs(self, node_id: int) -> List[int]:
         return self.fe_model.mesh.dof_manager.get_node_dofs(node_id)
@@ -161,7 +160,7 @@ def build_fe_model(
     shell_faces = _add_shells(project, mesh, fe_model)
     _add_beams(project, mesh, fe_model)
     _add_couplings(project, mesh, fe_model)
-    _add_supports(project, mesh, fe_model)
+    places = _add_supports(project, mesh, fe_model)
     connections = _add_connections(project, mesh, fe_model)
     _add_masses(project, mesh, fe_model)
     _add_turbine_masses(project, fe_model)
@@ -181,6 +180,7 @@ def build_fe_model(
             combination=combination,
             connections=connections,
             shell_faces=shell_faces,
+            held_places=places,
         )
 
     # A load-free build is used for deck handoff, neutral-mesh inspection, and
@@ -222,6 +222,7 @@ def build_fe_model(
         project=project,
         connections=connections,
         shell_faces=shell_faces,
+        held_places=places,
     )
 
 
@@ -864,25 +865,24 @@ def _implied_zero_clamp_nodes(project: Project, mesh: Mesh) -> set[int]:
     return implied
 
 
-def _add_supports(project: Project, mesh: Mesh, fe_model: FEModel) -> None:
+def _add_supports(project: Project, mesh: Mesh, fe_model: FEModel) -> tuple:
+    """Add the supports; returns the lines and faces they hold (:func:`_held_places`)."""
+
+    places: list[tuple] = []
     implied_zero = _implied_zero_clamp_nodes(project, mesh)
     for support in project.supports:
         targets = _attribute_targets(project, support.region, support.ref)
         # A restraint holds a physical location, so it reaches the offset
         # stiffener nodes as well as the plating.
-        node_ids = sorted(
-            {
-                node_id
-                for target in targets
-                for node_id in _nodes_on_target(mesh, target, constrained=True)
-            }
-        )
+        nodes_of = [_nodes_on_target(mesh, target, constrained=True) for target in targets]
+        node_ids = sorted({node_id for nodes in nodes_of for node_id in nodes})
         if not node_ids:
             raise ProjectError(
                 f"support {support.name!r} has an empty or unresolved scope in "
                 "the active mesh"
             )
         system = _coordinate_system(project, support.coordinate_system_id)
+        places.extend(_held_places(support, system, targets, nodes_of))
         if system.id == "global":
             if all(value == 0. for value in support.constraints.values()):
                 node_ids = [node for node in node_ids if node not in implied_zero]
@@ -926,36 +926,47 @@ def _add_supports(project: Project, mesh: Mesh, fe_model: FEModel) -> None:
                         source_id=f"{support.id}:{node_id}:{name}",
                         dependent_dof=dofs[offset + pivot],
                     )
+    return tuple(places)
 
+
+def _held_places(support: Any, system: Any, targets: Iterable[Any], nodes_of: Iterable[Sequence[int]]) -> Iterator[tuple]:
+    """(nodes, fixed axes, coordinate system) of each line or face a support holds against translation.
+
+    Each place apart and without single points: held places near each other are no
+    supporting line together.
+    """
+
+    axes = tuple("xyz".index(name[1]) for name in support.constraints if name.startswith("u"))
+    if axes:
+        for target, nodes in zip(targets, nodes_of):
+            if len(nodes) and getattr(target, "kind", None) not in ("vertex", "node"):
+                yield tuple(sorted(set(nodes))), axes, system
 
 
 def support_directions(project: Project, mesh: Mesh,
-                       supports: Iterable[Any] | None = None) -> list[tuple[list[int], np.ndarray]]:
+                       places: Iterable[tuple] | None = None) -> list[tuple[Sequence[int], np.ndarray]]:
     """Per line or face that is held, its nodes and the global directions (rows) they cannot move in.
 
-    The rows are per node where the frame differs from node to node.  The same nodes
-    and coordinate frames as :func:`_add_supports`, but each place apart and without
-    single points: held places near each other are no supporting line together.
-    ``supports`` are those of a built model, if not the project's present ones.
+    The rows are per node where the frame differs from node to node.  ``places`` are
+    those of a built model (``BuiltModel.held_places``); without them, the project's.
     """
 
-    found: list[tuple[list[int], np.ndarray]] = []
-    for support in project.supports if supports is None else supports:
-        axes = ["xyz".index(name[1]) for name in support.constraints if name.startswith("u")]
-        if not axes:
-            continue
-        system = _coordinate_system(project, support.coordinate_system_id)
-        for target in _attribute_targets(project, support.region, support.ref):
-            if getattr(target, "kind", None) in ("vertex", "node"):
-                continue
-            nodes = sorted(set(_nodes_on_target(mesh, target, constrained=True)))
-            if not nodes:
-                continue
+    if places is None:
+        places = []
+        for support in project.supports:
+            targets = _attribute_targets(project, support.region, support.ref)
+            places.extend(_held_places(
+                support, _coordinate_system(project, support.coordinate_system_id), targets,
+                [_nodes_on_target(mesh, target, constrained=True) for target in targets]))
+    found: list[tuple[Sequence[int], np.ndarray]] = []
+    for nodes, axes, system in places:
+        axes = list(axes)
+        if system.id == "global":
             rows = np.eye(3)[axes]
-            if system.id != "global":
-                bases = system.bases_at([mesh.nodes[node_id] for node_id in nodes])
-                rows = np.swapaxes(bases[:, :, axes], 1, 2)
-            found.append((nodes, rows))
+        else:
+            bases = system.bases_at([mesh.nodes[node_id] for node_id in nodes])
+            rows = np.swapaxes(bases[:, :, axes], 1, 2)
+        found.append((nodes, rows))
     return found
 
 

@@ -220,12 +220,12 @@ def stored_warning(summary: Any, index: int) -> str | None:
 class CaseWarnings:
     """The warning of each load case on one model; the strips are built once.
 
-    ``supports`` are those the model was built with; without them, the project's.
+    ``places`` are those the built model's supports hold; without them, the project's.
     A failed check is told as text: it never costs the solution.
     """
 
-    def __init__(self, project: Any, mesh: Any, supports: Iterable[Any] | None = None) -> None:
-        self.project, self.mesh, self.supports = project, mesh, supports
+    def __init__(self, project: Any, mesh: Any, places: Iterable[tuple] | None = None) -> None:
+        self.project, self.mesh, self.places = project, mesh, places
         self._check: MeshCheck | None = None
         self.worst: tuple[float, str] | None = None  # over all cases asked for
         self.previews: dict[str, tuple[int, ...]] = {}
@@ -271,7 +271,7 @@ class CaseWarnings:
             if self._check is None:
                 from ..solve.build import support_directions
 
-                self._check = MeshCheck(self.mesh, support_directions(self.project, self.mesh, self.supports))
+                self._check = MeshCheck(self.mesh, support_directions(self.project, self.mesh, self.places))
             found = self._check.worst(loaded)
             text = None if found is None else warning_text(*found[1:])
             self._last = (frozenset(loaded), text)

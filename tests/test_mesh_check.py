@@ -1160,21 +1160,47 @@ def test_a_fixed_plate_face_does_not_warn():
     assert "down to 2 elements" in told["free"]
 
 
-def test_a_reused_built_model_is_checked_with_the_supports_it_was_built_with():
-    from anyfem import fixed, solve_linear_static
+@pytest.mark.parametrize("change", ["support", "region", "system"])
+def test_every_route_checks_a_built_model_with_the_supports_it_was_built_with(change):
+    """Whatever is edited in the project after the build, the solver keeps the supports it has."""
+    from dataclasses import replace
+
+    from anyfem import fixed, solve_linear_static, solve_linear_static_many
+    from anyfem.model import CoordinateSystem
+    from anyfem.model.regions import ManualRegion, Region, RegionRef
+    from anyfem.solve import (PatternLoadRequest, iter_linear_static_batches, prepare_linear_static_evaluator,
+                              prepare_linear_static_response_evaluator)
     from anyfem.solve.build import build_fe_model
 
-    project = strip_project(0.0)
-    first = min(project.geometry.faces)
-    project.add_support(fixed(project.face(first)))
-    project.load_case("held").add_pressure(project.face(first), 1.0e3)
-    built = build_fe_model(project, project.generate_mesh(target_size=0.3), load_case="held")
-    before = solve_linear_static(project, built=built)
-    project.supports.pop()
-    after = solve_linear_static(project, built=built)
-    assert np.array_equal(before.displacements, after.displacements)
-    assert before.info.get("mesh_warning") is after.info.get("mesh_warning") is None
-    fresh = strip_project()
-    built = build_fe_model(fresh, fresh.generate_mesh(target_size=0.3))
-    fresh.supports.clear()
-    assert "down to 2 elements" in solve_linear_static(fresh, built=built).info["mesh_warning"]
+    def told(whole, change=None):
+        """Per route the warning of a deck whose first bay is held all over, or only along its edges."""
+        project = strip_project(0.0)
+        first, second = sorted(project.geometry.faces)
+        system = project.add_coordinate_system(CoordinateSystem(name="turned", reference=(1.0, 1.0, 0.0)))
+        region = None
+        if whole:
+            region = project.regions.add(Region("held", "geometry", "face", ManualRegion((project.face(first),))))
+            project.add_support(replace(fixed(project.face(first)), region=RegionRef(region.id), coordinate_system_id=system.id,
+                                        constraints={"uz": 0.0}))
+        project.load_case("held").add_pressure(project.face(first), 1.0e3)
+        built = build_fe_model(project, project.generate_mesh(target_size=0.3), load_case="held")
+        if change == "support":
+            project.supports.clear()
+        elif change == "region":
+            project.regions.replace(replace(region, definition=ManualRegion((project.face(second),))))
+        elif change == "system":
+            project.coordinate_systems[system.id] = replace(system, axis=(1.0, 0.0, 0.0), reference=(0.0, 1.0, 0.0))
+        options = dict(built=built)
+        found = [solve_linear_static(project, load_case="held", **options).info.get("mesh_warning"),
+                 solve_linear_static_many(project, load_cases=("held",), **options).shapes[0].info.get("mesh_warning")]
+        found += [block.mesh_warnings[0] for block in iter_linear_static_batches(project, load_cases=("held",), **options)]
+        with prepare_linear_static_evaluator(project, **options) as evaluator:
+            found += [block.mesh_warnings[0] for block in evaluator.iter_batches(["held"])]
+        with prepare_linear_static_response_evaluator(project, patterns={"p": "held"}, **options) as evaluator:
+            found += [block.mesh_warnings[0] for block in evaluator.iter_batches([PatternLoadRequest("a", {"p": 1.0})])]
+        assert len(found) == 5
+        return found
+
+    assert told(True) == told(True, change) == [None] * 5
+    if change == "support":
+        assert all("down to 2 elements" in text for text in told(False, change))
