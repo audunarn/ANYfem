@@ -15,7 +15,8 @@
   not, as around an opening or where another plate crosses there, it now takes the plate that it follows at its own middle, if any. A line
   inside a freely curved (NURBS) plate still needs a web direction. Where the normal at the edge of a curved plate cannot be calculated,
   as at the tip of a cone, a section without a web direction is now refused; a line on the plate that is not its edge takes the
-  direction in the middle of the plate's surface there. A line still has one direction, so divide a ring into short lines.
+  direction in the middle of the plate's surface there. An automatic offset at the tip of a cone is always refused, also with a web
+  direction; before, rounding could choose one. A line still has one direction, so divide a ring into short lines.
 - Panels view: a flat rectangular field with rectangular openings (sharp or rounded corners, with or without flat bars) is now divided
   into the rectangles around the openings, instead of being one panel that is refused with "an opening". The edges of an opening are
   extended along the stiffeners, or else along the longer side of the field. Each new panel shows its own size, sides and reasons, and can

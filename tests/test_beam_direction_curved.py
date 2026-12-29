@@ -423,13 +423,14 @@ def test_an_edge_with_its_middle_on_the_tip_of_a_cone_needs_a_direction(tip_firs
             project.beam_section_frame(both)
 
 
-def _pointed_plate(controls, beside, move=(0., 0., 0.), **section):
-    """A NURBS plate that ends in a point at v = 0, with an edge whose middle is ``beside`` from it in v."""
+def _pointed_plate(controls, beside, move=(0., 0., 0.), wide=1., weights=None, **section):
+    """A NURBS plate that ends in a point at v = 0, up to v = ``wide``, with an edge whose middle is ``beside`` from it in v."""
     project = _project(**section)
     g = project.geometry
     surface = NurbsSurface(2, len(controls[0]) - 1, (0., 0., 0., 1., 1., 1.), (0.,) * len(controls[0]) + (1.,) * len(controls[0]),
-                           tuple(tuple(tuple(float(a + b) for a, b in zip(at, move)) for at in row) for row in controls))
-    chart = ((0., 1.), (.5, 1.), (1., 1.))
+                           tuple(tuple(tuple(float(a + b) for a, b in zip(at, move)) for at in row) for row in controls),
+                           None if weights is None else (weights,) * 3)
+    chart = ((0., wide), (.5, wide), (1., wide))
     points = [g.add_point(*map(float, surface.exact_point(*at))) for at in chart]
     edges = [g.add_curve(points[i], points[i + 1], CurveOnSurface(surface, NurbsCurve(1, (0., 0., 1., 1.), chart[i:i + 2]))) for i in (0, 1)]
     edges.append(g.add_curve(points[2], points[0], CurveOnSurface(surface, NurbsCurve(1, (0., 0., .5, 1., 1.), (chart[2], (.5, beside), chart[0])))))
@@ -447,11 +448,18 @@ def test_a_smooth_plate_that_ends_in_a_point_keeps_its_offset_wherever_it_lies(m
     np.testing.assert_allclose(project.beam_offset_vector(edge), (0., 0., -.16), atol=2e-3 * .16 if beside < 1e-3 else .001)
 
 
-@pytest.mark.parametrize("beside", (0., 5e-9))
-def test_a_plate_that_ends_in_a_point_names_the_reason_when_a_direction_is_needed(beside):
+def test_a_smooth_plate_with_a_very_uneven_parameterization_keeps_its_offset():
+    """Only a cone is asked for its tip; how another surface changes near a point says nothing certain."""
+    controls = [[(0., 0., 0.), (.5 * (1. - u), .5 * u, 0.), (1. - u, u, 2. * z)] for u, z in ((0., 1.), (.5, 0.), (1., 1.))]
+    project, edge = _pointed_plate(controls, 1.250000006234375e-11, wide=.01 / 396.01, weights=(1., 400., 160000.),
+                                   offset_mode="automatic", web_direction=(0., 0., -1.))
+    np.testing.assert_allclose(project.beam_offset_vector(edge), (0., 0., -.16), atol=1e-4)
+
+
+def test_a_plate_that_ends_in_a_point_names_the_reason_when_a_direction_is_needed():
     controls = [[(0., 0., 0.), at] for at in ((1., 0., 1.), (1., 1., 1.), (0., 1., 1.))]
-    project, edge = _pointed_plate(controls, beside)
-    with pytest.raises(ProjectError, match="no single normal|degenerate normal") as refusal:
+    project, edge = _pointed_plate(controls, 0.)
+    with pytest.raises(ProjectError, match="degenerate normal") as refusal:
         project.beam_section_frame(edge)
     assert "give the section a web direction" in str(refusal.value) and "inverse" not in str(refusal.value)
 

@@ -25,6 +25,7 @@ from anygeometry.curves import Straight
 from anygeometry.entities import EntityRef
 from anygeometry.errors import GeometryError
 from anygeometry.model import GeometryModel
+from anygeometry.surfaces import Cone
 
 from ..mesh.mapped import ELEMENT_ORDERS, Mesh, generate_mesh as generate_mapped_mesh
 from ..mesh_numbering import MeshNumbering
@@ -1651,34 +1652,21 @@ class Project:
         return np.asarray(self.geometry.sample_edge(edge_id, np.asarray((0.5,))), dtype=float)[0]
 
     def _require_one_normal(self, face_id: int, uv: Any) -> None:
-        """Raise GeometryError where a plate's surface ends in a point and has other normals around it, as at the tip of a cone.
+        """Raise GeometryError at the tip of a cone, where there is no single normal.
 
-        The local coordinates of such a point can be beside it by rounding, and rounding would then choose the normal. The normals are
-        compared a little away from the point, where rounding does not matter: they differ around a tip, but not on a smooth plate.
+        The local coordinates of the tip can be beside it by rounding, and rounding would then choose the normal. Only a cone is asked:
+        whether another surface that ends in a point is smooth there cannot be told for certain from places near it.
         """
 
         import numpy as np
 
-        geometry, errors = self.geometry, (GeometryError, AttributeError, TypeError, ValueError)
-        try:                        # an ordinary place is told by its derivatives alone
-            low, high = sorted(float(np.linalg.norm(along[0])) for along in geometry.face_derivatives_many(face_id, [uv]))
-            if low > 1.0e-3 * high:
-                return
-        except errors:
-            pass
-        tolerance = self._plate_tolerance(face_id)
-        place, steps = geometry.face_point(face_id, *uv), (0.0, 0.25, 0.5, 0.75, 1.0)
-        for line in ([(step, uv[1]) for step in steps], [(uv[0], step) for step in steps]):
-            if all(float(np.linalg.norm(geometry.face_point(face_id, *at) - place)) <= tolerance for at in line):
-                other = 0 if line[0][0] == line[-1][0] else 1           # the coordinate that leads away from the point
-                away = np.asarray(line, dtype=float)
-                away[:, other] += 1.0e-5 if away[0, other] < 0.5 else -1.0e-5
-                try:
-                    normals = np.asarray(geometry.face_normal_many(face_id, away), dtype=float)
-                except errors:
-                    continue
-                if float(np.max(np.abs(normals - normals[0]))) > 1.0e-2:
-                    raise GeometryError(f"face {face_id} ends in a point there and has no single normal")
+        face = self.geometry.faces[face_id]
+        cone = face.parameterization if face.parameterization is not None else face.surface
+        if type(cone) is not Cone:
+            return
+        away = np.asarray(self.geometry.face_point(face_id, *uv), dtype=float) - cone.origin
+        if float(np.linalg.norm(away - float(away @ cone.axis) * cone.axis)) <= self._plate_tolerance(face_id):
+            raise GeometryError(f"face {face_id} is a cone that ends in a point there and has no single normal")
 
     def _beam_plate_normal(self, face_id: int, edge_id: int, samples: Any, point: Any = None) -> Any:
         """Unit normal of a plate at the middle of a beam line on it, or at a point of the plate.
