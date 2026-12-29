@@ -28,7 +28,7 @@ from itertools import chain
 import numpy as np
 
 from .panel_mesh import MeshPanels, attributes, element_corners, polygon_measures
-from .panel_pressure import PER_ELEMENT, known_for_each_element, pressure_over, sources
+from .panel_pressure import NOTHING, PER_ELEMENT, known_for_each_element, pressure_over, sources
 
 __all__ = ["MembraneOperator", "PanelFrame", "PanelLoads", "PanelResult", "PanelStiffener", "check_panels", "combined", "panel_edges",
            "panel_frames", "solution_loads"]
@@ -733,7 +733,25 @@ class _Beside:
                  if other != name and (corners := self.place(other, frame)) is not None] for pairs in self._pairs(name)]
 
 
+def _middle(corners):
+    return corners.mean(axis=0)
+
+
+def _area_middle(corners):
+    one, two = corners[0], corners[1:] - corners[0]
+    areas = two[:-1, 0] * two[1:, 1] - two[1:, 0] * two[:-1, 1]              # of triangles from the first corner
+    return one + areas @ (two[:-1] + two[1:]) / (3 * areas.sum())
+
+
 def _estimated_pressure(rest, beside, frame, names, mean):
+    """As :func:`_estimated_with`; the value of an element can be of the middle of its corners or of its area, so the higher counts."""
+    found = [_estimated_with(rest, beside, frame, names, mean, middle) for middle in (_middle, _area_middle)]
+    if None in found:
+        return None
+    return max(found) if max(found) > NOTHING / 1e6 else 0.
+
+
+def _estimated_with(rest, beside, frame, names, mean, centre):
     """The most, MPa, by which a pressure on a panel with one row can differ from its mean, when it is known for each element only.
 
     ``rest`` has the pressure on each element along its own normal, Pa.  The highest and the lowest value of the panel's elements and of
@@ -751,8 +769,8 @@ def _estimated_pressure(rest, beside, frame, names, mean):
         corners, level = beside.place(name, frame), value(name)
         if corners is None or len(corners) != 4:
             return None
-        middle = corners.mean(axis=0)
-        near = [(value(other), place.mean(axis=0) - middle) for others in around[name] for other, place in others]
+        middle = centre(corners)
+        near = [(value(other), centre(place) - middle) for others in around[name] for other, place in others]
         size = np.ptp(corners, axis=0)
         places = np.array([offset / size for _value, offset in near]).reshape(-1, 2)
         if len(places) < 2 or np.linalg.matrix_rank(places / np.linalg.norm(places, axis=1)[:, None], tol=1e-3) < 2:     # two directions
@@ -766,7 +784,7 @@ def _estimated_pressure(rest, beside, frame, names, mean):
             outward = 2 * outward / reach
             changes = []
             for other, place in others:
-                offset = place.mean(axis=0) - middle
+                offset = centre(place) - middle
                 straight = float(offset @ outward)
                 if straight > .1 * reach:
                     change = (value(other) - level - float(gradient @ (offset - straight * outward))) * max(1., reach / straight)
@@ -780,9 +798,8 @@ def _estimated_pressure(rest, beside, frame, names, mean):
         for at, (changes, inside) in enumerate(beyond):
             if inside:
                 continue
-            changes = changes or [-change for change in beyond[(at + 2) % 4][0]]
-            if not changes:
-                return None
+            side = (corners[at] + corners[(at + 1) % 4]) / 2 - middle
+            changes = changes or [-change for change in beyond[(at + 2) % 4][0]] or [2 * float(gradient @ side)]
             values += [level + change for change in changes]
     if not np.isfinite(values).all():
         return None
@@ -1170,19 +1187,24 @@ def check_panels(project, found: MeshPanels, frames, loads: PanelLoads, *, mater
         except ValueError as refusal:
             own.update((case, refused(number, case, f"ANYbuckling does not take these values: {refusal}")) for case in given)
         else:
-            own.update((case, _result(number, case, result, names, number in loads.linear, number in loads.one_row, number in loads.four_nodes, variation and (number, case) in loads.estimated,
+            own.update((case, _result(number, case, result, names, number in loads.linear, number in loads.one_row, number in loads.four_nodes, variation and (number, case) in loads.estimated and _pressed(loads, number, case),
                                       float(broken[number, case]), _own_bending(loads, *own_bending, number, case, names, variation)))
                        for case, result in zip(given, checked))
         results.append(tuple(own[case] for case in cases))
     return tuple(results)
 
 
+def _pressed(loads, number, case, variation=True) -> bool:
+    """Whether there is a pressure to check."""
+    changes = (loads.slopes[3, :, number, case], 0. if loads.beyond is None else loads.beyond[number, case]) if variation else ()
+    return any(np.any(item) for item in (loads.pressure[number, case], *changes))
+
+
 def _own_bending(loads, taken, change, left, number, case, names, variation=True):
     """The stiffeners' own bending: the mean taken out (``None``: nothing could be), the change over the panel taken out, what stays because of other panels, MPa, and why some counts twice."""
     if not names:
         return 0., 0., 0., ()
-    pressed = any(np.any(item) for item in (loads.pressure[number, case], *((loads.slopes[3, :, number, case], 0. if loads.beyond is None else loads.beyond[number, case])
-                                                                            if variation else ())))
+    pressed = _pressed(loads, number, case, variation)
     if loads.own is not None:
         why = loads.own.reasons.get((number, case), ()) if variation or pressed else ()             # nothing is added without a pressure
         value, changes = float(taken[number, case]), float(change[number, case])

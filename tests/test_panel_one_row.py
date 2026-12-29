@@ -786,3 +786,35 @@ def test_a_curved_element_beside_the_panel_does_not_show_the_pressure():
         nodes[name][2] = 0.
     assert _estimated_pressure(rest, _Beside(mesh), frame, (1,), .01) == pytest.approx(.01)
 
+
+def area_middle(corners):
+    """Of a flat element in the plane z = 0."""
+    x, y = corners[:, 0], corners[:, 1]
+    twice = x * np.roll(y, -1) - np.roll(x, -1) * y
+    return np.array([((x + np.roll(x, -1)) * twice).sum(), ((y + np.roll(y, -1)) * twice).sum()]) / (3 * twice.sum())
+
+
+@pytest.mark.parametrize("middle", [lambda corners: corners.mean(axis=0)[:2], area_middle])
+def test_a_value_can_be_of_the_middle_of_the_corners_or_of_the_area(middle):
+    """The field of a load is taken in the first, the pressure of waves in the second."""
+    places = {1: (0., 0.), 2: (1., 0.), 3: (1., 1.), 4: (0., 1.), 5: (1.4, .15), 6: (1.4, .85), 7: (.85, 1.4), 8: (.15, 1.4)}
+    mesh = SimpleNamespace(nodes={name: np.array([*place, 0.]) for name, place in places.items()}, quads={1: (1, 2, 3, 4), 2: (2, 5, 6, 3), 3: (4, 3, 7, 8)}, tris={})
+    value = lambda x, y: 7e4 * (.25 + x + y)
+    rest = {name: value(*middle(element_corners(mesh, name))) for name in mesh.quads}
+    assert _estimated_pressure(rest, _Beside(mesh), PanelFrame(np.zeros(3), *np.eye(3), 1., 1.), (1,), rest[1] / 1e6) * 1e6 >= 7e4 * (1 - 1e-9)
+
+
+def test_two_triangles_at_one_side_show_the_change_in_both_directions():
+    places = {1: (0., 0.), 2: (1., 0.), 3: (1., 1.), 4: (0., 1.), 5: (.5, 0.), 6: (1., .5), 7: (.5, 1.), 8: (0., .5), 9: (.25, 1.6), 10: (.75, 1.6)}
+    mesh = SimpleNamespace(nodes={name: np.array([*place, 0.]) for name, place in places.items()}, quads={1: (1, 2, 3, 4, 5, 6, 7, 8)}, tris={2: (4, 7, 9), 3: (7, 3, 10)})
+    value = lambda x, y: 1e3 * (20 + 3 * x + 5 * y)
+    rest = {name: value(*element_corners(mesh, name).mean(axis=0)[:2]) for name in (1, 2, 3)}
+    assert _estimated_pressure(rest, _Beside(mesh), PanelFrame(np.zeros(3), *np.eye(3), 1., 1.), (1,), rest[1] / 1e6) * 1e6 >= 4e3 * (1 - 1e-9)
+
+
+def test_maps_that_cancel_in_a_combination_have_no_note():
+    project, mesh, found, frames, number, make = strips()
+    each = by_element(project, mesh, lambda x, y, z: 6.25e4)
+    result = check_panels(project, found, frames, combined(make(each, replace(each, name="again")), np.array([[1., -1.], [1., 0.]])))[number]
+    assert result[0].use == 0 and ESTIMATED not in result[0].notes and ESTIMATED in result[1].notes
+
