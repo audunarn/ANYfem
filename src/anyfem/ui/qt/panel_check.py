@@ -21,9 +21,9 @@ from .table import ResultTable
 
 HEADERS = ("Panel", "Plate", "Usage factor", "Governing check", "Load", "Method", "Remarks")
 #: The filters of the table and what they let through.
-SHOWN = {"All panels": lambda worst, refused: True, "Above 1": lambda worst, refused: worst is not None and worst.use > 1,
-         "Refused": lambda worst, refused: refused is not None, "With warnings": lambda worst, refused: worst is not None and bool(worst.warnings),
-         "Not reliable": lambda worst, refused: worst is not None and worst.uncertain}
+SHOWN = {"All panels": lambda worst, refused, warnings: True, "Above 1": lambda worst, refused, warnings: worst is not None and worst.use > 1,
+         "Refused": lambda worst, refused, warnings: refused is not None, "With warnings": lambda worst, refused, warnings: bool(warnings),
+         "Not reliable": lambda worst, refused, warnings: worst is not None and worst.uncertain}
 
 
 class PanelCheckWorker(DiagnosisWorker):
@@ -285,11 +285,11 @@ class PanelCheckDialog(QDialog):
             wanted = SHOWN[self.shown.currentText()]
             both = {number: (run.worst(number), run.refused(number)) for number in range(len(run.results))}
             for number in sorted(both, key=lambda one: -both[one][0].use if both[one][0] is not None else float("inf")):
-                worst, refused = both[number]
-                if not wanted(worst, refused):
+                (worst, refused), warnings = both[number], run.warnings(number)
+                if not wanted(worst, refused, warnings):
                     continue
                 remarks = [*(() if refused is None else (f"refused in {run.loads[refused.case]}: {'; '.join(refused.reasons)}",)),
-                           *(() if worst is None else worst.warnings)]
+                           *warnings]
                 numbers.append(number)
                 rows.append((number, run.panels[number]["plate"], shown_use(None if worst is None else worst.use, worst is not None and worst.uncertain), "" if worst is None else worst.governs,
                              "" if worst is None else run.loads[worst.case], run.title, "; ".join(remarks)))

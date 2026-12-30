@@ -249,7 +249,7 @@ def test_the_picture_never_hides_a_refused_load(uses, text):
     from types import SimpleNamespace
     from anyfem.presentation.panel_check import panel_check_scene
     from anyfem.ui.scene import Scene
-    results = (tuple(SimpleNamespace(use=use, case=case, uncertain=False) for case, use in enumerate(uses)),)
+    results = (tuple(SimpleNamespace(use=use, case=case, uncertain=False, warnings=()) for case, use in enumerate(uses)),)
     run = panel_check.PanelCheckRun(RP_C201, ("a", "b"), ((1., 0.), (0., 1.)), ({},), ((7,),), results, edition=panels.EDITION)
     legend = panel_check_scene(Scene(), run).legend
     assert [entry for entry, _colour in legend["entries"]] == [f"{text}: 1"] and legend["title"].endswith("DNV-RP-C201, October 2010")
@@ -281,7 +281,7 @@ def test_the_picture_marks_a_factor_that_is_not_reliable(use, refused, text):
     from types import SimpleNamespace
     from anyfem.presentation.panel_check import LOOKS, REFUSED, panel_check_scene
     from anyfem.ui.scene import Scene
-    results = (SimpleNamespace(use=use, case=0, uncertain=True), *((SimpleNamespace(use=None, case=1, uncertain=False, reasons=("no",)),) * refused))
+    results = (SimpleNamespace(use=use, case=0, uncertain=True, warnings=()), *((SimpleNamespace(use=None, case=1, uncertain=False, reasons=("no",)),) * refused))
     run = panel_check.PanelCheckRun(RP_C201, ("a", "b"), ((1.,), (1.,)), ({},), ((7,),), (results,))
     (entry, colour), = panel_check_scene(Scene(), run).legend["entries"]
     assert entry == f"{text}: 1" and len({look[1] for look in LOOKS} | {REFUSED}) == len(LOOKS) + 1 and (text, colour) in LOOKS
@@ -312,8 +312,9 @@ def test_the_legend_of_a_saved_picture_has_room(size):
 def test_a_load_case_that_was_solved_twice_is_two_loads(monkeypatch):
     """One of them has its own solution only, not the sum of both."""
     from types import SimpleNamespace
-    monkeypatch.setattr(panel_check, "_shapes", lambda _solution: ((), ("Wind", "Wind", "Wind (1 of 2)")))
-    names, factors = zip(*panel_check.load_choices(None, SimpleNamespace(combinations={"wind": SimpleNamespace(factors={"Wind": 2.}), "design": SimpleNamespace(factors={"Wind (1 of 2)": 1.35})})))
+    one = SimpleNamespace(built=SimpleNamespace(combination=None))
+    monkeypatch.setattr(panel_check, "_shapes", lambda _solution: ((one,) * 3, ("Wind", "Wind", "Wind (1 of 2)")))
+    names, factors = zip(*panel_check.load_choices(None, SimpleNamespace(load_cases={}, combinations={"wind": SimpleNamespace(factors={"Wind": 2.}), "design": SimpleNamespace(factors={"Wind (1 of 2)": 1.35})})))
     assert names[-1] == "design" and len(names) == 4 and factors[-1] == (0., 0., 1.35)          # "Wind" is not one solution
     names, factors = names[:-1], factors[:-1]
     assert len(set(names)) == 3 and all("Wind" in name for name in names) and factors == ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.))
@@ -324,6 +325,37 @@ def test_a_long_name_of_one_load_leaves_room_for_the_colours():
     from anyfem.presentation.panel_check import panel_check_scene
     from anyfem.ui.scene import Scene
     name = "Operating condition with a long name " * 9
-    run = panel_check.PanelCheckRun(RP_C201, (name,), ((1.,),), ({},), ((7,),), ((SimpleNamespace(use=.3, case=0, uncertain=False),),))
+    run = panel_check.PanelCheckRun(RP_C201, (name,), ((1.,),), ({},), ((7,),), ((SimpleNamespace(use=.3, case=0, uncertain=False, warnings=()),),))
     legend = panel_check_scene(Scene(), run).legend
     assert legend["note"] == name and legend["short note"] == name[:40] + "..."
+
+
+def test_a_combination_is_never_taken_for_the_load_case_with_its_name():
+    """The solved combination ``default`` is not the load case ``default`` in the combination ``check``."""
+    from anyfem.job_process import loads as read
+    from anyfem.result_transport import decode_result
+    project, solution = solved.__wrapped__()                    # one of its own, because it is changed here
+    mesh = solution.built.mesh
+    del project.combinations["both"]
+    project.add_combination("default", {"default": .1})
+    project.add_combination("check", {"default": 1.})
+    project.add_combination("other", {"water": 1.})
+    run = lambda **options: solve_linear_static(project, mesh=mesh, **options)
+    of_combination, of_case = run(combination="default"), run(load_case="default")
+    for solution in (of_combination, decode_result(read(payload_of(of_combination)))):          # as it comes back from a job, too
+        assert load_choices(solution) == (("default (combination)", (1.,)),)
+    assert load_choices(of_case) == (("default", (1.,)), ("default (combination)", (.1,)), ("check", (1.,)))
+    project.load_cases.pop("default")
+    assert load_choices(of_combination, project) == (("default", (1.,)),)
+
+
+def test_a_warning_in_a_load_that_does_not_govern_is_not_lost():
+    from types import SimpleNamespace
+    from anyfem.presentation.panel_check import panel_check_scene
+    from anyfem.ui.scene import Scene
+    item = lambda case, use, *warnings: SimpleNamespace(use=use, case=case, uncertain=False, warnings=warnings, reasons=())
+    results = ((item(0, .9, "near: a"), item(1, .5, "near: b", "side: open"), item(2, .4, "side: open"), item(3, None)), (item(0, .3),))
+    run = panel_check.PanelCheckRun(RP_C201, ("a", "b", "c", "d"), ((1.,),) * 4, ({}, {}), ((7,), (8,)), results)
+    assert run.warnings(0) == ("near: a", "in b: side: open") and run.warnings(1) == ()
+    legend = panel_check_scene(Scene(), run).legend
+    assert legend["note"].endswith("; panels with warnings, see the table: 1") and legend["short note"].endswith(": 1")

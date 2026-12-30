@@ -86,6 +86,18 @@ class PanelCheckRun:
         """The first load that is refused for the panel, or None."""
         return next((item for item in self.results[number] if item.use is None), None)
 
+    def warnings(self, number) -> tuple[str, ...]:
+        """All warnings of a panel: those of its worst load, then each other kind with the first load that has it."""
+        worst = self.worst(number)
+        found = () if worst is None else tuple(worst.warnings)
+        kinds = {text.partition(":")[0] for text in found}
+        for item in self.results[number]:
+            for text in () if item is worst or item.use is None else item.warnings:
+                if text.partition(":")[0] not in kinds:
+                    kinds.add(text.partition(":")[0])
+                    found += (f"in {self.loads[item.case]}: {text}",)
+        return found
+
 
 @dataclass(frozen=True)
 class KeptCheck:
@@ -133,6 +145,8 @@ def _shapes(solution):
 def load_choices(solution, project=None) -> tuple:
     """``(name, factor of every solved case)``: each solved case, and each combination that is made of them.
 
+    A load case and a combination can have the same name.  Only solved load cases are parts of a combination.
+
     The combinations are those of ``project``, so that one which was made or changed after the solution counts; else of the submitted model.
     """
     solved, names = _shapes(solution)
@@ -140,10 +154,16 @@ def load_choices(solution, project=None) -> tuple:
     own = names
     while len(set(own)) != len(own):
         own = [f"{one} ({own[:at].count(one) + 1} of {own.count(one)})" if own.count(one) > 1 else one for at, one in enumerate(own)]
+    project = project or solved[0].built.project
+    combined = len(solved) == 1 and solved[0].built.combination is not None
+    if combined and names[0] in project.load_cases:
+        own = (f"{names[0]} (combination)",)
     choices = [(one, tuple(float(at == other) for other in range(len(names)))) for at, one in enumerate(own)]
-    for name, combination in (project or solved[0].built.project).combinations.items():
+    for name, combination in () if combined else project.combinations.items():
         factors = combination.factors
-        if all(names.count(case) == 1 for case in factors) and name not in (*names, *own):         # each of its cases solved once
+        if all(names.count(case) == 1 for case in factors):         # each of its cases is solved once
+            while name in (*names, *(taken for taken, _factors in choices)):
+                name = f"{name} (combination)"
             choices.append((name, tuple(float(factors.get(case, 0.)) for case in names)))
     return tuple(choices)
 
@@ -213,7 +233,7 @@ def panel_rows(run) -> list[dict]:
             "reliable": "" if worst is None else "NO: see warnings" if worst.uncertain else "", "governing check": "" if worst is None else worst.governs,
             "load": "" if worst is None else run.loads[worst.case], **({} if worst is None else worst.inputs),
             "refused": "" if refused is None else ("" if worst is None else f"{run.loads[refused.case]}: ") + "; ".join(refused.reasons),
-            "notes": "" if worst is None else "; ".join(worst.notes), "warnings": "" if worst is None else "; ".join(worst.warnings),
+            "notes": "" if worst is None else "; ".join(worst.notes), "warnings": "; ".join(run.warnings(number)),
             "warned in other loads": sum(bool(item.warnings) for item in results if item.use is not None and item is not worst),
             "edition": "" if some is None else some.edition, "beta": "" if worst is None else worst.beta})
     return rows

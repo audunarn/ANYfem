@@ -245,6 +245,22 @@ def test_a_small_window_shows_the_colours_before_a_long_list_of_loads(dialog, wi
     assert high > label.height() + 40                                       # a long word goes on in the next lines
 
 
+def test_the_filter_finds_a_warning_of_any_load(dialog, window, qapp):
+    from dataclasses import replace
+    choose(dialog, RP_C201)
+    run, _why = calculate(dialog, qapp)
+    number = next(number for number in range(len(run.results)) if run.worst(number) is not None)
+    worst = run.worst(number)
+    light = replace(worst, use=worst.use / 2, warnings=("the pressure: can be too low",))
+    results = tuple(tuple(replace(item, warnings=()) for item in own) for own in run.results)
+    results = tuple((*own[:worst.case], *own[worst.case:], light) if at == number else own for at, own in enumerate(results))
+    runs = dialog._runs()
+    runs[RP_C201] = runs["last"] = replace(runs[RP_C201], run=replace(run, results=results))
+    dialog.refresh()
+    dialog.shown.setCurrentText("With warnings")
+    assert len(cells(dialog, 0)) == 1 and "can be too low" in cells(dialog, 6)[0]
+
+
 def test_a_pass_that_is_not_reliable_never_looks_like_one(dialog, window, qapp, tmp_path):
     from dataclasses import replace
     from anyfem.panel_buckling import UNCERTAIN

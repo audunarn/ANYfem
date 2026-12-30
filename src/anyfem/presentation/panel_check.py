@@ -48,9 +48,11 @@ def panel_check_scene(scene, run):
     counts = Counter(text for text, _colour in looks)
     entries = [(f"{text}: {counts[text]}", colour) for text, colour in LOOKS if counts[text]]
     entries += [(f"refused: {counts['refused']}", REFUSED)] * bool(counts["refused"]) + [("no panel", NO_PANEL)] * bare
+    warned = sum(bool(run.warnings(number)) for number in range(len(run.results)))
+    more = f"; panels with warnings, see the table: {warned}" * bool(warned)
     result.legend = {"title": f"Panel buckling, usage factor: {run.title}", "entries": entries,
-                     "note": f"Highest of {len(run.loads)} loads: {', '.join(run.loads)}" if len(run.loads) > 1 else run.loads[0],
-                     "short note": f"Highest of {len(run.loads)} loads" if len(run.loads) > 1 else run.loads[0] if len(run.loads[0]) <= 40 else f"{run.loads[0][:40]}..."}
+                     "note": (f"Highest of {len(run.loads)} loads: {', '.join(run.loads)}" if len(run.loads) > 1 else run.loads[0]) + more,
+                     "short note": (f"Highest of {len(run.loads)} loads" if len(run.loads) > 1 else run.loads[0] if len(run.loads[0]) <= 40 else f"{run.loads[0][:40]}...") + more}
     return result
 
 
