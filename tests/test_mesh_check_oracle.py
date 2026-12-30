@@ -197,7 +197,8 @@ def _found(deck):
     # Some rows of elements carry no pressure.
     dry = set(np.flatnonzero(deck.rng.random(deck.shape[1]) < 0.2).tolist())
     loaded = [key for key, cell in deck.cell_of.items() if cell[1] not in dry]
-    return loaded, MeshCheck(mesh, clamped).coarse(loaded)
+    few = MeshCheck(mesh, clamped).few
+    return loaded, {key: few[key] for key in loaded if key in few}
 
 
 @pytest.mark.parametrize("block", range(4))

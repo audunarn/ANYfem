@@ -63,7 +63,8 @@ def plate(nx, ny, *, nodes=4, beams_at=(), rows_at=(), offset=False, height=lamb
 def across_of(mesh, quiet=(), loaded=None):
     """Element -> (elements across, needed) for the loaded elements with too few."""
 
-    return MeshCheck(mesh, quiet).coarse(mesh.shells if loaded is None else loaded)
+    few = MeshCheck(mesh, quiet).few
+    return {key: few[key] for key in (mesh.shells if loaded is None else loaded) if key in few}
 
 
 def beam_along(mesh, nodes):
@@ -284,11 +285,16 @@ def test_a_solve_warns_and_keeps_its_numbers(monkeypatch):
 def test_a_zero_pressure_is_not_a_load(zero):
     from anyfesolver import LoadCase as SolverLoadCase
 
-    from anyfem.post.mesh_check import loaded_shells
+    from anyfem.post.mesh_check import CaseWarnings
 
-    case = SolverLoadCase(name="z")
-    case.pressure_loads[7] = zero
-    assert loaded_shells(case) == set()
+    mesh = plate(20, 8, rows_at=(0, 8))
+    assert len(MeshCheck(mesh).few) == 160
+    for keys in ((7,), tuple(mesh.shells)):
+        case = SolverLoadCase(name="z")
+        case.pressure_loads.update(dict.fromkeys(keys, zero))
+        assert CaseWarnings(mesh, ())(case) is None
+        case.pressure_loads[7] = np.asarray(zero) + 1.0
+        assert "(near element 7)" in CaseWarnings(mesh, ())(case)
 
 
 def test_a_batch_has_one_warning_that_names_its_worst_case_and_is_saved():
@@ -666,7 +672,7 @@ def test_the_warning_takes_nothing_from_the_solver_memory_limit(monkeypatch):
 
     with monkeypatch.context() as without:  # the check left out altogether
         without.setattr(build, "_note_pressure", lambda *args: None)
-        without.setattr(response, "loaded_shells", lambda *args, **kwargs: set())
+        without.setattr(response.CaseWarnings, "find", lambda self, case: None)
         for _ in range(3):  # warm up: the estimate settles after the first runs of a process
             run()
         plain = estimate(run()[0])
@@ -699,34 +705,28 @@ def test_the_shorter_span_decides_although_the_other_is_nearly_as_long(long):
     assert counts(across_of(mesh)) == [(4, 16)]
 
 
-def test_repeated_cases_on_the_same_elements_are_answered_without_looking_again(monkeypatch):
+def test_every_case_is_answered_in_less_time_than_its_loads_take_to_write():
     from types import SimpleNamespace
 
-    from anyfem.post import mesh_check
     from anyfem.post.mesh_check import CaseWarnings
 
-    walked, read = [], []
-    worst, pressed = MeshCheck.worst, mesh_check.loaded_shells
-    monkeypatch.setattr(MeshCheck, "worst", lambda self, some: walked.append(1) or worst(self, some))
-    monkeypatch.setattr(mesh_check, "loaded_shells", lambda case: read.append(1) or pressed(case))
-
+    # Bays of eight on one side and finer ones on the other, pressed in turn: nothing needs to be remembered.
     mesh = plate(200, 160, rows_at=(0, 8, 16, 24))
     check = CaseWarnings(mesh, ())
-    check._check = MeshCheck(mesh)
-    loaded = set(mesh.shells)
-    first = check.elements(loaded)
+    first = check(SimpleNamespace(pressure_loads=dict.fromkeys(mesh.shells, 1.0)))
     assert "down to 8 elements" in first
-    copies = [set(loaded) for _ in range(5)]
+    sides = [{key: 1.0 for key in mesh.shells if (key <= 200 * 24) == coarse} for coarse in (True, False)]
+    cases = [SimpleNamespace(pressure_loads=side) for side in sides]
+    looked, written = [], []
     for i in range(20):
-        assert check.elements(copies[i % 5]) == first
-    assert len(walked) == 1
-    assert check.elements(loaded - set(range(1, 200 * 24 + 1))) is None
-    # A series of load cases: the same elements under other values.
-    cases = [SimpleNamespace(pressure_loads={key: 1.0 + i for key in mesh.shells}) for i in range(5)]
-    walked.clear()
-    for i in range(20):
-        assert check(cases[i % 5]) == first
-    assert len(walked) == len(read) == 1
+        start = time.perf_counter()
+        copy = {}
+        for key, value in sides[i % 2].items():
+            copy[key] = copy.get(key, 0.0) + 2.0 * value
+        middle = time.perf_counter()
+        assert check(cases[i % 2]) == (None if i % 2 else first)
+        looked.append(time.perf_counter() - middle), written.append(middle - start)
+    assert min(looked[1::2]) < 2 * min(written[1::2]) and min(looked[::2]) < 2 * min(written[1::2])
     dry = SimpleNamespace(pressure_loads={key: 0.0 for key in mesh.shells})
     assert check(dry) is None and check(cases[0]) == first
 
@@ -824,8 +824,8 @@ def test_a_closed_evaluator_keeps_no_pressed_elements():
     with prepare_linear_static_response_evaluator(
             strip_project(), target_size=0.3, patterns={"p": "default"}) as evaluator:
         block, = evaluator.iter_batches([PatternLoadRequest("a", {"p": 1.0})])
-        assert block.mesh_warnings[0] and evaluator._pressed
-    assert not evaluator._pressed and not evaluator._pattern_warnings
+        assert block.mesh_warnings[0] and evaluator._coarse
+    assert not evaluator._coarse and evaluator._mesh_check is None
 
 
 # ----------------------------------------------------------------------
@@ -1147,9 +1147,9 @@ def test_a_plate_welded_inside_the_elements_is_no_plain_bay():
 def test_a_moving_patch_is_answered_without_a_look_at_the_whole_mesh():
     check = MeshCheck(plate(200, 160, rows_at=(0, 8, 16, 24)))
     start = time.perf_counter()
-    told = [check.worst((key,)) for key in range(1, 4001)]
+    told = [(key, check.worst({key: 1.0})) for key in range(1, 4001)]
     assert time.perf_counter() - start < 1.0  # 0.1 s measured, 3 s with a mask over all elements
-    assert all(found[1:] == (8, 16, key) for key, found in enumerate(told, 1))
+    assert all(found == key and check.few[key] == (8, 16) for key, found in told)
 
 
 # ----------------------------------------------------------------------
@@ -1345,17 +1345,20 @@ def test_a_built_model_of_an_older_caller_is_solved_in_silence():
     assert block.mesh_warnings == (None,)
 
 
-def test_alternating_patterns_are_looked_at_once_each(monkeypatch):
+@pytest.mark.parametrize("names", ["qn", "nq"])
+def test_patterns_are_looked_at_once_when_they_are_prepared(monkeypatch, names):
     from anyfem.post.mesh_check import CaseWarnings
     from anyfem.solve import PatternLoadRequest, prepare_linear_static_response_evaluator
 
-    asked, elements = [], CaseWarnings.elements
-    monkeypatch.setattr(CaseWarnings, "elements", lambda self, some: asked.append(1) or elements(self, some))
+    asked, find = [], CaseWarnings.find
+    monkeypatch.setattr(CaseWarnings, "find", lambda self, case: asked.append(1) or find(self, case))
     with prepare_linear_static_response_evaluator(
             strip_project(), target_size=0.3, patterns={"q": "default", "n": "point"}) as evaluator:
-        blocks = evaluator.iter_batches([PatternLoadRequest(str(i), {"qn"[i % 2]: 1.0 + i}) for i in range(8)])
+        prepared = len(asked)
+        blocks = evaluator.iter_batches([PatternLoadRequest(str(i), {names[i % 2]: 1.0 + i}) for i in range(8)])
         told = [text for block in blocks for text in block.mesh_warnings]
-    assert len(asked) == 2 and all(told[::2]) and not any(told[1::2])
+    assert len(asked) == prepared <= 3
+    assert [text is not None for text in told] == [name == "q" for name in names] * 4
 
 
 def test_a_batch_cancelled_during_the_check_stops_at_the_next_case():

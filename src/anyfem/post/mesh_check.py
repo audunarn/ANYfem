@@ -36,7 +36,7 @@ do not check the mesh.
 from __future__ import annotations
 
 from itertools import chain
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 import numpy as np
 
@@ -60,10 +60,10 @@ class MeshCheck:
 
     def __init__(self, mesh: Any, quiet: Iterable[int] = ()) -> None:
         shells = mesh.shells
-        self.ids = np.array(sorted(shells), dtype=np.int64)
-        connectivity = [shells[key] for key in self.ids.tolist()]
-        self.count = np.zeros(0, dtype=np.int64)
-        self.low = np.zeros(0, dtype=bool)  # per shell: in a cell with too few across
+        ids = np.array(sorted(shells), dtype=np.int64)
+        connectivity = [shells[key] for key in ids.tolist()]
+        # Element -> (elements across, elements needed) where too few, the worst place first.
+        self.few: dict[int, tuple[int, int]] = {}
         if not connectivity:
             return
         kinds = np.fromiter(map(len, connectivity), dtype=np.int64, count=len(connectivity))
@@ -88,41 +88,29 @@ class MeshCheck:
         odd |= np.logical_or.reduceat(silent[placed], offset)
         odd = odd[members[:, 0]] | second & odd[members[:, 1]]
         need[second] = np.maximum(need[second], table[kinds[members[second, 1]]])
-        self.count, self.needed = _strips(points, cells, need, odd, under)
-        self.cell = np.empty(len(self.ids), dtype=np.int64)  # per shell
-        self.cell[members[:, 0]] = np.arange(len(members))
-        self.cell[members[second, 1]] = np.flatnonzero(second)
-        self.low = ((self.count > 0) & (self.count < self.needed))[self.cell]
+        count, needed = _strips(points, cells, need, odd, under)
+        cell = np.empty(len(ids), dtype=np.int64)  # per shell
+        cell[members[:, 0]] = np.arange(len(members))
+        cell[members[second, 1]] = np.flatnonzero(second)
+        count, needed = count[cell], needed[cell]
+        low = np.flatnonzero((count > 0) & (count < needed))
+        low = low[np.lexsort((ids[low], count[low] / needed[low]))]
+        self.few = dict(zip(ids[low].tolist(), zip(count[low].tolist(), needed[low].tolist())))
 
-    def coarse(self, loaded: Iterable[int]) -> dict[int, tuple[int, int]]:
-        """Loaded element -> (elements across, elements needed), only where too few."""
+    def worst(self, pressures: Mapping[int, Any], limit: float = 0.0) -> int | None:
+        """The element of the worst place among those with a pressure larger than ``limit``."""
 
-        shell = self._loaded_coarse(loaded)
-        if not len(shell):
-            return {}
-        cell = self.cell[shell]
-        return dict(zip(self.ids[shell].tolist(), zip(self.count[cell].tolist(), self.needed[cell].tolist())))
+        if 8 * len(pressures) < len(self.few):  # a small patch: look at its elements alone
+            return min((key for key in filter(self.few.__contains__, pressures) if _presses(pressures[key], limit)),
+                       key=lambda key: (self.few[key][0] / self.few[key][1], key), default=None)
+        return next((key for key in filter(pressures.__contains__, self.few) if _presses(pressures[key], limit)), None)
 
-    def worst(self, loaded: Iterable[int]) -> tuple[float, int, int, int] | None:
-        """(ratio, across, needed, element) of the strip with fewest for what it needs."""
 
-        shell = self._loaded_coarse(loaded)
-        if not len(shell):
-            return None
-        cell = self.cell[shell]
-        ratio = self.count[cell] / self.needed[cell]
-        best = np.lexsort((self.ids[shell], ratio))[0]
-        return (float(ratio[best]), int(self.count[cell[best]]), int(self.needed[cell[best]]),
-                int(self.ids[shell[best]]))
-
-    def _loaded_coarse(self, loaded: Iterable[int]) -> np.ndarray:
-        """Where in ``ids`` the loaded shells with too few across are; looks only at the loaded ones."""
-
-        loaded = np.fromiter(loaded, dtype=np.int64)
-        if not len(self.low):
-            return loaded[:0]
-        at = np.minimum(np.searchsorted(self.ids, loaded), len(self.ids) - 1)
-        return at[(self.ids[at] == loaded) & self.low[at]]
+def _presses(value: Any, limit: float) -> bool:
+    try:
+        return bool(abs(value) > limit)
+    except (TypeError, ValueError):  # not a plain number
+        return bool(np.any(np.asarray(value)))
 
 
 def warning_text(across: int, needed: int, element: int) -> str:
@@ -140,52 +128,29 @@ def first_warning(labels: Iterable[str], warnings: Iterable[str | None]) -> str:
     return next(f"warning: case {label}: {text}" for label, text in zip(labels, warnings) if text)
 
 
-def loaded_shells(solver_case: Any) -> set[int]:
-    """The elements a solver load case presses on.
+def wave_pressures(notes: Mapping) -> dict[int, float]:
+    """The elements with their part of the noted wave pressures, where these do not cancel."""
 
-    ``pressure_loads`` with a non-zero value, and the elements of the wave pressures the
-    builder assembled as nodal forces and noted (``build._note_pressure``) that do not
-    cancel.  Prescribed (imported) nodal pressures are not known by element: they count
-    as no pressure.
-
-    Known limit: the two kinds are looked at apart, so where one cancels the other they
-    still count.
-    """
-
-    from ..solve.build import LARGEST, pressure_notes
-
-    noted = pressure_notes(solver_case)
-    loaded = _nonzero(getattr(solver_case, "pressure_loads", None) or {},
-                      _ROUNDING * max(noted.get(LARGEST, ()), default=0.0))
-    waves = noted.get(None, ())
-    if waves:
-        ids, at = np.unique(np.concatenate([np.asarray(ids, dtype=np.int64) for ids, _ in waves]), return_inverse=True)
-        loaded.update(ids[_remains(at, np.concatenate([values for _, values in waves]), len(ids))].tolist())
-    return loaded
+    waves = notes.get(None, ())
+    if not waves:
+        return {}
+    ids, at = np.unique(np.concatenate([np.asarray(ids, dtype=np.int64) for ids, _ in waves]), return_inverse=True)
+    values = np.concatenate([values for _, values in waves])
+    net, gross = np.bincount(at, values, len(ids)), np.bincount(at, np.abs(values), len(ids))
+    kept = np.abs(net) > 1e-9 * gross  # more than rounding
+    return dict(zip(ids[kept].tolist(), net[kept].tolist()))
 
 
 _ROUNDING = 1e-12  # of the largest pressure that was added: what cancelled pressures can leave
 
 
-def _nonzero(loads: Any, rounding: float = 0.0) -> set[int]:
-    """The keys with a value that is not zero, nor the rounding of a sum."""
-
-    try:
-        values = np.fromiter(loads.values(), dtype=float, count=len(loads))
-        return set(np.fromiter(loads, dtype=np.int64, count=len(loads))[np.abs(values) > rounding].tolist())
-    except (TypeError, ValueError):  # values that are not plain numbers
-        return {int(key) for key, value in loads.items() if np.any(np.asarray(value))}
-
-
-def _remains(at: np.ndarray, values: np.ndarray, count: int) -> np.ndarray:
-    """Whether the sum of the values of each index is more than rounding."""
-
-    gross = np.bincount(at, np.abs(values), count)
-    return np.abs(np.bincount(at, values, count)) > 1e-9 * gross
-
-
 class CaseWarnings:
     """The warning of each load case on one model; the strips are built once.
+
+    A case presses on the elements of its ``pressure_loads`` and of the wave pressures the
+    builder assembled as nodal forces and noted (``build._note_pressure``).  Prescribed
+    (imported) nodal pressures are not known by element: they count as no pressure.  Known
+    limit: the two kinds are looked at apart, so where one cancels the other they still count.
 
     ``quiet`` are the nodes the built model says to keep silent about; None, when it
     does not know them, keeps silent altogether.
@@ -195,62 +160,40 @@ class CaseWarnings:
     def __init__(self, mesh: Any, quiet: Iterable[int] | None) -> None:
         self.mesh, self.quiet = mesh, quiet
         self._check: MeshCheck | None = None
-        self.worst: tuple[float, str] | None = None  # over all cases asked for
-        self._last: tuple[frozenset[int], str | None] = (frozenset(), None)
-        self._plain: tuple[Any, frozenset[int]] | None = None  # element pressure keys, all loaded
+        self.worst: tuple[float, int, str] | None = None  # over all cases asked for
 
     def __call__(self, solver_case: Any) -> str | None:
-        return self._tell(lambda: self._pressed(solver_case))
+        found = self.find(solver_case)
+        return None if found is None else found[2]
 
-    def _pressed(self, solver_case: Any) -> Any:
-        """:func:`loaded_shells`, without reading the same element pressures again."""
+    def find(self, solver_case: Any) -> tuple[float, int, str] | None:
+        """(elements across for those needed, element, warning) of the worst place, or None.
+
+        The least of several is the worst.
+        """
 
         from ..solve.build import LARGEST, pressure_notes
 
-        loads = getattr(solver_case, "pressure_loads", None) or {}
-        noted = pressure_notes(solver_case)
-        plain = noted.keys() <= {LARGEST}
-        if self._plain is not None and plain and loads.keys() == self._plain[0]:
-            largest = max(noted.get(LARGEST, ()), default=0.0)
-            try:
-                if (min(map(abs, loads.values())) > _ROUNDING * largest) if largest else all(loads.values()):
-                    return self._plain[1]
-            except (TypeError, ValueError):  # values that are not plain numbers
-                pass
-        loaded = loaded_shells(solver_case)
-        if loads and plain and len(loaded) == len(loads):
-            loaded = frozenset(loaded)
-            self._plain = (dict.fromkeys(loads).keys(), loaded)
-        return loaded
-
-    def elements(self, loaded: Iterable[int]) -> str | None:
-        """The warning for a pressure on these elements."""
-
-        return self._tell(lambda: loaded if isinstance(loaded, (set, frozenset)) else set(loaded))
-
-    def _tell(self, pressed: Any) -> str | None:
         if self.quiet is None:
             return None
         try:
-            loaded = pressed()
-            if not loaded:
+            loads = getattr(solver_case, "pressure_loads", None) or {}
+            notes = pressure_notes(solver_case)
+            waves = wave_pressures(notes)
+            if not loads and not waves:
                 return None
-            if loaded is self._last[0] or loaded == self._last[0]:  # a series presses on the same elements case after case
-                return self._last[1]
             if self._check is None:
                 self._check = MeshCheck(self.mesh, self.quiet)
-            found = self._check.worst(loaded)
-            text = None if found is None else warning_text(*found[1:])
-            self._last = (frozenset(loaded), text)
-            if found is None:
-                return None
-            ratio = found[0]
+            places = (self._check.worst(loads, _ROUNDING * max(notes.get(LARGEST, ()), default=0.0)),
+                      self._check.worst(waves))
+            found = min(((across / needed, key, warning_text(across, needed, key)) for key in places
+                         if key is not None for across, needed in (self._check.few[key],)), default=None)
         except Exception as exc:
-            ratio, text = np.inf, (
-                f"the mesh could not be checked for local plate bending stress ({type(exc).__name__}: {exc})")
-        if self.worst is None or ratio < self.worst[0]:
-            self.worst = (ratio, text)
-        return text
+            found = (np.inf, 0, "the mesh could not be checked for local plate bending stress "
+                                f"({type(exc).__name__}: {exc})")
+        if found is not None and (self.worst is None or found[0] < self.worst[0]):
+            self.worst = found
+        return found
 
 
 # ----------------------------------------------------------------------

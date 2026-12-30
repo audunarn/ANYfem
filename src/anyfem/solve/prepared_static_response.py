@@ -17,7 +17,7 @@ from ..model.project import ProjectError
 from . import build as builder
 from .prepared_static import (PreparedStaticEvaluator, _CAPTURED_LOAD_LISTS,
     _capture_external_case, _capture_request, _input_storage_bytes, _prepare_linear_static_evaluator)
-from ..post.mesh_check import loaded_shells
+from ..post.mesh_check import CaseWarnings
 from .static_batch import StaticLoadRequest, _resolve_record
 
 __all__ = ["PeriodicLoadSource", "PeriodicSample", "PatternLoadRequest",
@@ -140,24 +140,9 @@ def _phase(time, origin, step, count):
     return int(position) % count
 
 
-def _take_pressed(solver_case, taken):
-    """Note the ids of the elements this source presses on; that must never stop a preparation."""
-
-    try:
-        taken[id(solver_case)] = np.array(sorted(loaded_shells(solver_case)), dtype=np.int64)
-    except Exception:
-        pass
-
-
-def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory_limit=None, pressed=None):
-    """``pressed`` receives what each source presses on, for the coarse-mesh check only.
-
-    It is kept out of the returned state and out of every memory estimate.
-    """
-
+def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory_limit=None):
     from anyfesolver.control import cancellation_safe_point
     native = {}
-    taken = {}
     retained = _input_storage_bytes((owned.project, owned.mesh, owned.connections))
 
     def build(request):
@@ -166,7 +151,6 @@ def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory
         context.clear_case_caches()
         try:
             result = _resolve_record(owned.project, owned, context, _capture_request(request)).load_case
-            _take_pressed(result, taken)
             retained += _input_storage_bytes(result)
             if memory_limit is not None and retained > memory_limit:
                 raise ProjectError("prepared response input library exceeds memory_limit_bytes")
@@ -246,21 +230,13 @@ def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory
         state["periodic"] = {"source": source, "times": times, "original_times": original_times, "time_indices": indices,
             "period": period, "step": step, "origin": origin, "phase_count": count,
             "phase_times": tuple(phase_times), "wet_names": tuple(names), "direct_reason": reason}
-    if pressed is not None:
-        try:
-            pressed.update((name, taken[id(case)]) for name, case in native.items() if id(case) in taken)
-            if id(native_baseline) in taken:
-                pressed[None] = taken[id(native_baseline)]
-        except Exception:
-            pass
     state["pattern_names"] = tuple(native)
     state["pattern_build_count"] = len(native)
     return {"patterns": native, "baseline_load_case": native_baseline}, state
 
 
 class PreparedStaticResponseEvaluator(PreparedStaticEvaluator):
-    _pressed: Mapping = {}  # per source name (None: the baseline), the ids of the pressed elements
-    _pattern_warnings: Mapping = {}  # the warning per set of sources that was asked for
+    _coarse: Mapping = {}  # source name (None: the baseline) -> what the coarse-mesh check found for it
 
     def _configure_prepared(self, state):
         self._response_state = state
@@ -273,28 +249,21 @@ class PreparedStaticResponseEvaluator(PreparedStaticEvaluator):
         try:
             super().close()
         finally:
-            self._pressed, self._pattern_warnings = {}, {}
+            self._coarse = {}
             if hasattr(self, "_response_state"):
                 self._response_state = {**self._response_state, "periodic": None}
 
     def _pattern_warning(self, record):
+        """The warning about the worst place under any source of this case."""
+
         try:
             values = record.coefficients
             pairs = (values.items() if isinstance(values, Mapping)
                      else zip(self._response_state["pattern_names"], values))
-            names = (None, *(name for name, value in pairs if value))
-            if names in self._pattern_warnings:
-                return self._pattern_warnings[names]
-            loaded = set()
-            for name in names:
-                loaded.update(np.asarray(self._pressed.get(name, ()), dtype=np.int64).tolist())
+            found = [self._coarse.get(name) for name in (None, *(name for name, value in pairs if value))]
+            return min((one for one in found if one is not None), default=(0.0, 0, None))[2]
         except Exception:  # the solver refuses bad coefficients itself
             return None
-        warning = self._mesh_check.elements(loaded)
-        if not 0 < len(self._pattern_warnings) < 1000:  # its own first one, and never too many
-            self._pattern_warnings = {}
-        self._pattern_warnings[names] = warning
-        return warning
 
     def diagnostics(self):
         result = super().diagnostics()
@@ -368,11 +337,19 @@ def prepare_linear_static_response_evaluator(project=None, *, patterns: Mapping[
         raise ValueError("periodic source already defines its full canonical load; supply its baseline within the source")
     resources = kwargs.get("resource_config")
     memory_limit = None if resources is None else resources.memory_limit_bytes
-    pressed = {}
+    coarse = {}
     def prepare(owned, context, token):
-        return _prepare_sources(owned, context, token, patterns, baseline_load_case, periodic_source, memory_limit,
-                                pressed)
+        from anyfesolver.control import cancellation_safe_point
+        application, state = _prepare_sources(
+            owned, context, token, patterns, baseline_load_case, periodic_source, memory_limit)
+        check = CaseWarnings(owned.mesh, owned.quiet_nodes)
+        for name, case in (*application["patterns"].items(), (None, application["baseline_load_case"])):
+            cancellation_safe_point(token, "prepared_response.mesh_check")
+            found = check.find(case)
+            if found is not None:
+                coarse[name] = found
+        return application, state
     evaluator = _prepare_linear_static_evaluator(project, _factory_name="prepare_static_response_evaluator",
         _prepare_application=prepare, _adapter_type=PreparedStaticResponseEvaluator, **kwargs)
-    evaluator._pressed = pressed
+    evaluator._coarse = coarse
     return evaluator
