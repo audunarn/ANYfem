@@ -152,7 +152,8 @@ class PanelCheckDialog(QDialog):
                 self._choices, problem = load_choices(self._solution, self.app.project), ""
             except PanelCheckError as error:
                 problem = str(error)
-        self.source.setText(problem or f"Result: job {self._job}")
+        job = self.app.project.jobs.get(self._job)
+        self.source.setText(problem or f"Result: {getattr(job, 'name', '') or self._job}")
         combinations = len(self._choices) > len(getattr(self._solution, "case_names", ()) or (None,))
         with QSignalBlocker(self.loads):
             self.loads.clear()

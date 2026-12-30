@@ -2607,7 +2607,7 @@ class WorkbenchWorkflow:
         """Colour the mesh of the active result by the usage factors of a panel buckling check."""
 
         from ..presentation.panel_check import panel_check_scene
-        scene = panel_check_scene(build_mesh_scene(self.project, self.mesh), run)
+        scene = panel_check_scene(build_mesh_scene(self.project, self.mesh, show_nodes=False), run)
         self._panel_check_shown = run
         self._view_mode = "panel-check"
         self.viewport.show(scene)
