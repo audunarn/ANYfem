@@ -160,13 +160,24 @@ def _cut_pieces(geometry):
             for output in record.outputs.values() for reference in geometry.resolve_ref(output)}
 
 
+def _cut_edges(geometry):
+    """The parts of each edge that an opening has divided: some are beside what is left of the plate, others in the opening.
+
+    A part in the opening can still bound the plate on the other side of the edge.
+    """
+    beside = {EntityRef("edge", use.edge) for piece in _cut_pieces(geometry) for loop in (
+        geometry.faces[piece.id].loop, *geometry.faces[piece.id].holes) for use in loop}
+    if not beside:
+        return []
+    made = {frozenset(geometry.resolve_ref(old)) for old in geometry.replacement_history() if old.kind == "edge"}
+    return [parts for parts in made if parts & beside and parts - beside]
+
+
 def left_by_opening(geometry, kind, identifiers):
     """An opening over the edge has divided one plate into these plates, or one edge into these edges."""
-    from ..opening_loads import OPENING_TAG
-
+    wanted = {EntityRef(kind, identifier) for identifier in identifiers}
     if kind == "edge":
-        return any(OPENING_TAG in geometry.tags_for(EntityRef("edge", identifier)) for identifier in identifiers)
-    wanted = {EntityRef("face", identifier) for identifier in identifiers}
+        return any(len(wanted & parts) > 1 for parts in _cut_edges(geometry))
     for record in geometry.features.records:
         if record.kind == "geometry.sketch.cut" and len(record.outputs) > 1:
             found = [wanted.intersection(geometry.resolve_ref(output)) for output in record.outputs.values()]
@@ -222,7 +233,7 @@ def _region_scope(project, previous, identifier):
 
 def _refuse_partial_merges(project, previous, scopes):
     """An edited opening can join parts of a plate or edge again. What acted on some of them only would then act on all."""
-    from ..opening_loads import OPENING_TAG, in_opening
+    from ..opening_loads import in_opening
 
     geometry, together = project.geometry, {}
     pieces = _cut_pieces(previous)
@@ -230,8 +241,7 @@ def _refuse_partial_merges(project, previous, scopes):
     parts += [EntityRef("edge", edge) for edge in sorted({use.edge for piece in pieces for loop in (
         previous.faces[piece.id].loop, *previous.faces[piece.id].holes) for use in loop}) if edge not in geometry.edges]
     # also the part of an edge that lay in the opening: a load on what was left would get longer
-    parts += [reference for reference, tags in previous.tags.items()
-              if OPENING_TAG in tags and reference.id in previous.edges and reference.id not in geometry.edges]
+    parts += sorted((part for edge in _cut_edges(previous) for part in edge if part.id not in geometry.edges), key=lambda ref: ref.id)
     for old in dict.fromkeys(parts):
         for new in geometry.resolve_ref(old):
             if not in_opening(project, new):

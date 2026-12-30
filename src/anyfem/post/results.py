@@ -435,6 +435,8 @@ class LinearStaticBatchResult:
     connections: Mapping[str, Any]
     labels: tuple[str, ...] = ()
     node_dofs: Mapping[int, tuple[int, ...]] = field(default_factory=dict, repr=False)
+    #: For each case, what its line loads lose where an opening took the plate away from its edge, or None.
+    load_warnings: tuple[str | None, ...] = ()
     _rows: Mapping[int, int] = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self):

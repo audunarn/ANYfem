@@ -34,6 +34,7 @@ class LostLineLoad:
     whole: float
     per_length: float
     factor: float = 1.0
+    several: bool = False                                        # ``case`` names more than one
 
     @property
     def force(self) -> float:
@@ -42,11 +43,12 @@ class LostLineLoad:
 
     def __str__(self) -> str:
         which = f"line {self.edges[0]}" if len(self.edges) == 1 else "lines " + ", ".join(map(str, self.edges))
+        plural = "s" if self.several else ""
         times = "" if self.factor == 1.0 else f", times {self.factor:g},"
         if self.length >= self.whole:
-            return (f"the line load of {self.per_length:g} N/m{times} in load case {self.case} acts on nothing: all of its {self.whole:.4g} m "
+            return (f"the line load of {self.per_length:g} N/m{times} in load case{plural} {self.case} acts on nothing: all of its {self.whole:.4g} m "
                     f"lies in an opening ({which})")
-        return (f"{self.length:.4g} m of the {self.whole:.4g} m of the line load of {self.per_length:g} N/m{times} in load case {self.case} lies "
+        return (f"{self.length:.4g} m of the {self.whole:.4g} m of the line load of {self.per_length:g} N/m{times} in load case{plural} {self.case} lies "
                 f"in an opening ({which}): {self.force:.4g} N of {self.whole*self.per_length*abs(self.factor):.4g} N is not applied")
 
 
@@ -82,55 +84,81 @@ def lost_line_loads(project: Any) -> tuple[LostLineLoad, ...]:
 
 
 class LostWhenBuilt:
-    """What the line loads of the load cases that are built lose, with the factors they are built with.
+    """What the line loads of one load case or combination lose, with the factors that it is built with.
 
-    It is kept apart from the solver's load cases, which some solver routes accept only as they are defined.
+    It is kept apart from the solver's load case, which some solver routes accept only as it is defined.  A load that several
+    load cases of a combination share, as the steps of a series do, counts once, with the sum of its factors.
     """
 
-    def __init__(self, project: Any):
+    def __init__(self, project: Any, known: dict[Any, LostLineLoad | None] | None = None):
         self._project = project
-        self._openings = _openings(project)
-        self._known: dict[Any, LostLineLoad | None] = {}
-        self._largest: dict[str, LostLineLoad] = {}
-        self._told: set[str] = set()
+        self._known = {} if known is None else known
+        self._found: dict[str, tuple[LostLineLoad, list[float], list[str]]] = {}
 
     def note(self, case: str, load: Any, factor: float) -> None:
-        if not self._openings:
+        if "openings" not in self._known:
+            self._known["openings"] = _openings(self._project)
+        if not self._known["openings"]:
             return
         key = load.region, load.ref                              # the geometry is looked at once for each place of a load
         if key not in self._known:
             from .load_assignment import attribute_targets
 
             self._known[key] = lost_part(self._project, case, load, attribute_targets(self._project, load))
-        found = self._known[key]
-        if found is None:
+        if self._known[key] is None:
             return
-        lost = replace(found, case=case, load_id=load.id, factor=float(factor),
-                       per_length=float(np.linalg.norm(load.force_per_length)))
-        self._add(lost)
+        found = replace(self._known[key], load_id=load.id, per_length=float(np.linalg.norm(load.force_per_length)))
+        _found, factors, cases = self._found.setdefault(load.id, (found, [], []))
+        factors.append(float(factor))
+        cases.append(case)
 
-    def _add(self, lost: LostLineLoad) -> None:
-        if lost.load_id not in self._largest or lost.force > self._largest[lost.load_id].force:
-            self._largest[lost.load_id] = lost
-
-    def one_case(self) -> LostWhenBuilt:
-        """For one load case of a batch; the geometry that has been looked at is shared."""
-        made = LostWhenBuilt(self._project)
-        made._known = self._known
-        return made
-
-    def add(self, other: LostWhenBuilt) -> None:
-        for lost in other._largest.values():
-            self._add(lost)
-
-    def news(self) -> tuple[str, ...]:
-        """One text for each line load that has not been told yet, for a stream of load cases."""
-        new = [lost for identifier, lost in self._largest.items() if identifier not in self._told]
-        self._told.update(lost.load_id for lost in new)
-        return tuple(map(str, new))
+    def items(self) -> tuple[LostLineLoad, ...]:
+        made = (replace(found, case=_names(cases), several=len(cases) > 1, factor=sum(factors))
+                for found, factors, cases in self._found.values())
+        return tuple(lost for lost in made if lost.force)
 
     def warning(self) -> str | None:
-        """The same as one text, or None; of the steps of a series the one that loses most."""
+        """The same as one text, or None."""
+        return "; ".join(map(str, self.items())) or None
+
+
+def _names(cases: list[str]) -> str:
+    names = list(dict.fromkeys(cases))
+    if len(names) > 4:
+        names = [*names[:3], f"{len(names)-3} more"]
+    return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+
+
+class LostInCases:
+    """The same for a batch or stream of load cases."""
+
+    def __init__(self, project: Any):
+        self._project = project
+        self._known: dict[Any, LostLineLoad | None] = {}
+        self._largest: dict[str, LostLineLoad] = {}
+        self._told: set[tuple[str, str]] = set()
+        self._news: list[str] = []
+
+    def one_case(self) -> LostWhenBuilt:
+        return LostWhenBuilt(self._project, self._known)
+
+    def add(self, made: LostWhenBuilt, source: str) -> str | None:
+        """Take over what one case lost, and return it as a text.  ``source``: the steps of one series have one name."""
+        for lost in made.items():
+            if lost.load_id not in self._largest or lost.force > self._largest[lost.load_id].force:
+                self._largest[lost.load_id] = lost
+            if (lost.load_id, source) not in self._told:
+                self._told.add((lost.load_id, source))
+                self._news.append(str(lost))
+        return made.warning()
+
+    def news(self) -> tuple[str, ...]:
+        """What has not been told yet: one text for each line load in each load case, combination or series."""
+        news, self._news = tuple(self._news), []
+        return news
+
+    def warning(self) -> str | None:
+        """One text for the batch: for each line load the case that loses most of it."""
         return "; ".join(map(str, self._largest.values())) or None
 
 

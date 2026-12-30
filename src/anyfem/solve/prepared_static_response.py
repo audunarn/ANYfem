@@ -149,7 +149,7 @@ def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory
         cancellation_safe_point(token, "prepared_response.pattern_load")
         context.clear_case_caches()
         try:
-            result = _resolve_record(owned.project, owned, context, _capture_request(request)).load_case
+            result = _resolve_record(owned.project, owned, context, _capture_request(request), context.lost).load_case
             retained += _input_storage_bytes(result)
             if memory_limit is not None and retained > memory_limit:
                 raise ProjectError("prepared response input library exceeds memory_limit_bytes")
@@ -288,7 +288,7 @@ class PreparedStaticResponseEvaluator(PreparedStaticEvaluator):
             raise ValueError("periodic sample time is outside the declared original grid; use StaticLoadRequest")
         case = _sample_case(periodic["source"], time, index, periodic["original_times"])
         record = _resolve_record(self._owned.project, self._owned, self._context,
-                                 StaticLoadRequest(request.case_id, load_case=case, time=time))
+                                 StaticLoadRequest(request.case_id, load_case=case, time=time), self._context.lost)
         if periodic["direct_reason"] is not None:
             self._response_counts["periodic_direct_samples"] += 1
             return record

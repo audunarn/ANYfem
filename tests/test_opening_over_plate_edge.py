@@ -368,6 +368,27 @@ def test_a_load_on_a_piece_between_two_openings_stays_there():
     assert elements_x(project, now(project, project.load_case().pressures[0].ref)[0]) == pytest.approx((3.5, 5))
 
 
+@pytest.mark.parametrize("authored", [False, True])
+def test_what_is_on_a_piece_that_an_edit_divides_is_on_both_its_parts(authored):
+    """A leg of the opening comes in from the side and divides the right piece.  The left piece is beside it all the time."""
+    def leg(y):
+        return polygon((4, -1), (6, -1), (6, y), (9, y), (9, y+1), (6, y+1), (6, 12), (4, 12))[0]
+    project, face, stack = plate_project(authored)
+    source, feature = cut(stack, face, leg(8))
+    left, right = (ref for _key, ref in sorted(feature.outputs.items()))
+    project.add_plate_section("Thick", .05, next(iter(project.materials)))
+    project.assign_plate(right.id, "Thick")
+    project.load_case().add_pressure(right, 1000.)
+    project.add_refinement(Refinement(size=.3, ref=right, mode="override"))
+    for y, count, area in ((2, 2, 2*5), (8, 1, 2*6), (3, 2, 2*5)):
+        stack.run(commands.EditFeature(source.feature_id, parameters=leg(y).to_parameters() | PLANE))
+        for model in (project, project_from_dict(json.loads(json.dumps(project_to_dict(project))))):
+            mesh = model.generate_mesh(.5)
+            assert pressure_force(build_fe_model(model, mesh, require_supports=False), mesh) == pytest.approx(1000.*area)
+            assert sorted(model.face_sections.values()) == ["Plate"]+["Thick"]*count
+            assert len(model.resolve_geometry_attachment(model.refinements[0].ref)) == count
+
+
 def elements_x(project, reference):
     face = project.geometry.faces[now(project, reference)[0].id]
     x = [project.geometry.vertex_position(vertex)[0] for use in face.loop
@@ -451,8 +472,20 @@ def test_another_section_on_one_piece_stays_there(authored, many):
     assert list(project.face_sections.values()) == ["Plate", "Plate"]
 
 
-def test_a_beam_section_on_one_part_of_a_cut_edge_stays_there():
+def plate_on(project, low):
+    """A second plate on the other side of the edge."""
+    geometry = project.geometry
+    start, end = geometry.edges[low.id].start, geometry.edges[low.id].end
+    far, near = geometry.add_points(((8, -3, 0), (0, -3, 0)))
+    lines = [geometry.add_line(a, b) for a, b in ((end, far), (far, near), (near, start))]
+    project.assign_plate(geometry.add_face([low.id, *lines]), "Plate")
+
+
+@pytest.mark.parametrize("neighbour", [False, True])
+def test_a_beam_section_on_one_part_of_a_cut_edge_stays_there(neighbour):
     project, face, stack, low = loaded_plate(False, True)
+    if neighbour:
+        plate_on(project, low)
     cut(stack, face, SHAPES["across"][0])
     parts = [part.id for part in now(project, low)]
     old = {project.edge_sections[part] for part in parts}
@@ -465,13 +498,18 @@ def test_a_beam_section_on_one_part_of_a_cut_edge_stays_there():
 
 @pytest.mark.parametrize("what", ["Refinement", "region", "LineLoad", "Support", "fixed number of divisions"])
 @pytest.mark.parametrize("definition", [rectangle(-1, -1, 2, 1)[0], SHAPES["across"][0]], ids=["corner", "across"])
-def test_what_acts_on_the_part_left_of_an_edge_does_not_grow_with_it(definition, what):
+@pytest.mark.parametrize("neighbour", [False, True])
+def test_what_acts_on_the_part_left_of_an_edge_does_not_grow_with_it(neighbour, definition, what):
     from anyfem.model.regions import ManualRegion, Region
     from anyfem.opening_loads import in_opening
     project, face, stack = plate_project()
     low = EntityRef("edge", edge_at(project, (0, 0), (8, 0))[0])
-    source, _feature = cut(stack, face, definition)
-    part = next(ref for ref in now(project, low) if not in_opening(project, ref))
+    if neighbour:
+        plate_on(project, low)
+    source, feature = cut(stack, face, definition)
+    piece = {use.edge for ref in feature.outputs.values() for use in project.geometry.faces[ref.id].loop}
+    part = next(ref for ref in now(project, low) if ref.id in piece)
+    assert not in_opening(project, part)
     if what == "Refinement":
         project.add_refinement(Refinement(size=.25, ref=part))
     elif what == "region":
@@ -492,12 +530,26 @@ def test_a_part_with_its_own_fixed_divisions_keeps_them():
     project, face, stack = plate_project()
     low, = edge_at(project, (0, 0), (8, 0))
     project.seeding_overrides[low] = 24
-    cut(stack, face, SHAPES["across"][0])
+    source, _feature = cut(stack, face, SHAPES["across"][0])
     first, last = (part.id for part in now(project, EntityRef("edge", low)) if project.geometry.faces_using_edge(part.id))
     assert project.geometry.edge_length(first) == pytest.approx(3)
     project.seeding_overrides[first] = 8
     mesh = project.generate_mesh(.5)
     assert [len(mesh.nodes_of_edge[part])-1 for part in (first, last)] == [8, 12]
+    stack.run(commands.EditFeature(source.feature_id, parameters=rectangle(3.5, -1, 4.5, 7)[0].to_parameters() | PLANE))
+    mesh = project.generate_mesh(.5)
+    first, last = (now(project, EntityRef("edge", part))[0].id for part in (first, last))
+    assert [len(mesh.nodes_of_edge[part])-1 for part in (first, last)] == [8, 10]             # 3.5 of 8 m at 24 on 8 m
+
+
+def test_a_fixed_division_of_an_edge_that_was_split_by_hand_is_refused_as_before():
+    project, _face, _stack = plate_project()
+    low, = edge_at(project, (0, 0), (8, 0))
+    project.seeding_overrides[low] = 24
+    _vertex, parts = project.geometry.split_edge(low)
+    project.seeding_overrides[parts[0]] = 11
+    with pytest.raises(ValueError, match=f"no edge {low}"):
+        project.generate_mesh(.5)
 
 
 # --- a line load that loses a part ------------------------------------------------------------------------------------------------
@@ -535,6 +587,8 @@ def notched():
     project.add_load_series("Pulse", [0., 1.]).add_line_load(low, (0., 0., -100.))
     cut(stack, face, CASES["rectangle-edge"][0][0])
     project.add_combination("Double", {"default": 2.})
+    project.add_combination("Steps", {case.name: 1. for case in project.series_children("Pulse")})
+    project.add_combination("Against", {"default": 1., project.series_children("Pulse")[0].name: -1.})
     project.add_combination("Without", {"default": 0., "pressure": 1.})
     return project, project.generate_mesh(.75)
 
@@ -549,6 +603,8 @@ def solved(solve, project, mesh, **options):
     (lambda p: {"load_case": p.series_children("Pulse")[0].name}, "200 N of 800 N"),
     (lambda p: {"combination": "Double"}, "times 2, in load case default lies in an opening"),
     (lambda p: {"combination": "Double"}, "400 N of 1600 N"),
+    (lambda p: {"combination": "Steps"}, "times 2, in load cases Pulse"), (lambda p: {"combination": "Steps"}, "400 N of 1600 N"),
+    (lambda p: {"combination": "Against"}, "times -1, in load case Pulse"),
     (lambda p: {"combination": "Without"}, None), (lambda p: {"load_case": "pressure"}, None)])
 def test_the_message_is_about_the_load_that_was_solved(notched, options, words):
     solution, said = solved(solve_linear_static, *notched, **options(notched[0]))
@@ -576,13 +632,22 @@ def test_the_message_for_streamed_and_prepared_cases(notched):
     assert list(iter_linear_static_batches(project, mesh=mesh, load_cases=["pressure"], progress=tell)) and not lost()
     steps = [case.name for case in project.series_children("Pulse")]
     assert list(iter_linear_static_batches(project, mesh=mesh, load_cases=steps, progress=tell)) and len(lost()) == 1
-    said.clear()
     from anyfem.solve.prepared_static import prepare_linear_static_evaluator
-    evaluator = prepare_linear_static_evaluator(project, mesh=mesh, progress=tell)
-    assert len(lost()) == 1 and all(words in lost()[0] for words in ("default", "Pulse", "200 N of 800 N"))
-    blocks = list(evaluator.iter_batches([project.load_cases["default"], project.load_cases["pressure"]]))
-    assert sum(len(block.labels) for block in blocks) == 2
-    evaluator.close()
+    from anyfem.solve.static_batch import StaticLoadRequest
+    requests = ["default", "pressure", StaticLoadRequest("double", combination="Double")]
+    said.clear()
+    streamed = list(iter_linear_static_batches(project, mesh=mesh, load_cases=requests, batch_size=2, progress=tell))
+    assert ["200 N of 800 N" in lost()[0], "400 N of 1600 N" in lost()[1], len(lost())] == [True, True, 2]
+    said.clear()
+    with prepare_linear_static_evaluator(project, mesh=mesh, progress=tell) as evaluator:
+        assert not lost()
+        prepared = list(evaluator.iter_batches(["pressure"], progress=tell))
+        assert not lost() and prepared[0].load_warnings == (None,)
+        prepared = list(evaluator.iter_batches(requests, batch_size=2, progress=tell))
+        assert ["200 N of 800 N" in lost()[0], "400 N of 1600 N" in lost()[1], len(lost())] == [True, True, 2]
+    for blocks in (streamed, prepared):
+        first, none, double = (text for block in blocks for text in block.load_warnings)
+        assert "200 N of 800 N" in first and none is None and "400 N of 1600 N" in double
 
 
 @pytest.mark.parametrize("name", ["solve_linear_static", "solve_nonlinear_static", "solve_arc_length", "solve_buckling",

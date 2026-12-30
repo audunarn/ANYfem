@@ -2739,13 +2739,20 @@ class Project:
         down by the length in the opening.  A part in ``pinned`` has a number of its own, which goes first.  An edge that is gone without a successor is still refused by name.
         """
         from ..opening_loads import in_opening
+        from .feature_bindings import left_by_opening
+
+        def parts_of(edge: int) -> set[int]:
+            return {ref.id for ref in self.geometry.resolve_ref(EntityRef("edge", edge)) if ref.kind == "edge"}
 
         if edge_id in self.geometry.edges:
             return divisions, (edge_id,)
         parts = [ref for ref in self.geometry.resolve_ref(EntityRef("edge", edge_id)) if ref.kind == "edge"]
-        if not parts:
+        if not parts or len(parts) > 1 and not left_by_opening(self.geometry, "edge", [ref.id for ref in parts]):
             return divisions, (edge_id,)
-        left = [ref.id for ref in parts if not in_opening(self, ref) and ref.id not in pinned]
+        whole_edge = {ref.id for ref in parts}
+        own = {part for other in map(int, pinned) if other != edge_id
+               if (its := parts_of(other)) < whole_edge or its == whole_edge and other > edge_id for part in its}
+        left = [ref.id for ref in parts if not in_opening(self, ref) and ref.id not in own]
         whole = sum(self.geometry.edge_length(ref.id) for ref in parts)
         share = sum(map(self.geometry.edge_length, left)) / whole if whole > 0. else 1.
         return max(1, round(divisions * share)), tuple(left)

@@ -19,7 +19,7 @@ import numpy as np
 from ..mesh.mapped import Mesh
 from ..model.attributes import LoadCase
 from ..model.project import Project, ProjectError
-from ..opening_loads import LostWhenBuilt
+from ..opening_loads import LostInCases
 from .build import BuiltModel, build_fe_model
 from .static_options import StaticConstraintMode, allows_free_static
 
@@ -345,7 +345,7 @@ def solve_linear_static_many(
     from .build import _BatchLoadContext
 
     context = _BatchLoadContext(built)
-    lost, case_warnings = LostWhenBuilt(resolved_project), []
+    lost, case_warnings = LostInCases(resolved_project), []
     for requested_case in requested:
         case = _resolve_load_case(resolved_project, requested_case)
         if case is None:  # pragma: no cover - rejected by the public type
@@ -353,8 +353,7 @@ def solve_linear_static_many(
         solver_case = _build_load_case(
             resolved_project, built.mesh, case, _load_context=context, _lost=(case_lost := lost.one_case())
         )
-        lost.add(case_lost)
-        case_warnings.append(case_lost.warning())
+        case_warnings.append(lost.add(case_lost, case.parent or case.series or case.name))
         _require_floating_relief(solver_case, inertia_relief, built.fe_model, built.project)
         built.fe_model.add_load_case(solver_case)
         solver_cases.append(solver_case)

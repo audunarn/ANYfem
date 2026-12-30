@@ -11,6 +11,7 @@ import numpy as np
 
 from ..model.attributes import LoadCase
 from ..model.project import Project, ProjectError
+from ..opening_loads import LostInCases
 from . import build as builder
 
 __all__ = ["StaticLoadRequest", "iter_linear_static_batches"]
@@ -169,14 +170,17 @@ class _LoadBuildContext:
 def _resolve_record(project, built, context, request, lost=None):
     from anyfesolver import StaticCase
 
+    lost = LostInCases(project) if lost is None else lost
+    one_case = lost.one_case()
     if isinstance(request, StaticLoadRequest):
         identifier = request.case_id
         time_override = None if request.time is None else float(request.time)
         if request.combination is not None:
             solver_case = builder._build_combination(
                 project, built.mesh, built.fe_model, request.combination,
-                _load_context=context, _register=False, _time_override=time_override, _lost=lost,
+                _load_context=context, _register=False, _time_override=time_override, _lost=one_case,
             )
+            lost.latest = lost.add(one_case, request.combination)
             return StaticCase(identifier, solver_case, time_override)
         requested_case = request.load_case
     else:
@@ -190,7 +194,8 @@ def _resolve_record(project, built, context, request, lost=None):
     case = copy(project.resolve_case(case))
     if time_override is not None:
         case.time = float(time_override)
-    solver_case = builder._build_load_case(project, built.mesh, case, _load_context=context, _lost=lost)
+    solver_case = builder._build_load_case(project, built.mesh, case, _load_context=context, _lost=one_case)
+    lost.latest = lost.add(one_case, getattr(case, "series", None) or case.name)
     return StaticCase(case.id if identifier is None else identifier, solver_case, case.time)
 
 
@@ -253,7 +258,6 @@ def iter_linear_static_batches(
     from anyfesolver import iter_linear_batches
     from anyfesolver.control import cancellation_safe_point
     from ..post.results import LinearStaticBatchResult
-    from ..opening_loads import LostWhenBuilt
     from .run import _report, _resolve_built, _step_reporter
 
     cancellation_safe_point(cancellation_token, "static_batch.adapter_start")
@@ -282,7 +286,8 @@ def iter_linear_static_batches(
         if load_cases is None else load_cases
     )
     labels: dict[int, str] = {}
-    lost = LostWhenBuilt(project)
+    lost = LostInCases(project)
+    warnings: dict[int, str | None] = {}
 
     def records():
         source = None
@@ -312,6 +317,7 @@ def iter_linear_static_batches(
                 for text in lost.news():
                     _report(progress, "warning: " + text)
                 labels[index] = record.load_case.name
+                warnings[index] = lost.latest
                 index += 1
                 yield record
         finally:
@@ -344,7 +350,8 @@ def iter_linear_static_batches(
         for block in iterator:
             context.require_unchanged("solver result")
             block_labels = tuple(labels.pop(index) for index in block.input_indices)
-            yield LinearStaticBatchResult(built, block, connections, block_labels, node_dofs)
+            yield LinearStaticBatchResult(built, block, connections, block_labels, node_dofs,
+                                          tuple(warnings.pop(index) for index in block.input_indices))
             context.require_unchanged("result consumer")
     finally:
         _checked_cleanup(iterator.close, "solver iterator cleanup")
