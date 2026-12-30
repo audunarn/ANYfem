@@ -39,7 +39,6 @@ import numpy as np
 
 from ..model.attributes import LoadCase
 from ..model.project import Project, ProjectError
-from ..post.mesh_check import CaseWarnings, first_warning
 from . import build as builder
 from .static_batch import (
     StaticLoadRequest,
@@ -474,7 +473,6 @@ class PreparedStaticEvaluator:
         self._owner = owner
         self._provenance = dict(provenance)
         self._prepared_cases = 0
-        self._mesh_check = CaseWarnings(owned.mesh, owned.quiet_nodes)
         self._closed = False
         self._active: list[tuple[Any, Any]] = []
 
@@ -511,7 +509,6 @@ class PreparedStaticEvaluator:
             self._active.clear()
             self._owned = None
             self._context = None
-            self._mesh_check = None
         if failures:
             first = failures[0]
             for error in failures[1:]:
@@ -563,11 +560,6 @@ class PreparedStaticEvaluator:
         return self._iter_batches_open(load_cases, batch_size=batch_size,
             progress=progress, cancellation_token=cancellation_token, **solver_options)
 
-    def _pattern_warning(self, record):
-        """The warning of a case given by source patterns only."""
-
-        return None
-
     def _resolve_prepared_request(self, request):
         return _resolve_record(self._owned.project, self._owned, self._context,
                                _capture_request(request))
@@ -588,7 +580,7 @@ class PreparedStaticEvaluator:
 
         from anyfesolver.control import cancellation_safe_point
         from ..post.prepared_static import PreparedStaticBlock
-        from .run import _report, _step_reporter
+        from .run import _step_reporter
 
         if self._closed:
             raise ValueError("the prepared static evaluator is closed")
@@ -601,16 +593,6 @@ class PreparedStaticEvaluator:
         )
         labels: dict[int, str] = {}
         evaluator = self
-        mesh_warnings: dict[int, str | None] = {}
-        taken = []  # cases to look at once the solver has accepted them: it reads its input first
-        told = False
-
-        def check_taken():
-            while taken:
-                at, record, native = taken.pop(0)
-                if not evaluator._closed:
-                    mesh_warnings[at] = (evaluator._pattern_warning(record) if native is None
-                                         else evaluator._mesh_check(native))
 
         def records():
             source = None
@@ -636,12 +618,8 @@ class PreparedStaticEvaluator:
                     native = getattr(record, "load_case", None)
                     labels[index] = record.case_id if native is None else native.name
                     evaluator._prepared_cases += 1
-                    if native is None:
-                        native = getattr(record, "canonical_load_case", None)
-                    taken.append((index, record, native))
                     index += 1
                     yield record
-                    check_taken()
             finally:
                 try:
                     close = getattr(source, "close", None)
@@ -665,18 +643,10 @@ class PreparedStaticEvaluator:
             active = (iterator, cases)
             self._active.append(active)
             for block in iterator:
-                check_taken()
                 block_labels = tuple(labels.pop(index) for index in block.input_indices)
-                block_warnings = tuple(mesh_warnings.pop(index, None) for index in block.input_indices)
-                if not told and any(block_warnings):
-                    told = True
-                    _report(progress, first_warning(block_labels, block_warnings))
-                    cancellation_safe_point(cancellation_token, "prepared_static.mesh_check")
-                    if self._closed:  # by the callback
-                        raise ValueError("the prepared static evaluator is closed")
                 yield PreparedStaticBlock(
                     block, self._connections, block_labels, self._node_dofs,
-                    self._provenance, block_warnings,
+                    self._provenance,
                 )
         finally:
             if iterator is not None:
@@ -751,7 +721,6 @@ def _prepare_linear_static_evaluator(
     owned = builder.BuiltModel(
         fe_model=built.fe_model, load_case=None, mesh=owned_mesh,
         project=owned_project, connections=owned_connections,
-        quiet_nodes=getattr(built, "quiet_nodes", None),
     )
     context = _PreparedLoadContext(owned)
     context.capture_geometry_normals()

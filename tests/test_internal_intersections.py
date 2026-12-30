@@ -419,23 +419,52 @@ def flat_and_warped():
 
 
 @pytest.mark.parametrize("given_up", [False, True])
-def test_only_crossings_with_the_warped_plate_are_approximate(monkeypatch, given_up):
-    """Also what the survey keeps of a pair that it gives up on, which it names in ``refused`` alone."""
+@pytest.mark.parametrize("marks", [True, False])
+def test_only_crossings_with_the_warped_plate_are_approximate(monkeypatch, given_up, marks):
+    """Also what the survey keeps of a pair that it gives up on, which it names in ``refused`` alone; and with a survey of an
+    ANYgeometry that does not mark its approximate lines."""
     import anygeometry
-    from dataclasses import replace
+    from dataclasses import fields, replace
+    from types import SimpleNamespace
     survey = anygeometry.survey_intersections
 
     def refuse(*args, **options):
         found = survey(*args, **options)
         assert found.approximate and not found.refused
-        return replace(found, approximate=(), refused=found.approximate)
-    if given_up:
+        if given_up:
+            found = replace(found, approximate=(), refused=found.approximate)
+        assert found.approximate_lines and found.approximate_contacts
+        return found if marks else SimpleNamespace(**{item.name: getattr(found, item.name) for item in fields(found)
+                                                      if item.name not in ("approximate_lines", "approximate_contacts")})
+    if given_up or not marks:
         monkeypatch.setattr(anygeometry, "survey_intersections", refuse)
     p, _deck, _warped = flat_and_warped(); found = geometry_intersections(p)
     assert {x for line in found.plate_lines for x in line[:, 0]} == {1.} and found.points.tolist() == [[2, 1, 0]]
     near = np.vstack(found.approximate_plate_lines); assert near[:, 0].min() > 2.9 and np.ptp(near[:, 1]) == pytest.approx(4, abs=1e-6)
     assert len(found.approximate_points) == 1 and 3 < found.approximate_points[0][0] < 3.4 and not len(found.approximate_beam_lines)
     assert bool(found.unknown_edges) == given_up
+
+
+def test_an_exact_line_is_not_dashed_when_its_pair_is_refused_for_another_place(monkeypatch):
+    """The names of a pair do not tell which lines are approximate; the marks of the survey do.  An exact contact is a dot, as before."""
+    import anygeometry
+    from dataclasses import replace
+    survey = anygeometry.survey_intersections
+
+    def refuse(*args, **options):
+        found = survey(*args, **options); reason, = {item.reason for item in found.approximate}
+        paths = {(path.owners, path.source_edge): path for item in found.arrangements if item.face_id == deck
+                 for path in item.paths if len(path.owners) > 1}
+        exact = tuple(paths.values()); assert exact and not {warped} & {face for path in exact for face in path.owners}
+        pairs = [tuple(("face", face) for face in path.owners) for path in exact]
+        pairs += [(("member", member), ("face", contact.face_id)) for contact in found.contacts if contact.face_id == deck
+                  for member, _at in contact.member_parameters]
+        return replace(found, arrangements=(), loose=((deck, exact), *found.loose),
+                       refused=tuple(anygeometry.RefusedIntersection(pair, reason) for pair in pairs))
+    monkeypatch.setattr(anygeometry, "survey_intersections", refuse)
+    p, deck, warped = flat_and_warped(); found = geometry_intersections(p)
+    assert {x for line in found.plate_lines for x in line[:, 0]} == {1.} and found.points.tolist() == [[2, 1, 0]]
+    assert np.vstack(found.approximate_plate_lines)[:, 0].min() > 2.9 and len(found.approximate_points) == 1
 
 
 def test_a_side_of_a_warped_plate_on_a_flat_one_is_exact():

@@ -488,28 +488,21 @@ def _report_inertia_relief(progress: Progress, summaries: Sequence[Mapping[str, 
 
 def _coarse_mesh_info(progress: Progress, built: BuiltModel, cases: Sequence[Any],
                       cancellation_token: Optional["CancellationToken"] = None) -> Dict[str, Any]:
-    """The one warning of a solve about too few elements under pressure; changes no number.
-
-    It is about the worst load case, and names it where there are several.
-    """
+    """The one warning of a finished solve about too few elements under pressure; changes no number."""
 
     from anyfesolver.control import cancellation_safe_point
 
-    from ..post.mesh_check import CaseWarnings
+    from ..post.mesh_check import coarse_mesh_warning
 
-    check, named = CaseWarnings(built.mesh, getattr(built, "quiet_nodes", None)), ""
-    for case in cases:
+    def safe_point() -> None:
         cancellation_safe_point(cancellation_token, "static.mesh_check")
-        before = check.worst
-        check(case)
-        if check.worst is not before and len(cases) > 1:
-            named = f"load case {case.name}: "
-    cancellation_safe_point(cancellation_token, "static.mesh_check")
-    if check.worst is None:
+
+    text = coarse_mesh_warning(built, cases, safe_point)
+    safe_point()
+    if text is None:
         return {}
-    text = named + check.worst[2]
     _report(progress, "warning: " + text)
-    cancellation_safe_point(cancellation_token, "static.mesh_check")  # the callback may have cancelled
+    safe_point()  # the callback may have cancelled
     return {"mesh_warning": text}
 
 

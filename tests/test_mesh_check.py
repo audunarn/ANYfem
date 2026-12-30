@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import dataclasses
 import json
-import sys
 import time
 from dataclasses import replace
 from types import SimpleNamespace
@@ -14,7 +12,7 @@ import pytest
 
 from anymesher.mesh import Coupling, Mesh
 
-from anyfem.post.mesh_check import NEEDED, MeshCheck, warning_text
+from anyfem.post.mesh_check import NEEDED, MeshCheck, coarse_mesh_warning, quiet_nodes, warning_text
 
 
 def plate(nx, ny, *, nodes=4, beams_at=(), rows_at=(), offset=False, height=lambda x, y: 0.0,
@@ -66,6 +64,16 @@ def across_of(mesh, quiet=(), loaded=None):
 
     few = MeshCheck(mesh, quiet).few
     return {key: few[key] for key in (mesh.shells if loaded is None else loaded) if key in few}
+
+
+def bare(mesh, **more):
+    """A built model of a hand-made mesh: flat plating without supports."""
+
+    known = dict(mesh=mesh, shell_faces={}, connections={},
+                 fe_model=SimpleNamespace(boundary_conditions=[], constraint_equations=[],
+                                          mesh=SimpleNamespace(dof_manager=SimpleNamespace(get_dof_info=None))),
+                 project=SimpleNamespace(geometry=None, imperfections=[]))
+    return SimpleNamespace(**{**known, **more})
 
 
 def beam_along(mesh, nodes):
@@ -270,7 +278,7 @@ def test_a_solve_warns_and_keeps_its_numbers(monkeypatch):
     warning = solution.info["mesh_warning"]
     assert "down to 2 elements between supporting lines" in warning
     assert told.count("warning: " + warning) == 1
-    monkeypatch.setattr(mesh_check.CaseWarnings, "__call__", lambda self, case: None)
+    monkeypatch.setattr(mesh_check, "coarse_mesh_warning", lambda *args: None)
     silent = solve_linear_static(strip_project(), target_size=0.3)
     assert "mesh_warning" not in silent.info
     assert np.array_equal(silent.displacements, solution.displacements)
@@ -286,16 +294,15 @@ def test_a_solve_warns_and_keeps_its_numbers(monkeypatch):
 def test_a_zero_pressure_is_not_a_load(zero):
     from anyfesolver import LoadCase as SolverLoadCase
 
-    from anyfem.post.mesh_check import CaseWarnings
 
     mesh = plate(20, 8, rows_at=(0, 8))
     assert len(MeshCheck(mesh).few) == 160
     for keys in ((7,), tuple(mesh.shells)):
         case = SolverLoadCase(name="z")
         case.pressure_loads.update(dict.fromkeys(keys, zero))
-        assert CaseWarnings(mesh, ())(case) is None
+        assert coarse_mesh_warning(bare(mesh), (case,)) is None
         case.pressure_loads[7] = np.asarray(zero) + 1.0
-        assert "(near element 7)" in CaseWarnings(mesh, ())(case)
+        assert "(near element 7)" in coarse_mesh_warning(bare(mesh), (case,))
 
 
 def test_a_batch_has_one_warning_that_names_its_worst_case_and_is_saved():
@@ -337,7 +344,7 @@ def test_the_worst_case_of_a_batch_is_the_one_with_fewest_elements():
     cases = [Case(name="empty", pressure_loads={}), Case(name="wide", pressure_loads=pressed(left)),
              Case(name="narrow", pressure_loads=pressed(set(mesh.shells) - set(left))),
              Case(name="again", pressure_loads=pressed(mesh.shells))]
-    built = Case(mesh=mesh, quiet_nodes=frozenset())
+    built = bare(mesh)
     info = lambda some: _coarse_mesh_info(None, built, some)
     assert info(cases)["mesh_warning"].startswith("load case narrow: The mesh is too coarse")
     assert "down to 6 elements" in info(cases)["mesh_warning"]
@@ -354,24 +361,6 @@ def test_combinations_and_zero_factors():
     project.combinations["without"] = Combination("without", {"default": 0.0, "point": 1.0})
     assert "mesh_warning" in solve_linear_static(project, target_size=0.3, combination="with").info
     assert "mesh_warning" not in solve_linear_static(project, target_size=0.3, combination="without").info
-
-
-def test_streamed_and_prepared_solves_warn_per_case():
-    from anyfem.solve import iter_linear_static_batches, prepare_linear_static_evaluator
-
-    told: list[str] = []
-    blocks = list(iter_linear_static_batches(strip_project(), target_size=0.3, batch_size=1,
-                                             load_cases=["point", "default", "default"], progress=told.append))
-    warnings = [warning for block in blocks for warning in block.mesh_warnings]
-    assert warnings[0] is None and "down to 2 elements" in warnings[1] and warnings[2] == warnings[1]
-    assert told.count("warning: case default: " + warnings[1]) == 1
-
-    told.clear()
-    with prepare_linear_static_evaluator(strip_project(), target_size=0.3) as evaluator:
-        blocks = list(evaluator.iter_batches(["point", "default"], progress=told.append))
-    warnings = [warning for block in blocks for warning in block.mesh_warnings]
-    assert warnings[0] is None and "down to 2 elements" in warnings[1]
-    assert told.count("warning: case default: " + warnings[1]) == 1
 
 
 def test_a_failed_check_is_told_and_does_not_cost_the_solution(monkeypatch):
@@ -530,22 +519,6 @@ def test_a_crossing_beam_is_no_line_and_no_longer_span_decides():
     assert across_of(mesh, loaded=left_of(mesh, 4)) == {}
 
 
-@pytest.mark.parametrize("factor", [1.0, 0.0])
-def test_prepared_patterns_without_a_canonical_case_tell_about_their_own_loads(factor):
-    from anyfem.solve import PatternLoadRequest, prepare_linear_static_response_evaluator
-
-    told: list[str] = []
-    with prepare_linear_static_response_evaluator(
-            strip_project(), target_size=0.3, patterns={"q": "default", "n": "point"}) as evaluator:
-        blocks = list(evaluator.iter_batches(
-            [PatternLoadRequest("a", {"q": factor, "n": 1.0})], progress=told.append))
-    warning = blocks[0].mesh_warnings[0]
-    if factor:
-        assert "down to 2 elements" in warning and told.count("warning: case a: " + warning) == 1
-    else:
-        assert warning is None
-
-
 # ----------------------------------------------------------------------
 # Third review: only flat, regular plating between clear lines.
 
@@ -652,52 +625,6 @@ def test_a_direction_that_cannot_be_told_may_be_the_shorter_one():
 # Fourth review.
 
 
-def test_the_warning_takes_nothing_from_the_solver_memory_limit(monkeypatch):
-    from anyfesolver import ResourceConfig
-    from anyfesolver.recovery import ResourcePolicyError
-
-    from anyfem.model.project import ProjectError
-    from anyfem.solve import PatternLoadRequest, build, prepare_linear_static_response_evaluator
-    from anyfem.solve import prepared_static_response as response
-
-    def run(cap=None):
-        resources = None if cap is None else ResourceConfig(memory_limit_bytes=cap)
-        with prepare_linear_static_response_evaluator(
-                strip_project(), target_size=0.3, patterns={f"p{i}": "default" for i in range(20)},
-                resource_config=resources) as evaluator:
-            block, = evaluator.iter_batches([PatternLoadRequest("a", {"p0": 1.0})])
-            return evaluator.diagnostics(), block
-
-    def estimate(diagnostics):
-        return diagnostics["snapshot"]["application_retained_input_bytes"]
-
-    with monkeypatch.context() as without:  # the check left out altogether
-        without.setattr(build, "_note_pressure", lambda *args: None)
-        without.setattr(response.CaseWarnings, "source", lambda self, case: None)
-        for _ in range(3):  # warm up: the estimate settles after the first runs of a process
-            run()
-        plain = estimate(run()[0])
-
-        def fits(cap):
-            try:
-                run(cap)
-            except (ProjectError, ResourcePolicyError):
-                return False
-            return True
-
-        refused, accepted = plain, 2 * plain  # then: the smallest cap the solve is accepted at
-        while not fits(accepted):
-            refused, accepted = accepted, 2 * accepted
-        while accepted - refused > 256:
-            middle = (refused + accepted) // 2
-            refused, accepted = (refused, middle) if fits(middle) else (middle, accepted)
-        plain = estimate(run(accepted)[0])
-    diagnostics, block = run(accepted)
-    # The estimate falls by some bytes with each run of a process, also without the check.
-    assert estimate(diagnostics) <= plain
-    assert "down to 2 elements" in block.mesh_warnings[0]
-
-
 @pytest.mark.parametrize("long", [4.0001, 4.04, 4.079])
 def test_the_shorter_span_decides_although_the_other_is_nearly_as_long(long):
     mesh = plate(4, 8, beams_at=(0, 4), rows_at=(0, 8))
@@ -709,15 +636,13 @@ def test_the_shorter_span_decides_although_the_other_is_nearly_as_long(long):
 def test_every_case_is_answered_in_less_time_than_its_loads_take_to_write():
     from types import SimpleNamespace
 
-    from anyfem.post.mesh_check import CaseWarnings
 
     # Bays of eight on one side and finer ones on the other, pressed in turn: nothing needs to be remembered.
     mesh = plate(200, 160, rows_at=(0, 8, 16, 24))
-    check = CaseWarnings(mesh, ())
-    first = check(SimpleNamespace(pressure_loads=dict.fromkeys(mesh.shells, 1.0)))
-    assert "down to 8 elements" in first
+    check = MeshCheck(mesh)
+    first = check.worst(dict.fromkeys(mesh.shells, 1.0))
+    assert check.few[first] == (8, 16)
     sides = [{key: 1.0 for key in mesh.shells if (key <= 200 * 24) == coarse} for coarse in (True, False)]
-    cases = [SimpleNamespace(pressure_loads=side) for side in sides]
     looked, written = [], []
     for i in range(20):
         start = time.perf_counter()
@@ -725,35 +650,14 @@ def test_every_case_is_answered_in_less_time_than_its_loads_take_to_write():
         for key, value in sides[i % 2].items():
             copy[key] = copy.get(key, 0.0) + 2.0 * value
         middle = time.perf_counter()
-        assert check(cases[i % 2]) == (None if i % 2 else first)
+        assert check.worst(sides[i % 2]) == (None if i % 2 else first)
         looked.append(time.perf_counter() - middle), written.append(middle - start)
     assert min(looked[1::2]) < 2 * min(written[1::2]) and min(looked[::2]) < 2 * min(written[1::2])
-    dry = SimpleNamespace(pressure_loads={key: 0.0 for key in mesh.shells})
-    assert check(dry) is None and check(cases[0]) == first
+    assert check.worst({key: 0.0 for key in mesh.shells}) is None and check.worst(sides[0]) == first
 
 
 # ----------------------------------------------------------------------
 # Fourth review.
-
-
-def test_a_prepared_case_given_twice_warns_twice():
-    from anyfesolver import PatternCase, StaticCase
-
-    from anyfem.solve import build, prepare_linear_static_response_evaluator
-
-    project = strip_project()
-    mesh, case = project.generate_mesh(target_size=0.3), project.load_case("default")
-    plain = project.load_case("plain")
-    for face in project.geometry.faces:
-        plain.add_pressure(project.face(face), 1.0)
-    native = build._build_load_case(project, mesh, case)
-    given = StaticCase("own", native, case.time)
-    with prepare_linear_static_response_evaluator(project, mesh=mesh, patterns={"plain": "plain"}) as evaluator:
-        told = [block.mesh_warnings for _ in range(3) for block in evaluator.iter_batches([given])]
-        same = PatternCase("own", {"plain": 1.0}, case.time, canonical_load_case=native)
-        told += [block.mesh_warnings for _ in range(2) for block in evaluator.iter_batches([same])]
-    assert "too coarse" in told[0][0]
-    assert told == [told[0]] * 5
 
 
 @pytest.mark.parametrize("order", [(0, 1, 2), (0, 2, 1), (2, 0, 1)])
@@ -762,7 +666,6 @@ def test_pressures_that_cancel_up_to_rounding_are_no_load(wet, order):
     from anyfesolver import LoadCase as SolverLoadCase
 
     from anyfem.model import WetPressure, WetSurface
-    from anyfem.post.mesh_check import CaseWarnings
     from anyfem.solve import build
 
     factors = np.array([0.1, 0.2, -0.3])[list(order)]
@@ -795,9 +698,9 @@ def test_pressures_that_cancel_up_to_rounding_are_no_load(wet, order):
     for within in (False, True):
         left = assembled(factors, within)
         assert any(left.pressure_loads.values())  # rounding is left, and the solver still gets it
-        assert CaseWarnings(mesh, ())(left) is None
+        assert coarse_mesh_warning(bare(mesh), (left,)) is None
         more = assembled((*factors, 1e-3), within)
-        assert "down to 2 elements" in CaseWarnings(mesh, ())(more)
+        assert "down to 2 elements" in coarse_mesh_warning(bare(mesh), (more,))
 
 
 # ----------------------------------------------------------------------
@@ -807,7 +710,6 @@ def test_pressures_that_cancel_up_to_rounding_are_no_load(wet, order):
 def test_a_small_pressure_after_a_large_one_that_cancelled_is_a_load():
     from anyfesolver import LoadCase as SolverLoadCase
 
-    from anyfem.post.mesh_check import CaseWarnings
     from anyfem.solve import build
 
     project = strip_project(1.0)
@@ -816,17 +718,7 @@ def test_a_small_pressure_after_a_large_one_that_cancelled_is_a_load():
     for factor in (1.0e9, -1.0e9, 0.5):
         build._accumulate_case(project, mesh, project.load_case("default"), factor, target)
     assert set(target.pressure_loads.values()) == {0.5}
-    assert "down to 2 elements" in CaseWarnings(mesh, ())(target)
-
-
-def test_a_closed_evaluator_keeps_no_pressed_elements():
-    from anyfem.solve import PatternLoadRequest, prepare_linear_static_response_evaluator
-
-    with prepare_linear_static_response_evaluator(
-            strip_project(), target_size=0.3, patterns={"p": "default"}) as evaluator:
-        block, = evaluator.iter_batches([PatternLoadRequest("a", {"p": 1.0})])
-        assert block.mesh_warnings[0] and evaluator._coarse
-    assert not evaluator._coarse and evaluator._mesh_check is None
+    assert "down to 2 elements" in coarse_mesh_warning(bare(mesh), (target,))
 
 
 # ----------------------------------------------------------------------
@@ -858,30 +750,12 @@ def test_the_edge_of_the_plating_is_no_line_and_may_be_a_nearer_support():
     assert across_of(plate(6, 4, beams_at=(0, 6))) == {}  # the edges are nearer than the beams
 
 
-def _every_route(project, built, case):
-    """The warning of one case by each of the five ways to solve it."""
-
-    from anyfem import solve_linear_static, solve_linear_static_many
-    from anyfem.solve import (PatternLoadRequest, iter_linear_static_batches, prepare_linear_static_evaluator,
-                              prepare_linear_static_response_evaluator)
-
-    found = [solve_linear_static(project, load_case=case, built=built).info.get("mesh_warning"),
-             solve_linear_static_many(project, load_cases=(case,), built=built).shapes[0].info.get("mesh_warning")]
-    found += [block.mesh_warnings[0] for block in iter_linear_static_batches(project, load_cases=(case,), built=built)]
-    with prepare_linear_static_evaluator(project, built=built) as evaluator:
-        found += [block.mesh_warnings[0] for block in evaluator.iter_batches([case])]
-    with prepare_linear_static_response_evaluator(project, patterns={"p": case}, built=built) as evaluator:
-        found += [block.mesh_warnings[0] for block in evaluator.iter_batches([PatternLoadRequest("a", {"p": 1.0})])]
-    assert len(found) == 5
-    return found
-
-
 @pytest.mark.parametrize("change", ["support", "region", "system", "arrays"])
-def test_every_route_checks_a_built_model_with_the_supports_it_was_built_with(change):
+def test_both_routes_check_a_built_model_with_the_supports_it_was_built_with(change):
     """Whatever is edited in the project after the build, the solver keeps the supports it has."""
     from dataclasses import replace
 
-    from anyfem import fixed
+    from anyfem import fixed, solve_linear_static, solve_linear_static_many
     from anyfem.model import CoordinateSystem
     from anyfem.model.regions import ManualRegion, Region, RegionRef
     from anyfem.solve.build import build_fe_model
@@ -898,8 +772,10 @@ def test_every_route_checks_a_built_model_with_the_supports_it_was_built_with(ch
     built = {name: build_fe_model(project, mesh, load_case=name) for name in ("held", "free")}
 
     def check():
-        assert _every_route(project, built["held"], "held") == [None] * 5
-        assert all("down to 2 elements" in text for text in _every_route(project, built["free"], "free"))
+        for solve, named in ((solve_linear_static, "load_case"), (solve_linear_static_many, "load_cases")):
+            told = {name: solve(project, built=built[name], **{named: name if named == "load_case" else (name,)}).info
+                    for name in built}
+            assert "mesh_warning" not in told["held"] and "down to 2 elements" in told["free"]["mesh_warning"]
 
     check()
     if change == "support":
@@ -913,29 +789,6 @@ def test_every_route_checks_a_built_model_with_the_supports_it_was_built_with(ch
             array.flags.writeable = True
             array[:] = value
     check()
-
-
-def test_a_warning_changes_no_displacement_in_any_batch(monkeypatch):
-    from anyfem.post import mesh_check
-    from anyfem.solve import iter_linear_static_batches, prepare_linear_static_evaluator, solve_linear_static_many
-
-    def solved():
-        project = strip_project()
-        mesh = project.generate_mesh(target_size=0.3)
-        many = solve_linear_static_many(project, mesh=mesh)
-        streamed = list(iter_linear_static_batches(project, mesh=mesh))
-        with prepare_linear_static_evaluator(project, mesh=mesh) as evaluator:
-            prepared = list(evaluator.iter_batches(["default", "point"]))
-        return ([shape.displacements for shape in many.shapes]
-                + [np.asarray(block.block.displacements) for block in streamed + prepared],
-                [shape.info.get("mesh_warning") for shape in many.shapes])
-
-    numbers, told = solved()
-    assert any(told)
-    monkeypatch.setattr(mesh_check.CaseWarnings, "__call__", lambda self, case: None)
-    bare, silent = solved()
-    assert not any(silent) and len(bare) == len(numbers)
-    assert all(np.array_equal(a, b) for a, b in zip(numbers, bare))
 
 
 def _solved_warning(project, size, **options):
@@ -999,7 +852,7 @@ def test_a_bay_with_a_built_in_dent_is_silent():
     first = sorted(project.geometry.faces)[0]
     project.load_case("dented").add_pressure(project.face(first), 1.0e3)
     mesh = project.generate_mesh(target_size=0.3)
-    held = build_fe_model(project, mesh, load_case="dented").quiet_nodes
+    held = quiet_nodes(build_fe_model(project, mesh, load_case="dented"))
     assert held == {key for key, point in mesh.nodes.items() if point[1] in (0.0, 2.4)}
     assert "down to 2 elements" in _solved_warning(project, 0.3, load_case="dented")
     project.add_imperfection(plate_mode(project.face(first), amplitude=0.024, waves=(1, 2)))
@@ -1007,7 +860,7 @@ def test_a_bay_with_a_built_in_dent_is_silent():
     built = build_fe_model(project, mesh, load_case="dented")
     solved = built.fe_model.mesh.nodes
     moved = {key for key, point in mesh.nodes.items() if abs(solved[key].coords()[2] - point[2]) > 1e-9}
-    assert moved and built.quiet_nodes == held | moved
+    assert moved and quiet_nodes(built) == held | moved
 
 
 @pytest.mark.parametrize("kind", ["fixed", "rigid"])
@@ -1028,31 +881,6 @@ def test_a_face_that_is_held_or_tied_all_over_is_silent_and_the_other_is_not(kin
     assert "down to 2 elements" in _solved_warning(project, 0.3, load_case="free")
 
 
-def test_streamed_inertia_relief_is_not_checked():
-    from anyfem import Project, steel
-    from anyfem.model import BeamSection
-    from anyfem.solve import iter_linear_static_batches
-
-    project = Project(name="box")
-    project.add_material(steel("S355", 0.01))
-    project.add_plate_section("plate", thickness=0.01, material="S355")
-    project.add_beam_section(BeamSection(name="bar", profile="Flatbar", material="S355", flange_width=0.05,
-                                         flange_thickness=0.05, web_direction=(0.3, 0.5, 0.8)))
-    geometry = project.geometry
-    at = [(x, y, z) for z in (0, 1) for y in (0, 1) for x in (0, 1)]
-    points = [geometry.add_point(*map(float, p)) for p in at]
-    for corners in ((0, 1, 3, 2), (4, 5, 7, 6), (0, 1, 5, 4), (2, 3, 7, 6), (0, 2, 6, 4), (1, 3, 7, 5)):
-        project.assign_plate(geometry.add_plate([points[i] for i in corners]), "plate")
-    ends = {tuple(sorted((edge.start, edge.end))): key for key, edge in geometry.edges.items()}
-    for edge in ends.values():
-        project.assign_beam(edge, "bar")
-    project.load_case().add_pressure(project.face(sorted(geometry.faces)[1]), 1.0e3)
-    told: list[str] = []
-    block, = iter_linear_static_batches(project, target_size=0.5, load_cases=["default"],
-                                        inertia_relief=True, progress=told.append)
-    assert block.mesh_warnings == (None,) and not any("too coarse" in text for text in told)
-
-
 def test_a_model_that_was_not_built_here_is_silent():
     from dataclasses import replace
 
@@ -1061,7 +889,7 @@ def test_a_model_that_was_not_built_here_is_silent():
     project = strip_project()
     built = build_fe_model(project, project.generate_mesh(target_size=0.3))
     assert "down to 2 elements" in _solved_warning(project, None, built=built)
-    assert _solved_warning(project, None, built=replace(built, quiet_nodes=None)) is None
+    assert _solved_warning(project, None, built=replace(built, shell_faces=None)) is None
 
 
 # ----------------------------------------------------------------------
@@ -1125,10 +953,12 @@ def test_a_beam_across_the_middle_nodes_of_a_cell_crosses_it(nodes):
 
 
 def test_a_plate_welded_inside_the_elements_is_no_plain_bay():
-    from anyfem.solve.build import _quiet_nodes
+    from anyfem.solve.build import build_fe_model
 
-    project = strip_project()
+    project = strip_project(held=False)
     mesh = project.generate_mesh(target_size=0.3)
+    built = build_fe_model(project, mesh, require_supports=False)
+    assert quiet_nodes(built) == set()
     key = next(k for k, nodes in mesh.shells.items() if {round(float(mesh.nodes[n][0]), 6) for n in nodes} == {0.0, 0.3})
     corners = mesh.shells[key]
     foot, top, other = (max(mesh.nodes) + i for i in (1, 2, 3))
@@ -1137,12 +967,15 @@ def test_a_plate_welded_inside_the_elements_is_no_plain_bay():
         mesh.nodes[node] = centre + step
     mesh.tris[max(mesh.shells) + 1] = (foot, top, other)
     mesh.couplings[90000] = Coupling(foot, corners, (0.25,) * 4, (0.0, 0.0, 0.0))
-    quiet = _quiet_nodes(project, mesh, None, (), {}, {})
+    quiet = quiet_nodes(built)
     assert quiet == {foot, *corners}
     assert key in across_of(mesh) and key not in across_of(mesh, quiet)
+    # Only the nodes that carry it: at the middle of a side the two others have no weight.
+    mesh.couplings[90000] = Coupling(foot, corners, (0.5, 0.0, 0.0, 0.5), (0.0, 0.0, 0.0))
+    assert quiet_nodes(built) == {foot, corners[0], corners[3]}
     # An offset stiffener is tied too, and stays a line.
     stiffened = plate(2, 9, beams_at=(0, 2), offset=True)
-    assert stiffened.couplings and _quiet_nodes(project, stiffened, None, (), {}, {}) == frozenset()
+    assert stiffened.couplings and quiet_nodes(bare(stiffened)) == set()
 
 
 def test_a_moving_patch_is_answered_without_a_look_at_the_whole_mesh():
@@ -1162,7 +995,7 @@ def test_a_moving_patch_is_answered_without_a_look_at_the_whole_mesh():
 def test_a_local_bulge_is_seen_wherever_it_is(kind, rise):
     from anygeometry import CoonsSurface, RuledSurface
     from anygeometry.nurbs import NurbsSurface
-    from anyfem.solve.build import _is_flat
+    from anyfem.post.mesh_check import _is_flat
 
     at = np.linspace(0.0, 1.0, 21)
     side = lambda y, up: np.column_stack((0.6 * at, np.full(21, y), np.where(np.arange(21) == 4, up, 0.0)))
@@ -1186,7 +1019,7 @@ def test_a_local_bulge_is_seen_wherever_it_is(kind, rise):
     ([(0, 0, 0), (2, 0, 0), (2, 1, 0), (1, 2, 0.3), (0, 1, 0)], False)])
 def test_a_plate_given_only_by_its_sides_is_flat_when_they_are(points, flat):
     from anyfem import Project
-    from anyfem.solve.build import _is_flat
+    from anyfem.post.mesh_check import _is_flat
 
     geometry = Project(name="sides").geometry
     corners = [geometry.add_point(*point) for point in points]
@@ -1195,7 +1028,7 @@ def test_a_plate_given_only_by_its_sides_is_flat_when_they_are(points, flat):
 
 
 def test_a_flat_plate_with_a_curved_side_is_flat():
-    from anyfem.solve.build import _is_flat
+    from anyfem.post.mesh_check import _is_flat
 
     for lift in (0.0, 0.01):
         geometry = strip_project().geometry
@@ -1322,7 +1155,7 @@ def test_a_solve_cancelled_during_the_check_returns_no_result(monkeypatch):
     for solve in (solve_linear_static, solve_linear_static_many):
         token = CancellationToken()
         with monkeypatch.context() as patch:
-            patch.setattr(mesh_check.CaseWarnings, "__call__", lambda self, case: token.cancel())
+            patch.setattr(mesh_check, "coarse_mesh_warning", lambda *args: token.cancel())
             with pytest.raises(SolveCancelled):
                 solve(strip_project(), target_size=0.3, cancellation_token=token)
 
@@ -1338,91 +1171,8 @@ def test_the_worst_pressed_place_is_found_however_the_pressures_are_given():
         left = {key: value for key, value in zip(some, values.tolist()) if value}
         expected = min((key for key in left if key in rank), key=rank.get, default=None)
         noisy = dict(zip(some, (values + 1e-17).tolist()))
-        assert check.worst(noisy, 1e-12) == expected
+        assert check.worst(noisy) == expected
         assert check.worst({key: np.full(3, value) for key, value in zip(some, values)}) == expected
-        # As two wave pressures that cancel where ``left`` has nothing.
-        base = rng.normal(size=len(some))
-        waves = [(tuple(some), base), (tuple(some[::-1]), (values - base)[::-1])]
-        assert check.worst_in_waves(waves) == expected and check.worst_in_waves(waves) == expected
-    assert check.worst_in_waves(()) is None and len(check._places) <= 64
-
-
-def test_cancelled_and_wave_cases_look_little_at_single_elements(monkeypatch):
-    from anyfem.post import mesh_check
-
-    check = MeshCheck(plate(160, 160, rows_at=tuple(range(0, 161, 8))))
-    looked, presses = [], mesh_check._presses
-    monkeypatch.setattr(mesh_check, "_presses", lambda *args: looked.append(1) or presses(*args))
-    zero = dict.fromkeys(check.few, 0.0)
-    assert len(zero) == 25600 and check.worst(zero) is None and check.worst({**zero, 25600: 1.0}) == 25600
-    assert len(looked) <= 128
-    ids = np.arange(1, 25601)
-    assert [check.worst_in_waves([(ids, np.full(25600, i % 2.0))]) for i in range(6)] == [None, 1] * 3
-    assert len(looked) <= 128 and len(check._places) == 1
-
-
-def _hostile(asked):
-    class Number:
-        def __float__(self, *_, **__):
-            asked.append(1)
-            return 1.0
-
-        __bool__ = __abs__ = __array__ = __float__
-
-    return Number()
-
-
-def test_the_check_runs_no_code_of_the_values_it_looks_at():
-    from anyfem.post.mesh_check import CaseWarnings
-
-    asked, mesh = [], plate(20, 8, rows_at=(0, 8))
-    row = np.empty(1, dtype=object)
-    row[0] = _hostile(asked)
-    for keys in ((7,), tuple(mesh.shells)):
-        for value in (_hostile(asked), (_hostile(asked), 0.0), row):
-            loads = dict.fromkeys(keys, value)
-            check = CaseWarnings(mesh, ())
-            assert check(SimpleNamespace(pressure_loads=loads)) is None
-            assert check.source(SimpleNamespace(pressure_loads=loads)) is None
-    assert not asked
-
-
-def test_a_bad_coefficient_is_refused_as_without_the_check():
-    from anyfem.solve import PatternLoadRequest, prepare_linear_static_response_evaluator
-    from anyfem.post.mesh_check import CaseWarnings
-
-    asked = []
-    with prepare_linear_static_response_evaluator(
-            strip_project(), target_size=0.3, patterns={"q": "default", "n": "point"}) as evaluator:
-        for bad in ({"q": _hostile(asked)}, (_hostile(asked), 1.0)):
-            assert evaluator._pattern_warning(PatternLoadRequest("a", bad)) is None
-    assert not asked
-
-
-@pytest.mark.parametrize("factor, warns", [(-1.0, False), (-0.5, True), (0.0, True), (1.0, True)])
-def test_a_pattern_that_takes_the_baseline_away_leaves_no_pressure(factor, warns):
-    from anyfem.solve import PatternLoadRequest, prepare_linear_static_response_evaluator
-
-    with prepare_linear_static_response_evaluator(
-            strip_project(), target_size=0.3, patterns={"q": "default", "n": "point"},
-            baseline_load_case="default") as evaluator:
-        block, = evaluator.iter_batches([PatternLoadRequest("a", {"q": factor})])
-    assert (block.mesh_warnings[0] is not None) == warns
-
-
-def test_sources_are_added_before_the_worst_place_is_looked_for():
-    mesh = plate(40, 60, rows_at=(0, 3, 8, 14, 30, 60))
-    check, keys, rng = MeshCheck(mesh), sorted(mesh.shells), np.random.default_rng(21)
-    assert len(check.few) > 512
-    rank = {key: (check.few[key][0] / check.few[key][1], key) for key in check.few}
-    for gone in (0.0, 0.5, 0.99, 0.9999, 1.0) * 10:
-        base = rng.normal(size=len(keys))
-        left = np.where(rng.random(len(keys)) < gone, 0.0, rng.normal(size=len(keys)))
-        one = check.pressed(dict(zip(keys, base.tolist())), 0.0, ())
-        two = check.pressed({}, 0.0, [(tuple(keys), (left - base) / 2.0)])
-        expected = min((key for key, value in zip(keys, left) if value and key in rank), key=rank.get, default=None)
-        assert check.worst_of_sources([(1.0, one), (2.0, two)]) == expected
-    assert check.worst_of_sources([]) is None
 
 
 def _restationed(mesh, stations, *, column=0, count=None):
@@ -1482,7 +1232,7 @@ def test_a_deck_whose_stiffeners_have_a_size_of_their_own_still_warns(strategy):
     own = [size_override(project.edge(edge), 0.8) for edge in project.beam_edges]
     mesh = project.generate_mesh(target_size=0.3, strategy=strategy, refinements=own)
     assert len(mesh.shells) == len(plain_mesh.shells) and len(mesh.beams) != len(plain_mesh.beams)
-    few = [MeshCheck(one, build_fe_model(project, one, load_case="default").quiet_nodes).few
+    few = [MeshCheck(one, quiet_nodes(build_fe_model(project, one, load_case="default"))).few
            for one in (plain_mesh, mesh)]
     assert len(few[0]) == 36 and sorted(few[1].values()) == sorted(few[0].values())
 
@@ -1547,7 +1297,7 @@ def test_a_shallow_brace_between_two_decks_silences_only_where_it_stands():
 
 def test_a_flat_plate_with_an_exact_elliptic_side_is_flat():
     from anyfem import Project
-    from anyfem.solve.build import _is_flat
+    from anyfem.post.mesh_check import _is_flat
     from anygeometry.exact_curves import EllipticArc
 
     for rise, flat in ((0.0, True), (0.1, False)):
@@ -1562,85 +1312,6 @@ def test_a_flat_plate_with_an_exact_elliptic_side_is_flat():
         edges = {key: replace(edge, curve=curve) if key == sides[0] else edge for key, edge in geometry.edges.items()}
         assert _is_flat(SimpleNamespace(faces=geometry.faces, edges=edges, vertices=geometry.vertices,
                                         evaluate_edge_many=geometry.evaluate_edge_many), face) == flat
-
-
-def test_a_pressure_that_changes_when_read_is_read_as_often_as_without_the_check(monkeypatch):
-    from anyfem.model import WetPressure, WetSurface
-    from anyfem.solve import build
-
-    class Once:
-        def __init__(self):
-            self.left = 100.0
-
-        def __float__(self):
-            value, self.left = self.left, 0.0
-            return value
-
-        def __mul__(self, _):
-            return self
-
-        __rmul__ = __mul__
-        __eq__ = lambda self, other: False
-
-    def values(case, load, element_ids, by_face, pick, centroids):
-        made = np.empty(len(pick), dtype=object)
-        made[:] = [Once() for _ in pick]
-        return made
-
-    project = strip_project(0.0)
-    mesh = project.generate_mesh(target_size=0.3)
-    for face in project.geometry.faces:
-        project.add_wet_surface(WetSurface(ref=project.face(face)))
-    case = project.load_case("wet")
-    case.wet_pressures += [WetPressure(value=1.0)]
-    monkeypatch.setattr(build, "_wet_pressure_values", values)
-    loads = build._build_load_case(project, mesh, case).pressure_loads
-    assert loads and {abs(value) for value in loads.values()} == {100.0}
-
-
-def test_the_solver_reads_a_request_before_the_check_does():
-    from anyfem.solve import PatternLoadRequest, prepare_linear_static_response_evaluator
-
-    seen = []
-
-    class Meta(type):
-        def __hash__(cls):
-            seen.append("hash")
-            return 1
-
-    class Number(metaclass=Meta):
-        pass
-
-    def outcome(coefficients, look):
-        with prepare_linear_static_response_evaluator(
-                strip_project(), target_size=0.3, patterns={"q": "default", "n": "point"}) as evaluator:
-            if not look:
-                evaluator._pattern_warning = lambda record: None
-            with pytest.raises(Exception) as error:
-                list(evaluator.iter_batches([PatternLoadRequest("a", coefficients)]))
-        return type(error.value), str(error.value)
-
-    bad = {"q": Number()}
-    assert outcome(bad, False) == outcome(bad, True)
-    seen.clear()
-    from anyfem.post.mesh_check import _presses, plain
-    assert not plain(Number()) and not _presses(Number(), 0.0) and not _presses((Number(),), 0.0) and not seen
-
-
-def test_a_case_is_looked_at_only_when_the_solver_has_taken_it(monkeypatch):
-    from anyfem.solve import PatternLoadRequest, prepare_linear_static_response_evaluator
-
-    looked = []
-    with prepare_linear_static_response_evaluator(
-            strip_project(), target_size=0.3, patterns={"q": "default", "n": "point"}) as evaluator:
-        warn = evaluator._pattern_warning
-        evaluator._pattern_warning = lambda record: looked.append(record.case_id) or warn(record)
-        with pytest.raises(Exception):
-            list(evaluator.iter_batches([PatternLoadRequest("good", {"q": 1.0}), PatternLoadRequest("bad", {"q": "x"})]))
-        assert "bad" not in looked
-        blocks = list(evaluator.iter_batches([PatternLoadRequest(str(i), {"q": 1.0}) for i in range(5)], batch_size=2))
-    assert [len(block.mesh_warnings) for block in blocks] == [2, 2, 1]
-    assert all(text for block in blocks for text in block.mesh_warnings)
 
 
 def test_a_stiffener_with_too_long_elements_silences_only_the_rows_it_is_fastened_at():
@@ -1731,7 +1402,7 @@ def test_the_order_of_the_plates_at_a_junction_does_not_matter():
 @pytest.mark.parametrize("sweep, flat", [(1e-3, False), (np.pi / 2, False)])
 def test_a_long_ellipse_does_not_hide_a_camber(sweep, flat):
     from anyfem import Project
-    from anyfem.solve.build import _is_flat
+    from anyfem.post.mesh_check import _is_flat
     from anygeometry.exact_curves import EllipticArc
 
     geometry = Project(name="camber").geometry
@@ -1743,43 +1414,6 @@ def test_a_long_ellipse_does_not_hide_a_camber(sweep, flat):
     edges = {key: replace(edge, curve=curve) if key == sides[0] else edge for key, edge in geometry.edges.items()}
     assert _is_flat(SimpleNamespace(faces=geometry.faces, edges=edges, vertices=geometry.vertices,
                                     evaluate_edge_many=geometry.evaluate_edge_many), face) == (flat or sweep > 1.0)
-
-
-def test_a_built_model_of_an_older_caller_is_solved_in_silence():
-    from anyfem.solve import (iter_linear_static_batches, prepare_linear_static_evaluator, solve_linear_static,
-                              solve_linear_static_many)
-    from anyfem.solve.build import build_fe_model
-
-    project = strip_project()
-    now = build_fe_model(project, project.generate_mesh(target_size=0.3), load_case="default")
-    known = {key: value for key, value in vars(now).items() if key != "quiet_nodes"}
-    then = dataclasses.make_dataclass("Then", list(known))(**known)
-    expected = solve_linear_static(built=now)
-    alone = solve_linear_static(built=then)
-    assert np.array_equal(alone.displacements, expected.displacements)
-    assert "mesh_warning" in expected.info and "mesh_warning" not in alone.info
-    assert "mesh_warning" not in solve_linear_static_many(built=then, load_cases=["default"]).info
-    block, = iter_linear_static_batches(built=then, load_cases=["default"])
-    assert block.mesh_warnings == (None,)
-    with prepare_linear_static_evaluator(built=then) as evaluator:
-        block, = evaluator.iter_batches(["default"])
-    assert block.mesh_warnings == (None,)
-
-
-@pytest.mark.parametrize("names", ["qn", "nq"])
-def test_patterns_are_looked_at_once_when_they_are_prepared(monkeypatch, names):
-    from anyfem.post.mesh_check import CaseWarnings
-    from anyfem.solve import PatternLoadRequest, prepare_linear_static_response_evaluator
-
-    asked, source = [], CaseWarnings.source
-    monkeypatch.setattr(CaseWarnings, "source", lambda self, case: asked.append(1) or source(self, case))
-    with prepare_linear_static_response_evaluator(
-            strip_project(), target_size=0.3, patterns={"q": "default", "n": "point"}) as evaluator:
-        prepared = len(asked)
-        blocks = evaluator.iter_batches([PatternLoadRequest(str(i), {names[i % 2]: 1.0 + i}) for i in range(8)])
-        told = [text for block in blocks for text in block.mesh_warnings]
-    assert len(asked) == prepared <= 3
-    assert [text is not None for text in told] == [name == "q" for name in names] * 4
 
 
 def test_a_batch_cancelled_during_the_check_stops_at_the_next_case():
@@ -1796,46 +1430,16 @@ def test_a_batch_cancelled_during_the_check_stops_at_the_next_case():
             token.cancel()
             return {1: 1.0}
 
-    built = SimpleNamespace(mesh=plate(4, 4), quiet_nodes=frozenset())
+    built = bare(plate(4, 4))
     with pytest.raises(SolveCancelled):
         _coarse_mesh_info(None, built, [Case(name=str(i)) for i in range(5)], token)
     assert set(asked) == {"0"}
-
-
-def test_running_out_of_memory_in_the_notes_costs_no_solution(monkeypatch):
-    from anyfem import solve_linear_static
-    from anyfem.model import WetPressure, WetSurface
-    from anyfem.solve import build
-
-    project = strip_project(0.0)
-    for face in project.geometry.faces:
-        project.add_wet_surface(WetSurface(ref=project.face(face)))
-    project.load_case("wet").wet_pressures.append(WetPressure(value=5.0))
-    expected = solve_linear_static(project, target_size=0.3, load_case="wet").displacements
-
-    class Full:
-        """A stand-in for numpy and the chain of nodes that has no memory left for the notes."""
-
-        def __getattr__(self, name):
-            if name in ("abs", "from_iterable") and sys._getframe(1).f_code.co_name in ("_largest", "_quiet_nodes"):
-                raise MemoryError(name)
-            return getattr(self.real, name)
-
-    for name in ("np", "chain"):
-        full = Full()
-        full.real = getattr(build, name)
-        monkeypatch.setattr(build, name, full)
-    solution = solve_linear_static(project, target_size=0.3, load_case="wet")
-    assert np.array_equal(solution.displacements, expected) and solution.built.quiet_nodes is None
-    assert "mesh_warning" not in solution.info
 
 
 def test_a_solve_cancelled_by_the_receiver_of_the_warning_returns_no_result():
     from anyfesolver import CancellationToken, SolveCancelled
 
     from anyfem import solve_linear_static, solve_linear_static_many
-    from anyfem.solve import (PatternLoadRequest, iter_linear_static_batches, prepare_linear_static_evaluator,
-                              prepare_linear_static_response_evaluator)
 
     def cancelled(solve):
         token = CancellationToken()
@@ -1847,58 +1451,122 @@ def test_a_solve_cancelled_by_the_receiver_of_the_warning_returns_no_result():
     mesh = project.generate_mesh(target_size=0.3)
     cancelled(lambda **options: solve_linear_static(project, mesh=mesh, **options))
     cancelled(lambda **options: solve_linear_static_many(project, mesh=mesh, **options))
-    cancelled(lambda **options: list(iter_linear_static_batches(project, mesh=mesh, **options)))
-    with prepare_linear_static_evaluator(project, mesh=mesh) as evaluator:
-        cancelled(lambda **options: list(evaluator.iter_batches(["default"], **options)))
-    with prepare_linear_static_response_evaluator(project, mesh=mesh, patterns={"q": "default"}) as evaluator:
-        cancelled(lambda **options: list(evaluator.iter_batches([PatternLoadRequest("a", {"q": 1.0})], **options)))
 
 
-def test_an_evaluator_closed_by_the_receiver_of_the_warning_hands_out_nothing():
-    from anyfem.solve import (PatternLoadRequest, prepare_linear_static_evaluator,
-                              prepare_linear_static_response_evaluator)
-
-    project = strip_project()
-    mesh = project.generate_mesh(target_size=0.3)
-    for prepare, request in (
-            (lambda: prepare_linear_static_evaluator(project, mesh=mesh), "default"),
-            (lambda: prepare_linear_static_response_evaluator(project, mesh=mesh, patterns={"q": "default"}),
-             PatternLoadRequest("a", {"q": 1.0}))):
-        with prepare() as evaluator:
-            blocks = []
-            with pytest.raises(ValueError, match="closed"):
-                for block in evaluator.iter_batches(
-                        [request, request], batch_size=1,
-                        progress=lambda text: evaluator.close() if text.startswith("warning:") else None):
-                    blocks.append(block)
-            assert not blocks
+# ----------------------------------------------------------------------
+# After the twenty-third review: only the ordinary solves are looked at, after they are done.
 
 
-def test_a_request_changed_while_the_warning_is_told_was_already_solved():
-    from anyfem.solve import PatternLoadRequest, prepare_linear_static_response_evaluator
+def test_the_solve_is_done_before_the_mesh_is_looked_at(monkeypatch):
+    """The check sees the finished model: nothing it does can reach the solver."""
 
-    values = {"q": 1.0, "n": 0.0}
-    with prepare_linear_static_response_evaluator(
-            strip_project(), target_size=0.3, patterns={"q": "default", "n": "point"}) as evaluator:
-        first, = evaluator.iter_batches([PatternLoadRequest("a", dict(values))])
-        again, = evaluator.iter_batches(
-            [PatternLoadRequest("a", values)],
-            progress=lambda text: values.update(q=0.0) if text.startswith("warning:") else None)
-    assert values["q"] == 0.0 and first.mesh_warnings == again.mesh_warnings != (None,)
-    assert np.array_equal(first.block.displacements, again.block.displacements)
+    import anyfesolver
+
+    from anyfem import solve_linear_static, solve_linear_static_many
+    from anyfem.post import mesh_check
+    from anyfem.solve import run
+
+    order, look = [], mesh_check.coarse_mesh_warning
+    monkeypatch.setattr(mesh_check, "coarse_mesh_warning", lambda *args: order.append("look") or look(*args))
+    for module, name in ((anyfesolver, "solve_linear"), (anyfesolver, "solve_linear_many"),
+                         (run, "solve_linear"), (run, "solve_linear_many")):
+        if hasattr(module, name):
+            solve = getattr(module, name)
+            monkeypatch.setattr(module, name, lambda *args, _solve=solve, **options: (
+                _solve(*args, **options), order.append("solved"))[0])
+    for solve in (solve_linear_static, solve_linear_static_many):
+        order.clear()
+        assert "mesh_warning" in solve(strip_project(), target_size=0.3).info
+        assert order.count("look") == 1 and order[-1] == "look" and "solved" in order
 
 
-def test_the_check_keeps_one_number_of_the_wet_pressures():
-    from anyfem.model import WetPressure, WetSurface
-    from anyfem.solve import build
+def test_streamed_and_prepared_solves_and_inertia_relief_are_not_checked(monkeypatch):
+    from anyfem import solve_linear_static
+    from anyfem.post import mesh_check
+    from anyfem.solve import iter_linear_static_batches, prepare_linear_static_evaluator, run
 
-    project = strip_project(0.0)
-    mesh = project.generate_mesh(target_size=0.3)
-    for face in project.geometry.faces:
-        project.add_wet_surface(WetSurface(ref=project.face(face)))
-    case = project.load_case("wet")
-    case.wet_pressures += [WetPressure(value=-7.0), WetPressure(value=3.0)]
-    sizes = []
-    build._wet_pressure_accumulation(project, mesh, case, limit=None, _load_context=None, sizes=sizes)
-    assert sizes == [7.0, 3.0]
-    assert build.pressure_notes(build._build_load_case(project, mesh, case)) == {build.LARGEST: [7.0]}
+    looked = []
+    monkeypatch.setattr(mesh_check, "coarse_mesh_warning", lambda *args: looked.append(1))
+    told: list[str] = []
+    list(iter_linear_static_batches(strip_project(), target_size=0.3, progress=told.append))
+    with prepare_linear_static_evaluator(strip_project(), target_size=0.3) as evaluator:
+        list(evaluator.iter_batches(["default"], progress=told.append))
+    assert not looked and not any(text.startswith("warning:") for text in told)
+    solve_linear_static(strip_project(), target_size=0.3)
+    assert looked == [1]
+
+
+def test_a_value_that_cannot_be_read_is_told_and_costs_nothing():
+    class Awkward(Exception):
+        def __str__(self):
+            raise ValueError("not even its text")
+
+    class Number:
+        def __float__(self):
+            raise Awkward
+
+    mesh = plate(20, 8, rows_at=(0, 8))
+    bad = SimpleNamespace(name="bad", pressure_loads=dict.fromkeys(mesh.shells, Number()))
+    good = SimpleNamespace(name="good", pressure_loads=dict.fromkeys(mesh.shells, 1.0))
+    assert coarse_mesh_warning(bare(mesh), (bad,)) == (
+        "the mesh could not be checked for local plate bending stress (Awkward)")
+    assert coarse_mesh_warning(bare(mesh), (bad, good)).startswith("load case good: The mesh is too coarse")
+
+
+def _two_decks(height=3.0):
+    lower, upper = (plate(16, 24, beams_at=(0, 4, 8, 12, 16)) for _ in range(2))
+    for key, point in upper.nodes.items():
+        lower.nodes[1000 + key] = point + (0.0, 0.0, height)
+    for key, nodes in upper.quads.items():
+        lower.quads[1000 + key] = tuple(1000 + node for node in nodes)
+    for key, nodes in upper.beams.items():
+        lower.beams[1000 + key] = tuple(1000 + node for node in nodes)
+    return lower
+
+
+@pytest.mark.parametrize("normal", [(0, 0, 1), (1, -2, 0.5)])
+def test_a_beam_across_one_deck_does_not_silence_another(normal):
+    mesh = _two_decks()
+    axis = np.array(normal) / np.linalg.norm(normal)
+    first = np.linalg.svd(axis[None])[2][1]
+    turn = np.column_stack((first, np.cross(axis, first), axis))
+    for key in mesh.nodes:
+        mesh.nodes[key] = turn @ mesh.nodes[key] + (30.0, -20.0, 7.0)
+    whole = across_of(mesh)
+    assert len(whole) == 768
+    corner = lambda i, j: 1000 + 1 + i + 17 * j
+    mesh.beams[90000] = (corner(1, 4), corner(13, 16))
+    silenced = set(whole) - set(across_of(mesh))
+    assert silenced and min(silenced) > 1000  # on the upper deck only
+    assert {1000 + 1 + i + 16 * (i + 3) for i in range(1, 13)} <= silenced  # all it passes over
+
+
+def test_a_beam_over_two_bays_with_a_bulkhead_between_silences_both():
+    """The way of a crossing beam is not followed: a wall under it does not hide the bay in the middle."""
+
+    mesh = plate(12, 24, beams_at=(0, 12))
+    top = lambda j, k: 5000 + 100 * k + j
+    for column, side in ((4, 0), (8, 1)):
+        for j in range(25):
+            mesh.nodes[top(j, side)] = np.array([column, j, 1.0])
+        for j in range(24):
+            low = 1 + column + 13 * j
+            mesh.quads[7000 + 100 * side + j] = (low, low + 13, top(j + 1, side), top(j, side))
+    whole = across_of(mesh)
+    assert set(range(1, 289)) <= set(whole)
+    mesh.beams[90000] = (1 + 2 + 13 * 6, 1 + 10 + 13 * 14)
+    middle = {1 + i + 12 * (i + 4) for i in range(4, 8)}
+    assert not middle & set(across_of(mesh))
+
+
+@pytest.mark.parametrize("rise, lies", [(0.0, True), (0.5, True), (1.5, False), (-1.5, False)])
+def test_a_bowed_brace_stands_on_the_plating_only_with_its_feet(rise, lies):
+    mesh = plate(12, 12, beams_at=(0, 4, 8, 12))
+    whole = across_of(mesh)
+    assert len(whole) == 144
+    mesh.nodes[90000] = np.array([5.5, 5.5, rise])
+    feet = 1 + 2 + 13 * 2, 1 + 9 + 13 * 9
+    mesh.beams[90000] = (feet[0], 90000, feet[1])
+    silenced = set(whole) - set(across_of(mesh))
+    assert {key for key, nodes in mesh.quads.items() if set(feet) & set(nodes)} <= silenced
+    assert {1 + i + 12 * i for i in (4, 5, 6)} <= silenced if lies else not {1 + i + 12 * i for i in (4, 5, 6)} & silenced

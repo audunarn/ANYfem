@@ -96,14 +96,6 @@ def _flat_normal(geometry, face_id):
     return normal
 
 
-def _warped(geometry, face_id):
-    """Whether it is a four-point plate that is not flat."""
-    from anygeometry import CoonsSurface, Straight
-    face = geometry.faces[face_id]
-    return (len(face.loop) == 4 and (face.surface is None or isinstance(face.surface, CoonsSurface))
-            and all(isinstance(geometry.edges[use.edge].curve, Straight) for use in face.loop) and _flat_normal(geometry, face_id) is None)
-
-
 def _is_corner(geometry, first, second):
     """True only for two flat plates at an angle; an undecided pair is drawn, not hidden."""
     normals = [_flat_normal(geometry, face) for face in (first, second)]
@@ -318,33 +310,39 @@ def _with_refusals(geometry, found, survey):
         np.asarray(geometry.sample_edge(edge, np.linspace(0., 1., CURVE_SAMPLES)), dtype=float) for edge in edges))
 
 
+def _approximate(plan):
+    """What the survey calls approximate: its lines as ``(face, place in loose)`` and the places of its contacts.  A plan has none.
+    An ANYgeometry before those marks does not tell; all that can be approximate counts then."""
+    if not hasattr(plan, "loose"):
+        return frozenset(), frozenset()
+    if hasattr(plan, "approximate_lines"):
+        return frozenset(plan.approximate_lines), frozenset(plan.approximate_contacts)
+    unsure = {item.operands for item in (*plan.refused, *getattr(plan, "approximate", ()))}
+    return (frozenset((face, at) for face, paths in plan.loose for at, path in enumerate(paths) if path.source_edge is None),
+            frozenset(at for at, contact in enumerate(plan.contacts) if any(
+                (("member", member), ("face", contact.face_id)) in unsure for member, _parameter in contact.member_parameters)))
+
+
 def _from_plan(project, geometry, plan, shared):
     from .panels import prepare_panel_view
     # The plan does not repeat a beam that already uses a plate's own edge, so shared edges come first.
     boundary = _face_edges(geometry)
     plates, traces = _Lines(), _Lines()
-    near, refused = ({frozenset(item.operands) for item in getattr(plan, name, ())} for name in ("approximate", "refused"))
-    loose, unproved = getattr(plan, "loose", ()), near | refused
-
-    def approximate(pairs, face, kind, others):
-        """Whether the plate meets all of these approximately only; one exact crossing makes the place exact."""
-        return bool(others) and all(frozenset((("face", face), (kind, other))) in pairs for other in others)
-
+    near_lines, near_contacts = _approximate(plan)
+    laid = [(False, (item.face_id, item.paths)) for item in plan.arrangements] + [(True, item) for item in getattr(plan, "loose", ())]
     for points in shared.plate_lines:
         plates.add(points)
     for points in shared.beam_lines:
         traces.add(points)
     on_path = defaultdict(list)
-    for display, (face_id, paths) in (*((False, (item.face_id, item.paths)) for item in plan.arrangements), *((True, item) for item in loose)):
+    for display, (face_id, paths) in laid:
         own = boundary[face_id]
-        for path in paths:
+        for place, path in enumerate(paths):
             faces = set(path.owners)
             if path.decomposition and not path.member_ids and not faces - {face_id}:
                 continue                # a helper cut of the planner, not a joint
             points = _sample(path.curve)
-            # An arrangement is exact, and so is a side of a warped plate on a flat one.  A pair that the survey gave up on keeps the
-            # approximate lines found until then; an exact calculation that is refused leaves none.
-            rough = display and path.source_edge is None and approximate(unproved, face_id, "face", faces - {face_id})
+            rough = display and (face_id, place) in near_lines
             if not rough:                   # a dash does not show where a beam meets the plate
                 on_path[face_id] += [points[0], points[-1]]
             inside = path.source_edge not in own
@@ -352,12 +350,10 @@ def _from_plan(project, geometry, plan, shared):
                 plates.add(points, rough)
             if path.member_ids and (inside or _internal_beam(geometry, faces)):
                 traces.add(points, rough)
-    beam_points, plate_points, near_beam_points, near_plate_points = {}, {}, {}, {}
-    contacts = [(contact, (contact.face_id,), near_beam_points if approximate(
-        unproved if contact.face_id is not None and _warped(geometry, contact.face_id) else near, contact.face_id, "member",
-        {member for member, _at in contact.member_parameters}) else beam_points) for contact in plan.contacts]
-    contacts += [(contact, contact.face_ids, near_plate_points if approximate(
-        near, contact.face_ids[0], "face", contact.face_ids[1:]) else plate_points) for contact in plan.face_contacts]
+    beam_points, plate_points, near_beam_points = {}, {}, {}
+    contacts = [(contact, (contact.face_id,), near_beam_points if place in near_contacts else beam_points)
+                for place, contact in enumerate(plan.contacts)]
+    contacts += [(contact, contact.face_ids, plate_points) for contact in plan.face_contacts]
     for contact, face_ids, found in contacts:
         # A beam-to-beam contact has no face; one on a drawn line or on the outline ends a path there.
         position = np.asarray(contact.position, dtype=float)
@@ -377,8 +373,7 @@ def _from_plan(project, geometry, plan, shared):
         return np.array(list(found.values()), dtype=float).reshape(-1, 3)
     return IntersectionSet(plates.result(), traces.result(), positions(beam_points), positions(plate_points),
                            approximate_plate_lines=plates.approximate(), approximate_beam_lines=traces.approximate(),
-                           approximate_points=positions(near_beam_points),
-                           approximate_plate_points=positions(near_plate_points), complete=not special, note=note,
+                           approximate_points=positions(near_beam_points), complete=not special, note=note,
                            plate_edges=shared.plate_edges, edge_ids=shared.edge_ids, edge_seams=shared.edge_seams,
                            panels=prepare_panel_view(project, geometry, plan))
 

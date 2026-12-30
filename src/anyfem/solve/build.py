@@ -13,15 +13,13 @@ import math
 import os
 import sys
 import types
-import weakref
 from dataclasses import dataclass, field, replace
-from itertools import chain, islice, permutations
+from itertools import islice, permutations
 import warnings
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 import anyfesolver
 import numpy as np
-from anygeometry import CoonsSurface, Plane, RuledSurface
 from anygeometry.entities import EntityRef
 from anyloads import LoadError
 from anyfesolver import (
@@ -83,9 +81,6 @@ class BuiltModel:
     # it as the build element map (stored format /2): the mesh store keeps no
     # face order, so it cannot be recovered after the build.
     shell_faces: Optional[Dict[int, int]] = field(default=None, compare=False, repr=False)
-    # Where the coarse-mesh check says nothing (:func:`_quiet_nodes`), as built: the
-    # project may be edited before a later solve.  None: not recorded.
-    quiet_nodes: Optional[frozenset] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         policy = getattr(self.project, "shell_formulation_policy", None)
@@ -161,7 +156,7 @@ def build_fe_model(
     shell_faces = _add_shells(project, mesh, fe_model)
     _add_beams(project, mesh, fe_model)
     _add_couplings(project, mesh, fe_model)
-    held = _add_supports(project, mesh, fe_model)
+    _add_supports(project, mesh, fe_model)
     connections = _add_connections(project, mesh, fe_model)
     _add_masses(project, mesh, fe_model)
     _add_turbine_masses(project, fe_model)
@@ -170,7 +165,6 @@ def build_fe_model(
     # applied to the finished model before anything is assembled from it.
     if apply_imperfections and project.imperfections:
         fe_model = _apply_imperfections(project, mesh, fe_model)
-    quiet = _quiet_nodes(project, mesh, fe_model, held, connections, shell_faces)
 
     if combination is not None:
         cases = _build_combination(project, mesh, fe_model, combination)
@@ -182,7 +176,6 @@ def build_fe_model(
             combination=combination,
             connections=connections,
             shell_faces=shell_faces,
-            quiet_nodes=quiet,
         )
 
     # A load-free build is used for deck handoff, neutral-mesh inspection, and
@@ -224,7 +217,6 @@ def build_fe_model(
         project=project,
         connections=connections,
         shell_faces=shell_faces,
-        quiet_nodes=quiet,
     )
 
 
@@ -867,10 +859,7 @@ def _implied_zero_clamp_nodes(project: Project, mesh: Mesh) -> set[int]:
     return implied
 
 
-def _add_supports(project: Project, mesh: Mesh, fe_model: FEModel) -> list:
-    """Add the supports; returns the collections of nodes they are on."""
-
-    held: list = []
+def _add_supports(project: Project, mesh: Mesh, fe_model: FEModel) -> None:
     implied_zero = _implied_zero_clamp_nodes(project, mesh)
     for support in project.supports:
         targets = _attribute_targets(project, support.region, support.ref)
@@ -889,7 +878,6 @@ def _add_supports(project: Project, mesh: Mesh, fe_model: FEModel) -> list:
                 "the active mesh"
             )
         system = _coordinate_system(project, support.coordinate_system_id)
-        held.append(node_ids)
         if system.id == "global":
             if all(value == 0. for value in support.constraints.values()):
                 node_ids = [node for node in node_ids if node not in implied_zero]
@@ -933,86 +921,7 @@ def _add_supports(project: Project, mesh: Mesh, fe_model: FEModel) -> list:
                         source_id=f"{support.id}:{node_id}:{name}",
                         dependent_dof=dofs[offset + pivot],
                     )
-    return held
 
-
-def _is_flat(geometry: Any, face_id: int) -> bool:
-    """Whether a face lies in one plane, to a millionth of its width, by the points that define it.
-
-    Neither its mesh nor points on it can tell: they may miss a local bulge.  A surface
-    lies within the hull of these points; one of another kind counts as not flat.
-    """
-
-    from anygeometry.exact_curves import EllipticArc
-    from ..application.plate_curves import edge_spans
-
-    face = geometry.faces[face_id]
-    surface = face.surface
-    if isinstance(surface, Plane):
-        return True
-    if getattr(surface, "controls", None) is not None:  # NURBS
-        points = np.reshape(surface.controls, (-1, 3))
-    elif isinstance(surface, RuledSurface):
-        points = np.vstack((surface.first_boundary, surface.second_boundary))
-    elif isinstance(surface, CoonsSurface) and surface.bottom is not None:
-        points = np.vstack((surface.bottom, surface.right, surface.top, surface.left))
-    elif surface is None or isinstance(surface, CoonsSurface):  # given by its sides
-        try:
-            parts = []
-            for oriented in face.loop:
-                curve = geometry.edges[oriented.edge].curve
-                if isinstance(curve, EllipticArc):  # within its ends and where their tangents meet, bit by bit
-                    bits = 2 * max(1, math.ceil(abs(curve.sweep_angle) / (math.pi / 2)))
-                    angle = curve.start_angle + curve.sweep_angle * np.arange(bits + 1) / bits
-                    away = np.where(np.arange(bits + 1) % 2, 1.0 / math.cos(curve.sweep_angle / bits), 1.0)[:, None]
-                    parts.append(np.array(curve.center) + away * (np.outer(np.cos(angle), curve.u_vector)
-                                                                  + np.outer(np.sin(angle), curve.v_vector)))
-                else:
-                    parts.extend(span[:, :3] / span[:, 3:] for span in edge_spans(geometry, oriented.edge))
-        except Exception:  # a curve without control points
-            return False
-        points = np.vstack(parts)
-    else:
-        return False
-    points = points - points.mean(axis=0)
-    size = np.ptp(points @ np.linalg.svd(points, full_matrices=False)[2].T, axis=0)
-    return bool(size[2] <= 1.0e-6 * size[1])
-
-
-def _quiet_nodes(project: Project, mesh: Mesh, fe_model: FEModel, held: Iterable[Iterable[int]],
-                 connections: Mapping[str, Any], shell_faces: Mapping[int, int]) -> Optional[frozenset]:
-    """The nodes beside which the coarse-mesh check says nothing (``post.mesh_check``).
-
-    Those of supports, connections and ties between shells, of faces that are not flat, and those that an
-    imperfection moved.  None if they cannot be told: finding them never stops a build.
-    """
-
-    try:
-        quiet = set(map(int, chain.from_iterable(held)))
-        for connection in connections.values():
-            quiet.update(map(int, connection.node_ids))
-        if mesh.couplings:
-            # Welds of a plate edge inside other elements; a tied beam is the check's own business.
-            shell_nodes = set(chain.from_iterable(mesh.shells.values()))
-            beam_nodes = set(chain.from_iterable(mesh.beams.values()))
-            for coupling in mesh.couplings.values():
-                tied, plate = ((coupling.beam_node, coupling.plate_nodes) if hasattr(coupling, "beam_node")
-                               else (coupling[0], coupling[1:2]))
-                if tied in shell_nodes or tied not in beam_nodes:
-                    quiet.update(map(int, (tied, *plate)))
-        curved = {key for key in project.geometry.faces if not _is_flat(project.geometry, key)}
-        if curved:
-            shells = mesh.shells
-            for element_id, face_id in shell_faces.items():
-                if face_id in curved:
-                    quiet.update(shells[element_id])
-        if project.imperfections:
-            solved = fe_model.mesh.nodes
-            quiet.update(key for key, point in mesh.nodes.items()
-                         if np.abs(solved[key].coords() - point).max() > 1.0e-9)
-        return frozenset(quiet)
-    except Exception:
-        return None
 
 
 # ----------------------------------------------------------------------
@@ -1506,7 +1415,6 @@ def _accumulate_case(
                 factor * share * moment,
             )
 
-    largest = 0.0  # of the element pressures that were added to others
     for load in case.pressures:
         factor = case_factor * _envelope_factor(case, load)
         if factor == 0.0:
@@ -1530,14 +1438,10 @@ def _accumulate_case(
                 f"pressure {load.id!r} has an empty or unresolved scope in the "
                 "active mesh"
             )
-        if target.pressure_loads and type(load.value) is float:
-            largest = max(largest, abs(factor * load.value))
         for element_id in element_ids:
             target.pressure_loads[element_id] = (
                 target.pressure_loads.get(element_id, 0.0) + factor * load.value
             )
-    if largest:
-        _note_pressure(target, lambda: (LARGEST, largest))
 
     if case.wet_pressures:
         _accumulate_wet_pressures(
@@ -1941,12 +1845,10 @@ def _wet_pressure_accumulation(
     limit: int | None,
     _load_context: Any,
     surface_mode: str = "average",
-    sizes: list | None = None,
 ) -> Dict[int, tuple]:
     """Element id -> (pressure, centroid, normal, shared) for a case's wet
     pressures; ``shared`` marks geometry held by a prepared context's cache
-    (read-only). The arithmetic and accumulation order of wet_element_pressures.
-    ``sizes`` receives the largest pressure of each load, for the coarse-mesh check only."""
+    (read-only). The arithmetic and accumulation order of wet_element_pressures."""
 
     if not project.wet_surfaces:
         raise ProjectError(
@@ -2052,8 +1954,6 @@ def _wet_pressure_accumulation(
                 magnitude = scale * _wet_pressure_values(
                     case, load, element_ids, by_face, pick, sampled
                 )
-                if sizes is not None:
-                    sizes.append(_largest(magnitude))
                 _load_context.require_unchanged("wet pressure evaluation")
                 # M31c: decided after the pressure source ran (it may run caller code);
                 # from here to the end of the loop only this module's code and, when
@@ -2113,8 +2013,6 @@ def _wet_pressure_accumulation(
             magnitude = scale * _wet_pressure_values(
                 case, load, element_ids, by_face, pick, centroids
             )
-            if sizes is not None:
-                sizes.append(_largest(magnitude))
             if _load_context is not None:
                 _load_context.require_unchanged("wet pressure evaluation")
             for element_id, value in zip(element_ids[pick], magnitude):
@@ -2336,10 +2234,8 @@ def _accumulate_wet_pressures(
     # M31b: pressures only (no geometry arrays leave the accumulation).
     accumulated = _wet_pressure_accumulation(
         project, mesh, case, limit=None, _load_context=_load_context,
-        surface_mode="skip", sizes=(sizes := []),
+        surface_mode="skip",
     )
-    if sizes and (len(sizes) > 1 or target.pressure_loads):
-        _note_pressure(target, lambda: (LARGEST, abs(factor) * max(sizes)))
     for key in sorted(accumulated):
         target.pressure_loads[key] = (
             target.pressure_loads.get(key, 0.0)
@@ -2499,59 +2395,9 @@ def _accumulate_wave_surface(
     except (SurfaceTargetError, ValueError) as error:
         raise ProjectError(str(error)) from error
     weight = factor * scale * load.scale
-    _note_pressure(target, lambda: (None, (
-        made.history.element_ids,  # shared by all frames
-        weight * np.where(np.asarray(frame.state) > 0, frame.mean_pressure, 0.0))))
     for node_id in sorted(frame.nodal):
         vector = weight * frame.nodal[node_id]           # full 6-DOF consistent vector: forces AND direct moments
         _add_nodal(target, int(node_id), vector[:3], vector[3:])
-
-
-# Notes for the coarse-mesh check, held beside the load cases and never on them: the
-# solver is asked exactly the same, and they count in no memory estimate or limit.
-_PRESSURE_NOTES: dict[int, dict] = {}
-
-
-LARGEST = ("largest",)  # the key of the largest element pressures that were added to others
-
-
-def _note_pressure(target: SolverLoadCase, source: Any) -> None:
-    """Remember a pressure assembled as nodal forces, for the coarse-mesh check only.
-
-    ``source()`` gives what is remembered: None with element ids and their pressures,
-    or ``LARGEST`` with the size that tells a remaining pressure from rounding.  What
-    cannot be noted stays silent; noting never stops a solve.
-    """
-
-    try:
-        key, amount = source()
-        noted = _PRESSURE_NOTES.get(id(target))
-        if noted is None:
-            weakref.finalize(target, _PRESSURE_NOTES.pop, id(target), None)
-            noted = _PRESSURE_NOTES[id(target)] = {}
-        noted.setdefault(key, []).append(amount)
-    except Exception:
-        pass
-
-
-def _largest(values: Any) -> float:
-    """The largest of some pressures, whatever their sign; 0 when it cannot be told: it never stops a solve.
-
-    Only a plain array is read: of anything else a look could change what is assembled from it.
-    """
-
-    try:
-        if type(values) is not np.ndarray or values.dtype.kind not in "biuf":
-            return 0.0
-        return float(np.abs(values).max(initial=0.0))
-    except Exception:
-        return 0.0
-
-
-def pressure_notes(target: Any) -> dict:
-    """What was noted while ``target`` was assembled."""
-
-    return _PRESSURE_NOTES.get(id(target), {})
 
 
 def _wet_pressure_values(

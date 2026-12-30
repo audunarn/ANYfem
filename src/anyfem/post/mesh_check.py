@@ -13,32 +13,35 @@ reported von Mises stress was at most about 20 % below the converged one.
 It speaks only for flat, regular plating between stiffeners and other plates, and is
 silent everywhere else.  From every cell (a quadrilateral, or two triangles sharing
 their one longest edge) it walks both ways in both directions, to a line that carries the
-plate: a beam along the cell sides, fastened at least at every fourth one, or a junction where at least three plates meet,
-two of them 30 degrees or more apart.
+plate: a beam along the cell sides, fastened at least at every fourth one, or a junction
+where at least three plates meet, two of them 30 degrees or more apart.
 Supports and folds between two plates do not count as such lines.
 
 A walk is given up at the edge of the plating, a fold, a warped, strongly skewed or
 curved cell, a cell a beam crosses other than along its sides, an unpaired triangle, a
-cell with a ``quiet`` node, and where the walking direction bends.  Quiet are the nodes
-of supports, connections and welds between separate meshes, of curved faces, and those a built-in imperfection moved
-(``BuiltModel.quiet_nodes``).  The shorter of the two spans decides, and of two equally
-long spans the one with more of the elements it needs; if a direction that was given up could be the
-shorter one, nothing is claimed.
+cell with a quiet node (:func:`quiet_nodes`), and where the walking direction bends.
+The shorter of the two spans decides, and of two equally long spans the one with more of
+the elements it needs; if a direction that was given up could be the shorter one, nothing
+is claimed.
 
 A beam that does not follow the cell sides holds the plating only where it is fastened
-to it; near one that lies along the plating nothing is said.  Prescribed (imported
-OrcaWave) pressure is not checked.  A result has one warning, about its worst load case.
+to it; near one that lies along the plating nothing is said.
 
-Only linear static solves use this: inertia relief, buckling and nonlinear routes
-do not check the mesh.
+Only the ordinary linear static solves of one or several load cases use this, after they
+are done, from the finished model and the element pressures of its load cases
+(:func:`coarse_mesh_warning`).  Streamed and prepared solves, inertia relief, buckling and
+nonlinear solves do not, and pressure that enters as nodal forces (wave-following and
+prescribed OrcaWave pressure) is not seen.
 """
 
 from __future__ import annotations
 
-from itertools import chain, islice
-from typing import Any, Iterable, Mapping
+import math
+from itertools import chain
+from typing import Any, Callable, Iterable, Mapping
 
 import numpy as np
+from anygeometry import CoonsSurface, Plane, RuledSurface
 
 # Elements between supporting lines, by the number of nodes of the shell element.
 NEEDED = {3: 16, 4: 16, 6: 8, 8: 6}
@@ -51,6 +54,8 @@ _ACROSS = np.cos(np.radians(45.0))
 _FASTENED = 4.0  # shell sides between two points where a beam along them is fastened to the plating
 _EQUAL = 1.0 + 1e-6  # spans within this ratio count as equally long
 _LONGER = 1.02  # a direction given up is not the shorter one only when walked this much further
+
+_NO_PRESSURE = 1e-6  # Pa: what is left where pressures cancel up to rounding
 
 # How a walk goes on from one side of a cell, or how it ended.
 _STEP, _CARRY, _UNKNOWN = range(3)
@@ -97,103 +102,19 @@ class MeshCheck:
         low = np.flatnonzero((count > 0) & (count < needed))
         low = low[np.lexsort((ids[low], count[low] / needed[low]))]
         self.few = dict(zip(ids[low].tolist(), zip(count[low].tolist(), needed[low].tolist())))
-        self._keys = np.sort(ids[low])
-        self._rank = np.argsort(ids[low])  # of each key, its place in ``few``
-        self._places: dict[int, tuple[Any, np.ndarray]] = {}
 
-    def worst(self, pressures: Mapping[int, Any], limit: float = 0.0) -> int | None:
-        """The element of the worst place among those with a pressure larger than ``limit``."""
+    def worst(self, pressures: Mapping[int, Any]) -> int | None:
+        """The element of the worst place among those under pressure."""
 
-        if 8 * len(pressures) < len(self.few):  # a small patch: look at its elements alone
-            return min((key for key in filter(self.few.__contains__, pressures) if _presses(pressures[key], limit)),
-                       key=lambda key: (self.few[key][0] / self.few[key][1], key), default=None)
-        pressed = filter(pressures.__contains__, self.few)
-        for key in islice(pressed, 64):
-            if _presses(pressures[key], limit):
-                return key
-        if not _PLAIN_NUMBERS.issuperset(map(type, pressures.values())):
-            return next((key for key in pressed if _presses(pressures[key], limit)), None)
-        # Most are zero, as where load cases cancel: look at all sizes in one go.
-        sizes = np.abs(np.fromiter(pressures.values(), dtype=float, count=len(pressures)))
-        kept = np.fromiter(pressures, dtype=np.int64, count=len(pressures))[sizes > limit]
-        return next(filter(set(kept.tolist()).__contains__, pressed), None) if len(kept) else None
-
-    def worst_in_waves(self, waves: Iterable[tuple[Any, Any]]) -> int | None:
-        """The element of the worst place where these (element ids, pressures) do not cancel."""
-
-        waves = tuple(waves)
-        if not waves or not self.few:
-            return None
-        at = np.concatenate([self._places_of(ids) for ids, _ in waves])
-        values = np.concatenate([values for _, values in waves])
-        size = len(self._keys)
-        net = np.bincount(at, values, size + 1)[:size]
-        gross = np.bincount(at, np.abs(values), size + 1)[:size]
-        kept = np.flatnonzero(np.abs(net) > 1e-9 * gross)  # more than rounding
-        return next(islice(self.few, int(kept[0]), None)) if len(kept) else None
-
-    def pressed(self, pressures: Mapping[int, Any], limit: float, waves: Iterable[tuple[Any, Any]]):
-        """Places in ``few``, ascending, and their pressures: one source of :meth:`worst_of_sources`."""
-
-        some = {key: float(np.sum(pressures[key])) for key in filter(self.few.__contains__, pressures)
-                if _presses(pressures[key], limit)}
-        if not self.few:
-            return np.empty(0, dtype=np.int64), np.empty(0)
-        at = np.concatenate([self._look_up(tuple(some)), *(self._places_of(ids) for ids, _ in waves)])
-        values = np.concatenate([np.fromiter(some.values(), dtype=float, count=len(some)),
-                                 *(values for _, values in waves)])
-        kept = np.flatnonzero((at < len(self.few)) & (values != 0.0))
-        kept = kept[np.argsort(at[kept], kind="stable")]
-        return at[kept], values[kept]
-
-    def worst_of_sources(self, sources: Iterable[tuple[float, tuple[np.ndarray, np.ndarray]]]) -> int | None:
-        """The element of the worst place where these (factor, pressed) do not cancel."""
-
-        sources = [(factor, at, values) for factor, (at, values) in sources if len(at)]
-        for stop in (512, len(self.few)) if sources else ():  # the worst places alone are nearly always enough
-            cuts = [int(np.searchsorted(at, stop)) for _, at, _ in sources]
-            at = np.concatenate([at[:cut] for (_, at, _), cut in zip(sources, cuts)])
-            values = np.concatenate([factor * values[:cut] for (factor, _, values), cut in zip(sources, cuts)])
-            kept = np.flatnonzero(np.abs(np.bincount(at, values, stop)) > 1e-9 * np.bincount(at, np.abs(values), stop))
-            if len(kept):
-                return next(islice(self.few, int(kept[0]), None))
-        return None
-
-    def _places_of(self, ids: Any) -> np.ndarray:
-        """:meth:`_look_up`, once for the one object with element ids that all frames of a wave history share."""
-
-        known = self._places.get(id(ids))
-        if known is None:
-            if len(self._places) >= 64:
-                self._places.clear()
-            known = self._places[id(ids)] = (ids, self._look_up(ids))  # kept with ``ids``: no other gets its id
-        return known[1]
-
-    def _look_up(self, ids: Any) -> np.ndarray:
-        """The place in ``few`` of each element, and one past its end for the others."""
-
-        asked = np.asarray(ids, dtype=np.int64)
-        near = np.minimum(np.searchsorted(self._keys, asked), len(self._keys) - 1)
-        return np.where(self._keys[near] == asked, self._rank[near], len(self._keys))
+        few = self.few
+        near = few if 8 * len(pressures) >= len(few) else sorted(  # a small patch: look at its elements alone
+            filter(few.__contains__, pressures), key=lambda key: (few[key][0] / few[key][1], key))
+        return next((key for key in near if key in pressures and _presses(pressures[key])), None)
 
 
-_PLAIN_NUMBERS = frozenset((bool, int, float, *(np.dtype(code).type for code in
-                                                np.typecodes["AllInteger"] + np.typecodes["Float"] + "?")))
-_PLAIN_IDS = frozenset(map(id, _PLAIN_NUMBERS))  # not even the hash of a type of the caller's is asked for
-
-
-def plain(value: Any) -> bool:
-    """Whether looking at this number, or array of numbers, runs no code of the caller's."""
-
-    return id(type(value)) in _PLAIN_IDS or type(value) is np.ndarray and value.dtype.kind in "biuf"
-
-
-def _presses(value: Any, limit: float) -> bool:
-    if type(value) is np.ndarray:
-        return plain(value) and bool(value.any())
-    if type(value) is tuple or type(value) is list:
-        return all(map(plain, value)) and any(value)
-    return plain(value) and bool(abs(value) > limit)
+def _presses(value: Any) -> bool:
+    size = abs(value) if type(value) is float else np.abs(np.asarray(value, dtype=float)).max(initial=0.0)
+    return bool(size > _NO_PRESSURE)
 
 
 def warning_text(across: int, needed: int, element: int) -> str:
@@ -205,102 +126,126 @@ def warning_text(across: int, needed: int, element: int) -> str:
     )
 
 
-def first_warning(labels: Iterable[str], warnings: Iterable[str | None]) -> str:
-    """The line for the progress log about the first case of a block that has a warning."""
+def coarse_mesh_warning(built: Any, cases: Iterable[Any], safe_point: Callable[[], Any] = lambda: None) -> str | None:
+    """The one warning about the worst of these solved load cases, named where there are several.
 
-    return next(f"warning: case {label}: {text}" for label, text in zip(labels, warnings) if text)
-
-
-_ROUNDING = 1e-12  # of the largest pressure that was added: what cancelled pressures can leave
-
-
-class CaseWarnings:
-    """The warning of each load case on one model; the strips are built once.
-
-    A case presses on the elements of its ``pressure_loads`` and of the wave pressures the
-    builder assembled as nodal forces and noted (``build._note_pressure``).  Prescribed
-    (imported) nodal pressures are not known by element: they count as no pressure.  Known
-    limit: the two kinds are looked at apart, so where one cancels the other they still count.
-
-    ``quiet`` are the nodes the built model says to keep silent about; None, when it
-    does not know them, keeps silent altogether.
-    A failed check is told as text: it never costs the solution.
+    A failed check is told as text: it never costs the solution.  ``safe_point`` is called
+    before each case and may raise, to cancel.
     """
 
-    def __init__(self, mesh: Any, quiet: Iterable[int] | None) -> None:
-        self.mesh, self.quiet = mesh, quiet
-        self._check: MeshCheck | None = None
-        self.worst: tuple[float, int, str] | None = None  # over all cases asked for
-
-    def __call__(self, solver_case: Any) -> str | None:
-        found = self.find(solver_case)
-        return None if found is None else found[2]
-
-    def find(self, solver_case: Any) -> tuple[float, int, str] | None:
-        """(elements across for those needed, element, warning) of the worst place, or None.
-
-        The least of several is the worst.
-        """
-
-        if self.quiet is None:
-            return None
+    if getattr(built, "shell_faces", None) is None:  # not built from faces: what it is made of is not known
+        return None
+    cases, check, worst, failed = tuple(cases), None, None, None
+    for case in cases:
+        safe_point()
         try:
-            loads, limit, waves = self._read(solver_case)
-            if not loads and not waves:
-                return None
-            if self._check is None:
-                self._check = MeshCheck(self.mesh, self.quiet)
-            places = (self._check.worst(loads, limit),
-                      self._check.worst_in_waves(waves))
-            found = min(((across / needed, key, warning_text(across, needed, key)) for key in places
-                         if key is not None for across, needed in (self._check.few[key],)), default=None)
+            pressures = getattr(case, "pressure_loads", None)
+            if not pressures:
+                continue
+            if check is None:
+                check = MeshCheck(built.mesh, quiet_nodes(built))
+            key = check.worst(pressures)
+            if key is None:
+                continue
+            across, needed = check.few[key]
+            if worst is None or across / needed < worst[0]:
+                named = f"load case {case.name}: " if len(cases) > 1 else ""
+                worst = across / needed, named + warning_text(across, needed, key)
         except Exception as exc:
-            found = (np.inf, 0, _failed(exc))
-        if found is not None and (self.worst is None or found[0] < self.worst[0]):
-            self.worst = found
-        return found
+            failed = f"the mesh could not be checked for local plate bending stress ({type(exc).__name__})"
+            if check is None:  # it would fail again for every case
+                break
+    return failed if worst is None else worst[1]
 
-    @staticmethod
-    def _read(solver_case: Any):
-        from ..solve.build import LARGEST, pressure_notes
 
-        loads = getattr(solver_case, "pressure_loads", None)
-        notes = pressure_notes(solver_case)
-        return (loads if type(loads) is dict else {},
-                _ROUNDING * max(notes.get(LARGEST, ()), default=0.0), notes.get(None, ()))
+def quiet_nodes(built: Any) -> set[int]:
+    """The nodes beside which the check says nothing.
 
-    def source(self, solver_case: Any) -> Any:
-        """What :meth:`combined` needs of one load source: what it presses on, or why that is not known."""
+    Those of supports, connections and ties between shells, of faces that are not flat, and
+    those that an imperfection moved.  Supports are taken from the solved model.
+    """
 
-        if self.quiet is None:
-            return None
+    model, mesh, geometry = built.fe_model, built.mesh, built.project.geometry
+    quiet = set(chain.from_iterable(condition.node_ids for condition in model.boundary_conditions))
+    node_of = model.mesh.dof_manager.get_dof_info
+    quiet.update(node_of(dof)[0] for equation in model.constraint_equations  # as in a turned system
+                 for dof, _ in equation.terms)
+    for connection in built.connections.values():
+        quiet.update(connection.node_ids)
+    if mesh.couplings:
+        # Welds of a plate edge inside other elements; a tied beam is the check's own business.
+        shell_nodes = set(chain.from_iterable(mesh.shells.values()))
+        beam_nodes = set(chain.from_iterable(mesh.beams.values()))
+        for tied, plate, _ in _ties(mesh):
+            if tied in shell_nodes or tied not in beam_nodes:
+                quiet.update((tied, plate))
+    curved = {key for key in set(built.shell_faces.values()) if not _is_flat(geometry, key)}
+    if curved:
+        shells = mesh.shells
+        for element_id, face_id in built.shell_faces.items():
+            if face_id in curved:
+                quiet.update(shells[element_id])
+    if built.project.imperfections:
+        solved = model.mesh.nodes
+        quiet.update(key for key, point in mesh.nodes.items()
+                     if np.abs(solved[key].coords() - point).max() > 1.0e-9)
+    return quiet
+
+
+def _is_flat(geometry: Any, face_id: int) -> bool:
+    """Whether a face lies in one plane, to a millionth of its width, by the points that define it.
+
+    Neither its mesh nor points on it can tell: they may miss a local bulge.  A surface
+    lies within the hull of these points; one of another kind counts as not flat.
+    """
+
+    from anygeometry.exact_curves import EllipticArc
+    from ..application.plate_curves import edge_spans
+
+    face = geometry.faces[face_id]
+    surface = face.surface
+    if isinstance(surface, Plane):
+        return True
+    if getattr(surface, "controls", None) is not None:  # NURBS
+        points = np.reshape(surface.controls, (-1, 3))
+    elif isinstance(surface, RuledSurface):
+        points = np.vstack((surface.first_boundary, surface.second_boundary))
+    elif isinstance(surface, CoonsSurface) and surface.bottom is not None:
+        points = np.vstack((surface.bottom, surface.right, surface.top, surface.left))
+    elif surface is None or isinstance(surface, CoonsSurface):  # given by its sides
         try:
-            loads, limit, waves = self._read(solver_case)
-            if not loads and not waves:
-                return None
-            if self._check is None:
-                self._check = MeshCheck(self.mesh, self.quiet)
-            found = self._check.pressed(loads, limit, waves)
-            return found if len(found[0]) else None
-        except Exception as exc:
-            return _failed(exc)
-
-    def combined(self, parts: Iterable[tuple[float, Any]]) -> str | None:
-        """The warning where these (factor, source) press together, or None."""
-
-        try:
-            parts = [(factor, source) for factor, source in parts if source is not None and factor != 0.0]
-            key = (None if self._check is None else
-                   self._check.worst_of_sources(part for part in parts if type(part[1]) is tuple))
-            if key is not None:
-                return warning_text(*self._check.few[key], key)
-            return next((source for _, source in parts if type(source) is str), None)
-        except Exception as exc:
-            return _failed(exc)
+            parts = []
+            for oriented in face.loop:
+                curve = geometry.edges[oriented.edge].curve
+                if isinstance(curve, EllipticArc):  # within its ends and where their tangents meet, bit by bit
+                    bits = 2 * max(1, math.ceil(abs(curve.sweep_angle) / (math.pi / 2)))
+                    angle = curve.start_angle + curve.sweep_angle * np.arange(bits + 1) / bits
+                    away = np.where(np.arange(bits + 1) % 2, 1.0 / math.cos(curve.sweep_angle / bits), 1.0)[:, None]
+                    parts.append(np.array(curve.center) + away * (np.outer(np.cos(angle), curve.u_vector)
+                                                                  + np.outer(np.sin(angle), curve.v_vector)))
+                else:
+                    parts.extend(span[:, :3] / span[:, 3:] for span in edge_spans(geometry, oriented.edge))
+        except Exception:  # a curve without control points
+            return False
+        points = np.vstack(parts)
+    else:
+        return False
+    points = points - points.mean(axis=0)
+    size = np.ptp(points @ np.linalg.svd(points, full_matrices=False)[2].T, axis=0)
+    return bool(size[2] <= 1.0e-6 * size[1])
 
 
-def _failed(exc: Exception) -> str:
-    return f"the mesh could not be checked for local plate bending stress ({type(exc).__name__}: {exc})"
+def _ties(mesh) -> list[tuple[int, int, float]]:
+    """(tied node, plate node, weight) of the couplings, without the plate nodes that carry nothing."""
+
+    ties = []
+    for coupling in mesh.couplings.values():
+        if hasattr(coupling, "beam_node"):
+            ties.extend((coupling.beam_node, node, weight)
+                        for node, weight in zip(coupling.plate_nodes, coupling.weights) if abs(weight) > 1e-12)
+        else:
+            ties.append((coupling[0], coupling[1], 1.0))
+    return ties
 
 
 # ----------------------------------------------------------------------
@@ -310,8 +255,9 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
     A beam runs along sides when both its ends, and every node of it that sits on a
     shell corner, follow shell sides.  Any other beam, a pillar for instance, holds the
     plating only where it is fastened: it crosses the shells there.
-    One that lies along the plating with both ends fastened to it crosses every shell in
-    the ball around the plate nodes it is fastened to; its way there is not followed.
+    One that lies along the plating with both ends fastened to it crosses every shell of
+    that plating in the ball around the plate nodes it is fastened to; its way there is not
+    followed.
     """
 
     size, beams = len(node_ids), list(mesh.beams.values())
@@ -324,18 +270,9 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
     last = np.cumsum(lengths) - 1
     first = last - lengths + 1
     # A beam node stands for itself, or for the plate nodes it is coupled to.
-    tied: list[tuple[int, int]] = []
-    coupled: list[int] = []
-    for coupling in mesh.couplings.values():
-        if hasattr(coupling, "beam_node"):
-            coupled.append(coupling.beam_node)
-            tied.extend((coupling.beam_node, node)
-                        for node, weight in zip(coupling.plate_nodes, coupling.weights) if abs(weight) > 1e-12)
-        else:
-            coupled.append(coupling[0])
-            tied.append((coupling[0], coupling[1]))
-    table = np.unique(np.array(tied, dtype=np.int64).reshape(-1, 2), axis=0)  # a tie may be given twice
-    direct = ~np.isin(along, np.array(coupled, dtype=np.int64))
+    ties = _ties(mesh)
+    table = np.unique(np.array([tie[:2] for tie in ties], dtype=np.int64).reshape(-1, 2), axis=0)  # may be given twice
+    direct = ~np.isin(along, table[:, 0])
     low = np.searchsorted(table[:, 0], along, side="left")
     many = np.where(direct, 0, np.searchsorted(table[:, 0], along, side="right") - low)
     at = np.repeat(low - np.cumsum(many) + many, many) + np.arange(int(many.sum()))
@@ -391,11 +328,16 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
         shared = (member(shells, shell_nodes, (len(corners), size))
                   @ member(node[stray], owner[position[stray]], (size, len(beams)))).tocoo()
         normal = _normal(points[corners[shared.row]])
-        rise = np.abs(np.einsum("ij,ij->i", normal, direction[shared.col]))
+        steep = np.abs(np.einsum("ij,ij->i", normal, direction[shared.col])) > _ACROSS
+        # The most its end, or the middle node of a bowed one, rises from the plane its first end is over.
+        bow = points[np.searchsorted(node_ids, along[np.where(lengths > 2, first + 1, first)])]
+        rise = np.abs(np.einsum("ij,ikj->ik", normal, np.stack((ends[:, 1], bow), axis=1)[shared.col]
+                                - ends[shared.col, :1])).max(axis=1)
         cell = points[corners[shared.row]]
+        centre = cell.mean(axis=1)
         cell = np.linalg.norm(np.roll(cell, -1, axis=1) - cell, axis=2).max(axis=1)  # its longest side
         # A brace that leaves the plating by more than a cell only stands on it.
-        lies = (rise <= _ACROSS) & (rise * np.linalg.norm(ends[:, 1] - ends[:, 0], axis=1)[shared.col] <= cell)
+        lies = ~steep & (rise <= cell)
         crossed[shared.row] = True
 
         along_plating = ~(runs | ends_only) & held_at[first] & held_at[last]
@@ -403,8 +345,8 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
         middle = ends.mean(axis=1)
         reach = np.zeros(len(beams))
         np.maximum.at(reach, owner[position], np.linalg.norm(points[node] - middle[owner[position]], axis=1))
-        some = np.flatnonzero(along_plating & (reach > 0.0))
-        crossed |= _within(points[corners], middle[some], reach[some])
+        at = np.flatnonzero((along_plating & (reach > 0.0))[shared.col])
+        crossed |= _within(points[corners], middle, reach, shared.col[at], normal[at], centre[at])
     return np.sort(keys), crossed
 
 
@@ -431,13 +373,7 @@ def _beside(mesh, which, beams, node_ids, points, corners, shell_nodes, kinds, d
 
     # The points of the plating the two ends are fastened to: (end, plate node, weight).
     ends = np.array([(beams[one][0], beams[one][-1]) for one in which.tolist()], dtype=np.int64).ravel()
-    tied = []
-    for coupling in mesh.couplings.values():
-        if hasattr(coupling, "beam_node"):
-            tied.extend((coupling.beam_node, node, weight)
-                        for node, weight in zip(coupling.plate_nodes, coupling.weights) if abs(weight) > 1e-12)
-        else:
-            tied.append((coupling[0], coupling[1], 1.0))
+    tied = _ties(mesh)
     loose = np.setdiff1d(ends, np.array([node for node, _, _ in tied], dtype=np.int64))
     tied.extend((node, node, 1.0) for node in loose.tolist())
     tied.sort()
@@ -521,19 +457,42 @@ def _beside(mesh, which, beams, node_ids, points, corners, shell_nodes, kinds, d
     return np.array(found, dtype=np.int64), np.array(longer, dtype=np.int64), keys[whole], partly
 
 
-def _within(cells, middle, reach) -> np.ndarray:
-    """The cells that may come within ``reach`` of a ``middle``: a few too many, never too few."""
+def _within(cells, middle, reach, beam, normal, foot) -> np.ndarray:
+    """The cells that may come within ``reach`` of the ``middle`` of a beam: a few too many, never too few.
+
+    Only cells in a plane the beam stands on, given by the ``normal`` and centre of the cells at
+    its ends: not those of another deck, or of a wall.
+    """
 
     from scipy.spatial import cKDTree
 
+    within = np.zeros(len(cells), dtype=bool)
+    if not len(beam):
+        return within
     centre = cells.mean(axis=1)
     radius = np.linalg.norm(cells - centre[:, None], axis=2).max(axis=1)
-    within = np.zeros(len(cells), dtype=bool)
-    # Balls of about one size at a time: then the nearest one is enough to look at.
-    size = np.ceil(np.log2(reach))
-    for one in np.unique(size):
-        these = size == one
-        within |= cKDTree(middle[these]).query(centre)[0] <= reach[these].max() + radius
+
+    def near(some, beams):  # which of ``some`` cells are in a ball
+        found = np.zeros(len(some), dtype=bool)
+        size = np.ceil(np.log2(reach[beams]))  # balls of about one size at a time: then the nearest one is enough
+        for one in np.unique(size):
+            these = beams[size == one]
+            found |= cKDTree(middle[these]).query(centre[some])[0] <= reach[these].max() + radius[some]
+        return some[found]
+
+    some = near(np.arange(len(cells)), np.unique(beam))
+    facing = _normal(cells[some])
+    # The planes, by their normal with one sign and their distance from the origin.
+    largest = np.take_along_axis(normal, np.abs(np.round(normal, 6)).argmax(axis=1)[:, None], axis=1)
+    normal = normal * np.where(largest < 0.0, -1.0, 1.0)
+    away = np.einsum("ij,ij->i", normal, foot)
+    _, first, plane = np.unique(np.round(np.column_stack((normal, away)), 5), axis=0,
+                                return_index=True, return_inverse=True)
+    plane = plane.ravel()
+    order = np.argsort(plane, kind="stable")
+    for one, group in zip(first.tolist(), np.split(beam[order], np.cumsum(np.bincount(plane))[:-1])):
+        flush = (np.abs(facing @ normal[one]) >= _ACROSS) & (np.abs(centre[some] @ normal[one] - away[one]) <= radius[some])
+        within[near(some[flush], np.unique(group))] = True
     return within
 
 

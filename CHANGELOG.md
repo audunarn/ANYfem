@@ -2,16 +2,20 @@
 
 ## Unreleased
 
-- Linear static solves (single, batch, prepared and streamed) now warn when the mesh is too coarse for the local plate bending stress under
-  pressure: fewer than 16 3-/4-node, 8 six-node or 6 eight-node elements between two supporting lines; two triangles that
-  form a quadrilateral count as one. One message per result, about the
-  worst place, naming the load case where there are several; streamed and prepared solves give it per load case with each
-  block, and tell the first one in the progress log. It is shown in the progress log, the Results panel and automation, and saved in the
-  result. No result number changes, and nothing is blocked. The panel buckling check does not depend on it. A supporting line is
-  a stiffener along the element sides, also with an element size of its own, or a place where at least three plates meet at an angle. The check says nothing about plating between other lines,
-  such as supports, free edges or a fold between two plates, nor about elements at supports, connections, welds between separate meshes or built-in imperfections, on
-  curved faces, warped or strongly distorted ones, unpaired triangles, or near a beam that lies across the elements. Prescribed OrcaWave pressure, inertia relief, buckling and
-  nonlinear solves are not checked.
+- Ordinary linear static solves, of one or several load cases, now warn when the mesh is too coarse for the local plate bending
+  stress under pressure: fewer than 16 3-/4-node, 8 six-node or 6 eight-node elements between two supporting lines; two triangles
+  that form a quadrilateral count as one. There is one message per result, about the worst place, naming the load case where there
+  are several. It is shown in the progress log, the Results panel and automation, and saved in the result. The mesh is looked at
+  after the solve: no result number changes, and nothing is blocked. The panel buckling check does not depend on it. A supporting
+  line is a stiffener along the element sides, also with an element size of its own, or a place where at least three plates meet at
+  an angle. The check says nothing about plating between other lines, such as supports, free edges or a fold between two plates, nor
+  about elements at supports, connections, welds between separate meshes or built-in imperfections, on curved faces, warped or
+  strongly distorted ones, unpaired triangles, or near a beam that lies across the elements. Wave-following and prescribed OrcaWave
+  pressure is not seen, and streamed and prepared solves, inertia relief, buckling and nonlinear solves are not checked.
+- Intersections view: which lines are dashed and which points are crosses now comes from ANYgeometry, which marks what it calculated for display
+  only, instead of from the names of the plates concerned. An exact line stays solid if its two plates are refused for another place. No model is
+  known where the drawing changes with the pinned ANYgeometry. With an older one, which does not mark them, every line and point that can be
+  approximate is drawn as such, also some exact ones.
 - New example, File > Examples > Tripod leg section: an idealised straight middle part of one tripod leg, 12 m in diameter and 20 m long,
   without joints, with 48 longitudinal stiffeners and ring girders at 4 m, all as beam elements inside the skin. Its 240 curved panels are
   4 m by 0.785 m. The loads are water pressure from outside and 100 MN axial compression, for illustration only.

@@ -253,8 +253,7 @@ def iter_linear_static_batches(
     from anyfesolver import iter_linear_batches
     from anyfesolver.control import cancellation_safe_point
     from ..post.results import LinearStaticBatchResult
-    from ..post.mesh_check import CaseWarnings, first_warning
-    from .run import _report, _resolve_built, _step_reporter
+    from .run import _resolve_built, _step_reporter
 
     cancellation_safe_point(cancellation_token, "static_batch.adapter_start")
     if built is None:
@@ -282,16 +281,6 @@ def iter_linear_static_batches(
         if load_cases is None else load_cases
     )
     labels: dict[int, str] = {}
-    mesh_check = (lambda load_case: None) if solver_options.get("inertia_relief") else CaseWarnings(
-        built.mesh, getattr(built, "quiet_nodes", None))
-    mesh_warnings: dict[int, str | None] = {}
-    taken = []  # cases to look at once the solver has accepted them: it reads its input first
-    told = False
-
-    def check_taken():
-        while taken:
-            at, load_case = taken.pop(0)
-            mesh_warnings[at] = mesh_check(load_case)
 
     def records():
         source = None
@@ -319,10 +308,8 @@ def iter_linear_static_batches(
                     _checked_cleanup(lambda: context.require_unchanged("load construction"),
                                      "load construction")
                 labels[index] = record.load_case.name
-                taken.append((index, record.load_case))
                 index += 1
                 yield record
-                check_taken()
         finally:
             def close_source():
                 try:
@@ -352,19 +339,8 @@ def iter_linear_static_batches(
     try:
         for block in iterator:
             context.require_unchanged("solver result")
-            check_taken()
             block_labels = tuple(labels.pop(index) for index in block.input_indices)
-            block_warnings = tuple(mesh_warnings.pop(index, None) for index in block.input_indices)
-            if not told and any(block_warnings):
-                told = True
-                try:
-                    _report(progress, first_warning(block_labels, block_warnings))
-                finally:
-                    _checked_cleanup(lambda: context.require_unchanged("progress callback"),
-                                     "progress callback")
-                cancellation_safe_point(cancellation_token, "static_batch.mesh_check")
-            yield LinearStaticBatchResult(
-                built, block, connections, block_labels, node_dofs, block_warnings)
+            yield LinearStaticBatchResult(built, block, connections, block_labels, node_dofs)
             context.require_unchanged("result consumer")
     finally:
         _checked_cleanup(iterator.close, "solver iterator cleanup")
