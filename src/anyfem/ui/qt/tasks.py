@@ -943,13 +943,15 @@ class ResultsTask(QWidget):
         names=tuple(fn() if callable(fn) else available_fields())
         # Beam end stresses are not promised by every solver: listed once a recovery already made
         # is seen to carry them, that of the displayed shape or, before it has one, of another.
-        shape=self.app.current_shape()
-        if getattr(shape,"_stress",None) is None:
-            shape=next((one for one in getattr(solution,"shapes",None) or () if getattr(one,"_stress",None) is not None),None)
-        if shape is None:return names
+        # Read once: a worker may release it meanwhile.
+        shape=self.app.current_shape();stress=getattr(shape,"_stress",None)
+        if stress is None:
+            recovered=((one,getattr(one,"_stress",None)) for one in getattr(solution,"shapes",None) or ())
+            shape,stress=next((pair for pair in recovered if pair[1] is not None),(None,None))
+        if stress is None:return names
         beams=list(shape.built.mesh.beams);found=set()
         for element_id in beams[::len(beams)//1000+1]:  # at most a thousand, from all over the model: this runs at every refresh
-            found.update(shape._stress.element_stresses.get(element_id) or ())
+            found.update(stress.element_stresses.get(element_id) or ())
         return names+tuple(name for name in BEAM_END_STRESSES if name in found and name not in names)
 
     def _field_changed(self,*_):

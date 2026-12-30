@@ -2074,7 +2074,7 @@ def test_a_short_bay_with_one_element_across_is_told_between_clamped_ends(clampe
         point *= (0.6, 0.4, 1.0)
     quiet = edge_nodes(mesh, 1, 0.0, 1.2) if clamped else ()
     found = across_of(mesh, quiet)
-    assert found == ({2: (1, 4)} if clamped else dict.fromkeys((1, 2, 3), (1, 16)))
+    assert found == dict.fromkeys((2,) if clamped else (1, 2, 3), (1, 16))  # the clamped edges are at least 0.8 apart
 
 
 def test_a_flat_plate_with_a_conic_edge_is_flat():
@@ -2155,3 +2155,54 @@ def test_both_spans_of_a_nearly_square_bay_need_enough(ratio, told):
     for point in mesh.nodes.values():
         point *= (1.0 / 16, ratio / 8, 1.0)
     assert across_of(mesh) == (dict.fromkeys(mesh.shells, (8, 16)) if told else {})
+
+
+# ----------------------------------------------------------------------
+# Thirty-first review.
+
+
+@pytest.mark.parametrize("length, told", [(10.0, True), (6.3, True), (5.7, False)])
+def test_rows_between_clamped_ends_are_told_where_the_ends_are_known_to_be_further(length, told):
+    """Stiffeners 4 m apart; the middle one of three rows, and half a row to each side of it."""
+
+    mesh = plate(4, 3, beams_at=(0, 4))
+    for point in mesh.nodes.values():
+        point[1] *= length / 3
+    found = across_of(mesh, edge_nodes(mesh, 1, 0.0, length))
+    assert found == (dict.fromkeys(range(5, 9), (4, 16)) if told else {})
+
+
+def test_a_deck_bounded_by_straight_curves_on_a_flat_surface_is_flat():
+    from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
+    from anyfem.post.mesh_check import _is_flat
+
+    def geometry(rise, move):
+        ends = (0.0, 0.0, 1.0, 1.0)
+        surface = NurbsSurface(1, 1, ends, ends, (((0, 0, 0), (0, 2, 0)), ((3, 0, 0), (3, 2, rise))))
+        around = ((0, 0), (1, 0), (1, 1), (0, 1), (0, 0))
+        curves = [CurveOnSurface(surface, NurbsCurve(1, ends, (a, b)), transform=move)
+                  for a, b in zip(around, around[1:])]
+        sides = {key: SimpleNamespace(curve=curve) for key, curve in enumerate(curves)}
+        loop = [SimpleNamespace(edge=key) for key in sides]
+        return SimpleNamespace(faces={1: SimpleNamespace(surface=None, loop=loop)}, edges=sides)
+
+    for move in (np.eye(4), [[0, 0, 1, 5], [0, 1, 0, 0], [-1, 0, 0, 2], [0, 0, 0, 1]]):
+        assert _is_flat(geometry(0, move), 1) and not _is_flat(geometry(0.01, move), 1)
+
+
+@pytest.mark.parametrize("at", range(1, 6))
+def test_a_cancel_inside_the_look_at_the_mesh_stops_the_solve(at):
+    from anyfesolver.control import SolveCancelled
+
+    asked = []
+
+    def safe_point():
+        asked.append(1)
+        if len(asked) == at:
+            raise SolveCancelled("stopped")
+
+    mesh = plate(4, 24, beams_at=(0, 4))
+    case = SimpleNamespace(name="a", pressure_loads=dict.fromkeys(mesh.shells, 1.0))
+    with pytest.raises(SolveCancelled):
+        coarse_mesh_warning(bare(mesh), (case,), safe_point)
+    assert len(asked) == at

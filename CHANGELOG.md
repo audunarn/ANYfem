@@ -5,17 +5,18 @@
 - Ordinary linear static solves, of one or several load cases, now warn when the mesh between stiffeners or other plates is too coarse for
   the local plate bending stress under pressure. The shorter span between two supporting lines needs 16 3-/4-node, 8 six-node or 6
   eight-node elements, and any span four, or two eight-node ones; of two spans within 10 % of each other both need the full number; two
-  triangles that form a quadrilateral count as one. There is one message per result, about the worst place, naming the load case where there
-  are several. It is shown in the progress log, the Results panel and, for a single load case, automation, and saved in the result. The mesh
-  is looked at after the solve, with the loads as they are then: no result number changes, and nothing is blocked. The panel buckling check
-  does not depend on it. A supporting line is a stiffener along the element sides, also with an element size of its own, or a place where at
-  least three plates meet, two of them at an angle of 30 degrees or more. Where the shorter span cannot be told, only the four are asked
-  for. The check says nothing about plating between other lines, such as supports (also a single panel clamped at its edges), free edges or
-  a fold between two plates, nor about elements at supports, connections, welds between separate meshes or built-in imperfections, on curved
-  faces, warped or strongly distorted ones, unpaired triangles, where a row of elements bends more than 10 degrees, or where a beam lies
-  across the elements and in the strips beside it. Elements are counted: very uneven sizes between two lines are not noticed. Wave-following
-  and prescribed OrcaWave pressure is not seen, also where it cancels other pressure; a batch with a load tolerance is looked at with the
-  loads that were asked for. Streamed and prepared solves, inertia relief, buckling, nonlinear solves and imported decks are not checked.
+  triangles that form a quadrilateral count as one. There is one message per result, about the place with the smallest share of the elements
+  it needs, naming the first load case with pressure there where there are several. It is shown in the progress log, the Results panel and,
+  for a single load case, automation, and saved in the result. The mesh is looked at after the solve, with the loads as they are then: no
+  result number changes, and nothing is blocked. The panel buckling check does not depend on it. A supporting line is a stiffener along the
+  element sides, also with an element size of its own, or a place where at least three plates meet, two of them at an angle of 30 degrees or
+  more. Where the shorter span cannot be told, only the four (two) are asked for. The check says nothing about plating between other lines,
+  such as supports (also a single panel clamped at its edges), free edges or a fold between two plates, nor about elements at supports,
+  connections, welds between separate meshes or built-in imperfections, on curved faces, warped or strongly distorted ones, unpaired
+  triangles, where a row of elements bends more than 10 degrees, or where a beam lies across the elements and in the strips beside it.
+  Elements are counted: very uneven sizes between two lines are not noticed. Wave-following and prescribed OrcaWave pressure is not seen,
+  also where it cancels other pressure; a batch with a load tolerance is looked at with the loads that were asked for. Streamed and prepared
+  solves, inertia relief, buckling, nonlinear solves and imported decks are not checked.
 - Intersections view: which lines are dashed and which points are crosses now comes from ANYgeometry, which marks what it calculated for display
   only, instead of from the names of the plates concerned. An exact line stays solid if its two plates are refused for another place. No model is
   known where the drawing changes with the pinned ANYgeometry. With an older one, which does not mark them, every line and point that can be

@@ -76,6 +76,9 @@ class Deck:
             above = [line for line in self.lines[axis].tolist() if index < line <= last]
             low, high = max(below, default=first), min(above, default=last)
             seen.append(self.at[axis][high] - self.at[axis][low])
+            for clamped, line, cell_there in ((not below and first == 1, low, 0), (not above and last < self.shape[axis], high, last)):
+                if clamped:  # the clamped edge itself is not nearer than the middle of its cells
+                    seen[-1] += (self.at[axis][cell_there + 1] - self.at[axis][cell_there]) / 2
             if below and above:
                 spans.append((seen[-1], high - low))
         least = LEAST[self.nodes]

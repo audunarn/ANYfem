@@ -108,11 +108,11 @@ class MeshCheck:
         need = table[kinds[members[:, 0]]]
         second = members[:, 1] >= 0
         odd = crossed | _bowed(points, placed, offset, kinds, corners)
-        odd |= np.logical_or.reduceat(silent[placed], offset) | np.isin(ids, np.fromiter(left_out, dtype=np.int64))
-        odd = odd[members[:, 0]] | second & odd[members[:, 1]]
+        held = np.logical_or.reduceat(silent[placed], offset) | np.isin(ids, np.fromiter(left_out, dtype=np.int64))
+        odd, held = (some[members[:, 0]] | second & some[members[:, 1]] for some in (odd, held))
         need[second] = np.maximum(need[second], table[kinds[members[second, 1]]])
         safe_point()
-        count, needed = _strips(points, cells, need, odd, under)
+        count, needed = _strips(points, cells, need, odd, held, under, safe_point)
         cell = np.empty(len(ids), dtype=np.int64)  # per shell
         cell[members[:, 0]] = np.arange(len(members))
         cell[members[second, 1]] = np.flatnonzero(second)
@@ -334,6 +334,9 @@ def _is_flat(geometry: Any, face_id: int) -> bool:
                                                                   + np.outer(np.sin(angle), curve.v_vector)))
                 elif all(hasattr(curve, name) for name in ("center", "radial", "tangent")):  # another conic, in the plane of three points of it
                     parts.append(np.asarray(curve.evaluate(np.array([0.0, 0.5, 1.0])), dtype=float))
+                elif hasattr(curve, "pcurve"):  # drawn on a NURBS surface: flat where that is
+                    move = np.asarray(curve.transform, dtype=float)
+                    parts.append(np.reshape(curve.support.controls, (-1, 3)) @ move[:3, :3].T + move[:3, 3])
                 else:
                     parts.extend(span[:, :3] / span[:, 3:] for span in edge_spans(geometry, oriented.edge))
         except SolveCancelled:
@@ -439,7 +442,7 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds, safe_point)
     other = np.flatnonzero(~runs & held_at[first] & held_at[last])
     if len(other):
         found, longer, more, partly = _beside(
-            mesh, other, beams, node_ids, points, corners, shell_nodes, kinds, keys, bent)
+            mesh, other, beams, node_ids, points, corners, shell_nodes, kinds, keys, bent, safe_point)
         runs[found] = ends_only[longer] = True
         keys = np.concatenate((keys, more))
         crossed |= partly
@@ -517,7 +520,7 @@ def _patches(points, corners) -> np.ndarray:
                                 directed=False)[1]
 
 
-def _beside(mesh, which, beams, node_ids, points, corners, shell_nodes, kinds, done, bent):
+def _beside(mesh, which, beams, node_ids, points, corners, shell_nodes, kinds, done, bent, safe_point):
     """Beams that run straight along shell sides with other stations than the shell corners.
 
     As where a stiffener has its own element size, or linear beams meet at the middle of a
@@ -581,7 +584,9 @@ def _beside(mesh, which, beams, node_ids, points, corners, shell_nodes, kinds, d
         start, to = np.concatenate((lines // size, lines % size)), np.concatenate((lines % size, lines // size))
         order = np.argsort(start, kind="stable")
         start, to = start[order], to[order]
-    for one, at in zip(walks.tolist(), begin.tolist()):
+    for number, (one, at) in enumerate(zip(walks.tolist(), begin.tolist())):
+        if number % 256 == 0:
+            safe_point()
         passed, stretch = [], []
         for sign, goal in ((1.0, length[one]), (-1.0, 0.0)):
             node, place = at, float((points[at] - a[one]) @ axis[one])
@@ -823,8 +828,12 @@ def _cells(points, corners, triangle, under):
     return cells, members
 
 
-def _strips(points, cells, need, odd, under):
-    """Per cell, elements across the deciding span (0: none) and elements needed."""
+def _strips(points, cells, need, odd, held, under, safe_point):
+    """Per cell, elements across the deciding span (0: none) and elements needed.
+
+    Nothing is said about an ``odd`` cell or a ``held`` one, but where a way ends at a held one
+    the support is not nearer than the middle of that cell: no node on the near side is held.
+    """
 
     number = len(cells)
     keys = _side_keys(cells, len(points)).ravel()
@@ -846,7 +855,8 @@ def _strips(points, cells, need, odd, under):
     # The ways from side to opposite side, out over each side.
     middle = xyz + side / 2
     out = _unit(middle - np.roll(middle, 2, axis=1))
-    clean = flat & ~odd & (np.abs(np.einsum("ij,ij->i", out[:, 0], out[:, 1])) <= _ACROSS)
+    held = held & flat & ~odd
+    clean = flat & ~odd & ~held & (np.abs(np.einsum("ij,ij->i", out[:, 0], out[:, 1])) <= _ACROSS)
 
     two = np.flatnonzero(count == 2)
     one_slot, two_slot = order[start[two]], order[start[two] + 1]
@@ -881,14 +891,18 @@ def _strips(points, cells, need, odd, under):
     over = np.flatnonzero(action == _STEP)
     action[over[~clean[twin[over] // 4]]] = _UNKNOWN
 
-    end, steps, last, most = _walk(action, twin ^ 2, clean, out.reshape(-1, 3), need, middle.reshape(-1, 3))
+    end, steps, last, most = _walk(action, twin ^ 2, clean, out.reshape(-1, 3), need, middle.reshape(-1, 3), safe_point)
 
     # The two directions of each cell: sides 0 and 2, sides 1 and 3.
     across = 1 + steps[:, :2] + steps[:, 2:]
     needed = np.maximum(most[:, :2], most[:, 2:])
     # The width between the last sides, square to them: a crooked way there does not add to it.
     middle, rim = middle.reshape(-1, 3), _unit(side).reshape(-1, 3)
-    way = middle[last[:, :2]] - middle[last[:, 2:]]
+    beyond = twin[last]
+    halfway = (end == _UNKNOWN) & (beyond >= 0) & held[beyond // 4]
+    reached = middle[last]
+    reached[halfway] = (reached[halfway] + middle[beyond[halfway] ^ 2]) / 2
+    way = reached[:, :2] - reached[:, 2:]
     width = (np.linalg.norm(np.cross(way, rim[last[:, :2]]), axis=2)
              + np.linalg.norm(np.cross(way, rim[last[:, 2:]]), axis=2)) / 2
     span = (end[:, :2] == _CARRY) & (end[:, 2:] == _CARRY)
@@ -912,7 +926,7 @@ def _strips(points, cells, need, odd, under):
     return counts[rows, worst], needs[rows, worst]
 
 
-def _walk(action, following, clean, out, need, middle):
+def _walk(action, following, clean, out, need, middle, safe_point):
     """For every side of every cell, how the walk over that side ends within ``_STEPS`` cells.
 
     Returns the end, the cells walked, the side it ended at and the largest need met.
@@ -937,6 +951,7 @@ def _walk(action, following, clean, out, need, middle):
     most = np.repeat(need, 4)
     live = np.flatnonzero(np.repeat(clean, 4))
     for step in range(_STEPS):
+        safe_point()
         live = live[action[last[live]] == _STEP]
         if step and step % 16 == 0 and len(live):
             done = ((end < 0) & (action[last] == _CARRY)).reshape(-1, 4)

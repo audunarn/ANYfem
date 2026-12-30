@@ -83,6 +83,21 @@ def test_the_list_of_beam_end_stresses_keeps_no_recovery_and_looks_at_few_beams(
     assert gone() is None
 
 
+@pytest.mark.parametrize("batch",[False,True])
+def test_a_recovery_released_while_the_list_is_made_does_not_matter(window,batch):
+    class Shape:
+        built=SimpleNamespace(mesh=SimpleNamespace(beams=dict.fromkeys(range(3)),shells={}));info={}
+        asked=0
+        @property
+        def _stress(self):  # there at the first look, released by a worker after it
+            self.asked+=1
+            return SimpleNamespace(element_stresses={2:{"bending_stress_y_end1":1.0}}) if self.asked==1 else None
+    empty=SimpleNamespace(built=Shape.built,_stress=None,info={})
+    window.solution=SimpleNamespace(shapes=(empty,Shape())) if batch else Shape()
+    assert "bending_stress_y_end1" in window.panels["Results"].live_field_names()
+    window.solution=None
+
+
 def test_clicking_a_beam_end_stress_displays_that_stress(window,qapp,monkeypatch):
     panel=window.panels["Results"]
     stress=SimpleNamespace(element_stresses={7:{"bending_stress_y_end1":1.0}})
