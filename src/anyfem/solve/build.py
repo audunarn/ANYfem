@@ -943,6 +943,7 @@ def _is_flat(geometry: Any, face_id: int) -> bool:
     lies within the hull of these points; one of another kind counts as not flat.
     """
 
+    from anygeometry.exact_curves import EllipticArc
     from ..application.plate_curves import edge_spans
 
     face = geometry.faces[face_id]
@@ -957,10 +958,17 @@ def _is_flat(geometry: Any, face_id: int) -> bool:
         points = np.vstack((surface.bottom, surface.right, surface.top, surface.left))
     elif surface is None or isinstance(surface, CoonsSurface):  # given by its sides
         try:
-            spans = [span for oriented in face.loop for span in edge_spans(geometry, oriented.edge)]
+            parts = []
+            for oriented in face.loop:
+                curve = geometry.edges[oriented.edge].curve
+                if isinstance(curve, EllipticArc):  # within the parallelogram about its ellipse
+                    u, v = np.array(curve.u_vector), np.array(curve.v_vector)
+                    parts.append(np.array(curve.center) + np.array((u + v, u - v, -u - v, v - u)))
+                else:
+                    parts.extend(span[:, :3] / span[:, 3:] for span in edge_spans(geometry, oriented.edge))
         except Exception:  # a curve without control points
             return False
-        points = np.vstack([span[:, :3] / span[:, 3:] for span in spans])
+        points = np.vstack(parts)
     else:
         return False
     points = points - points.mean(axis=0)

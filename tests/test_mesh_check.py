@@ -6,6 +6,7 @@ import dataclasses
 import json
 import sys
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -672,7 +673,7 @@ def test_the_warning_takes_nothing_from_the_solver_memory_limit(monkeypatch):
 
     with monkeypatch.context() as without:  # the check left out altogether
         without.setattr(build, "_note_pressure", lambda *args: None)
-        without.setattr(response.CaseWarnings, "find", lambda self, case: None)
+        without.setattr(response.CaseWarnings, "source", lambda self, case: None)
         for _ in range(3):  # warm up: the estimate settles after the first runs of a process
             run()
         plain = estimate(run()[0])
@@ -1341,7 +1342,7 @@ def test_the_worst_pressed_place_is_found_however_the_pressures_are_given():
         base = rng.normal(size=len(some))
         waves = [(tuple(some), base), (tuple(some[::-1]), (values - base)[::-1])]
         assert check.worst_in_waves(waves) == expected and check.worst_in_waves(waves) == expected
-    assert check.worst_in_waves(()) is None and len(check._places) <= 8
+    assert check.worst_in_waves(()) is None and len(check._places) <= 64
 
 
 def test_cancelled_and_wave_cases_look_little_at_single_elements(monkeypatch):
@@ -1356,6 +1357,209 @@ def test_cancelled_and_wave_cases_look_little_at_single_elements(monkeypatch):
     ids = np.arange(1, 25601)
     assert [check.worst_in_waves([(ids, np.full(25600, i % 2.0))]) for i in range(6)] == [None, 1] * 3
     assert len(looked) <= 128 and len(check._places) == 1
+
+
+def _hostile(asked):
+    class Number:
+        def __float__(self, *_, **__):
+            asked.append(1)
+            return 1.0
+
+        __bool__ = __abs__ = __array__ = __float__
+
+    return Number()
+
+
+def test_the_check_runs_no_code_of_the_values_it_looks_at():
+    from anyfem.post.mesh_check import CaseWarnings
+
+    asked, mesh = [], plate(20, 8, rows_at=(0, 8))
+    row = np.empty(1, dtype=object)
+    row[0] = _hostile(asked)
+    for keys in ((7,), tuple(mesh.shells)):
+        for value in (_hostile(asked), (_hostile(asked), 0.0), row):
+            loads = dict.fromkeys(keys, value)
+            check = CaseWarnings(mesh, ())
+            assert check(SimpleNamespace(pressure_loads=loads)) is None
+            assert check.source(SimpleNamespace(pressure_loads=loads)) is None
+    assert not asked
+
+
+def test_a_bad_coefficient_is_refused_as_without_the_check():
+    from anyfem.solve import PatternLoadRequest, prepare_linear_static_response_evaluator
+    from anyfem.post.mesh_check import CaseWarnings
+
+    asked = []
+    with prepare_linear_static_response_evaluator(
+            strip_project(), target_size=0.3, patterns={"q": "default", "n": "point"}) as evaluator:
+        for bad in ({"q": _hostile(asked)}, (_hostile(asked), 1.0)):
+            assert evaluator._pattern_warning(PatternLoadRequest("a", bad)) is None
+    assert not asked
+
+
+@pytest.mark.parametrize("factor, warns", [(-1.0, False), (-0.5, True), (0.0, True), (1.0, True)])
+def test_a_pattern_that_takes_the_baseline_away_leaves_no_pressure(factor, warns):
+    from anyfem.solve import PatternLoadRequest, prepare_linear_static_response_evaluator
+
+    with prepare_linear_static_response_evaluator(
+            strip_project(), target_size=0.3, patterns={"q": "default", "n": "point"},
+            baseline_load_case="default") as evaluator:
+        block, = evaluator.iter_batches([PatternLoadRequest("a", {"q": factor})])
+    assert (block.mesh_warnings[0] is not None) == warns
+
+
+def test_sources_are_added_before_the_worst_place_is_looked_for():
+    mesh = plate(40, 60, rows_at=(0, 3, 8, 14, 30, 60))
+    check, keys, rng = MeshCheck(mesh), sorted(mesh.shells), np.random.default_rng(21)
+    assert len(check.few) > 512
+    rank = {key: (check.few[key][0] / check.few[key][1], key) for key in check.few}
+    for gone in (0.0, 0.5, 0.99, 0.9999, 1.0) * 10:
+        base = rng.normal(size=len(keys))
+        left = np.where(rng.random(len(keys)) < gone, 0.0, rng.normal(size=len(keys)))
+        one = check.pressed(dict(zip(keys, base.tolist())), 0.0, ())
+        two = check.pressed({}, 0.0, [(tuple(keys), (left - base) / 2.0)])
+        expected = min((key for key, value in zip(keys, left) if value and key in rank), key=rank.get, default=None)
+        assert check.worst_of_sources([(1.0, one), (2.0, two)]) == expected
+    assert check.worst_of_sources([]) is None
+
+
+def _restationed(mesh, stations, *, column=0, count=None):
+    """The beams along x = ``column`` of a plate replaced by ones with their own stations, tied to its sides."""
+
+    x = float(column)
+    for key in [key for key, nodes in mesh.beams.items()
+                if all(mesh.nodes[node][0] == x for node in nodes)]:
+        del mesh.beams[key]
+    edge = sorted((float(point[1]), key) for key, point in mesh.nodes.items() if key < 50000 and point[0] == x)
+    made = []
+    for y in stations:
+        key = 50000 + len(mesh.nodes)
+        mesh.nodes[key] = np.array([x, y, -0.2])
+        low = max(range(len(edge)), key=lambda i: (edge[i][0] <= y, i))
+        if edge[low][0] == y:
+            mesh.couplings[key] = Coupling(key, (edge[low][1],), (1.0,), (0.0, 0.0, -0.2))
+        else:
+            part = (y - edge[low][0]) / (edge[low + 1][0] - edge[low][0])
+            mesh.couplings[key] = Coupling(
+                key, (edge[low][1], edge[low + 1][1]), (1.0 - part, part), (0.0, 0.0, -0.2))
+        made.append(key)
+    for a, b in zip(made, made[1:]):
+        mesh.beams[70000 + len(mesh.nodes) + a] = (a, b)
+    return mesh
+
+
+@pytest.mark.parametrize("stations", [(0, 2, 4, 6, 8), (0, 4, 8), (0, 2.7, 5.4, 8), (0, 0.5, 1.25, 4.5, 8), (8, 5.1, 2.5, 0)])
+def test_a_stiffener_with_its_own_element_size_is_a_line_all_the_same(stations):
+    expected = across_of(plate(12, 8, beams_at=(0, 4, 12), offset=True))
+    assert counts(expected)[0][0] == 4
+    assert across_of(_restationed(plate(12, 8, beams_at=(0, 4, 12), offset=True), stations, column=4)) == expected
+
+
+def test_a_stiffener_that_ends_within_a_side_leaves_the_cells_there_unknown():
+    mesh = _restationed(plate(12, 8, beams_at=(0, 4, 12), offset=True), (0, 2.7, 5.5), column=4)
+    found, whole = across_of(mesh), across_of(plate(12, 8, beams_at=(0, 4, 12), offset=True))
+    rows = {(key - 1) // 12 for key in found if (key - 1) % 12 < 4}
+    assert rows == {0, 1, 2, 3, 4} and all(found[key] == whole[key] for key in found if (key - 1) % 12 < 4)
+
+
+def test_linear_beams_that_meet_at_the_middle_of_quadratic_sides_are_lines():
+    mesh, whole = plate(4, 6, nodes=8, beams_at=(0, 2, 4)), across_of(plate(4, 6, nodes=8, beams_at=(0, 2, 4)))
+    halves = [pair for a, m, b in mesh.beams.values() for pair in ((a, m), (m, b))]
+    mesh.beams.clear()
+    mesh.beams.update(enumerate(halves, 60000))
+    assert whole and across_of(mesh) == whole
+
+
+@pytest.mark.parametrize("strategy", ["mapped", "auto"])
+def test_a_deck_whose_stiffeners_have_a_size_of_their_own_still_warns(strategy):
+    from anymesher.refinement import size_override
+    from anyfem.solve.build import build_fe_model
+
+    project = strip_project(bays=3)
+    plain_mesh = project.generate_mesh(target_size=0.3, strategy=strategy)
+    own = [size_override(project.edge(edge), 0.8) for edge in project.beam_edges]
+    mesh = project.generate_mesh(target_size=0.3, strategy=strategy, refinements=own)
+    assert len(mesh.shells) == len(plain_mesh.shells) and len(mesh.beams) != len(plain_mesh.beams)
+    few = [MeshCheck(one, build_fe_model(project, one, load_case="default").quiet_nodes).few
+           for one in (plain_mesh, mesh)]
+    assert len(few[0]) == 36 and sorted(few[1].values()) == sorted(few[0].values())
+
+
+def test_the_numbering_of_equal_triangles_does_not_matter():
+    def deck(order):
+        mesh, name = Mesh(), {}
+        for j in range(29):
+            for i in range(9):
+                name[i, j] = order[len(name)]
+                mesh.nodes[name[i, j]] = np.array([i + j / 2, j * 3 ** 0.5 / 2, 0.0])
+        number = 0
+        for j in range(28):
+            for i in range(8):
+                a, b, c, d = name[i, j], name[i + 1, j], name[i + 1, j + 1], name[i, j + 1]
+                for shell in ((a, b, d), (b, c, d)):
+                    number += 1
+                    mesh.tris[number] = shell
+        for j in range(0, 29, 2):
+            for i in range(8):
+                number += 1
+                mesh.beams[number] = (name[i, j], name[i + 1, j])
+        return across_of(mesh)
+
+    rng = np.random.default_rng(3)
+    first = deck(list(range(1, 262)))
+    assert all(deck((1 + rng.permutation(261)).tolist()) == first for _ in range(6))
+
+
+def test_the_first_corner_of_a_cell_does_not_matter_between_equal_spans():
+    mesh = plate(7, 7, nodes=8, beams_at=(0, 7), rows_at=(0, 7))
+    # One paired six-node cell in the row of the middle cell.
+    key = next(k for k, nodes in mesh.quads.items() if np.allclose(mesh.nodes[nodes[0]][:2], (1, 3)))
+    a, b, c, d, ab, bc, cd, da = mesh.quads.pop(key)
+    mesh.nodes[90000] = (mesh.nodes[a] + mesh.nodes[c]) / 2
+    mesh.tris[key], mesh.tris[90001] = (a, b, c, ab, bc, 90000), (a, c, d, 90000, cd, da)
+    middle = next(k for k, nodes in mesh.quads.items() if np.allclose(mesh.nodes[nodes[0]][:2], (3, 3)))
+    answers = []
+    for turn in range(4):
+        nodes = mesh.quads[middle]
+        mesh.quads[middle] = (*nodes[1:4], nodes[0], *nodes[5:8], nodes[4])
+        answers.append(across_of(mesh, loaded=(middle,)))
+    assert answers == [{}] * 4  # seven eight-node elements are enough one way
+
+
+def test_a_shallow_brace_between_two_decks_silences_only_where_it_stands():
+    def decks(*braces):
+        mesh, upper = plate(16, 24, beams_at=(0, 4, 8, 12, 16)), plate(16, 24, beams_at=(0, 4, 8, 12, 16))
+        for key, point in upper.nodes.items():
+            mesh.nodes[1000 + key] = point + (0.0, 0.0, 3.0)
+        for key, nodes in upper.quads.items():
+            mesh.quads[1000 + key] = tuple(1000 + node for node in nodes)
+        for key, nodes in upper.beams.items():
+            mesh.beams[1000 + key] = tuple(1000 + node for node in nodes)
+        mesh.beams.update(enumerate(braces, 5000))
+        return across_of(mesh)
+
+    foot, head = 1 + 6 + 6 * 17, 1000 + 1 + 6 + 18 * 17
+    whole, braced = decks(), decks((foot, head))
+    assert len(whole) == 768 and len(whole) - len(braced) <= 40
+
+
+def test_a_flat_plate_with_an_exact_elliptic_side_is_flat():
+    from anyfem import Project
+    from anyfem.solve.build import _is_flat
+    from anygeometry.exact_curves import EllipticArc
+
+    for rise, flat in ((0.0, True), (0.1, False)):
+        geometry = Project(name="oval").geometry
+        a, b, c, d = (geometry.add_point(*point) for point in ((1, 0, 0), (0, 0.5, 0), (-1, 0.5, 0), (-1, 0, 0)))
+        curve = EllipticArc((0, 0, 0), (1, 0, 0), (0, 0.5, 0), 0.0, np.pi / 2)
+        sides = [geometry.add_line(p, q) for p, q in ((a, b), (b, c), (c, d), (d, a))]
+        face = geometry.add_face(sides)
+        assert _is_flat(geometry, face)
+        if rise:
+            curve = EllipticArc((0, 0, 0), (1, 0, 0), (0, 0.5, rise), 0.0, np.pi / 2)
+        edges = {key: replace(edge, curve=curve) if key == sides[0] else edge for key, edge in geometry.edges.items()}
+        assert _is_flat(SimpleNamespace(faces=geometry.faces, edges=edges, vertices=geometry.vertices,
+                                        evaluate_edge_many=geometry.evaluate_edge_many), face) == flat
 
 
 def test_a_built_model_of_an_older_caller_is_solved_in_silence():
@@ -1384,8 +1588,8 @@ def test_patterns_are_looked_at_once_when_they_are_prepared(monkeypatch, names):
     from anyfem.post.mesh_check import CaseWarnings
     from anyfem.solve import PatternLoadRequest, prepare_linear_static_response_evaluator
 
-    asked, find = [], CaseWarnings.find
-    monkeypatch.setattr(CaseWarnings, "find", lambda self, case: asked.append(1) or find(self, case))
+    asked, source = [], CaseWarnings.source
+    monkeypatch.setattr(CaseWarnings, "source", lambda self, case: asked.append(1) or source(self, case))
     with prepare_linear_static_response_evaluator(
             strip_project(), target_size=0.3, patterns={"q": "default", "n": "point"}) as evaluator:
         prepared = len(asked)

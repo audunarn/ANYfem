@@ -6,6 +6,7 @@ from copy import copy
 from dataclasses import dataclass, replace
 from decimal import Decimal
 import math
+from types import MappingProxyType
 from typing import Any, Mapping, Sequence
 
 import numpy as np
@@ -17,7 +18,7 @@ from ..model.project import ProjectError
 from . import build as builder
 from .prepared_static import (PreparedStaticEvaluator, _CAPTURED_LOAD_LISTS,
     _capture_external_case, _capture_request, _input_storage_bytes, _prepare_linear_static_evaluator)
-from ..post.mesh_check import CaseWarnings
+from ..post.mesh_check import CaseWarnings, plain
 from .static_batch import StaticLoadRequest, _resolve_record
 
 __all__ = ["PeriodicLoadSource", "PeriodicSample", "PatternLoadRequest",
@@ -236,7 +237,7 @@ def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory
 
 
 class PreparedStaticResponseEvaluator(PreparedStaticEvaluator):
-    _coarse: Mapping = {}  # source name (None: the baseline) -> what the coarse-mesh check found for it
+    _coarse: Mapping = {}  # source name (None: the baseline) -> what it presses on, for the coarse-mesh check
 
     def _configure_prepared(self, state):
         self._response_state = state
@@ -254,16 +255,19 @@ class PreparedStaticResponseEvaluator(PreparedStaticEvaluator):
                 self._response_state = {**self._response_state, "periodic": None}
 
     def _pattern_warning(self, record):
-        """The warning about the worst place under any source of this case."""
+        """The warning about the worst place where the sources of this case do not cancel."""
 
-        try:
-            values = record.coefficients
-            pairs = (values.items() if isinstance(values, Mapping)
-                     else zip(self._response_state["pattern_names"], values))
-            found = [self._coarse.get(name) for name in (None, *(name for name, value in pairs if value))]
-            return min((one for one in found if one is not None), default=(0.0, 0, None))[2]
-        except Exception:  # the solver refuses bad coefficients itself
+        values = record.coefficients
+        if type(values) in (dict, MappingProxyType):
+            pairs = tuple(values.items())
+        elif type(values) in (tuple, list, np.ndarray):
+            pairs = tuple(zip(self._response_state["pattern_names"], values))
+        else:
             return None
+        if not all(type(name) is str and plain(value) for name, value in pairs):
+            return None  # the solver refuses bad coefficients itself
+        return self._mesh_check.combined((
+            (1.0, self._coarse.get(None)), *((float(value), self._coarse.get(name)) for name, value in pairs)))
 
     def diagnostics(self):
         result = super().diagnostics()
@@ -337,19 +341,19 @@ def prepare_linear_static_response_evaluator(project=None, *, patterns: Mapping[
         raise ValueError("periodic source already defines its full canonical load; supply its baseline within the source")
     resources = kwargs.get("resource_config")
     memory_limit = None if resources is None else resources.memory_limit_bytes
-    coarse = {}
+    coarse, checks = {}, {}
     def prepare(owned, context, token):
         from anyfesolver.control import cancellation_safe_point
         application, state = _prepare_sources(
             owned, context, token, patterns, baseline_load_case, periodic_source, memory_limit)
-        check = CaseWarnings(owned.mesh, owned.quiet_nodes)
+        check = checks["check"] = CaseWarnings(owned.mesh, owned.quiet_nodes)
         for name, case in (*application["patterns"].items(), (None, application["baseline_load_case"])):
             cancellation_safe_point(token, "prepared_response.mesh_check")
-            found = check.find(case)
+            found = check.source(case)
             if found is not None:
                 coarse[name] = found
         return application, state
     evaluator = _prepare_linear_static_evaluator(project, _factory_name="prepare_static_response_evaluator",
         _prepare_application=prepare, _adapter_type=PreparedStaticResponseEvaluator, **kwargs)
-    evaluator._coarse = coarse
+    evaluator._coarse, evaluator._mesh_check = coarse, checks["check"]
     return evaluator
