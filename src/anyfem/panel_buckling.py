@@ -1,4 +1,4 @@
-"""Buckling checks of the plate panels of a solved mesh, with ANYbuckling (DNV-RP-C201).  Prototype.
+"""Buckling checks of the plate panels of a solved mesh, with ANYbuckling: DNV-RP-C201, or its semi-analytical method.
 
 Units and signs at each step:
 
@@ -27,11 +27,12 @@ from itertools import chain
 
 import numpy as np
 
+from .panel_check_methods import METHODS, RP_C201, SEMI_ANALYTICAL
 from .panel_mesh import MeshPanels, attributes, element_corners, polygon_measures
 from .panel_pressure import FORCES, NOTHING, PER_ELEMENT, forces_on, known_for_each_element, pressure_over, several_for_each_element, sources
 
 __all__ = ["MembraneOperator", "PanelFrame", "PanelLoads", "PanelResult", "PanelStiffener", "check_panels", "combined", "panel_edges",
-           "panel_frames", "solution_loads"]
+           "METHODS", "RP_C201", "SEMI_ANALYTICAL", "panel_frames", "solution_loads"]
 
 TOO_FEW = ("one row of elements with triangles, which do not show how the stress varies over the panel: at least two rows each way "
            "are needed, which smaller elements give, and in most panels the mesh setting \"mesh for buckling\"")
@@ -128,6 +129,7 @@ class PanelResult:
     before: float | None = None             # usage factor before the addition for one row of linear elements
     warnings: tuple[str, ...] = ()          # the result stands, but the mesh may be too coarse for it, or a part counts twice
     own_bending: float | None = None        # the stiffeners' own bending under the pressure that was taken out, mean over the panel, MPa; None: not taken out
+    method: str = RP_C201                   # of METHODS, also for a refused panel
 
 
 def panel_frames(project, found: MeshPanels) -> tuple:
@@ -1142,17 +1144,23 @@ def _on_its_plate(project, beam, section, thickness) -> bool:
             and min(beside, 0.) - SAME_PLACE <= side <= max(beside, 0.) + SAME_PLACE)
 
 
-def check_panels(project, found: MeshPanels, frames, loads: PanelLoads, *, material_factor=1.15, variation=True):
+def check_panels(project, found: MeshPanels, frames, loads: PanelLoads, *, method=RP_C201, material_factor=1.15, variation=True, progress=None):
     """Results of every panel in every load case: ``results[panel][case]``.
+
+    ``method`` is one of :data:`METHODS`.  ``progress(done, count)`` is called before each panel; with the semi-analytical method one can
+    take minutes.
 
     The linear variation of the stresses over a panel counts, and a panel with too few elements to know it is refused.
     ``variation=False`` uses the mean stresses only, for comparison; that can hide an overloaded panel.
     """
-    from anybuckling.panels import EDITION, check_panel, panel_refusals
+    if method not in METHODS:
+        raise ValueError(f"unknown method of the panel check: {method!r}")
+    ask, edition = _of_anybuckling(method)
+    from anybuckling.panels import check_panel, panel_refusals
     cases = range(loads.along.shape[1])
 
     def refused(number, case, *why):
-        return PanelResult(number, case, None, reasons=tuple(dict.fromkeys(why)), edition=EDITION)
+        return PanelResult(number, case, None, reasons=tuple(dict.fromkeys(why)), edition=edition, method=method)
 
     now = attributes(project)
     if found.attributes != now or loads.attributes not in (None, now):              # nothing else can be asked of another model
@@ -1162,6 +1170,8 @@ def check_panels(project, found: MeshPanels, frames, loads: PanelLoads, *, mater
     broken = stress_breaks(found, frames, loads) if variation else np.zeros(loads.along.shape)
     results = []
     for number, panel in enumerate(found.panels):
+        if progress is not None:
+            progress(number, len(found.panels))
         reasons, made = (*panel.unclear, *panel.refused, *unclear[number], *loads.reasons[number]), None
         if not reasons and frames[number] is None:
             reasons = ("a panel that is not a rectangle",)
@@ -1175,7 +1185,7 @@ def check_panels(project, found: MeshPanels, frames, loads: PanelLoads, *, mater
         if not reasons:
             try:
                 made, names = _described(project, panel, frames[number], edges[number], strength)
-                reasons = tuple(item.text for item in panel_refusals(made))
+                reasons = tuple(item.text for item in panel_refusals(made, **ask))
             except ValueError as refusal:           # its range of values is ANYbuckling's to say
                 reasons = (f"ANYbuckling does not take these values: {refusal}",)
         if reasons:
@@ -1198,15 +1208,25 @@ def check_panels(project, found: MeshPanels, frames, loads: PanelLoads, *, mater
             except ValueError as refusal:
                 own[case] = refused(number, case, f"ANYbuckling does not take these values: {refusal}")
         try:
-            checked = check_panel(made, given.values(), gamma_M=material_factor)
+            checked = check_panel(made, given.values(), gamma_M=material_factor, **ask)
         except ValueError as refusal:
             own.update((case, refused(number, case, f"ANYbuckling does not take these values: {refusal}")) for case in given)
         else:
             own.update((case, _result(number, case, result, names, number in loads.linear, number in loads.one_row, number in loads.four_nodes, variation and (number, case) in loads.estimated and _pressed(loads, number, case),
-                                      float(broken[number, case]), _own_bending(loads, *own_bending, number, case, names, variation)))
+                                      float(broken[number, case]), _own_bending(loads, *own_bending, number, case, names, variation), method))
                        for case, result in zip(given, checked))
         results.append(tuple(own[case] for case in cases))
     return tuple(results)
+
+
+def _of_anybuckling(method):
+    """What to ask ANYbuckling for, and what it calls the edition of the method."""
+    from anybuckling import panels
+    if method == RP_C201:
+        return {}, panels.EDITION
+    if not hasattr(panels, "SEMI_ANALYTICAL"):
+        raise ValueError("the semi-analytical method needs a newer ANYbuckling than the one that is installed")
+    return {"method": panels.SEMI_ANALYTICAL}, panels.SEMI_ANALYTICAL_EDITION
 
 
 def _pressed(loads, number, case, variation=True) -> bool:
@@ -1260,9 +1280,9 @@ def _described(project, panel, frame, edges, strength):
     return Panel(*_extent(panel, frame), panel.thickness, ends, sides, E=material.elastic_modulus, nu=material.poisson_ratio, fy=strength), names
 
 
-def _result(number, case, made, names, linear=False, one_row=False, four_nodes=False, estimated=False, broken=0., own=(0., 0., 0., ())) -> PanelResult:
+def _result(number, case, made, names, linear=False, one_row=False, four_nodes=False, estimated=False, broken=0., own=(0., 0., 0., ()), method=RP_C201) -> PanelResult:
     if made.status != "calculated":
-        return PanelResult(number, case, None, reasons=tuple(item.text for item in made.refusals), edition=made.edition)
+        return PanelResult(number, case, None, reasons=tuple(item.text for item in made.refusals), edition=made.edition, method=method)
     inputs = {name: value / 1e6 if name in STRESSES else value for name, value in made.inputs.items()}
     inputs["stiffener"] = names.get(inputs["stiffener"])
     notes = made.notes + tuple(f"{item} is not checked" for item in made.not_checked)
@@ -1280,7 +1300,7 @@ def _result(number, case, made, names, linear=False, one_row=False, four_nodes=F
     if own is not None and max(abs(own), change) >= .05:
         most = f" (mean over the panel; up to {change:.1f} MPa more or less in its corners)" if change >= .05 else ""
         notes += (f"{own:+.1f} MPa of the stiffeners' own bending under the pressure{most} is taken out of the stress along them, because "
-                  "RP-C201 adds that bending itself",)
+                  f"{'RP-C201' if method == RP_C201 else 'the method'} adds that bending itself",)
     if left >= .05:
         notes += (f"up to {left:.1f} MPa of the stiffeners' bending under pressure stays in the stress along them: more than the mean pressure on this panel accounts for",)
     # Those of the check itself, such as a pressure close to the limit p0 of (7.8)
@@ -1290,7 +1310,8 @@ def _result(number, case, made, names, linear=False, one_row=False, four_nodes=F
     else:
         notes += more
     return PanelResult(number, case, use, made.governing, made.checks, inputs, (), notes, made.edition,
-                       made.readings.get("torsional buckling beta (7.5.2)", "no stiffener"), made.clause, before, warnings, own)
+                       made.readings.get("torsional buckling beta (7.5.2)", "no stiffener") if method == RP_C201 else "", made.clause, before,
+                       warnings, own, method)
 
 
 def _parts(section):

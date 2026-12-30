@@ -62,6 +62,7 @@ def clone_mesh_for_job(mesh: Any) -> Any:
     detached = mesh_from_dict(mesh_to_dict(mesh))
     if hasattr(mesh, "_anyfem_mesh_record_id"):
         detached._anyfem_mesh_record_id = mesh._anyfem_mesh_record_id
+    detached._anyfem_panels = getattr(mesh, "_anyfem_panels", None)         # immutable; for the buckling check of the result
     return detached
 
 
@@ -939,8 +940,10 @@ class MeshTaskManager:
             transport = replace(transport, execution=execution)
         from anymesher.serialize import mesh_from_dict
 
+        mesh = mesh_from_dict(transport.mesh)
+        mesh._anyfem_panels = transport.panels
         return MeshJobResult(
-            mesh=mesh_from_dict(transport.mesh),
+            mesh=mesh,
             mesh_hash=transport.mesh_hash,
             mesh_input_hash=transport.mesh_input_hash,
             quality=transport.quality,
@@ -1237,6 +1240,7 @@ class _MeshTransport:
     retained_element_ids: tuple[int, ...] = ()
     mesh_input_hash: str = ""
     intersection_plan: PlanPacket | None = None
+    panels: Any = None              # the plate panels and their elements (``anyfem.panel_mesh.MeshPanels``), not part of the mesh
 
     def without_cache(self):
         """For :mod:`anyfem.job_process`, when the complete result cannot be sent."""
@@ -1265,6 +1269,7 @@ def mesh_job_entry(*, project, progress, cancellation_token, settings, model_has
         retained_node_ids=tuple(result.retained_node_ids),
         retained_element_ids=tuple(result.retained_element_ids),
         intersection_plan=result.intersection_plan,
+        panels=getattr(result.mesh, "_anyfem_panels", None),
     )
 
 

@@ -400,6 +400,8 @@ class Project:
     # the automatic interpretation (``application.thickness_side``).  Entries
     # naming no current Sheet are inert and are not saved.
     drawing_thickness_sides: Dict[Any, str] = field(default_factory=dict)
+    # Method of the panel buckling check, of ``panel_buckling.METHODS``; no part of the model, its mesh or its results.
+    panel_check_method: str = "rp-c201"
     _singleton_region_cache: Dict[object, str] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )

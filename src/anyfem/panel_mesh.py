@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections import Counter
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -42,6 +42,10 @@ class MeshPanels:
     undivided: tuple[int, ...] = ()
     problem: str = ""                       # why the mesh has no panels at all
     attributes: tuple | None = field(default=None, compare=False, repr=False)       # of the project then, see ``attributes``
+
+    def renumbered(self, elements) -> MeshPanels:
+        """For the same mesh with other element numbers; ``elements`` gives the new number of every old one."""
+        return replace(self, elements=tuple(tuple(int(elements[number]) for number in own) for own in self.elements))
 
 
 class PanelListener:

@@ -84,7 +84,10 @@ def number_full_mesh(mesh, state, *, source_geometry=None):
     if all(key == value for key, value in nodes.items()) and all(key == value for key, value in elements.items()):
         # Already a detached generator result. No references need rewriting.
         return mesh
-    return number_mesh_with_maps(mesh, nodes, elements, source_geometry=source_geometry)
+    numbered = number_mesh_with_maps(mesh, nodes, elements, source_geometry=source_geometry)
+    panels = getattr(mesh, "_anyfem_panels", None)
+    numbered._anyfem_panels = None if panels is None else panels.renumbered(elements)
+    return numbered
 
 
 def number_mesh_with_maps(mesh, nodes, elements, *, source_geometry):

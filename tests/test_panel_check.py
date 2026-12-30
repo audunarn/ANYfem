@@ -1,0 +1,242 @@
+"""The user's choice of the method of the panel check: calculation, saved setting, table and export, and the panels on their way to the check."""
+from __future__ import annotations
+
+import csv
+import io
+import pickle
+import subprocess
+import sys
+from dataclasses import replace
+from functools import lru_cache
+
+import pytest
+
+pytest.importorskip("anybuckling")
+panels = pytest.importorskip("anybuckling.panels")
+from anygeometry import EntityRef
+
+from anyfem.application import panel_check
+from anyfem.application.panel_check import SetPanelCheckMethod, calculate, load_choices, panel_rows, payload_of, rows_as_csv, shown_use
+from anyfem.io import project_file
+from anyfem.io.project_file import ProjectFileError, project_from_dict, project_to_dict
+from anyfem.model.attributes import LoadCase, Pressure, Support
+from anyfem.panel_buckling import METHODS, RP_C201, SEMI_ANALYTICAL, check_panels, panel_frames
+from anyfem.solve.run import solve_linear_static, solve_linear_static_many
+from test_panel_buckling import loads_of, strip
+
+pytestmark = pytest.mark.skipif(not hasattr(panels, "SEMI_ANALYTICAL"), reason="this ANYbuckling has one method")
+OTHER = {RP_C201: SEMI_ANALYTICAL, SEMI_ANALYTICAL: RP_C201}
+
+
+def flat(project, method, **stresses):
+    found = project.generate_mesh(target_size=.25)._anyfem_panels
+    frames = panel_frames(project, found)
+    results = check_panels(project, found, frames, loads_of(found, frames, **stresses), method=method)
+    return [results[number][0] for number, frame in enumerate(frames) if frame is not None and abs(frame.normal[2]) > .5]
+
+
+@lru_cache
+def solved():
+    """A plate held by its upright plates: a case that presses the end plates together, and one with water on the plate."""
+    project = saved_strip(stiff=False)
+    faces = {name: [face for face, item in project.geometry.faces.items() if abs(item.surface.normal[axis]) > .5] for axis, name in enumerate("xyz")}
+    left, right = sorted(faces["x"], key=lambda face: min(point[0] for point in _points(project, face)))
+    project.add_support(Support("held", EntityRef("face", left), {"ux": 0., "uy": 0., "uz": 0., "rx": 0., "ry": 0., "rz": 0.}))
+    sign = float(project.geometry.faces[right].surface.normal[0])
+    project.load_cases["default"] = LoadCase("default", pressures=[Pressure(EntityRef("face", right), -sign * 4.e5)])
+    project.load_cases["water"] = LoadCase("water", pressures=[Pressure(EntityRef("face", face), 2.e3) for face in faces["z"]])
+    project.add_combination("both", {"default": 1.2, "water": 1.})
+    mesh = project.generate_mesh(target_size=.25)
+    return project, solve_linear_static_many(project, mesh=mesh, load_cases=("default", "water"), load_tolerance=None)
+
+
+def saved_strip(**options):
+    """Without the section of a material that does not exist, which no file can have."""
+    project = strip(**options)
+    project.plate_sections.pop("lost", None)
+    return project
+
+
+def _points(project, face):
+    geometry = project.geometry
+    return [geometry.vertices[geometry.edges[use.edge].start].position for use in geometry.faces[face].loop]
+
+
+# ---------------------------------------------------------------- the method
+@pytest.mark.parametrize("stiff", [True, False])
+def test_each_method_gives_its_own_result_and_says_so(stiff):
+    loads = dict(along=60., across=5., shear=5., pressure=.005)
+    before = flat(strip(stiff=stiff), RP_C201, **loads)
+    other = flat(strip(stiff=stiff), SEMI_ANALYTICAL, **loads)
+    assert len(before) == len(other) == (2 if stiff else 1)
+    for one, two in zip(before, other):
+        assert one.method == RP_C201 and one.edition == panels.EDITION
+        assert two.method == SEMI_ANALYTICAL and two.edition == panels.SEMI_ANALYTICAL_EDITION and two.beta == ""
+        assert one.use > 0 and two.use > 0 and one.use != two.use
+        assert one.inputs["sigma_x1"] == two.inputs["sigma_x1"] == 60.
+
+
+def test_the_standard_is_what_is_used_without_a_choice():
+    project = strip()
+    found = project.generate_mesh(target_size=.25)._anyfem_panels
+    frames = panel_frames(project, found)
+    loads = loads_of(found, frames, along=60., pressure=.005)
+    assert check_panels(project, found, frames, loads) == check_panels(project, found, frames, loads, method=RP_C201)
+    assert project.panel_check_method == RP_C201
+
+
+def test_a_panel_that_the_method_refuses_stays_refused(monkeypatch):
+    """Each method is asked for its own refusals, and the other one never steps in."""
+    asked = []
+
+    def check(_panel, _loads, **options):
+        asked.append(options["method"])
+        return [panels.PanelCheck("refused", refusals=(panels.Refusal("too-hard", "this method cannot do it"),),
+                                  edition=panels.SEMI_ANALYTICAL_EDITION, method=options["method"]) for _load in _loads]
+    monkeypatch.setattr(panels, "check_panel", check)
+    for result in flat(strip(), SEMI_ANALYTICAL, along=60.):
+        assert result.use is None and result.reasons == ("this method cannot do it",) and result.method == SEMI_ANALYTICAL
+    assert asked and set(asked) == {panels.SEMI_ANALYTICAL}
+
+
+def test_an_unknown_method_is_an_error():
+    with pytest.raises(ValueError, match="unknown method"):
+        flat(strip(), "both", along=60.)
+    with pytest.raises(ValueError, match="unknown method"):
+        SetPanelCheckMethod("both")
+
+
+def test_an_older_anybuckling_cannot_do_the_semi_analytical_method(monkeypatch):
+    monkeypatch.delattr(panels, "SEMI_ANALYTICAL")
+    with pytest.raises(ValueError, match="newer ANYbuckling"):
+        flat(strip(), SEMI_ANALYTICAL, along=60.)
+
+
+# ---------------------------------------------------------------- the setting
+def test_the_method_is_saved_with_the_project_and_only_then():
+    project = saved_strip()
+    plain = project_to_dict(project)
+    assert "panel_check_method" not in plain and plain["anyfem"]["format"] < project_file.PANEL_CHECK_METHOD_FORMAT
+    command = SetPanelCheckMethod(SEMI_ANALYTICAL)
+    command.do(project)
+    data = project_to_dict(project)
+    assert data["panel_check_method"] == SEMI_ANALYTICAL
+    assert data["anyfem"]["format"] == project_file.PANEL_CHECK_METHOD_FORMAT == project_file.MAX_READ_FORMAT
+    assert project_from_dict(data).panel_check_method == SEMI_ANALYTICAL
+    command.undo(project)
+    assert project_to_dict(project) == plain and project_from_dict(plain).panel_check_method == RP_C201
+
+
+def test_a_file_with_a_wrong_method_is_refused():
+    project = strip()
+    SetPanelCheckMethod(SEMI_ANALYTICAL).do(project)
+    data = project_to_dict(project)
+    for wrong in ("something", None, ["rp-c201"]):
+        with pytest.raises(ProjectFileError, match="unknown method"):
+            project_from_dict(dict(data, panel_check_method=wrong))
+    with pytest.raises(ProjectFileError, match="format 23"):
+        project_from_dict(dict(data, anyfem={**data["anyfem"], "format": 22}))
+    project.panel_check_method = "something"
+    with pytest.raises(ProjectFileError, match="unknown method"):
+        project_to_dict(project)
+
+
+def test_the_method_is_no_part_of_the_model():
+    from anyfem.document import DocumentSession
+    session = DocumentSession(strip())
+    before = session.revision
+    session.execute(SetPanelCheckMethod(SEMI_ANALYTICAL))
+    assert session.revision.model_hash == before.model_hash and session.revision.document_hash != before.document_hash
+    assert session.dirty and session.undo() and session.project.panel_check_method == RP_C201
+
+
+# ---------------------------------------------------------------- the calculation of a solved result
+@pytest.mark.parametrize("method", list(METHODS))
+def test_a_solved_result_is_checked_as_in_a_worker(method):
+    """Bytes in, a result that can be sent back out; equal to the direct call for the same loads."""
+    project, solution = solved()
+    choices = load_choices(solution)
+    assert choices == (("default", (1., 0.)), ("water", (0., 1.)), ("both", (1.2, 1.)))
+    seen = []
+    run = calculate(payload=payload_of(solution), loads=choices[:1] + choices[2:], method=method, progress=seen.append)
+    run = pickle.loads(pickle.dumps(run))
+    assert run.method == method and run.loads == ("default", "both") and run.factors == ((1., 0.), (1.2, 1.))
+    assert len(run.results) == len(run.panels) == len(run.elements) and all(len(own) == 2 for own in run.results)
+    assert {result.method for own in run.results for result in own} == {method}
+    assert [step.fraction for step in seen] == sorted(step.fraction for step in seen) and seen[-1].fraction == 1
+    assert any(METHODS[method] in step.message for step in seen)
+    values = [result.use for own in run.results for result in own if result.use is not None]
+    assert values and max(values) > .05
+
+
+def test_combinations_come_from_the_present_project():
+    project, solution = solved()
+    changed = strip()
+    changed.load_cases.update(project.load_cases, unsolved=LoadCase("unsolved"))
+    changed.add_combination("later", {"water": 2.})
+    changed.add_combination("other", {"water": 1., "unsolved": 1.})
+    assert load_choices(solution, changed)[2:] == (("later", (0., 2.)),)
+
+
+def test_what_cannot_be_checked_says_why():
+    project, solution = solved()
+    with pytest.raises(panel_check.PanelCheckError, match="Linear static"):
+        load_choices(object())
+    with pytest.raises(panel_check.PanelCheckError, match="at least one load"):
+        calculate(payload=payload_of(solution), loads=(), method=RP_C201)
+    mesh = solution.shapes[0].built.mesh
+    kept = mesh._anyfem_panels
+    try:
+        mesh._anyfem_panels = None
+        with pytest.raises(panel_check.PanelCheckError, match="does not know its plate panels"):
+            calculate(payload=payload_of(solution), loads=load_choices(solution)[:1], method=RP_C201)
+    finally:
+        mesh._anyfem_panels = kept
+
+
+@pytest.mark.parametrize("method", list(METHODS))
+def test_every_row_and_the_file_name_the_method(method):
+    _project, solution = solved()
+    run = calculate(payload=payload_of(solution), loads=load_choices(solution)[:1], method=method)
+    rows = list(csv.DictReader(io.StringIO(rows_as_csv(panel_rows(run)))))
+    assert len(rows) == len(run.panels)
+    assert {row["method"] for row in rows} == {METHODS[method]} and METHODS[method] not in {METHODS[OTHER[method]]}
+    edition = panels.EDITION if method == RP_C201 else panels.SEMI_ANALYTICAL_EDITION
+    assert {row["edition"] for row in rows} == {edition}
+    for row, results in zip(rows, run.results):
+        assert (row["usage factor"] == "") == (results[0].use is None) == bool(row["refused"])
+
+
+def test_a_factor_above_one_is_never_shown_as_one():
+    assert [shown_use(value) for value in (None, .99999, 1., 1.0000001, 1.2, float("inf"))] == [
+        "refused", "1.000", "1.000", "1.001", "1.200", "no resistance"]
+
+
+def test_the_process_of_a_check_starts_without_the_solver():
+    """It must answer the window within seconds, also on a busy computer."""
+    code = "import sys, anyfem.job_process, anyfem.panel_check_worker; print([name for name in ('anyfesolver', 'scipy', 'anybuckling') if name in sys.modules])"
+    assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.strip() == "[]"
+
+
+# ---------------------------------------------------------------- the panels travel with the mesh
+def test_the_panels_go_with_the_copy_for_the_solver():
+    from anyfem.mesh_jobs import clone_mesh_for_job
+    mesh = strip().generate_mesh(target_size=.25)
+    assert clone_mesh_for_job(mesh)._anyfem_panels == mesh._anyfem_panels
+    mesh._anyfem_panels = None
+    assert clone_mesh_for_job(mesh)._anyfem_panels is None
+
+
+def test_the_panels_follow_new_element_numbers():
+    from anyfem.mesh_numbering import number_full_mesh
+    from types import SimpleNamespace
+    project = strip()
+    mesh = project.generate_mesh(target_size=.25)
+    numbered = number_full_mesh(mesh, SimpleNamespace(node_high_water=5000, element_high_water=7000, generation=1),
+                                source_geometry=project.geometry)
+    assert min(numbered.quads) > 7000
+
+    def middles(mesh):
+        return [sorted(tuple(sum(mesh.nodes[node][axis] for node in mesh.quads[element][:4]) for axis in range(3)) for element in own)
+                for own in mesh._anyfem_panels.elements]
+    assert middles(numbered) == middles(mesh) and numbered._anyfem_panels.panels == mesh._anyfem_panels.panels

@@ -1,0 +1,131 @@
+"""The panel buckling window with a real mesh, a real solve and real checks, each in a process of its own."""
+import csv
+import os
+
+import pytest
+
+if os.environ.get("ANYFEM_RUN_QT_TESTS") != "1":
+    pytest.skip("set ANYFEM_RUN_QT_TESTS=1", allow_module_level=True)
+pytest.importorskip("PySide6")
+panels = pytest.importorskip("anybuckling.panels")
+if not hasattr(panels, "SEMI_ANALYTICAL"):
+    pytest.skip("this ANYbuckling has one method", allow_module_level=True)
+from PySide6.QtCore import Qt
+
+from anyfem import commands as cmd
+from anyfem.panel_buckling import METHODS, RP_C201, SEMI_ANALYTICAL
+from test_panel_check import solved
+from test_qt_geometry_actions import qapp, window  # noqa: F401  (shared Qt fixtures)
+from test_qt_process_jobs import solve, wait_until
+
+
+@pytest.fixture
+def dialog(window, qapp):
+    """The open panel check of the plate, meshed and solved in the window."""
+    from anyfem.io.project_file import project_from_dict, project_to_dict
+    window._set_project(project_from_dict(project_to_dict(solved()[0])))
+    window.generate_mesh_async(.25, strategy="auto")
+    wait_until(qapp, lambda: window.mesh is not None)
+    assert window.mesh._anyfem_panels.panels            # they came back from the process that made the mesh
+    solve(window, qapp, "Batch linear static", {"load_tolerance": None}, "process")
+    dialog = window.panels["Results"].open_panel_check()
+    yield dialog
+    if not dialog._closed:
+        dialog.close()
+
+
+def choose(dialog, method, loads=("default",)):
+    dialog.method.setCurrentIndex(dialog.method.findData(method))
+    dialog.method.activated.emit(dialog.method.currentIndex())
+    for index, (name, _factors) in enumerate(dialog._choices):
+        dialog.loads.item(index).setCheckState(Qt.Checked if name in loads else Qt.Unchecked)
+
+
+def calculate(dialog, qapp):
+    dialog.run_button.click()
+    assert dialog.worker is not None and dialog.cancel_button.isEnabled() and not dialog.run_button.isEnabled()
+    wait_until(qapp, lambda: dialog.worker is None, timeout=300)
+    assert dialog.status.text().startswith("Calculated"), dialog.status.text()
+    return dialog.current_run()
+
+
+def cells(dialog, column):
+    model = dialog.table.model()
+    return [str(model.index(row, column).data()) for row in range(model.rowCount())]
+
+
+def test_the_check_shows_the_chosen_method_only(dialog, window, qapp, tmp_path):
+    assert dialog.method.currentData() == RP_C201 == window.project.panel_check_method       # selected at first
+    assert [name for name, _factors in dialog._choices] == ["default", "water", "both"]
+    choose(dialog, RP_C201)
+    run, why = calculate(dialog, qapp)
+    assert run.method == RP_C201 and not why
+    assert METHODS[RP_C201] in dialog.title.text() and "OUT OF DATE" not in dialog.title.text()
+    assert set(cells(dialog, 5)) == {METHODS[RP_C201]} and len(cells(dialog, 0)) == len(run.panels)
+    dialog.write(tmp_path / "one.csv")
+    assert {row["method"] for row in csv.DictReader(open(tmp_path / "one.csv", encoding="utf-8"))} == {METHODS[RP_C201]}
+    dialog.draw()
+    assert window._view_mode == "panel-check" and METHODS[RP_C201] in window.viewport._scene.legend["title"]
+    dialog.table.selectRow(0)
+    assert METHODS[RP_C201] in dialog.details.toPlainText() and panels.EDITION in dialog.details.toPlainText()
+
+    choose(dialog, SEMI_ANALYTICAL)                     # nothing of the other method stays on show as if it were current
+    assert window.project.panel_check_method == SEMI_ANALYTICAL and window.session.dirty
+    old, why = dialog.current_run()
+    assert old is run and "is chosen now" in why and "OUT OF DATE" in dialog.title.text() and METHODS[RP_C201] in dialog.title.text()
+    assert not dialog.export_button.isEnabled() and not dialog.draw_button.isEnabled() and not dialog.table.isEnabled()
+    assert window._view_mode == "mesh"
+    with pytest.raises(ValueError, match="out of date"):
+        dialog.write(tmp_path / "two.csv")
+    assert not (tmp_path / "two.csv").exists()
+
+    other, why = calculate(dialog, qapp)
+    assert other.method == SEMI_ANALYTICAL and not why and set(cells(dialog, 5)) == {METHODS[SEMI_ANALYTICAL]}
+    dialog.write(tmp_path / "two.csv")
+    assert {row["method"] for row in csv.DictReader(open(tmp_path / "two.csv", encoding="utf-8"))} == {METHODS[SEMI_ANALYTICAL]}
+    window.session.undo(); dialog.sync()
+    assert dialog.method.currentData() == RP_C201 and dialog.current_run() == (run, "")     # its own run is still right
+
+
+def test_other_loads_factors_and_edits_make_it_out_of_date(dialog, window, qapp):
+    choose(dialog, RP_C201, ("default", "both"))
+    run, why = calculate(dialog, qapp)
+    assert run.loads == ("default", "both") and not why
+    dialog.draw()
+    choose(dialog, RP_C201, ("default",))
+    assert "loads or factors" in dialog.current_run()[1] and window._view_mode == "mesh"
+    choose(dialog, RP_C201, ("default", "both"))
+    assert not dialog.current_run()[1]
+    with window.session.transaction("change a factor"):
+        window.project.combinations["both"].factors["default"] = 1.5
+    dialog.sync()
+    assert "loads or factors" in dialog.current_run()[1]
+    with window.session.transaction("change it back"):
+        window.project.combinations["both"].factors["default"] = 1.2
+    dialog.sync()
+    assert not dialog.current_run()[1]
+    window.run(cmd.AddPoint(9, 9, 9)); dialog.sync()
+    assert "the model or the mesh was changed" in dialog.current_run()[1] and not dialog.export_button.isEnabled()
+
+
+def test_cancel_ends_the_process_and_leaves_no_result(dialog, window, qapp):
+    choose(dialog, SEMI_ANALYTICAL, ("default", "water", "both"))
+    dialog.run_button.click()
+    worker = dialog.worker
+    wait_until(qapp, lambda: worker.process is not None and "panel 1 of" in dialog.status.text())
+    assert dialog.bar.value() >= 100 and METHODS[SEMI_ANALYTICAL] in dialog.status.text()
+    process = worker.process
+    dialog.cancel_button.click()
+    assert dialog.status.text() == "Cancelled" and dialog.worker is None and dialog.current_run() == (None, "")
+    wait_until(qapp, lambda: worker not in __import__("anyfem.ui.qt.geometry_cleaner", fromlist=["_"])._active_workers, timeout=30)
+    try:
+        assert not process.is_alive()
+    except ValueError:                                  # closed after its end
+        pass
+    qapp.processEvents()
+    assert dialog.current_run() == (None, "") and dialog.run_button.isEnabled()
+
+
+def test_a_result_that_was_opened_from_a_file_says_what_to_do(dialog, window, qapp):
+    window.solutions.pop(window.active_job_id); dialog.sync()
+    assert "solve it again" in dialog.source.text() and not dialog.run_button.isEnabled()

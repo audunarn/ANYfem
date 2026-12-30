@@ -2603,10 +2603,31 @@ class WorkbenchWorkflow:
             self.set_status(f"Mesh pressure preview closed: {error}", error=True)
 
 
+    def show_panel_check(self, run) -> None:
+        """Colour the mesh of the active result by the usage factors of a panel buckling check."""
+
+        from ..presentation.panel_check import panel_check_scene
+        scene = panel_check_scene(build_mesh_scene(self.project, self.mesh), run)
+        self._panel_check_shown = run
+        self._view_mode = "panel-check"
+        self.viewport.show(scene)
+        self._update_view_label()
+        self.set_status(f"Panel buckling shown: {run.title}")
+
+
     def refresh_views(self) -> None:
         """Redraw whichever view is showing."""
 
         if self._closing:
+            return
+        if self._view_mode == "panel-check":
+            # An edit can make the check out of date; its window then says so.
+            job = self.project.jobs.get(str(self.active_job_id or ""))
+            if (self.mesh is None or job is None or self._job_is_stale(job)
+                    or self._panel_check_shown.method != self.project.panel_check_method):
+                self.show_mesh()
+            else:
+                self.show_panel_check(self._panel_check_shown)
             return
         if self._view_mode == "mesh-pressure-preview":
             self.refresh_pressure_preview()

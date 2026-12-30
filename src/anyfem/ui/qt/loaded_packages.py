@@ -80,6 +80,7 @@ ECOSYSTEM_MODULES = (
     ("anyhydro", "ANYhydro", ("anyhydro",)),
     ("anystability", "ANYstability", ("ANYstability",)),
     ("anyfatigue", "ANYfatigue", ("ANYfatigue",)),
+    ("anybuckling", "ANYbuckling", ("ANYbuckling",)),
     ("anymarine", "ANYmarine", ("ANYmarine",)),
 )
 
