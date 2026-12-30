@@ -213,6 +213,23 @@ def test_the_change_of_a_pressure_for_each_element_is_estimated_from_those_besid
     assert (number, 0) in both.estimated and (number, 1) not in both.estimated
 
 
+@pytest.mark.parametrize("everywhere", [False, True])
+def test_the_estimate_works_with_triangles(everywhere):
+    """A pressure that varies evenly, or has a waterline, is never higher in the panel than the estimate."""
+    project, mesh, found, frames, number, _make = strips()
+    project.shell_formulation_policy = ShellFormulationPolicy.qualified_q4_only()
+    for panel in range(len(found.panels)) if everywhere else [number]:
+        found = cut(mesh, found, panel)
+    operator, cases = MembraneOperator(build_fe_model(project, mesh), found, frames), []
+    for text, value in (("1e4", lambda x, y, z: 1e4), ("1e4 + 5e3*x + 2e4*y", lambda x, y, z: 1e4 + 5e3 * x + 2e4 * y), ("1e5*max(0, y - 1.)", lambda x, y, z: 1e5 * max(0, y - 1.))):
+        cases += [_build_load_case(project, mesh, case) for case in (by_element(project, mesh, value), wet(text))]
+    loads = panel_loads(operator, found, frames, np.zeros((6 * len(mesh.nodes), len(cases))), cases, mesh)
+    assert number in loads.one_row and not any(key[0] == number for key in loads.case_reasons)
+    highest = [abs(loads.pressure[number, case]) + np.abs(loads.slopes[3, :, number, case]).sum() / 2 + loads.beyond[number, case] for case in range(len(cases))]
+    assert all(np.isfinite(highest)) and all(guess >= right * (1 - 1e-9) for guess, right in zip(highest[::2], highest[1::2]))
+    assert highest[0] == pytest.approx(highest[1], rel=1e-9) and highest[2] < 1.1 * highest[3]
+
+
 def test_the_estimate_by_hand():
     project, mesh, found, frames, number, make = strips()
     own, sides = found.elements[number], defaultdict(set)

@@ -273,14 +273,27 @@ def test_the_panels_of_a_plate_that_was_meshed_anew_as_a_whole_have_its_new_elem
     assert sorted(found.elements[0]) == sorted(new.quads) and not set(found.elements[0]) & set(old.elements[0])
 
 
-@pytest.mark.parametrize("use, text", [(.3, "up to 1, but NOT RELIABLE: 3-node triangles"), (1.3, "above 1")])
-def test_the_picture_marks_a_pass_that_is_not_reliable(use, text):
+@pytest.mark.parametrize("use, refused, text", [
+    (.3, False, "up to 1, but NOT RELIABLE: 3-node triangles"), (1.3, False, "above 1, NOT RELIABLE: 3-node triangles"),
+    (.3, True, "refused, and NOT RELIABLE in the other loads: 3-node triangles"), (1.3, True, "above 1, NOT RELIABLE: 3-node triangles, and refused in another load")])
+def test_the_picture_marks_a_factor_that_is_not_reliable(use, refused, text):
+    """Also one above 1, and one beside a load that is refused."""
     from types import SimpleNamespace
-    from anyfem.presentation.panel_check import BANDS, UNCERTAIN, panel_check_scene
+    from anyfem.presentation.panel_check import LOOKS, REFUSED, panel_check_scene
     from anyfem.ui.scene import Scene
-    run = panel_check.PanelCheckRun(RP_C201, ("a",), ((1.,),), ({},), ((7,),), ((SimpleNamespace(use=use, case=0, uncertain=True),),))
+    results = (SimpleNamespace(use=use, case=0, uncertain=True), *((SimpleNamespace(use=None, case=1, uncertain=False, reasons=("no",)),) * refused))
+    run = panel_check.PanelCheckRun(RP_C201, ("a", "b"), ((1.,), (1.,)), ({},), ((7,),), (results,))
     (entry, colour), = panel_check_scene(Scene(), run).legend["entries"]
-    assert entry == f"{text}: 1" and (colour in {band[2] for band in BANDS[:-1]}) is False and UNCERTAIN[1] not in {band[2] for band in BANDS}
+    assert entry == f"{text}: 1" and len({look[1] for look in LOOKS} | {REFUSED}) == len(LOOKS) + 1 and (text, colour) in LOOKS
+
+
+def test_two_names_never_look_the_same_in_a_saved_picture():
+    """A letter that the font of the picture does not have is written as its number."""
+    from PIL import Image
+    from anyfem.presentation.panel_check import with_legend
+    made = [with_legend(Image.new("RGB", (900, 300)), {"title": "t", "entries": [], "note": note}).tobytes()
+            for note in ("\u98a8\u8377\u91cd", "\u96ea\u8377\u91cd", "\\u98a8\\u8377\\u91cd", "b\u00f8lge", "blge")]
+    assert made[0] != made[1] and made[0] == made[2] and made[3] != made[4]
 
 
 @pytest.mark.parametrize("size", [(16, 300), (400, 300), (3840, 2160)])

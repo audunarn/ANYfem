@@ -783,7 +783,7 @@ def _estimated_with(rest, beside, frame, names, mean, centre):
     those beside them count (owner, 2026-12-28).  The value beside a side is taken as far from it as the middle of the panel's element
     at least, and without an element there from the change on the other side; a corner of a rectangular element is halfway between two of
     these places.  The corners themselves count too, with an even change, for elements of other shapes.  So a pressure that varies evenly
-    is never more in a corner of the panel.  ``None``: nothing shows the change in one of the two directions.
+    is never more in a corner of the panel, of triangles too.  ``None``: nothing shows the change in one of the two directions.
     """
     value = lambda name: rest[name] * beside.turned(name, frame) / 1e6
     values, own = [], set(names)
@@ -792,7 +792,7 @@ def _estimated_with(rest, beside, frame, names, mean, centre):
         return 0.
     for name in names:
         corners, level = beside.place(name, frame), value(name)
-        if corners is None or len(corners) != 4:
+        if corners is None or len(corners) not in (3, 4):
             return None
         middle = centre(corners)
         near = [(value(other), centre(place) - middle) for others in around[name] for other, place in others]
@@ -803,7 +803,7 @@ def _estimated_with(rest, beside, frame, names, mean, centre):
         gradient = np.linalg.lstsq(places, np.array([item - level for item, _offset in near]), rcond=None)[0] / size
         beyond = []                         # of each side: change of the pressure to the place twice as far away as the side
         for at, others in enumerate(around[name]):
-            one, two = corners[at], corners[(at + 1) % 4]
+            one, two = corners[at], corners[(at + 1) % len(corners)]
             outward = (one + two) / 2 - middle
             reach = 2 * float(np.linalg.norm(outward))
             outward = 2 * outward / reach
@@ -823,8 +823,9 @@ def _estimated_with(rest, beside, frame, names, mean, centre):
         for at, (changes, inside) in enumerate(beyond):
             if inside:
                 continue
-            side = (corners[at] + corners[(at + 1) % 4]) / 2 - middle
-            changes = changes or [-change for change in beyond[(at + 2) % 4][0]] or [2 * float(gradient @ side)]
+            side = (corners[at] + corners[(at + 1) % len(corners)]) / 2 - middle
+            opposite = beyond[(at + 2) % 4][0] if len(corners) == 4 else ()                      # a triangle has none
+            changes = changes or [-change for change in opposite] or [2 * float(gradient @ side)]
             values += [level + change for change in changes]
     if not np.isfinite(values).all():
         return None

@@ -741,14 +741,17 @@ class QtViewport(SceneViewport):
         label.setMinimumHeight(0);label.setMaximumHeight(16777215)      # forget the height of a longer text
         entries=data.get("entries",())
         count=min(12,len(entries))
+        note=data.get("note")
         def render(count):
             rows=['<b>'+escape(str(data.get("title","")))+'</b>']
             rows += ['<span style="color:'+escape(color)+'">■</span> '+escape(text) for text,color in entries[:count]]
             if len(entries)>count:rows.append('+'+str(len(entries)-count)+' more categories')
-            if data.get("note"):rows.append(escape(str(data["note"])))
+            if note:rows.append(escape(str(note)))
             label.setText('<br>'.join(rows))
             return max(1,label.heightForWidth(width))
         needed=render(count)
+        if needed>height and data.get("short note"):      # the colours come before a long note
+            note=data["short note"];needed=render(count)
         while needed>height and count>0:
             count-=1;needed=render(count)
         if needed>height:

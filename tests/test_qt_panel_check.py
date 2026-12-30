@@ -210,6 +210,23 @@ def test_a_kept_picture_that_is_shown_again_is_still_of_the_active_result(dialog
     window.active_job_id = job
 
 
+def test_a_small_window_shows_the_colours_before_a_long_list_of_loads(dialog, window, qapp):
+    from dataclasses import replace
+    from anyfem.presentation.panel_check import panel_check_scene
+    choose(dialog, RP_C201)
+    run, _why = calculate(dialog, qapp)
+    dialog.draw()
+    viewport, names = window.viewport, tuple(f"Operating condition CASE {number:02}" for number in range(8))
+    label, data = viewport._colour_legend, viewport._colour_legend_data
+    data.update(panel_check_scene(viewport._scene, replace(run, loads=names)).legend)
+    data["entries"] = [("up to 1, but NOT RELIABLE: 3-node triangles: 24", "#8e44ad")]
+    for height, note in ((2000, names[7]), (260, "Highest of 8 loads")):
+        viewport.widget.height = lambda height=height: height
+        viewport._position_colour_legend()
+        assert "NOT RELIABLE" in label.text() and note in label.text()
+    assert names[7] not in label.text()
+
+
 def test_a_pass_that_is_not_reliable_never_looks_like_one(dialog, window, qapp, tmp_path):
     from dataclasses import replace
     from anyfem.panel_buckling import UNCERTAIN
