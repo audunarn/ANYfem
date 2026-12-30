@@ -199,7 +199,7 @@ def test_one_row_of_triangles_is_one_row():
     made._work, made._dofs = np.zeros((6, 3, 18)), np.zeros((6, 18), dtype=int)
     made._rows = operator._two_rows(split, found, frames)
     loads = panel_loads(made, found, frames, np.zeros((6 * len(mesh.nodes), 1)), [built.load_case], split)
-    assert np.isnan(loads.slopes[:, :, number]).all()
+    assert number in loads.one_row and number in loads.three_nodes and number not in loads.coarse
 
 
 @pytest.mark.parametrize("eccentricity, mode, refused", [
@@ -389,9 +389,12 @@ def test_the_report_keeps_a_value_beside_a_refusal(tmp_path):
     found = strip(stiff=False).generate_mesh(target_size=.5)._anyfem_panels
     names = list(example.COMBINATIONS)
     results = [[PanelResult(0, case, 1.2 if case == 1 else None, "x", reasons=() if case == 1 else ("no",)) for case in range(len(names))]]
-    made = dict(project=None, found=replace(found, panels=found.panels[:1], elements=found.elements[:1]), results=results, clock=SimpleNamespace(times={}))
+    made = dict(project=None, found=replace(found, panels=found.panels[:1], elements=found.elements[:1]), results=results, clock=SimpleNamespace(times={}), method="rp-c201")
     row, = example.report(made, tmp_path, "t")
-    assert row["usage factor"] == 1.2 and row["load"] == names[1] and row["refused"]
+    assert row["usage factor"] == 1.2 and row["load"] == names[1] and row["refused"] and "2010" not in row["warnings"]
+    results[0][2] = PanelResult(0, 2, .5, "x", warnings=("low: look",))
+    row, = example.report(made, tmp_path, "t")
+    assert row["warnings"] == f"in {names[2]}: low: look"       # of a load that does not govern
 
 
 def test_a_link_names_only_the_nodes_that_carry():

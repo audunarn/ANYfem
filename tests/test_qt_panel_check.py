@@ -352,3 +352,26 @@ def test_a_new_project_closes_the_window_and_ends_its_process(dialog, window, qa
 def test_a_result_that_was_opened_from_a_file_says_what_to_do(dialog, window, qapp):
     window.solutions.pop(window.active_job_id); dialog.sync()
     assert "solve it again" in dialog.source.text() and not dialog.run_button.isEnabled()
+
+
+def test_one_row_of_elements_under_pressure_is_checked_in_the_program(window, qapp):
+    """Mesh, solution and check each in a process of their own; where the pressure comes from is not lost on the way."""
+    from anyfem.io.project_file import project_from_dict, project_to_dict
+    from test_panel_one_row import floor, wet
+    project, *_rest = floor()
+    ground = project.ground
+    project.load_cases["water"] = wet("2000 + 500*x")
+    window._set_project(project_from_dict(project_to_dict(project)))
+    window.generate_mesh_async(1., strategy="auto")
+    wait_until(qapp, lambda: window.mesh is not None)
+    solve(window, qapp, "Batch linear static", {"load_tolerance": None}, "process")
+    dialog = window.panels["Results"].open_panel_check()
+    try:
+        choose(dialog, RP_C201, ("default", "water"))
+        run, _why = calculate(dialog, qapp)
+        number, = (number for number, panel in enumerate(run.panels) if panel["plate"] == ground)
+        assert len(run.elements[number]) == 3                                   # one row
+        case = run.loads.index("water")
+        assert run.results[number][case].use is not None, run.results[number][case].reasons
+    finally:
+        dialog.close()

@@ -87,6 +87,7 @@ def run(name, *, method="rp-c201", variation=True, solve=True, for_buckling=Fals
 
 
 def report(made, folder, name):
+    from anyfem.application.panel_check import all_warnings
     from anyfem.panel_check_methods import METHODS
     project, found, names = made["project"], made["found"], list(COMBINATIONS)
     rows = []
@@ -101,7 +102,7 @@ def report(made, folder, name):
                      "reliable": "" if worst is None else "NO: see warnings" if worst.uncertain else "", "governing check": "" if worst is None else worst.governs,
                      "load": "" if worst is None else names[worst.case], **({} if worst is None else worst.inputs),
                      "refused": "" if refused is None else ("" if worst is None else f"{names[refused.case]}: ") + "; ".join(refused.reasons), "notes": "" if worst is None else "; ".join(worst.notes),
-                     "warnings": "" if worst is None else "; ".join(worst.warnings), "warned in other loads": sum(bool(item.warnings) for item in checked if item is not worst),
+                     "warnings": "; ".join(all_warnings(results, names, worst)), "warned in other loads": sum(bool(item.warnings) for item in checked if item is not worst),
                      "edition": (worst or refused).edition, "beta": worst.beta if worst else ""})
     keys = list(dict.fromkeys(key for row in rows for key in row))
     named = name if made["method"] == "rp-c201" else f"{name}-{made['method']}"

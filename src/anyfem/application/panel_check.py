@@ -61,6 +61,21 @@ class PanelCheckProgress:
     fraction: float
 
 
+def _listed(names) -> str:
+    """Names of loads in one line; one with a comma or a quote is quoted."""
+    return ", ".join(repr(name) if set(name) & set(",'\"") else name for name in names)
+
+
+def all_warnings(results, loads, worst) -> tuple[str, ...]:
+    """The warnings of a panel's worst load, then those of its other loads with the names of the loads."""
+    found, others = () if worst is None else tuple(worst.warnings), {}
+    for item in results:
+        for text in () if item is worst or item.use is None else item.warnings:
+            others.setdefault(text, []).append(loads[item.case])
+    return found + tuple(f"also in {_listed(names)}: {text.partition(':')[0]}" if text in found else f"in {_listed(names)}: {text}"
+                         for text, names in others.items())
+
+
 @dataclass(frozen=True)
 class PanelCheckRun:
     """The results of one method, for one solution and a list of loads."""
@@ -80,8 +95,8 @@ class PanelCheckRun:
 
     @property
     def load_names(self) -> str:
-        """All loads in one line; a name with a comma or a quote is quoted."""
-        return ", ".join(repr(name) if set(name) & set(",'\"") else name for name in self.loads)
+        """All loads in one line."""
+        return _listed(self.loads)
 
     def worst(self, number):
         """The highest usage factor of a panel's calculated loads, or None."""
@@ -92,14 +107,7 @@ class PanelCheckRun:
         return next((item for item in self.results[number] if item.use is None), None)
 
     def warnings(self, number) -> tuple[str, ...]:
-        """All warnings of a panel: those of its worst load, then those of the other loads with the names of the loads."""
-        worst = self.worst(number)
-        found, others = () if worst is None else tuple(worst.warnings), {}
-        for item in self.results[number]:
-            for text in () if item is worst or item.use is None else item.warnings:
-                others.setdefault(text, []).append(self.loads[item.case])
-        return found + tuple(f"also in {', '.join(names)}: {text.partition(':')[0]}" if text in found else f"in {', '.join(names)}: {text}"
-                             for text, names in others.items())
+        return all_warnings(self.results[number], self.loads, self.worst(number))
 
 
 @dataclass(frozen=True)

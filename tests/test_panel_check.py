@@ -381,9 +381,10 @@ def one_row_solved(*cases):
     return project, mesh, mesh._anyfem_panels, number, solution
 
 
-def test_one_row_of_elements_gives_the_same_after_the_worker_process():
+@pytest.mark.parametrize("way", ["whole", "encoded"])
+def test_one_row_of_elements_gives_the_same_after_the_worker_process(way):
     """Where a pressure comes from is kept beside the load case: it is sent with the result, there and back."""
-    from anyfem.job_process import loads as read
+    from anyfem.job_process import dumps, loads as read
     from anyfem.model.attributes import WetPressure
     from anyfem.panel_buckling import OPEN_SIDE, MembraneOperator, combined, solution_loads
     from anyfem.panel_own_bending import without_own_bending
@@ -402,8 +403,9 @@ def test_one_row_of_elements_gives_the_same_after_the_worker_process():
     loads = without_own_bending(operator, found, frames, shapes, solution_loads(operator, found, frames, shapes, mesh), mesh)
     direct = check_panels(project, found, frames, combined(loads, [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]), material_factor=panel_check.MATERIAL_FACTOR)
     assert all(item.use is not None for item in direct[number]) and OPEN_SIDE in direct[number][1].warnings
-    back = decode_result(read(payload_of(solution)))                            # from the solution's process to the window
-    assert [sources(shape.built.load_case) for shape in back.shapes] and all(sources(shape.built.load_case) for shape in back.shapes)
+    back = read(dumps(solution)) if way == "whole" else decode_result(read(payload_of(solution)))        # from the solution's process to the window
+    assert all(shape.built.load_case is not other.built.load_case and len(sources(shape.built.load_case)) == len(sources(other.built.load_case)) > 0
+               for shape, other in zip(back.shapes, solution.shapes))
     run = calculate(payload=payload_of(back), loads=load_choices(back), method=RP_C201)         # and to that of the check
     assert repr(run.results) == repr(direct)
 
