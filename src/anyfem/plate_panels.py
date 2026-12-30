@@ -136,12 +136,14 @@ class _Beams:
         return self._going[member]
 
     def _lies_on(self, edge, point, tolerance):
-        """Whether the point is within the tolerance of the edge.  A curve whose box is farther away is not measured."""
+        """Whether the point is within the tolerance of the edge.  An arc whose box is farther away is not measured."""
         if edge not in self._curves:
-            box = getattr(self._project.geometry.edges[edge].curve, "bounds", None)     # exact curves; rounded outwards
-            if box is not None:             # one hundredth wider, for the rounding of the curve itself
-                low, high = (tuple(map(float, corner)) for corner in box())
-                box = low, high, .01 * math.dist(low, high)
+            from anygeometry import EllipticArc
+            curve, box = self._project.geometry.edges[edge].curve, None
+            if type(curve) is EllipticArc and abs(curve.start_angle) + abs(curve.sweep_angle) <= 100:
+                # With such angles (radians) its points and its box are rounded by less than 1e-12 of these lengths.
+                low, high = (tuple(map(float, corner)) for corner in curve.bounds())
+                box = low, high, 1e-12 * sum(math.hypot(*vector) for vector in (curve.center, curve.u_vector, curve.v_vector))
             self._curves[edge] = box
         if self._curves[edge] is not None:
             low, high, spare = self._curves[edge]
