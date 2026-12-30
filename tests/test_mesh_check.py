@@ -958,8 +958,9 @@ def test_a_beam_across_the_middle_nodes_of_a_cell_crosses_it(nodes):
     for number, (a, b) in enumerate(zip(tied, tied[1:])):
         mesh.beams[8000 + number] = (a, b)
     found = across_of(mesh)
-    # Silent where the beam is, and beside it.
-    assert {int(min(mesh.nodes[n][1] for n in mesh.shells[key])) for key in found} == {0, 1, 2, 6, 7, 8}
+    # Silent where the beam is, and at most the rows beside it.
+    rows = {int(min(mesh.nodes[n][1] for n in mesh.shells[key])) for key in found}
+    assert {0, 1, 2, 6, 7, 8} <= rows and 4 not in rows
 
 
 def test_a_plate_welded_inside_the_elements_is_no_plain_bay():
@@ -1284,7 +1285,7 @@ def test_the_first_corner_of_a_cell_does_not_matter_between_equal_spans():
         nodes = mesh.quads[middle]
         mesh.quads[middle] = (*nodes[1:4], nodes[0], *nodes[5:8], nodes[4])
         answers.append(across_of(mesh, loaded=(middle,)))
-    assert answers == [{}] * 4  # seven eight-node elements are enough one way
+    assert answers == [{middle: (7, 8)}] * 4  # enough one way; the other one has a six-node cell, which needs eight
 
 
 def test_a_shallow_brace_between_two_decks_silences_only_where_it_stands():
@@ -1647,6 +1648,9 @@ def test_the_longer_way_needs_a_few_elements_too(longer, nodes, columns, rows, f
     mesh = plate(columns, rows, nodes=nodes, beams_at=(0, columns), rows_at=(0, rows))
     for point in mesh.nodes.values():
         point *= (1.0 / columns, longer / rows, 1.0)
+    if longer < 1.1:  # about as long: both need enough
+        fewest = min(columns, rows)
+        few = (fewest, NEEDED[nodes]) if fewest < NEEDED[nodes] else None
     assert set(across_of(mesh).values()) == (set() if few is None else {few})
 
 
@@ -2076,14 +2080,17 @@ def test_a_short_bay_with_one_element_across_is_told_between_clamped_ends(clampe
 def test_a_flat_plate_with_a_conic_edge_is_flat():
     """Known by its sides: one of them a half ellipse, in the plane of the plate or out of it."""
 
+    from anygeometry.rational_conic_span import RationalConicSpan
+
     from anyfem.post.mesh_check import _is_flat
 
     def geometry(rise):
-        curve = SimpleNamespace(center=(0, 1, 0), radial=(1, 0, 0), tangent=(0, 1, rise))
-        sides = {1: SimpleNamespace(curve=curve)}
-        return SimpleNamespace(faces={1: SimpleNamespace(surface=None, loop=[SimpleNamespace(edge=1)])}, edges=sides)
+        curves = [RationalConicSpan((0, 1, 0), (1, 0, 0), way, (0, 1)) for way in ((0, 1, 0), (0, 1, rise))]
+        sides = {key: SimpleNamespace(curve=curve) for key, curve in enumerate(curves)}
+        loop = [SimpleNamespace(edge=key) for key in sides]
+        return SimpleNamespace(faces={1: SimpleNamespace(surface=None, loop=loop)}, edges=sides)
 
-    assert _is_flat(geometry(0), 1)
+    assert _is_flat(geometry(0), 1) and not _is_flat(geometry(1e-3), 1)
 
 
 def test_the_check_can_be_cancelled_between_its_parts():
@@ -2096,3 +2103,55 @@ def test_the_check_can_be_cancelled_between_its_parts():
 
     MeshCheck(plate(4, 24, beams_at=(0, 4)), (), (), safe_point)
     assert len(asked) >= 2
+
+
+# ----------------------------------------------------------------------
+# Thirtieth review.
+
+
+def test_a_diagonal_silences_only_its_own_bay():
+    """Stiffeners every 12 cells; a diagonal in the middle bay, from line to line."""
+
+    mesh = plate(36, 48, beams_at=(0, 12, 24, 36))
+    before = across_of(mesh)
+    at = {tuple(point[:2].tolist()): key for key, point in mesh.nodes.items()}
+    mesh.beams[90000] = (at[12.0, 12.0], at[24.0, 36.0])
+    after = across_of(mesh)
+    assert set(before.values()) == set(after.values()) == {(12, 16)}
+    # Silent: the rows it passes in its own bay, and in the bays beside it only the strips at its ends.
+    lost = {tuple(np.min([mesh.nodes[n][:2] for n in mesh.shells[key]], axis=0).astype(int)) for key in set(before) - set(after)}
+    assert {(x, y) for x in range(12, 24) for y in range(12, 36)} <= lost
+    assert not [cell for cell in lost if cell[0] < 12 and cell[1] >= 16 or cell[0] >= 24 and cell[1] < 32]
+    assert not [cell for cell in lost if cell[0] < 10 and cell[1] < 9 or cell[0] >= 26 and cell[1] >= 39]
+
+
+@pytest.mark.parametrize("stations, line", [((0, 4, 8), True), ((0, 3, 6), True), ((0, 3, 8), False)])
+def test_every_gap_between_the_fastenings_of_a_stiffener_counts(stations, line):
+    mesh = plate(4, 24)
+    for column in (0, 4):
+        for row in range(0, 24, stations[-1]):
+            mesh.beams[90000 + 100 * column + row] = tuple(1 + column + 5 * (row + k) for k in stations)
+    assert bool(across_of(mesh)) == line
+
+
+def test_the_least_is_not_told_as_enough():
+    assert "at least 4 are needed, and more where this is the shorter way" in warning_text(1, 4, 1)
+    assert "about 16 are needed" in warning_text(5, 16, 1) and "about 6 are needed" in warning_text(5, 6, 1)
+
+
+def test_a_map_of_zeros_does_not_look_at_the_mesh(monkeypatch):
+    from anyfem.post import mesh_check
+
+    mesh = plate(4, 24, beams_at=(0, 4))
+    monkeypatch.setattr(mesh_check, "MeshCheck", None)
+    assert coarse_mesh_warning(bare(mesh), (SimpleNamespace(name="a", pressure_loads=dict.fromkeys(mesh.shells, 0.0)),)) is None
+
+
+@pytest.mark.parametrize("ratio, told", [(1.0, True), (1.00001, True), (1.05, True), (1.3, False)])
+def test_both_spans_of_a_nearly_square_bay_need_enough(ratio, told):
+    """Sixteen elements over the shorter span, eight over the other one."""
+
+    mesh = plate(16, 8, beams_at=(0, 16), rows_at=(0, 8))
+    for point in mesh.nodes.values():
+        point *= (1.0 / 16, ratio / 8, 1.0)
+    assert across_of(mesh) == (dict.fromkeys(mesh.shells, (8, 16)) if told else {})

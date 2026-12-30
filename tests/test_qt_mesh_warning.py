@@ -54,10 +54,33 @@ def test_beam_end_stresses_are_listed_only_when_the_displayed_result_carries_the
                            (("bending_stress_y_end1",),["bending_stress_y_end1"])):
         window.solution=solution(names)
         assert [n for n in panel.live_field_names() if "_end" in n]==expected
+    # Every beam counts, not the first that has any.
+    window.solution=solution(("bending_stress_y_end1",))
+    window.solution._stress.element_stresses[6]["bending_stress_y_end2"]=1.0
+    assert [n for n in panel.live_field_names() if "_end" in n]==["bending_stress_y_end1","bending_stress_y_end2"]
     # The displayed shape decides, not another one that carries more.
     window.solution=SimpleNamespace(shapes=(solution(("axial_stress",)),solution(("bending_stress_y_end1",))))
     assert not [n for n in panel.live_field_names() if "_end" in n]
     window.solution=None
+
+
+def test_the_list_of_beam_end_stresses_keeps_no_recovery_and_looks_at_few_beams(window):
+    import gc,weakref
+
+    class Stress:
+        looked=0
+        @property
+        def element_stresses(self):
+            Stress.looked+=1
+            return {}
+    panel,stress=window.panels["Results"],Stress()
+    window.solution=SimpleNamespace(built=SimpleNamespace(mesh=SimpleNamespace(beams=dict.fromkeys(range(80000)),shells={})),_stress=stress)
+    panel.live_field_names()
+    assert 0<Stress.looked<=1000
+    gone=weakref.ref(stress)
+    window.solution=stress=None
+    gc.collect()
+    assert gone() is None
 
 
 def test_clicking_a_beam_end_stress_displays_that_stress(window,qapp,monkeypatch):

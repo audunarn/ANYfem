@@ -83,8 +83,8 @@ class Deck:
         if not spans or len(spans) == 1 and max(seen) <= 1.02 * spans[0][0]:
             return told
         spans.sort()
-        nearly = [count for width, count in spans if width <= (1.0 + 1e-6) * spans[0][0]]
-        count, need = max(nearly), NEEDS[self.nodes]
+        nearly = [count for width, count in spans if width <= 1.1 * spans[0][0]]
+        count, need = min(nearly), NEEDS[self.nodes]
         return [(count, need)] * (count < need) + told
 
     def damage(self, kind):

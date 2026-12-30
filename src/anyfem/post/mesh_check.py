@@ -10,7 +10,8 @@ The limits were measured on 2026-12-28 with flat plates clamped at all edges, si
 ratio 1 to 4 and thickness 6 to 25 mm: with ``NEEDED`` elements across, the largest
 reported von Mises stress was at most about 20 % below the converged one.  That is across
 the shorter span.  Along the longer one ``LEAST`` elements gave 73 to 168 % of the converged
-stress (measured 2026-12-30, side ratio 1 to 3), and one element 0 to 13 %.
+stress (measured 2026-12-30, side ratio 1 to 3), and one element 0 to 13 %.  On a square plate enough
+one way keeps the largest stress, but the stress at the sides across the coarser way is too low.
 
 It speaks only for flat, regular plating between stiffeners and other plates, and is
 silent everywhere else.  From every cell (a quadrilateral, or two triangles sharing
@@ -22,9 +23,10 @@ Supports and folds between two plates do not count as such lines.
 A walk is given up at the edge of the plating, a fold, a warped, strongly skewed or
 curved cell, a cell a beam crosses other than along its sides, an unpaired triangle, a
 cell with a quiet node (:func:`quiet_nodes`) or of a curved face, and where the walking direction bends.
-The shorter of the two spans decides, and of two equally long spans the one with more of
-the elements it needs; if a direction that was given up could be the shorter one, nothing
-is claimed.  But either span needs its ``LEAST``, whatever the other one is.  Elements are counted; how their size varies along the way is not looked at.
+The shorter of the two spans decides, and of two spans about as long (``_EQUAL``) the one with
+fewer of the elements it needs; if a direction that was given up could be the shorter one, nothing
+is claimed.  But either span needs its ``LEAST``, whatever the other one is.  Elements are
+counted; how their size varies along the way is not looked at.
 
 A beam that does not follow the cell sides holds the plating only where it is fastened
 to it; near one that lies along the plating nothing is said.
@@ -52,6 +54,7 @@ NEEDED = {3: 16, 4: 16, 6: 8, 8: 6}
 LEAST = {16: 4, 8: 4, 6: 2}
 
 _STEPS = 128  # cells walked from the start cell, each way: enough to tell which span is the shorter one
+_BALLS = 8  # along a beam that lies across the shells
 _LOOKS = 20  # cells looked at for the beams across a plate, per cell of it
 _PLAIN = 0.1  # degrees: the two sides of an edge, or the two halves of a cell, are in one plane
 _BEND = 10.0  # degrees in the plane: a walk may bend no more
@@ -60,7 +63,7 @@ _ACROSS = np.cos(np.radians(45.0))
 _PATCH = 1.0  # degrees: neighbouring shells that turn no more belong to one plate for a beam across them
 _SQUARE = 0.05  # a direction held with no more than this part of it square to a plate is in its plane
 _FASTENED = 4.0  # shell sides between two points where a beam along them is fastened to the plating
-_EQUAL = 1.0 + 1e-6  # spans within this ratio count as equally long
+_EQUAL = 1.1  # spans within this ratio count as equally long: the plate bends about as much both ways
 _LONGER = 1.02  # a direction given up is not the shorter one only when walked this much further
 
 _BOWED = 0.01  # of its length: a beam with a loose middle node further out does not follow a straight side
@@ -144,11 +147,23 @@ def _presses(value: Any) -> bool:
     return bool(size > _NO_PRESSURE)
 
 
+def _any_presses(pressures: Mapping[int, Any]) -> bool:
+    try:
+        return any(map(_presses, pressures.values()))
+    except SolveCancelled:
+        raise
+    except Exception:  # told where it is looked at
+        return True
+
+
 def warning_text(across: int, needed: int, element: int) -> str:
+    enough = f"about {needed} are needed"
+    if needed in LEAST.values():
+        enough = f"at least {needed} are needed, and more where this is the shorter way"
     return (
         "The mesh is too coarse for local plate bending stress under pressure: down to "
         f"{across} {'element' if across == 1 else 'elements'} between supporting lines (near element {element}), "
-        f"about {needed} are needed. The local surface stress and von Mises there can be much too low. "
+        f"{enough}. The local surface stress and von Mises there can be much too low. "
         "The panel buckling check does not depend on this."
     )
 
@@ -174,7 +189,7 @@ def coarse_mesh_warning(built: Any, cases: Iterable[Any], safe_point: Callable[[
             named = f"load case number {number}: "
         try:
             pressures = getattr(case, "pressure_loads", None)
-            if not pressures:
+            if not pressures or not _any_presses(pressures):
                 continue
         except SolveCancelled:
             raise
@@ -317,9 +332,8 @@ def _is_flat(geometry: Any, face_id: int) -> bool:
                     away = np.where(np.arange(bits + 1) % 2, 1.0 / math.cos(curve.sweep_angle / bits), 1.0)[:, None]
                     parts.append(np.array(curve.center) + away * (np.outer(np.cos(angle), curve.u_vector)
                                                                   + np.outer(np.sin(angle), curve.v_vector)))
-                elif all(hasattr(curve, name) for name in ("center", "radial", "tangent")):  # another conic: the box about it
-                    center, one, two = (np.array(way, dtype=float) for way in (curve.center, curve.radial, curve.tangent))
-                    parts.append(np.array([center + a * one + b * two for a in (-1, 1) for b in (-1, 1)]))
+                elif all(hasattr(curve, name) for name in ("center", "radial", "tangent")):  # another conic, in the plane of three points of it
+                    parts.append(np.asarray(curve.evaluate(np.array([0.0, 0.5, 1.0])), dtype=float))
                 else:
                     parts.extend(span[:, :3] / span[:, 3:] for span in edge_spans(geometry, oriented.edge))
         except SolveCancelled:
@@ -355,7 +369,7 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds, safe_point)
     shell corner, follow shell sides.  Any other beam, a pillar for instance, holds the
     plating only where it is fastened: it crosses the shells there.
     One that lies along a plate with both ends fastened crosses every shell in the plane of
-    that plate in the ball around the nodes it is fastened to; its way there is not followed.
+    that plate that may be under it.
     """
 
     size, beams = len(node_ids), list(mesh.beams.values())
@@ -455,11 +469,15 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds, safe_point)
 
         lies &= (~(runs | ends_only) & held_at[first] & held_at[last])[shared.col]
         middle = ends.mean(axis=1)
-        reach = np.zeros(len(beams))
-        np.maximum.at(reach, owner[position], np.linalg.norm(points[node] - middle[owner[position]], axis=1))
+        reach, aside = np.zeros(len(beams)), out.copy()  # of the nodes it is fastened to: from its middle, from its axis
+        off = points[node] - middle[owner[position]]
+        np.maximum.at(reach, owner[position], np.linalg.norm(off, axis=1))
+        off -= np.einsum("ij,ij->i", off, direction[owner[position]])[:, None] * direction[owner[position]]
+        np.maximum.at(aside, owner[position], np.linalg.norm(off, axis=1))
         at = np.flatnonzero(lies & (reach[shared.col] > 0.0))
         if len(at):
-            crossed |= _within(points[corners], _patches(points, corners), middle, reach, shared.col[at], shared.row[at], safe_point)
+            crossed |= _within(points[corners], _patches(points, corners), middle, direction, reach, aside,
+                               shared.col[at], shared.row[at], safe_point)
     return np.sort(keys), crossed
 
 
@@ -541,13 +559,15 @@ def _beside(mesh, which, beams, node_ids, points, corners, shell_nodes, kinds, d
     own = points[np.searchsorted(node_ids, ends)].reshape(-1, 2, 3)
     way = _unit(own[:, 1] - own[:, 0])
     good = (length > 0.0) & (np.abs(np.einsum("ij,ij->i", way, axis)) >= _ACROSS)
-    pinned = np.zeros(len(which), dtype=bool)  # fastened at the middle too
+    pinned = np.full(len(which), np.nan)  # where along it is fastened between its ends too
     inner = [(at, node) for at, one in enumerate(which.tolist()) for node in beams[one][1:-1]]
     if inner:
         at, node = np.array(inner, dtype=np.int64).T
         bow = np.linalg.norm(np.cross(points[np.searchsorted(node_ids, node)] - own[at, 0], way[at]), axis=1)
         good[at[bow > 1e-3 * length[at]]] = False
-        pinned[at] = np.isin(node, source) | np.isin(node, node_ids[shell_nodes])
+        fast = np.isin(node, source) | np.isin(node, node_ids[shell_nodes])
+        where = np.einsum("ij,ij->i", points[np.searchsorted(node_ids, node)] - own[at, 0], way[at])
+        pinned[at[fast]] = (where / np.linalg.norm(own[at, 1] - own[at, 0], axis=1) * length[at])[fast]
     # One shell corner on the way of each beam to start from; most stray beams have none.
     begin, beam = about[held].ravel(), np.repeat(end_of // 2, 2)
     near = np.linalg.norm(np.cross(points[begin] - a[beam], axis[beam]), axis=1) <= slack[beam]
@@ -562,7 +582,7 @@ def _beside(mesh, which, beams, node_ids, points, corners, shell_nodes, kinds, d
         order = np.argsort(start, kind="stable")
         start, to = start[order], to[order]
     for one, at in zip(walks.tolist(), begin.tolist()):
-        passed = []
+        passed, stretch = [], []
         for sign, goal in ((1.0, length[one]), (-1.0, 0.0)):
             node, place = at, float((points[at] - a[one]) @ axis[one])
             while sign * (goal - place) > slack[one]:
@@ -578,6 +598,7 @@ def _beside(mesh, which, beams, node_ids, points, corners, shell_nodes, kinds, d
                 shared = min(high, length[one]) - max(low, 0.0)
                 if shared > slack[one]:
                     part = (np.array((max(low, 0.0), min(high, length[one]))) - place) * sign / step
+                    stretch.append((max(low, 0.0), min(high, length[one]), abs(part[1] - part[0])))
                     part = np.sort(part if node < following else 1.0 - part)
                     passed.append((min(node, following) * size + max(node, following), *part.tolist()))
                 node, place = following, place + sign * step
@@ -588,7 +609,10 @@ def _beside(mesh, which, beams, node_ids, points, corners, shell_nodes, kinds, d
             keys = np.array([key for key, _, _ in passed], dtype=np.int64)
             if not passed or _among(keys, bent).any():
                 continue
-            if sum(high - low for _, low, high in passed) > _FASTENED * (1.0 + pinned[one]) * (1.0 + 1e-6):
+            total = sum(sides for _, _, sides in stretch)  # the sides between its ends, and up to where it is fastened
+            before = 0.0 if np.isnan(pinned[one]) else sum(
+                sides * np.clip((pinned[one] - low) / (high - low), 0.0, 1.0) for low, high, sides in stretch)
+            if max(before, total - before) > _FASTENED * (1.0 + 1e-6):
                 longer.append(int(which[one]))
                 continue
             found.append(int(which[one]))
@@ -608,8 +632,11 @@ def _beside(mesh, which, beams, node_ids, points, corners, shell_nodes, kinds, d
     return np.array(found, dtype=np.int64), np.array(longer, dtype=np.int64), keys[whole], partly
 
 
-def _within(cells, patch, middle, reach, beam, foot, safe_point) -> np.ndarray:
-    """The cells that may come within ``reach`` of the ``middle`` of a beam, in the plates it is fastened to.
+def _within(cells, patch, middle, direction, reach, aside, beam, foot, safe_point) -> np.ndarray:
+    """The cells that may be under a beam, in the plates it is fastened to: a few too many, never too few.
+
+    A beam is taken as ``_BALLS`` balls along its ``direction``, as far as ``reach`` from its
+    ``middle``, wider by what it is fastened ``aside``.
 
     Only cells of the ``patch`` of a cell at its end (``foot``) and in the plane of that cell:
     not those of another deck, however close, or of a wall.
@@ -624,11 +651,12 @@ def _within(cells, patch, middle, reach, beam, foot, safe_point) -> np.ndarray:
     radius = np.linalg.norm(cells - centre[:, None], axis=2).max(axis=1)
 
     def near(some, beams):  # which of ``some`` cells are in a ball
-        found = np.zeros(len(some), dtype=bool)
-        size = np.ceil(np.log2(reach[beams]))  # balls of about one size at a time: then the nearest one is enough
+        found, wide = np.zeros(len(some), dtype=bool), reach / _BALLS + aside
+        size = np.ceil(np.log2(wide[beams]))  # balls of about one size at a time: then the nearest one is enough
         for one in np.unique(size):
             these = beams[size == one]
-            found |= cKDTree(middle[these]).query(centre[some])[0] <= reach[these].max() + radius[some]
+            along = (np.arange(_BALLS) * 2 + 1 - _BALLS)[None, :, None] / _BALLS * (reach[these, None] * direction[these])[:, None]
+            found |= cKDTree((middle[these][:, None] + along).reshape(-1, 3)).query(centre[some])[0] <= wide[these].max() + radius[some]
         return some[found]
 
     some = near(np.arange(len(cells)), np.unique(beam))
@@ -869,8 +897,8 @@ def _strips(points, cells, need, odd, under):
     rank = np.where(usable, width, np.inf)
     equal = usable.all(axis=1) & (width.max(axis=1) <= _EQUAL * width.min(axis=1))
     share = across / np.maximum(needed, 1)
-    finer = np.where(share[:, 0] == share[:, 1], across[:, 1] > across[:, 0], share[:, 1] > share[:, 0])
-    pick = np.where(equal, finer, np.argmin(rank, axis=1))
+    coarser = np.where(share[:, 0] == share[:, 1], across[:, 1] < across[:, 0], share[:, 1] < share[:, 0])
+    pick = np.where(equal, coarser, np.argmin(rank, axis=1))
     rows = np.arange(number)
     decides = usable[rows, pick] & clean
     # Whichever is the shorter one, either needs its least.
