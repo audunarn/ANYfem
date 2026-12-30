@@ -149,12 +149,30 @@ def _resolve_attachment_scope(project, region_id, *, inactive=None):
 
 #: What acts on all parts of a plate or edge that an opening divides.  Others need one plate, and are refused by name.
 _DIVISIBLE = (Support, Pressure, LineLoad, SurfaceTraction, Refinement)
+#: Where a project keeps what is attached to its geometry.
+_ATTACHED = ("supports", "masses", "wet_surfaces", "connections", "imperfections", "refinements")
+_LOADS = ("point_loads", "pressures", "line_loads", "surface_tractions")
 
 
 def _cut_pieces(geometry):
     """The plates that sketch cuts have left."""
     return {reference for record in geometry.features.records if record.kind == "geometry.sketch.cut"
             for output in record.outputs.values() for reference in geometry.resolve_ref(output)}
+
+
+def left_by_opening(geometry, kind, identifiers):
+    """An opening over the edge has divided one plate into these plates, or one edge into these edges."""
+    from ..opening_loads import OPENING_TAG
+
+    if kind == "edge":
+        return any(OPENING_TAG in geometry.tags_for(EntityRef("edge", identifier)) for identifier in identifiers)
+    wanted = {EntityRef("face", identifier) for identifier in identifiers}
+    for record in geometry.features.records:
+        if record.kind == "geometry.sketch.cut" and len(record.outputs) > 1:
+            found = [wanted.intersection(geometry.resolve_ref(output)) for output in record.outputs.values()]
+            if sum(map(bool, found)) > 1 and set().union(*found) == wanted:
+                return True
+    return False
 
 
 def _divided_by_opening(geometry, reference, targets):
@@ -172,6 +190,23 @@ def _divided_by_opening(geometry, reference, targets):
         EntityRef("face", face) in pieces for part in parts for face in geometry.faces_using_edge(part.id))
 
 
+def _join_equal_sections(project):
+    """Parts of a plate that had the same section by an assignment each, and are one plate again, keep one of the assignments."""
+    kept = {}
+    for item in sorted(project.section_assignments.values(), key=lambda item: item.id):
+        scope = _region_scope(project, project.geometry, item.region.id) if item.legacy_singleton else set()
+        if not scope:
+            continue
+        for other, whole in list(kept.items()):
+            if project.section_assignments[other].section_id == item.section_id and scope & whole and (scope <= whole or whole <= scope):
+                if scope <= whole:
+                    del project.section_assignments[item.id]
+                    break
+                del project.section_assignments[other], kept[other]
+        else:
+            kept[item.id] = scope
+
+
 def _previous_scope(project, previous, item):
     region = getattr(item, "region", None) or project.raw_geometry_attachment_region(item)
     return set(previous.resolve_ref(item.ref)) if region is None else _region_scope(project, previous, region.id)
@@ -187,16 +222,22 @@ def _region_scope(project, previous, identifier):
 
 def _refuse_partial_merges(project, previous, scopes):
     """An edited opening can join parts of a plate or edge again. What acted on some of them only would then act on all."""
+    from ..opening_loads import OPENING_TAG, in_opening
+
     geometry, together = project.geometry, {}
     pieces = _cut_pieces(previous)
     parts = [reference for reference in pieces if reference.id not in geometry.faces]
     parts += [EntityRef("edge", edge) for edge in sorted({use.edge for piece in pieces for loop in (
         previous.faces[piece.id].loop, *previous.faces[piece.id].holes) for use in loop}) if edge not in geometry.edges]
-    for old in parts:
+    # also the part of an edge that lay in the opening: a load on what was left would get longer
+    parts += [reference for reference, tags in previous.tags.items()
+              if OPENING_TAG in tags and reference.id in previous.edges and reference.id not in geometry.edges]
+    for old in dict.fromkeys(parts):
         for new in geometry.resolve_ref(old):
-            together.setdefault(new, set()).add(old)
+            if not in_opening(project, new):
+                together.setdefault(new, set()).add(old)
     for item, before in scopes:
-        what = f"region {item.name!r}" if isinstance(item, Region) else type(item).__name__
+        what = (f"region {item.name!r}" if isinstance(item, Region) else item if isinstance(item, str) else type(item).__name__)
         for new, group in together.items():
             if len(group) > 1 and before & group and group - before:
                 raise GeometryError(
@@ -208,13 +249,20 @@ def _rebind_feature_attachments(project: Project, log, *, previous_geometry=None
     """Preserve authored compatibility refs and validate canonical live scope."""
     replacements = dict(log)
     if previous_geometry is not None and _cut_pieces(previous_geometry):
-        records = [*project.supports, *project.refinements, *(item for case in project.load_cases.values() for name in (
-            "pressures", "line_loads", "surface_tractions") for item in getattr(case, name))]
+        records = [*(item for name in _ATTACHED for item in getattr(project, name)),
+                   *(item for case in project.load_cases.values() for name in _LOADS for item in getattr(case, name))]
+        sections = {}
+        for item in project.section_assignments.values():
+            sections.setdefault(item.section_id, set()).update(_region_scope(project, previous_geometry, item.region.id))
+        chosen = {item.region.id for item in project.output_requests.values()}
         _refuse_partial_merges(project, previous_geometry, [
             (item, _previous_scope(project, previous_geometry, item)) for item in records
             if isinstance(getattr(item, "ref", None), EntityRef)]
             + [(region, _region_scope(project, previous_geometry, region.id)) for region in project.regions
-               if not region.hidden and region.domain is RegionDomain.GEOMETRY])
+               if (not region.hidden or region.id in chosen) and region.domain is RegionDomain.GEOMETRY]
+            + [("section", scope) for scope in sections.values()]
+            + [("fixed number of divisions", set(previous_geometry.resolve_ref(EntityRef("edge", edge))))
+               for edge in project.seeding_overrides])
     inactive = _inactive_feature_ids(project)
     inactive_refs = set()
     if previous_geometry is not None:
@@ -262,13 +310,15 @@ def _rebind_feature_attachments(project: Project, log, *, previous_geometry=None
             raise GeometryError(f"feature edit resolved an unavailable attachment {target}")
         return item if target == reference else replace(item, ref=target)
 
-    for name in ("supports", "masses", "wet_surfaces", "connections", "imperfections", "refinements"):
+    for name in _ATTACHED:
         getattr(project, name)[:] = [rebind(item) for item in getattr(project, name)]
     for case in project.load_cases.values():
-        for name in ("point_loads", "pressures", "line_loads", "surface_tractions"):
+        for name in _LOADS:
             getattr(case, name)[:] = [rebind(item) for item in getattr(case, name)]
     # Preserve inactive/unresolved section intent (e.g. feature suppression).
     # Its diagnostic continues to block mesh/solve through the project gate.
+    if previous_geometry is not None and len(_cut_pieces(previous_geometry)) > 1:
+        _join_equal_sections(project)
     project.resolve_section_assignments()
 
 

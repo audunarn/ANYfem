@@ -19,7 +19,7 @@ import numpy as np
 from ..mesh.mapped import Mesh
 from ..model.attributes import LoadCase
 from ..model.project import Project, ProjectError
-from ..opening_loads import lost_load_warning
+from ..opening_loads import LostWhenBuilt
 from .build import BuiltModel, build_fe_model
 from .static_options import StaticConstraintMode, allows_free_static
 
@@ -121,25 +121,17 @@ def _resolve_built(
         resolved = _resolve_mesh(project, mesh, target_size, overrides)
         _report(progress, "building the model")
         built = build_fe_model(project, resolved, **build_options)
-    lost = lost_load_warning(built.project, _case_names(built))
-    if lost:
-        _report(progress, "warning: " + lost)
+    _tell_lost_loads(progress, built.load_warning)
     return built
 
 
-def _case_names(built: BuiltModel) -> Optional[tuple[str, ...]]:
-    """The load cases of the project that a built model has; None where that is not known."""
-    cases = built.project.load_cases if built.project is not None else {}
-    if built.combination:
-        combination = built.project.combinations.get(built.combination)
-        return None if combination is None else tuple(name for name in combination.factors if name in cases)
-    name = getattr(built.load_case, "name", None)
-    return (name,) if name in cases else None
+def _tell_lost_loads(progress: Progress, lost: Optional[str]) -> None:
+    if lost:
+        _report(progress, "warning: " + lost)
 
 
-def _lost_load_info(built: BuiltModel, cases: Optional[Iterable[str]]) -> Dict[str, Any]:
-    """The warning about line loads that lose a part to an opening, for the saved result; changes no number."""
-    lost = lost_load_warning(built.project, cases)
+def _lost_load_info(lost: Optional[str]) -> Dict[str, Any]:
+    """The warning about line loads that lost a part to an opening, for the saved result; changes no number."""
     return {"load_warning": lost} if lost else {}
 
 
@@ -254,7 +246,7 @@ def solve_linear_static(
         )
     if not inertia_relief and _is_solved(info):
         info = {**info, **_coarse_mesh_info(progress, built, (built.load_case,), cancellation_token)}
-    info = {**info, **_lost_load_info(built, _case_names(built))}
+    info = {**info, **_lost_load_info(built.load_warning)}
     return LinearSolution(
         displacements=displacements, built=built, info=info,
         label="static (inertia relief)" if inertia_relief else "static"
@@ -353,18 +345,22 @@ def solve_linear_static_many(
     from .build import _BatchLoadContext
 
     context = _BatchLoadContext(built)
+    lost, case_warnings = LostWhenBuilt(resolved_project), []
     for requested_case in requested:
         case = _resolve_load_case(resolved_project, requested_case)
         if case is None:  # pragma: no cover - rejected by the public type
             raise ProjectError("a batch linear solve cannot include an empty case")
         solver_case = _build_load_case(
-            resolved_project, built.mesh, case, _load_context=context
+            resolved_project, built.mesh, case, _load_context=context, _lost=(case_lost := lost.one_case())
         )
+        lost.add(case_lost)
+        case_warnings.append(case_lost.warning())
         _require_floating_relief(solver_case, inertia_relief, built.fe_model, built.project)
         built.fe_model.add_load_case(solver_case)
         solver_cases.append(solver_case)
         case_names.append(case.name)
     context.verify_unchanged()
+    _tell_lost_loads(progress, lost.warning())
 
     if constraint_mode == "nullspace" or inertia_relief:
         _preflight_static_cases(built, solver_cases, "batch_linear_static", inertia_relief=inertia_relief)
@@ -391,7 +387,7 @@ def solve_linear_static_many(
         )
     if not inertia_relief and _is_solved(info):
         info = {**info, **_coarse_mesh_info(progress, built, solver_cases, cancellation_token)}
-    info = {**info, **_lost_load_info(built, [name for name in case_names if name in resolved_project.load_cases])}
+    info = {**info, **_lost_load_info(lost.warning())}
     shapes = []
     case_results = info.get("case_results", ()) if constraint_mode == "nullspace" or inertia_relief else ()
     if inertia_relief:
@@ -406,12 +402,13 @@ def solve_linear_static_many(
     if case_results and not inertia_relief:
         _report_nullspace_diagnostics(progress, [case["solver_info"] for case in case_results])
     for index, (name, solver_case) in enumerate(zip(case_names, solver_cases)):
-        case_built = replace(built, load_case=solver_case)
+        case_built = replace(built, load_case=solver_case, load_warning=case_warnings[index])
         shapes.append(
             LinearSolution(
                 displacements=np.asarray(matrix[:, index], dtype=float),
                 built=case_built,
-                info={**info, **({"convergence_info": case_results[index]["solver_info"],
+                info={**{key: value for key, value in info.items() if key != "load_warning"},
+                      **_lost_load_info(case_warnings[index]), **({"convergence_info": case_results[index]["solver_info"],
                                 "nullspace_info": case_results[index]["solver_info"].get("nullspace_info", {}),
                                 "case_results": (case_results[index],)} if case_results else {}),
                       **({"inertia_relief": case_results[index]["inertia_relief"], "reactions": {}}
@@ -998,6 +995,7 @@ def solve_buckling(
             "prestress": provenance,
             "diagnostics": result.diagnostics,
             "raw": result,
+            **_lost_load_info(built.load_warning),
         },
         reference_case=reference_name,
     )
@@ -1133,7 +1131,7 @@ def solve_capacity(
             for mode in result.buckling_result.modes
         ],
         status=result.buckling_result.solver_status,
-        info={"raw": result.buckling_result},
+        info={"raw": result.buckling_result, **_lost_load_info(built.load_warning)},
         reference_case=reference_name,
     )
     adequacy = result.mesh_adequacy
@@ -1162,6 +1160,7 @@ def solve_capacity(
             "nonlinear_status": result.nonlinear_result.status,
             "thread_policy": thread_policy,
             "raw": result,
+            **_lost_load_info(built.load_warning),
         },
         peak_load_factor=float(result.capacity_factor),
         deleted_elements=_deleted_elements(result.nonlinear_result),
@@ -1302,7 +1301,7 @@ def solve_nonlinear_static(
         value=float(result.load_factor),
         steps=list(result.steps),
         status=result.status,
-        info={**dict(result.info), "raw": result},
+        info={**dict(result.info), "raw": result, **_lost_load_info(built.load_warning)},
         deleted_elements=_deleted_elements(result),
         raw_result=result,
     )
@@ -1366,7 +1365,7 @@ def solve_arc_length(
         value=float(result.load_factor),
         steps=list(result.steps),
         status=result.status,
-        info={**dict(result.info), "raw": result},
+        info={**dict(result.info), "raw": result, **_lost_load_info(built.load_warning)},
         peak_load_factor=float(result.peak_load_factor),
         deleted_elements=_deleted_elements(result),
         raw_result=result,
@@ -1612,7 +1611,7 @@ def solve_transient(
         built=built,
         shapes=shapes,
         status=result.status,
-        info={"diagnostics": result.diagnostics, "raw": result},
+        info={"diagnostics": result.diagnostics, "raw": result, **_lost_load_info(built.load_warning)},
         times=times,
         peak_displacement=float(result.peak_displacement),
         peak_node=result.peak_displacement_node,
@@ -1815,6 +1814,7 @@ def solve_impact(
             "contact": contact_config,
             "contact_resolution": _contact_resolution(built.mesh, collision),
             "raw": result,
+            **_lost_load_info(built.load_warning),
         },
         times=times,
         sphere_positions=np.asarray(result.sphere_positions, dtype=float),

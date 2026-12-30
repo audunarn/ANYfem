@@ -51,7 +51,7 @@ def test_the_user_sees_what_a_line_load_loses(window, qapp):
         item = items.pop()
         labels.append(item.text())
         items += [item.child(i) for i in range(item.rowCount())]
-    assert any("2 of 8 m in an opening" in label for label in labels), labels
+    assert any("2 of 8 m in an opening, 200 N not applied" in label for label in labels), labels
     dialog.deleteLater()
 
 

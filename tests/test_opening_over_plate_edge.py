@@ -319,7 +319,8 @@ def test_everything_that_names_the_plate_follows_every_piece(authored, order):
         assert sum(float(item[0]) for item in built.load_case.nodal_loads.values()) == pytest.approx(left.area)
         assert line_force(built) == pytest.approx(-100.*(8 if name == "inside" else 7))
         frozen = freeze_output_requests(model, ["s", "u"], mesh, mesh_id="m")
-        assert frozen is not None
+        assert set(frozen[0]["element_ids"]) == set(mesh.shells) and len(frozen) == 2
+        assert set(frozen[1]["node_ids"]) == {node for node, place in mesh.nodes.items() if abs(place[1]) < 1e-9}
     check(project, order[0])
     for name in order[1:]:
         stack.run(commands.EditFeature(source.feature_id, parameters=SHAPES[name][0].to_parameters() | PLANE))
@@ -417,6 +418,88 @@ def test_a_stiffener_goes_on_through_the_opening(definition):
     assert length == pytest.approx(6)
 
 
+# --- a section, a load or a fixed division that is given to one part --------------------------------------------------------------
+@pytest.mark.parametrize("many", [False, True])
+@pytest.mark.parametrize("authored", [False, True])
+def test_another_section_on_one_piece_stays_there(authored, many):
+    project, face, stack = plate_project(authored)
+    source, feature = cut(stack, face, SHAPES["across"][0])
+    left, right = (now(project, ref)[0].id for ref in feature.outputs.values())
+    project.add_plate_section("Thick", .1, next(iter(project.materials)))
+    before = json.dumps(project_to_dict(project), sort_keys=True)
+    if many:
+        project.assign_plates([left], "Thick")
+    else:
+        stack.run(commands.AssignPlate(left, "Thick"))
+    assert (project.face_sections[left], project.face_sections[right]) == ("Thick", "Plate")
+    copy = project_from_dict(json.loads(json.dumps(project_to_dict(project))))
+    assert (copy.face_sections[left], copy.face_sections[right]) == ("Thick", "Plate")
+    if not many:
+        stack.undo()
+        assert json.dumps(project_to_dict(project), sort_keys=True) == before
+        stack.redo()
+    stack.run(commands.EditFeature(source.feature_id, parameters=rectangle(3.5, -1, 4.5, 7)[0].to_parameters() | PLANE))
+    left, right = (now(project, ref)[0].id for ref in feature.outputs.values())
+    assert (project.face_sections[left], project.face_sections[right]) == ("Thick", "Plate")
+    with pytest.raises(ValueError, match="joins parts of a plate, and a section"):
+        stack.run(commands.EditFeature(source.feature_id, parameters=SHAPES["inside"][0].to_parameters() | PLANE))
+    stack.run(commands.AssignPlate(left, "Plate"))
+    stack.run(commands.EditFeature(source.feature_id, parameters=SHAPES["inside"][0].to_parameters() | PLANE))
+    whole, = project.geometry.faces
+    assert project.face_sections == {whole: "Plate"} and not project.resolve_section_assignments(strict=True)
+    stack.run(commands.EditFeature(source.feature_id, parameters=SHAPES["across"][0].to_parameters() | PLANE))
+    assert list(project.face_sections.values()) == ["Plate", "Plate"]
+
+
+def test_a_beam_section_on_one_part_of_a_cut_edge_stays_there():
+    project, face, stack, low = loaded_plate(False, True)
+    cut(stack, face, SHAPES["across"][0])
+    parts = [part.id for part in now(project, low)]
+    old = {project.edge_sections[part] for part in parts}
+    material = next(iter(project.materials))
+    project.add_beam_section(BeamSection(name="big", profile="Flatbar", material=material, flange_width=.2, flange_thickness=.03,
+                                         web_direction=(0., 0., 1.)))
+    stack.run(commands.AssignBeam(parts[0], "big"))
+    assert project.edge_sections[parts[0]] == "big" and {project.edge_sections[part] for part in parts[1:]} == old
+
+
+@pytest.mark.parametrize("what", ["Refinement", "region", "LineLoad", "Support", "fixed number of divisions"])
+@pytest.mark.parametrize("definition", [rectangle(-1, -1, 2, 1)[0], SHAPES["across"][0]], ids=["corner", "across"])
+def test_what_acts_on_the_part_left_of_an_edge_does_not_grow_with_it(definition, what):
+    from anyfem.model.regions import ManualRegion, Region
+    from anyfem.opening_loads import in_opening
+    project, face, stack = plate_project()
+    low = EntityRef("edge", edge_at(project, (0, 0), (8, 0))[0])
+    source, _feature = cut(stack, face, definition)
+    part = next(ref for ref in now(project, low) if not in_opening(project, ref))
+    if what == "Refinement":
+        project.add_refinement(Refinement(size=.25, ref=part))
+    elif what == "region":
+        project.regions.add(Region("Right part", "geometry", "edge", ManualRegion((part,))))
+    elif what == "LineLoad":
+        project.load_case().add_line_load(part, (0., 0., -100.))
+    elif what == "Support":
+        project.add_support(support(part, ux=0.))
+    else:
+        project.seeding_overrides[part.id] = 12
+    before = json.dumps(project_to_dict(project), sort_keys=True)
+    with pytest.raises(ValueError, match=f"joins parts of a plate, and a {what}"):
+        stack.run(commands.EditFeature(source.feature_id, parameters=SHAPES["inside"][0].to_parameters() | PLANE))
+    assert json.dumps(project_to_dict(project), sort_keys=True) == before
+
+
+def test_a_part_with_its_own_fixed_divisions_keeps_them():
+    project, face, stack = plate_project()
+    low, = edge_at(project, (0, 0), (8, 0))
+    project.seeding_overrides[low] = 24
+    cut(stack, face, SHAPES["across"][0])
+    first, last = (part.id for part in now(project, EntityRef("edge", low)) if project.geometry.faces_using_edge(part.id))
+    assert project.geometry.edge_length(first) == pytest.approx(3)
+    project.seeding_overrides[first] = 8
+    mesh = project.generate_mesh(.5)
+    assert [len(mesh.nodes_of_edge[part])-1 for part in (first, last)] == [8, 12]
+
+
 # --- a line load that loses a part ------------------------------------------------------------------------------------------------
 def test_the_user_is_told_what_a_line_load_loses(tmp_path):
     from anyfem.opening_loads import lost_line_loads, told_warnings
@@ -443,6 +526,85 @@ def test_nothing_is_said_where_a_beam_carries_the_load_or_the_opening_is_inside(
     cut(stack, face, rectangle(3, 2, 5, 4)[0])
     assert lost_line_loads(project) == ()
     assert "load_warning" not in solve_linear_static(project, target_size=.5).info
+
+
+@pytest.fixture(scope="module")
+def notched():
+    project, face, stack, low = loaded_plate(False, False)
+    project.load_case("pressure").add_pressure(EntityRef("face", face), 1.)
+    project.add_load_series("Pulse", [0., 1.]).add_line_load(low, (0., 0., -100.))
+    cut(stack, face, CASES["rectangle-edge"][0][0])
+    project.add_combination("Double", {"default": 2.})
+    project.add_combination("Without", {"default": 0., "pressure": 1.})
+    return project, project.generate_mesh(.75)
+
+
+def solved(solve, project, mesh, **options):
+    said = []
+    solution = solve(project, mesh=mesh, progress=lambda text, *_rest: said.append(str(text)), **options)
+    return solution, [text for text in said if text.startswith("warning: ") and "is not applied" in text]
+
+
+@pytest.mark.parametrize("options, words", [
+    (lambda p: {"load_case": p.series_children("Pulse")[0].name}, "200 N of 800 N"),
+    (lambda p: {"combination": "Double"}, "times 2, in load case default lies in an opening"),
+    (lambda p: {"combination": "Double"}, "400 N of 1600 N"),
+    (lambda p: {"combination": "Without"}, None), (lambda p: {"load_case": "pressure"}, None)])
+def test_the_message_is_about_the_load_that_was_solved(notched, options, words):
+    solution, said = solved(solve_linear_static, *notched, **options(notched[0]))
+    if words is None:
+        assert not said and "load_warning" not in solution.info
+    else:
+        assert len(said) == 1 and words in said[0] and words in solution.info["load_warning"]
+
+
+def test_the_message_for_several_cases_is_about_those_cases(notched):
+    from anyfem.solve.run import solve_linear_static_many
+    solution, said = solved(solve_linear_static_many, *notched, load_cases=["pressure"])
+    assert not said and "load_warning" not in solution.info
+    solution, said = solved(solve_linear_static_many, *notched, load_cases=["pressure", "default"])
+    assert len(said) == 1 and "200 N of 800 N" in solution.info["load_warning"]
+    assert ["load_warning" in shape.info for shape in solution.shapes] == [False, True]
+
+
+def test_the_message_for_streamed_and_prepared_cases(notched):
+    from anyfem import iter_linear_static_batches
+    project, mesh = notched
+    said = []
+    tell = lambda text, *_rest: said.append(str(text))
+    lost = lambda: [text for text in said if text.startswith("warning: ") and "is not applied" in text]
+    assert list(iter_linear_static_batches(project, mesh=mesh, load_cases=["pressure"], progress=tell)) and not lost()
+    steps = [case.name for case in project.series_children("Pulse")]
+    assert list(iter_linear_static_batches(project, mesh=mesh, load_cases=steps, progress=tell)) and len(lost()) == 1
+    said.clear()
+    from anyfem.solve.prepared_static import prepare_linear_static_evaluator
+    evaluator = prepare_linear_static_evaluator(project, mesh=mesh, progress=tell)
+    assert len(lost()) == 1 and all(words in lost()[0] for words in ("default", "Pulse", "200 N of 800 N"))
+    blocks = list(evaluator.iter_batches([project.load_cases["default"], project.load_cases["pressure"]]))
+    assert sum(len(block.labels) for block in blocks) == 2
+    evaluator.close()
+
+
+@pytest.mark.parametrize("name", ["solve_linear_static", "solve_nonlinear_static", "solve_arc_length", "solve_buckling",
+                                  "solve_capacity", "solve_transient"])
+def test_every_analysis_saves_and_reports_the_message(name):
+    from anyfem.io.result_artifact import build_result_artifact_inputs
+    from anyfem.post.report import report_markdown
+    from anyfem.solve import run
+    from anyfesolver import ArcLengthControl
+    options = {"solve_nonlinear_static": {"num_steps": 1}, "solve_buckling": {"num_modes": 1}, "solve_capacity": {"num_steps": 1},
+               "solve_arc_length": {"control": ArcLengthControl(max_steps=2)}, "solve_transient": {"dt": .01, "t_end": .02}}
+    project, face, stack = plate_project()
+    for start, end in (((0, 0), (0, 6)), ((8, 0), (8, 6))):
+        edge, = edge_at(project, start, end)
+        project.add_support(support(EntityRef("edge", edge), ux=0., uy=0., uz=0., rx=0., ry=0., rz=0.))
+    project.load_case().add_line_load(EntityRef("edge", edge_at(project, (0, 0), (8, 0))[0]), (-100., 0., -100.))
+    cut(stack, face, SHAPES["across"][0])
+    words = "1 m of the 8 m of the line load of 141.421 N/m"
+    solution, said = solved(getattr(run, name), project, project.generate_mesh(1.), **options.get(name, {}))
+    assert len(said) == 1 and words in said[0] and words in solution.info["load_warning"]
+    assert words in build_result_artifact_inputs(solution)["summary"]["load_warning"]
+    assert words in report_markdown(solution)
 
 
 # --- finished holes ---------------------------------------------------------------------------------------------------------------

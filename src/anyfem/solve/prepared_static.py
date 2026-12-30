@@ -691,7 +691,8 @@ def _prepare_linear_static_evaluator(
             f"prepared static route requires anyfesolver.{_factory_name}"
         ) from error
     from anyfesolver.control import cancellation_safe_point
-    from .run import _resolve_built, _step_reporter
+    from ..opening_loads import lost_load_warning
+    from .run import _report, _resolve_built, _step_reporter
 
     cancellation_safe_point(cancellation_token, "prepared_static.prepare_start")
     if built is None:
@@ -704,6 +705,9 @@ def _prepare_linear_static_evaluator(
         raise ValueError("built model belongs to a different project")
     if mesh is not None and mesh is not built.mesh:
         raise ValueError("mesh conflicts with the built structural model")
+    lost = lost_load_warning(built.project)
+    if lost:
+        _report(progress, "warning: " + lost)
 
     from anyfesolver.prepared_static_snapshot import capture_source_witness
     # Boundary application is the solver's canonical normalization, preceding

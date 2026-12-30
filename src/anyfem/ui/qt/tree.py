@@ -214,7 +214,7 @@ class QtModelTree(QTreeView):
                 for collection in ("point_loads","pressures","line_loads","surface_tractions","wet_pressures","connection_loads"):
                     for value in getattr(case,collection,()):
                         label=f"{case.name}: Wet pressure ({value.kind})" if collection=="wet_pressures" else f"{case.name}: Connection load ({value.name})" if collection=="connection_loads" else f"{case.name}: {type(value).__name__}"
-                        if value.id in lost:label+=f" — {lost[value.id].length:.4g} of {lost[value.id].whole:.4g} m in an opening"
+                        if value.id in lost:label+=f" — {lost[value.id].length:.4g} of {lost[value.id].whole:.4g} m in an opening, {lost[value.id].force:.4g} N not applied"
                         loads.append((value.id,label,"",("load",value.id)))
                         self._resolve_row(collections, "load", value)
             unit=self.project.units

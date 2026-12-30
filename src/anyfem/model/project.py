@@ -1181,6 +1181,10 @@ class Project:
         # generated singleton region in that case would create a second scope
         # over the same topology and fail with an overlap instead of replacing
         # the section selected by the engineer.
+        before_assignments = dict(self.section_assignments)
+        if materialized is not None and materialized.legacy_singleton and self._divide_section_assignment(
+                materialized, reference, materialized_ids, legacy_by_region):
+            materialized = None
         materialized_singleton = (
             materialized
             if materialized is not None
@@ -1233,14 +1237,35 @@ class Project:
         try:
             self.resolve_section_assignments(strict=True, adopt_legacy=False)
         except BaseException:
-            if old_record is None:
-                self.section_assignments.pop(assignment.id, None)
-            else:
-                self.section_assignments[old_record.id] = old_record
+            self.section_assignments.clear()
+            self.section_assignments.update(before_assignments)
             assert previous is not None
             self._restore_section_compatibility(previous)
             raise
         return assignment
+
+    def _divide_section_assignment(self, shared, reference, owners, by_region) -> bool:
+        """Give each plate or edge part that an opening left its own assignment, when one of them gets another section.
+
+        The parts of one plate have one assignment after the cut.  Changing that would change the section of all of them.
+        """
+        from .feature_bindings import left_by_opening
+
+        parts = [identifier for identifier, owner in owners.items() if owner == shared.id]
+        if len(parts) < 2 or not left_by_opening(self.geometry, reference.kind, parts):
+            return False
+        section = self._section_name(shared.kind, shared.section_id)
+        del self.section_assignments[shared.id]
+        if by_region is not None:
+            by_region.pop((shared.kind, shared.region.id), None)
+        for identifier in sorted(set(parts)-{reference.id}):
+            region = self.singleton_region(EntityRef(reference.kind, identifier))
+            own = SectionAssignment(kind=shared.kind, section_id=shared.section_id, region=region,
+                                    name=f"{section} on {reference.kind} {identifier}", legacy_singleton=True)
+            self.section_assignments[own.id] = own
+            if by_region is not None:
+                by_region[(shared.kind, region.id)] = own
+        return True
 
     def _assign_many(
         self, identifiers: Iterable[int], kind: str, section: str
@@ -2705,11 +2730,13 @@ class Project:
         # Non-planar means a support other than Plane, ANYfem's existing curved-support classification.
         return bool(classify_curved_support(self))
 
-    def _current_divisions(self, edge_id: int, divisions: int) -> tuple[int, tuple[int, ...]]:
+    def _current_divisions(
+        self, edge_id: int, divisions: int, pinned: Iterable[int] = ()
+    ) -> tuple[int, tuple[int, ...]]:
         """A pinned number of divisions, and the edges it is for now.
 
         An opening over the edge of a plate divides the edge.  The parts that are left keep the spacing, so the number goes
-        down by the length in the opening.  An edge that is gone without a successor is still refused by name.
+        down by the length in the opening.  A part in ``pinned`` has a number of its own, which goes first.  An edge that is gone without a successor is still refused by name.
         """
         from ..opening_loads import in_opening
 
@@ -2718,7 +2745,7 @@ class Project:
         parts = [ref for ref in self.geometry.resolve_ref(EntityRef("edge", edge_id)) if ref.kind == "edge"]
         if not parts:
             return divisions, (edge_id,)
-        left = [ref.id for ref in parts if not in_opening(self, ref)]
+        left = [ref.id for ref in parts if not in_opening(self, ref) and ref.id not in pinned]
         whole = sum(self.geometry.edge_length(ref.id) for ref in parts)
         share = sum(map(self.geometry.edge_length, left)) / whole if whole > 0. else 1.
         return max(1, round(divisions * share)), tuple(left)
@@ -3102,7 +3129,8 @@ class Project:
         )
         working_overrides: dict[int, int] = {}
         for source_id, divisions in source_overrides.items():
-            divisions, parts = self._current_divisions(int(source_id), int(divisions))
+            divisions, parts = self._current_divisions(
+                int(source_id), int(divisions), source_overrides)
             made = tuple(item for part in parts for item in descendants("edge", part))
             if not made:
                 continue
