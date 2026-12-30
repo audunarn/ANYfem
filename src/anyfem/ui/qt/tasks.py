@@ -1,5 +1,6 @@
 """Mesh, analysis and results adapters for the shared application workflow."""
 import json
+from collections.abc import Mapping
 import inspect
 import math
 from bisect import bisect_left
@@ -14,7 +15,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, Q
     QDialog, QDialogButtonBox)
 
 from ...application.workflow import ANALYSES, _solution_report
-from ...post.fields import available_fields
+from ...post.fields import BEAM_END_STRESSES, available_fields
 from ..result_export import request_field_export, request_report_export
 from ...presentation.visualization import VisualizationStyle
 from ...presentation.scene import RESULT_COLORMAPS
@@ -938,7 +939,20 @@ class ResultsTask(QWidget):
     def live_field_names(self):
         solution=self.app.solution
         fn=getattr(solution,"available_fields",None)
-        return tuple(fn() if callable(fn) else available_fields()) if solution is not None else ()
+        if solution is None:return ()
+        names=tuple(fn() if callable(fn) else available_fields())
+        # Beam end stresses are not promised by every solver: listed once a recovery already made
+        # is seen to carry them, that of the displayed shape or, before it has one, of another.
+        # Read once: a worker may release it meanwhile.
+        shape=self.app.current_shape();stress=getattr(shape,"_stress",None)
+        if stress is None:
+            recovered=((one,getattr(one,"_stress",None)) for one in getattr(solution,"shapes",None) or ())
+            shape,stress=next((pair for pair in recovered if pair[1] is not None),(None,None))
+        if stress is None:return names
+        beams=list(shape.built.mesh.beams);found=set()
+        for element_id in beams[::len(beams)//1000+1]:  # at most a thousand, from all over the model: this runs at every refresh
+            found.update(stress.element_stresses.get(element_id) or ())
+        return names+tuple(name for name in BEAM_END_STRESSES if name in found and name not in names)
 
     def _field_changed(self,*_):
         if self._syncing_controls:return
@@ -1054,13 +1068,17 @@ class ResultsTask(QWidget):
         self._sync_frame_interval(count)
         self.frame.setMaximum(max(0,count-1))
         self._set_frame_index(self.app.shape_index)
-        if solution is not None and not getattr(self,"_inspection_active",False):self.report.setPlainText(_solution_report(solution))
+        if solution is not None and not getattr(self,"_inspection_active",False):
+            warning=(getattr(solution,"info",None) or {}).get("mesh_warning")
+            self.report.setPlainText(_solution_report(solution)+(f"\nwarning: {warning}" if warning else ""))
         elif dataset is not None and not getattr(self,"_inspection_active",False):
             job=self.app.project.jobs.get(self.app.active_job_id)
             state="stale" if job is not None and self.app._job_is_stale(job) else "current"
-            summary=dataset.metadata("summary")
+            summary=dataset.metadata("summary");warning=None
+            if isinstance(summary,Mapping):  # an old result may have saved a plain text
+                summary=dict(summary);warning=summary.pop("mesh_warning",None)
             deformation="Deformation available" if "displacement" in dataset.field_keys else "Deformation unavailable (undeformed display)"
-            self.report.setPlainText(f"Retained result ({state})\n{len(dataset.frames)} frame(s)\n{deformation}\nStored solver summary:\n"+json.dumps(summary,indent=2,sort_keys=True)+"\nSelect a quantity to inspect its saved fields, histories or tables.")
+            self.report.setPlainText(f"Retained result ({state})\n{len(dataset.frames)} frame(s)\n{deformation}\nStored solver summary:\n"+json.dumps(summary,indent=2,sort_keys=True)+"\nSelect a quantity to inspect its saved fields, histories or tables."+(f"\nwarning: {warning}" if warning else ""))
         elif dataset is None and solution is None:
             self.report.clear();self.table.show_rows([],[]);self.plot.show_series([])
         self.refresh_details()
@@ -1107,6 +1125,7 @@ class ResultsTask(QWidget):
             self._submitted_text=submitted
         if solution is None or self.use_retained():
             summary=dataset.metadata("summary") if dataset is not None else {}
+            if not isinstance(summary,Mapping):summary={}
             status=summary.get("status")
             self.outcome.setText(f"Retained result · stored status: {status}" if status is not None else "Retained result · stored status unavailable" if dataset is not None else "Run an analysis to see its outcome.")
             self.outcome.setStyleSheet(f"color: {overlay('outcome')}")
@@ -1365,8 +1384,7 @@ class ResultsTask(QWidget):
         if solution is None and dataset is None:return self.field.currentText()
         if self.use_retained() and dataset is not None:choices=list(dataset.field_keys)
         else:
-            fn=getattr(solution,"available_fields",None)
-            choices=list(fn() if callable(fn) else available_fields())
+            choices=list(self.live_field_names())
         if choices and [self.field.itemText(i) for i in range(self.field.count())]!=choices:
             blocker=QSignalBlocker(self.field)
             current=self.field.currentText();self.field.clear();self.field.addItems(choices)

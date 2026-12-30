@@ -232,6 +232,8 @@ def solve_linear_static(
             ),
             **solver_options,
         )
+    if not inertia_relief and _is_solved(info):
+        info = {**info, **_coarse_mesh_info(progress, built, (built.load_case,), cancellation_token)}
     return LinearSolution(
         displacements=displacements, built=built, info=info,
         label="static (inertia relief)" if inertia_relief else "static"
@@ -366,6 +368,8 @@ def solve_linear_static_many(
             ),
             **solver_options,
         )
+    if not inertia_relief and _is_solved(info):
+        info = {**info, **_coarse_mesh_info(progress, built, solver_cases, cancellation_token)}
     shapes = []
     case_results = info.get("case_results", ()) if constraint_mode == "nullspace" or inertia_relief else ()
     if inertia_relief:
@@ -480,6 +484,43 @@ def _report_inertia_relief(progress: Progress, summaries: Sequence[Mapping[str, 
             f"{max(d['force_balance_error'] for d in diagnostics):.3e}; moment balance error "
             f"{max(d['moment_balance_error'] for d in diagnostics):.3e}; elastic backward error "
             f"{max(d['elastic_backward_error'] for d in diagnostics):.3e}")
+
+
+def _is_solved(info: Mapping[str, Any]) -> bool:
+    """Whether the solver did not say that it failed: a failed solve has no stresses to be warned about."""
+
+    told = (info.get("status"), (info.get("convergence_info") or {}).get("status"))
+    return not any(status is not None and str(status) not in ("ok", "converged", "success") for status in told)
+
+
+def _coarse_mesh_info(progress: Progress, built: BuiltModel, cases: Sequence[Any],
+                      cancellation_token: Optional["CancellationToken"] = None) -> Dict[str, Any]:
+    """The one warning of a finished solve about too few elements under pressure; changes no number."""
+
+    from anyfesolver.control import SolveCancelled, cancellation_safe_point
+
+    from ..post.mesh_check import coarse_mesh_warning
+
+    def safe_point() -> None:
+        cancellation_safe_point(cancellation_token, "static.mesh_check")
+
+    try:
+        text = coarse_mesh_warning(built, cases, safe_point)
+    except SolveCancelled:
+        raise
+    except Exception as exc:  # nor does a check that fails
+        text = f"the mesh could not be checked for local plate bending stress ({type(exc).__name__})"
+    safe_point()
+    if text is None:
+        return {}
+    try:
+        _report(progress, "warning: " + text)
+    except SolveCancelled:
+        raise
+    except Exception:  # a log that fails costs no finished solution; the result carries the warning too
+        pass
+    safe_point()  # the callback may have cancelled
+    return {"mesh_warning": text}
 
 
 def _report_nullspace_diagnostics(progress: Progress, cases: Sequence[Mapping[str, Any]]) -> None:
