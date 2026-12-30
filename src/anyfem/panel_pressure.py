@@ -106,22 +106,31 @@ def sources(case) -> tuple:
 
 
 def notes_to_send(case) -> tuple:
-    """The notes of a case for another process, with its result.  One that cannot be sent never stops the result: its panels are refused."""
-    from .result_transport import _probe
+    """The notes of a case for another process, each as ``(bytes, its surfaces)``: one that cannot be sent or read there never stops
+    the result, and only its own panels are refused."""
+    from .job_process import dumps
     made = []
     for source in sources(case):
+        surfaces = getattr(source, "surfaces", None)
         try:
-            _probe(source)
-        except Exception as error:          # as in _wet_notes: any record that ANYfem can solve with
-            source = _Lost(f"a pressure that cannot be evaluated again: {error}", getattr(source, "surfaces", None))
-        made.append(source)
+            made.append((dumps(source), surfaces))
+        except Exception as error:          # as in note_wet_pressures: any record that ANYfem can solve with
+            made.append((dumps(_Lost(f"a pressure that cannot be evaluated again: {error}", surfaces)), surfaces))
     return tuple(made)
 
 
 def notes_arrived(case, notes) -> None:
     """Put the notes back beside the case that came with them."""
-    if notes and case is not None:
-        _noted(case)[:] = notes
+    from .job_process import loads
+    if not notes or case is None:
+        return
+    made = []
+    for data, surfaces in notes:
+        try:
+            made.append(loads(data))
+        except Exception as error:
+            made.append(_Lost(f"a pressure that cannot be evaluated again: {error}", surfaces))
+    _noted(case)[:] = made
 
 
 def note_plate_pressure(target, elements, value) -> None:

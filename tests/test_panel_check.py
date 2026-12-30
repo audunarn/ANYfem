@@ -410,18 +410,31 @@ def test_one_row_of_elements_gives_the_same_after_the_worker_process(way):
     assert repr(run.results) == repr(direct)
 
 
-def test_a_note_that_cannot_be_sent_does_not_stop_the_result():
-    from anyfem.job_process import loads as read
+class _Unreadable:
+    """A field of a class of its own that can be sent, but not made again in the other process."""
+
+    def __getstate__(self):
+        return {"some": 1}
+
+    def __setstate__(self, state):
+        raise RuntimeError("cannot be made again")
+
+
+@pytest.mark.parametrize("way", ["whole", "encoded"])
+@pytest.mark.parametrize("field", [lambda *_: None, _Unreadable()], ids=["cannot be sent", "cannot be read"])
+def test_a_note_that_does_not_arrive_never_stops_the_result(field, way):
+    """Its panels are refused, and no others."""
+    from anyfem.job_process import dumps, loads as read
     from anyfem.model.attributes import WetPressure
     from anyfem.panel_pressure import _noted
     from anyfem.result_transport import decode_result
-    _project, _mesh, _found, number, solution = one_row_solved(LoadCase("field", wet_pressures=[WetPressure(expression="10000 + 5000*y")]))
+    _project, _mesh, _found, number, solution = one_row_solved(LoadCase("field", wet_pressures=[WetPressure(expression="10000 + 5000*y")]), LoadCase("none"))
     noted = _noted(solution.shapes[0].built.load_case)
     at = next(at for at, item in enumerate(noted) if hasattr(item, "field"))
-    noted[at] = replace(noted[at], field=lambda *_: None)
-    back = decode_result(read(payload_of(solution)))
+    noted[at] = replace(noted[at], field=field)
+    back = read(dumps(solution)) if way == "whole" else decode_result(read(payload_of(solution)))
     run = calculate(payload=payload_of(back), loads=load_choices(back), method=RP_C201)
-    assert "cannot be evaluated again" in run.results[number][0].reasons[0]
+    assert "cannot be evaluated again" in run.results[number][0].reasons[0] and run.results[number][1].use is not None
 
 
 def test_a_given_movement_without_a_load_is_checked():
