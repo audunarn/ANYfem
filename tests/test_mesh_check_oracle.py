@@ -17,6 +17,7 @@ from anyfem.post.mesh_check import MeshCheck
 DAMAGES = ("warped", "shifted", "tied", "duplicate", "point")
 # The measured limits, written out here: the elements needed, by the number of nodes.
 NEEDS = {3: 16, 4: 16, 6: 8, 8: 6}
+LEAST = {3: 4, 4: 4, 6: 4, 8: 2}  # along the longer of two spans
 
 
 class Deck:
@@ -76,7 +77,9 @@ class Deck:
             return None
         spans.sort()
         nearly = [count for width, count in spans if width <= (1.0 + 1e-6) * spans[0][0]]
-        return min(nearly), NEEDS[self.nodes]
+        count, need, least = max(nearly), NEEDS[self.nodes], LEAST[self.nodes]
+        other = min(count for _, count in spans)
+        return (other, least) if count >= need and other < least else (count, need)
 
     def damage(self, kind):
         rng, (nx, ny) = self.rng, self.shape

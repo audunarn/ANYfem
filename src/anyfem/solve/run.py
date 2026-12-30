@@ -232,7 +232,7 @@ def solve_linear_static(
             ),
             **solver_options,
         )
-    if not inertia_relief:
+    if not inertia_relief and _is_solved(info):
         info = {**info, **_coarse_mesh_info(progress, built, (built.load_case,), cancellation_token)}
     return LinearSolution(
         displacements=displacements, built=built, info=info,
@@ -368,7 +368,7 @@ def solve_linear_static_many(
             ),
             **solver_options,
         )
-    if not inertia_relief:
+    if not inertia_relief and _is_solved(info):
         info = {**info, **_coarse_mesh_info(progress, built, solver_cases, cancellation_token)}
     shapes = []
     case_results = info.get("case_results", ()) if constraint_mode == "nullspace" or inertia_relief else ()
@@ -484,6 +484,13 @@ def _report_inertia_relief(progress: Progress, summaries: Sequence[Mapping[str, 
             f"{max(d['force_balance_error'] for d in diagnostics):.3e}; moment balance error "
             f"{max(d['moment_balance_error'] for d in diagnostics):.3e}; elastic backward error "
             f"{max(d['elastic_backward_error'] for d in diagnostics):.3e}")
+
+
+def _is_solved(info: Mapping[str, Any]) -> bool:
+    """Whether the solver did not say that it failed: a failed solve has no stresses to be warned about."""
+
+    told = (info.get("status"), (info.get("convergence_info") or {}).get("status"))
+    return not any(status is not None and str(status) not in ("ok", "converged", "success") for status in told)
 
 
 def _coarse_mesh_info(progress: Progress, built: BuiltModel, cases: Sequence[Any],

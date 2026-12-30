@@ -4,9 +4,10 @@
 
 - Ordinary linear static solves, of one or several load cases, now warn when the mesh is too coarse for the local plate bending
   stress under pressure: fewer than 16 3-/4-node, 8 six-node or 6 eight-node elements between two supporting lines; two triangles
-  that form a quadrilateral count as one. There is one message per result, about the worst place, naming the load case where there
+  that form a quadrilateral count as one. Those are for the shorter span; the longer one needs four, or two eight-node ones. There is
+  one message per result, about the worst place, naming the load case where there
   are several. It is shown in the progress log, the Results panel and automation, and saved in the result. The mesh is looked at
-  after the solve: no result number changes, and nothing is blocked. The panel buckling check does not depend on it. A supporting
+  after the solve, with the loads as they are then: no result number changes, and nothing is blocked. The panel buckling check does not depend on it. A supporting
   line is a stiffener along the element sides, also with an element size of its own, or a place where at least three plates meet at
   an angle. The check says nothing about plating between other lines, such as supports, free edges or a fold between two plates, nor
   about elements at supports, connections, welds between separate meshes or built-in imperfections, on curved faces, warped or

@@ -1275,7 +1275,7 @@ def test_the_first_corner_of_a_cell_does_not_matter_between_equal_spans():
         nodes = mesh.quads[middle]
         mesh.quads[middle] = (*nodes[1:4], nodes[0], *nodes[5:8], nodes[4])
         answers.append(across_of(mesh, loaded=(middle,)))
-    assert answers == [{middle: (7, 8)}] * 4  # the way through the six-node elements is the coarser one
+    assert answers == [{}] * 4  # seven eight-node elements are enough one way
 
 
 def test_a_shallow_brace_between_two_decks_silences_only_where_it_stands():
@@ -1510,7 +1510,16 @@ def test_a_value_that_cannot_be_read_is_told_and_costs_nothing():
     good = SimpleNamespace(name="good", pressure_loads=dict.fromkeys(mesh.shells, 1.0))
     assert coarse_mesh_warning(bare(mesh), (bad,)) == (
         "the mesh could not be checked for local plate bending stress (Awkward)")
-    assert coarse_mesh_warning(bare(mesh), (bad, good)).startswith("load case good: The mesh is too coarse")
+    told = coarse_mesh_warning(bare(mesh), (bad, good))
+    assert told.startswith("load case good: The mesh is too coarse")
+    assert "Not all load cases were looked at: load case bad: the mesh could not be checked" in told
+
+    class Loads(dict):
+        def __bool__(self):
+            raise Awkward
+
+    told = coarse_mesh_warning(bare(mesh), (SimpleNamespace(name="odd", pressure_loads=Loads()), good))
+    assert told.startswith("load case good: The mesh is too coarse") and "load case odd: " in told
 
 
 def _two_decks(height=3.0):
@@ -1524,7 +1533,7 @@ def _two_decks(height=3.0):
     return lower
 
 
-@pytest.mark.parametrize("height", [3.0, 0.5])
+@pytest.mark.parametrize("height", [3.0, 0.5, 0.2])
 @pytest.mark.parametrize("normal", [(0, 0, 1), (1, -2, 0.5)])
 def test_a_beam_across_one_deck_does_not_silence_another(normal, height):
     mesh = _two_decks(height)
@@ -1619,15 +1628,20 @@ def _free_box():
     return project
 
 
-@pytest.mark.parametrize("columns, rows, few", [(16, 2, (2, 16)), (2, 16, (2, 16)), (16, 16, None), (4, 8, (4, 16))])
-def test_the_coarser_way_of_a_square_panel_decides(columns, rows, few):
-    mesh = plate(columns, rows, beams_at=(0, columns), rows_at=(0, rows))
+@pytest.mark.parametrize("longer", [1.0, 1.00001, 1.5, 3.0])
+@pytest.mark.parametrize("nodes, columns, rows, few", [
+    (4, 16, 2, (2, 4)), (4, 16, 3, (3, 4)), (4, 16, 4, None), (4, 16, 16, None), (4, 4, 2, (4, 16)),
+    (6, 8, 3, (3, 4)), (6, 8, 4, None), (8, 6, 1, (1, 2)), (8, 6, 2, None)])
+def test_the_longer_way_needs_a_few_elements_too(longer, nodes, columns, rows, few):
+    """Measured on clamped plates: with fewer, nearly all of the stress is lost."""
+
+    mesh = plate(columns, rows, nodes=nodes, beams_at=(0, columns), rows_at=(0, rows))
     for point in mesh.nodes.values():
-        point *= (1.0 / columns, 1.0 / rows, 1.0)
+        point *= (1.0 / columns, longer / rows, 1.0)
     assert set(across_of(mesh).values()) == (set() if few is None else {few})
 
 
-@pytest.mark.parametrize("bow, line", [(0.0, True), (0.2, True), (1.5, False)])
+@pytest.mark.parametrize("bow, line", [(0.0, True), (0.1, False), (1.5, False)])
 def test_a_brace_that_bows_over_one_side_is_no_line(bow, line):
     mesh = plate(4, 24, beams_at=(0, 4))
     before = across_of(mesh)
@@ -1694,3 +1708,68 @@ def test_crossing_beams_on_many_panels_stay_cheap():
         return best
 
     assert took(320) < 8.0 * took(80)  # 4 when it grows with the mesh, 16 with its square
+
+
+# ----------------------------------------------------------------------
+# Twenty-fifth review.
+
+
+@pytest.mark.parametrize("kind, told", [("distributing", True), ("rigid", False)])
+def test_a_connection_that_only_spreads_a_load_silences_nothing(kind, told):
+    from anyfem import solve_linear_static
+    from anyfem.model.connections import Connection
+
+    project = strip_project(0.0, bays=3)
+    middle = sorted(project.geometry.faces)[1]
+    project.load_case("pressed").add_pressure(project.face(middle), 1.0e3)
+    bar = sorted(project.beam_edges)[1]
+    project.supports[:] = project.supports[-2:] if kind == "rigid" else project.supports
+    project.add_connection(Connection(ref=project.edge(bar), kind=kind, name="load"))
+    assert ("mesh_warning" in solve_linear_static(project, target_size=0.3, load_case="pressed").info) == told
+
+
+def test_a_curved_neighbour_does_not_silence_a_flat_bay():
+    mesh = plate(8, 24, beams_at=(0, 4, 8))
+    flange = [key for key, nodes in mesh.shells.items() if min(mesh.nodes[n][0] for n in nodes) >= 4]
+    for point in mesh.nodes.values():
+        if point[0] > 4:
+            angle = (point[0] - 4) / 8
+            point[:] = 4 + 8 * np.sin(angle), point[1], 8 - 8 * np.cos(angle)
+    few = MeshCheck(mesh, (), flange).few
+    assert set(few) == set(mesh.shells) - set(flange) and set(few.values()) == {(4, 16)}
+
+
+def test_curved_shells_are_told_by_their_faces():
+    from anyfem.post.mesh_check import curved_shells
+    from anyfem.solve.build import build_fe_model
+
+    project = strip_project()
+    built = build_fe_model(project, project.generate_mesh(target_size=0.3))
+    assert curved_shells(built) == []
+    first, second = sorted(project.geometry.faces)
+    # A face that was taken out of the project after the build is not known any more: silent, as nothing is lost.
+    geometry = project.geometry
+    left = SimpleNamespace(faces={key: face for key, face in geometry.faces.items() if key != first}, edges=geometry.edges,
+                           vertices=geometry.vertices, evaluate_edge_many=geometry.evaluate_edge_many)
+    edited = SimpleNamespace(**{**vars(built), "project": SimpleNamespace(geometry=left)})
+    assert set(curved_shells(edited)) == {key for key, face in built.shell_faces.items() if face == first}
+    told = coarse_mesh_warning(edited, (built.load_case,))
+    assert "down to 2 elements" in told
+
+
+def test_a_failed_solve_is_not_warned_about():
+    from anyfem import solve_linear_static, solve_linear_static_many
+    from anyfem.model import Support
+
+    project = strip_project(held=False)
+    project.add_support(Support(name="guide", ref=project.edge(sorted(project.beam_edges)[1]), constraints={"ux": 0.0}))
+    told: list[str] = []
+    solution = solve_linear_static(project, target_size=0.3, constraint_mode="transformation", progress=told.append)
+    assert solution.info["convergence_info"]["status"] == "failed" and "mesh_warning" not in solution.info
+    try:
+        batch = solve_linear_static_many(project, target_size=0.3, load_cases=["default"], progress=told.append)
+    except Exception:  # refused outright
+        pass
+    else:
+        assert "mesh_warning" not in batch.info
+    assert not any(text.startswith("warning: The mesh") for text in told)
