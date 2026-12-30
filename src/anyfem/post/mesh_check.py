@@ -20,7 +20,7 @@ Supports and folds between two plates do not count as such lines.
 A walk is given up at the edge of the plating, a fold, a warped, strongly skewed or
 curved cell, a cell a beam crosses other than along its sides, an unpaired triangle, a
 cell with a quiet node (:func:`quiet_nodes`), and where the walking direction bends.
-The shorter of the two spans decides, and of two equally long spans the one with more of
+The shorter of the two spans decides, and of two equally long spans the one with less of
 the elements it needs; if a direction that was given up could be the shorter one, nothing
 is claimed.
 
@@ -28,9 +28,9 @@ A beam that does not follow the cell sides holds the plating only where it is fa
 to it; near one that lies along the plating nothing is said.
 
 Only the ordinary linear static solves of one or several load cases use this, after they
-are done, from the finished model and the element pressures of its load cases
-(:func:`coarse_mesh_warning`).  Streamed and prepared solves, inertia relief, buckling and
-nonlinear solves do not, and pressure that enters as nodal forces (wave-following and
+are done, from the finished model and the element pressures of its load cases as they are
+then (:func:`coarse_mesh_warning`).  Streamed and prepared solves, inertia relief, buckling,
+nonlinear solves and imported decks do not, and pressure that enters as nodal forces (wave-following and
 prescribed OrcaWave pressure) is not seen.
 """
 
@@ -55,6 +55,7 @@ _FASTENED = 4.0  # shell sides between two points where a beam along them is fas
 _EQUAL = 1.0 + 1e-6  # spans within this ratio count as equally long
 _LONGER = 1.02  # a direction given up is not the shorter one only when walked this much further
 
+_BOWED = 0.25  # of its length: a beam with its middle node further out does not follow a straight side
 _NO_PRESSURE = 1e-6  # Pa: what is left where pressures cancel up to rounding
 
 # How a walk goes on from one side of a cell, or how it ended.
@@ -162,14 +163,31 @@ def quiet_nodes(built: Any) -> set[int]:
     """The nodes beside which the check says nothing.
 
     Those of supports, connections and ties between shells, of faces that are not flat, and
-    those that an imperfection moved.  Supports are taken from the solved model.
+    those that an imperfection moved.  Supports are taken from the solved model; one that only
+    keeps the plating from moving in its own plane does not matter for its bending.
     """
 
     model, mesh, geometry = built.fe_model, built.mesh, built.project.geometry
-    quiet = set(chain.from_iterable(condition.node_ids for condition in model.boundary_conditions))
-    node_of = model.mesh.dof_manager.get_dof_info
-    quiet.update(node_of(dof)[0] for equation in model.constraint_equations  # as in a turned system
-                 for dof, _ in equation.terms)
+    quiet: set[int] = set()
+    held: dict[int, list[np.ndarray]] = {}  # node -> the directions it cannot move in, if it can turn
+    for condition in model.boundary_conditions:
+        ways = [np.eye(3)["xyz".index(name[1])] for name in condition.dof_constraints if name in ("ux", "uy", "uz")]
+        if len(ways) < len(condition.dof_constraints):
+            quiet.update(condition.node_ids)
+        else:
+            for key in condition.node_ids:
+                held.setdefault(key, []).extend(ways)
+    for equation in model.constraint_equations:  # as of a support in a turned system
+        terms = [(*model.mesh.dof_manager.get_dof_info(dof)[:2], factor) for dof, factor in equation.terms]
+        if len({key for key, _, _ in terms}) > 1 or any(local > 2 for _, local, _ in terms):
+            quiet.update(key for key, _, _ in terms)
+        else:
+            held.setdefault(terms[0][0], []).append(_unit(sum(factor * np.eye(3)[local] for _, local, factor in terms)))
+    if held:
+        for nodes in mesh.shells.values():
+            if not held.keys().isdisjoint(nodes):
+                normal = _normal(np.array([[mesh.nodes[nodes[i]] for i in ((0, 1, 2, 3) if len(nodes) in (4, 8) else (0, 1, 2, 2))]]))[0]
+                quiet.update(key for key in held.keys() & nodes if any(abs(way @ normal) > 1e-3 for way in held[key]))
     for connection in built.connections.values():
         quiet.update(connection.node_ids)
     if mesh.couplings:
@@ -185,10 +203,12 @@ def quiet_nodes(built: Any) -> set[int]:
         for element_id, face_id in built.shell_faces.items():
             if face_id in curved:
                 quiet.update(shells[element_id])
-    if built.project.imperfections:
-        solved = model.mesh.nodes
-        quiet.update(key for key, point in mesh.nodes.items()
-                     if np.abs(solved[key].coords() - point).max() > 1.0e-9)
+    # Whether an imperfection was built in is told by the nodes: the project may have been edited since.
+    keys, solved = list(mesh.nodes), model.mesh.nodes
+    if keys:
+        moved = np.array([(node.x, node.y, node.z) for node in map(solved.__getitem__, keys)])
+        moved -= np.concatenate([mesh.nodes[key] for key in keys]).reshape(-1, 3)
+        quiet.update(keys[at] for at in np.flatnonzero(np.abs(moved).max(axis=1) > 1.0e-9).tolist())
     return quiet
 
 
@@ -255,9 +275,8 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
     A beam runs along sides when both its ends, and every node of it that sits on a
     shell corner, follow shell sides.  Any other beam, a pillar for instance, holds the
     plating only where it is fastened: it crosses the shells there.
-    One that lies along the plating with both ends fastened to it crosses every shell of
-    that plating in the ball around the plate nodes it is fastened to; its way there is not
-    followed.
+    One that lies along a plate with both ends fastened crosses every shell in the plane of
+    that plate in the ball around the nodes it is fastened to; its way there is not followed.
     """
 
     size, beams = len(node_ids), list(mesh.beams.values())
@@ -302,7 +321,11 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
     # A straight beam does not follow a side that is curved in its plane.
     bent = _bent_sides(points, shell_nodes, kinds, corners)
     follows &= ~(_among(key, bent) & (lengths[beam] == 2))
-    runs = (sits[first] >= 0) & (sits[last] >= 0)
+    # Nor does one that bows away from the straight way between its ends.
+    middle = points[np.searchsorted(node_ids, along[np.where(lengths > 2, first + 1, first)])]
+    way = middle - ends[:, 0]
+    out = np.linalg.norm(way - np.einsum("ij,ij->i", way, direction)[:, None] * direction, axis=1)
+    runs = (sits[first] >= 0) & (sits[last] >= 0) & (out <= _BOWED * np.linalg.norm(ends[:, 1] - ends[:, 0], axis=1))
     runs[beam[~follows]] = False
     ends_only = np.zeros(len(beams), dtype=bool)
     keys = key[runs[beam]]
@@ -330,8 +353,7 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
         normal = _normal(points[corners[shared.row]])
         steep = np.abs(np.einsum("ij,ij->i", normal, direction[shared.col])) > _ACROSS
         # The most its end, or the middle node of a bowed one, rises from the plane its first end is over.
-        bow = points[np.searchsorted(node_ids, along[np.where(lengths > 2, first + 1, first)])]
-        rise = np.abs(np.einsum("ij,ikj->ik", normal, np.stack((ends[:, 1], bow), axis=1)[shared.col]
+        rise = np.abs(np.einsum("ij,ikj->ik", normal, np.stack((ends[:, 1], middle), axis=1)[shared.col]
                                 - ends[shared.col, :1])).max(axis=1)
         cell = points[corners[shared.row]]
         centre = cell.mean(axis=1)
@@ -340,12 +362,11 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
         lies = ~steep & (rise <= cell)
         crossed[shared.row] = True
 
-        along_plating = ~(runs | ends_only) & held_at[first] & held_at[last]
-        along_plating[shared.col[~lies]] = False
+        lies &= (~(runs | ends_only) & held_at[first] & held_at[last])[shared.col]
         middle = ends.mean(axis=1)
         reach = np.zeros(len(beams))
         np.maximum.at(reach, owner[position], np.linalg.norm(points[node] - middle[owner[position]], axis=1))
-        at = np.flatnonzero((along_plating & (reach > 0.0))[shared.col])
+        at = np.flatnonzero(lies & (reach[shared.col] > 0.0))
         crossed |= _within(points[corners], middle, reach, shared.col[at], normal[at], centre[at])
     return np.sort(keys), crossed
 
@@ -460,8 +481,8 @@ def _beside(mesh, which, beams, node_ids, points, corners, shell_nodes, kinds, d
 def _within(cells, middle, reach, beam, normal, foot) -> np.ndarray:
     """The cells that may come within ``reach`` of the ``middle`` of a beam: a few too many, never too few.
 
-    Only cells in a plane the beam stands on, given by the ``normal`` and centre of the cells at
-    its ends: not those of another deck, or of a wall.
+    Only cells in a plane the beam lies along, given by the ``normal`` and centre of cells at its
+    ends: not those of another deck, or of a wall.
     """
 
     from scipy.spatial import cKDTree
@@ -481,7 +502,9 @@ def _within(cells, middle, reach, beam, normal, foot) -> np.ndarray:
         return some[found]
 
     some = near(np.arange(len(cells)), np.unique(beam))
-    facing = _normal(cells[some])
+    if not len(some):
+        return within
+    facing, tree = _normal(cells[some]), cKDTree(centre[some])
     # The planes, by their normal with one sign and their distance from the origin.
     largest = np.take_along_axis(normal, np.abs(np.round(normal, 6)).argmax(axis=1)[:, None], axis=1)
     normal = normal * np.where(largest < 0.0, -1.0, 1.0)
@@ -491,8 +514,15 @@ def _within(cells, middle, reach, beam, normal, foot) -> np.ndarray:
     plane = plane.ravel()
     order = np.argsort(plane, kind="stable")
     for one, group in zip(first.tolist(), np.split(beam[order], np.cumsum(np.bincount(plane))[:-1])):
-        flush = (np.abs(facing @ normal[one]) >= _ACROSS) & (np.abs(centre[some] @ normal[one] - away[one]) <= radius[some])
-        within[near(some[flush], np.unique(group))] = True
+        group = np.unique(group)
+        # Only the cells about these beams: many panels, each with its own plane, stay cheap.
+        around, most = middle[group].mean(axis=0), reach[group].max()
+        far = np.linalg.norm(middle[group] - around, axis=1).max() + most + radius[some].max()
+        at = np.array(tree.query_ball_point(around, far * (1.0 + 1e-9)), dtype=np.int64)
+        off = np.abs(centre[some[at]] @ normal[one] - away[one])
+        # A plate may be slightly bent on the way, but another deck may be close.
+        flush = (np.abs(facing[at] @ normal[one]) >= _ACROSS) & (off <= 0.1 * radius[some[at]] + 0.02 * most)
+        within[near(some[at[flush]], group)] = True
     return within
 
 
@@ -690,8 +720,8 @@ def _strips(points, cells, need, odd, under):
     rank = np.where(usable, width, np.inf)
     equal = usable.all(axis=1) & (width.max(axis=1) <= _EQUAL * width.min(axis=1))
     share = across / np.maximum(needed, 1)
-    finer = np.where(share[:, 0] == share[:, 1], across[:, 1] > across[:, 0], share[:, 1] > share[:, 0])
-    pick = np.where(equal, finer, np.argmin(rank, axis=1))
+    coarser = np.where(share[:, 0] == share[:, 1], across[:, 1] < across[:, 0], share[:, 1] < share[:, 0])
+    pick = np.where(equal, coarser, np.argmin(rank, axis=1))
     rows = np.arange(number)
     decides = usable[rows, pick] & clean
     return np.where(decides, across[rows, pick], 0), needed[rows, pick]

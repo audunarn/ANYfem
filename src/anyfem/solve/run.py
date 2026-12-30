@@ -490,7 +490,7 @@ def _coarse_mesh_info(progress: Progress, built: BuiltModel, cases: Sequence[Any
                       cancellation_token: Optional["CancellationToken"] = None) -> Dict[str, Any]:
     """The one warning of a finished solve about too few elements under pressure; changes no number."""
 
-    from anyfesolver.control import cancellation_safe_point
+    from anyfesolver.control import SolveCancelled, cancellation_safe_point
 
     from ..post.mesh_check import coarse_mesh_warning
 
@@ -501,7 +501,12 @@ def _coarse_mesh_info(progress: Progress, built: BuiltModel, cases: Sequence[Any
     safe_point()
     if text is None:
         return {}
-    _report(progress, "warning: " + text)
+    try:
+        _report(progress, "warning: " + text)
+    except SolveCancelled:
+        raise
+    except Exception:  # a log that fails costs no finished solution; the result carries the warning too
+        pass
     safe_point()  # the callback may have cancelled
     return {"mesh_warning": text}
 

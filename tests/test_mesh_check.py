@@ -69,9 +69,10 @@ def across_of(mesh, quiet=(), loaded=None):
 def bare(mesh, **more):
     """A built model of a hand-made mesh: flat plating without supports."""
 
+    solved = {key: SimpleNamespace(**dict(zip("xyz", point))) for key, point in mesh.nodes.items()}
     known = dict(mesh=mesh, shell_faces={}, connections={},
                  fe_model=SimpleNamespace(boundary_conditions=[], constraint_equations=[],
-                                          mesh=SimpleNamespace(dof_manager=SimpleNamespace(get_dof_info=None))),
+                                          mesh=SimpleNamespace(nodes=solved)),
                  project=SimpleNamespace(geometry=None, imperfections=[]))
     return SimpleNamespace(**{**known, **more})
 
@@ -957,8 +958,7 @@ def test_a_plate_welded_inside_the_elements_is_no_plain_bay():
 
     project = strip_project(held=False)
     mesh = project.generate_mesh(target_size=0.3)
-    built = build_fe_model(project, mesh, require_supports=False)
-    assert quiet_nodes(built) == set()
+    assert quiet_nodes(build_fe_model(project, mesh, require_supports=False)) == set()
     key = next(k for k, nodes in mesh.shells.items() if {round(float(mesh.nodes[n][0]), 6) for n in nodes} == {0.0, 0.3})
     corners = mesh.shells[key]
     foot, top, other = (max(mesh.nodes) + i for i in (1, 2, 3))
@@ -967,12 +967,12 @@ def test_a_plate_welded_inside_the_elements_is_no_plain_bay():
         mesh.nodes[node] = centre + step
     mesh.tris[max(mesh.shells) + 1] = (foot, top, other)
     mesh.couplings[90000] = Coupling(foot, corners, (0.25,) * 4, (0.0, 0.0, 0.0))
-    quiet = quiet_nodes(built)
+    quiet = quiet_nodes(bare(mesh))
     assert quiet == {foot, *corners}
     assert key in across_of(mesh) and key not in across_of(mesh, quiet)
     # Only the nodes that carry it: at the middle of a side the two others have no weight.
     mesh.couplings[90000] = Coupling(foot, corners, (0.5, 0.0, 0.0, 0.5), (0.0, 0.0, 0.0))
-    assert quiet_nodes(built) == {foot, corners[0], corners[3]}
+    assert quiet_nodes(bare(mesh)) == {foot, corners[0], corners[3]}
     # An offset stiffener is tied too, and stays a line.
     stiffened = plate(2, 9, beams_at=(0, 2), offset=True)
     assert stiffened.couplings and quiet_nodes(bare(stiffened)) == set()
@@ -1275,7 +1275,7 @@ def test_the_first_corner_of_a_cell_does_not_matter_between_equal_spans():
         nodes = mesh.quads[middle]
         mesh.quads[middle] = (*nodes[1:4], nodes[0], *nodes[5:8], nodes[4])
         answers.append(across_of(mesh, loaded=(middle,)))
-    assert answers == [{}] * 4  # seven eight-node elements are enough one way
+    assert answers == [{middle: (7, 8)}] * 4  # the way through the six-node elements is the coarser one
 
 
 def test_a_shallow_brace_between_two_decks_silences_only_where_it_stands():
@@ -1480,7 +1480,7 @@ def test_the_solve_is_done_before_the_mesh_is_looked_at(monkeypatch):
         assert order.count("look") == 1 and order[-1] == "look" and "solved" in order
 
 
-def test_streamed_and_prepared_solves_and_inertia_relief_are_not_checked(monkeypatch):
+def test_streamed_and_prepared_solves_are_not_checked(monkeypatch):
     from anyfem import solve_linear_static
     from anyfem.post import mesh_check
     from anyfem.solve import iter_linear_static_batches, prepare_linear_static_evaluator, run
@@ -1524,9 +1524,10 @@ def _two_decks(height=3.0):
     return lower
 
 
+@pytest.mark.parametrize("height", [3.0, 0.5])
 @pytest.mark.parametrize("normal", [(0, 0, 1), (1, -2, 0.5)])
-def test_a_beam_across_one_deck_does_not_silence_another(normal):
-    mesh = _two_decks()
+def test_a_beam_across_one_deck_does_not_silence_another(normal, height):
+    mesh = _two_decks(height)
     axis = np.array(normal) / np.linalg.norm(normal)
     first = np.linalg.svd(axis[None])[2][1]
     turn = np.column_stack((first, np.cross(axis, first), axis))
@@ -1541,7 +1542,8 @@ def test_a_beam_across_one_deck_does_not_silence_another(normal):
     assert {1000 + 1 + i + 16 * (i + 3) for i in range(1, 13)} <= silenced  # all it passes over
 
 
-def test_a_beam_over_two_bays_with_a_bulkhead_between_silences_both():
+@pytest.mark.parametrize("ends", [(2, 10), (4, 8)])  # clear of the walls, and on them
+def test_a_beam_across_a_deck_with_bulkheads_silences_the_bay_between(ends):
     """The way of a crossing beam is not followed: a wall under it does not hide the bay in the middle."""
 
     mesh = plate(12, 24, beams_at=(0, 12))
@@ -1554,7 +1556,7 @@ def test_a_beam_over_two_bays_with_a_bulkhead_between_silences_both():
             mesh.quads[7000 + 100 * side + j] = (low, low + 13, top(j + 1, side), top(j, side))
     whole = across_of(mesh)
     assert set(range(1, 289)) <= set(whole)
-    mesh.beams[90000] = (1 + 2 + 13 * 6, 1 + 10 + 13 * 14)
+    mesh.beams[90000] = tuple(1 + i + 13 * (i + 4) for i in ends)
     middle = {1 + i + 12 * (i + 4) for i in range(4, 8)}
     assert not middle & set(across_of(mesh))
 
@@ -1570,3 +1572,125 @@ def test_a_bowed_brace_stands_on_the_plating_only_with_its_feet(rise, lies):
     silenced = set(whole) - set(across_of(mesh))
     assert {key for key, nodes in mesh.quads.items() if set(feet) & set(nodes)} <= silenced
     assert {1 + i + 12 * i for i in (4, 5, 6)} <= silenced if lies else not {1 + i + 12 * i for i in (4, 5, 6)} & silenced
+
+
+# ----------------------------------------------------------------------
+# Twenty-fourth review.
+
+
+def test_a_log_that_fails_costs_no_solution():
+    from anyfem import solve_linear_static, solve_linear_static_many
+
+    def log(text):
+        if text.startswith("warning:"):
+            raise OSError("the log is full")
+
+    for solve in (solve_linear_static, solve_linear_static_many):
+        solution = solve(strip_project(), target_size=0.3, progress=log)
+        assert "down to 2 elements" in solution.info["mesh_warning"]
+
+
+def test_inertia_relief_is_not_checked(monkeypatch):
+    from anyfem.post import mesh_check
+    from anyfem.solve import run
+
+    looked = []
+    monkeypatch.setattr(mesh_check, "coarse_mesh_warning", lambda *args: looked.append(1))
+    monkeypatch.setattr(run, "_report_inertia_relief", lambda *args: None)
+    project = _free_box()
+    for solve, named in ((run.solve_linear_static, {}), (run.solve_linear_static_many, {"load_cases": ["default"]})):
+        assert "mesh_warning" not in solve(project, target_size=0.5, inertia_relief=True, **named).info
+    assert not looked
+
+
+def _free_box():
+    """A closed steel box without supports, pressed on one side."""
+
+    from anyfem import Project, steel
+
+    project = Project(name="box")
+    project.add_material(steel("S355", 0.01))
+    project.add_plate_section("plate", thickness=0.01, material="S355")
+    geometry = project.geometry
+    points = [geometry.add_point(float(x), float(y), float(z)) for z in (0, 1) for y in (0, 1) for x in (0, 1)]
+    for corners in ((0, 1, 3, 2), (4, 5, 7, 6), (0, 1, 5, 4), (2, 3, 7, 6), (0, 2, 6, 4), (1, 3, 7, 5)):
+        project.assign_plate(geometry.add_plate([points[i] for i in corners]), "plate")
+    project.load_case().add_pressure(project.face(sorted(geometry.faces)[1]), 1.0e3)
+    return project
+
+
+@pytest.mark.parametrize("columns, rows, few", [(16, 2, (2, 16)), (2, 16, (2, 16)), (16, 16, None), (4, 8, (4, 16))])
+def test_the_coarser_way_of_a_square_panel_decides(columns, rows, few):
+    mesh = plate(columns, rows, beams_at=(0, columns), rows_at=(0, rows))
+    for point in mesh.nodes.values():
+        point *= (1.0 / columns, 1.0 / rows, 1.0)
+    assert set(across_of(mesh).values()) == (set() if few is None else {few})
+
+
+@pytest.mark.parametrize("bow, line", [(0.0, True), (0.2, True), (1.5, False)])
+def test_a_brace_that_bows_over_one_side_is_no_line(bow, line):
+    mesh = plate(4, 24, beams_at=(0, 4))
+    before = across_of(mesh)
+    for row in range(24):  # over the middle of the bay, each at the two corners of one side
+        mesh.nodes[90000 + row] = np.array([2.0, row + 0.5, bow])
+        mesh.beams[90000 + row] = (3 + 5 * row, 90000 + row, 3 + 5 * (row + 1))
+    found = across_of(mesh)
+    assert set(before.values()) == {(4, 16)} and set(found.values()) == ({(2, 16)} if line else set())
+
+
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("held, told", [("ux", True), ("uy", True), ("uz", False), ("ry", False)])
+def test_a_support_in_the_plane_of_the_plating_silences_nothing(turned, held, told):
+    from anyfem import solve_linear_static
+    from anyfem.model import CoordinateSystem, Support
+
+    project = strip_project()
+    middle = sorted(project.beam_edges)[1]
+    system = "global"
+    if turned:  # about the normal of the deck
+        system = project.add_coordinate_system(CoordinateSystem(
+            name="turned", axis=(0.0, 0.0, 1.0), reference=(0.8, 0.6, 0.0))).id
+    project.add_support(Support(name="guide", ref=project.edge(middle), constraints={held: 0.0},
+                                coordinate_system_id=system))
+    assert ("mesh_warning" in solve_linear_static(project, target_size=0.3).info) == told
+
+
+def test_a_dent_that_was_built_in_is_known_after_the_project_was_edited():
+    from anyfem import solve_linear_static
+    from anyfem.model.imperfections import plate_mode
+    from anyfem.solve.build import build_fe_model
+
+    project = strip_project(0.0)
+    first = sorted(project.geometry.faces)[0]
+    project.load_case("dented").add_pressure(project.face(first), 1.0e3)
+    project.add_imperfection(plate_mode(project.face(first), amplitude=0.024, waves=(1, 2)))
+    built = build_fe_model(project, project.generate_mesh(target_size=0.3), load_case="dented")
+    assert "mesh_warning" not in solve_linear_static(built=built).info
+    project.imperfections.clear()
+    assert "mesh_warning" not in solve_linear_static(built=built).info
+
+
+def test_crossing_beams_on_many_panels_stay_cheap():
+    """Panels in as many planes, each with a diagonal: twice as many take about twice as long."""
+
+    def took(panels):
+        mesh = Mesh()
+        for panel in range(panels):
+            turn = 0.01 * panel
+            for j in range(13):
+                for i in range(13):
+                    mesh.nodes[1 + i + 13 * j + 200 * panel] = np.array(
+                        [i * np.cos(turn), i * np.sin(turn) + 30.0 * panel, float(j)])
+            for j in range(12):
+                for i in range(12):
+                    a = 1 + i + 13 * j + 200 * panel
+                    mesh.quads[1 + i + 12 * j + 200 * panel] = (a, a + 1, a + 14, a + 13)
+            mesh.beams[10 ** 6 + panel] = (1 + 200 * panel + 14, 1 + 200 * panel + 14 * 11)
+        best = np.inf
+        for _ in range(3):
+            start = time.perf_counter()
+            MeshCheck(mesh)
+            best = min(best, time.perf_counter() - start)
+        return best
+
+    assert took(320) < 8.0 * took(80)  # 4 when it grows with the mesh, 16 with its square

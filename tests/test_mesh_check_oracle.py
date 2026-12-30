@@ -76,7 +76,7 @@ class Deck:
             return None
         spans.sort()
         nearly = [count for width, count in spans if width <= (1.0 + 1e-6) * spans[0][0]]
-        return max(nearly), NEEDS[self.nodes]
+        return min(nearly), NEEDS[self.nodes]
 
     def damage(self, kind):
         rng, (nx, ny) = self.rng, self.shape

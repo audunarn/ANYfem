@@ -11,7 +11,8 @@
   an angle. The check says nothing about plating between other lines, such as supports, free edges or a fold between two plates, nor
   about elements at supports, connections, welds between separate meshes or built-in imperfections, on curved faces, warped or
   strongly distorted ones, unpaired triangles, or near a beam that lies across the elements. Wave-following and prescribed OrcaWave
-  pressure is not seen, and streamed and prepared solves, inertia relief, buckling and nonlinear solves are not checked.
+  pressure is not seen, and streamed and prepared solves, inertia relief, buckling, nonlinear solves and imported decks are not
+  checked.
 - Intersections view: which lines are dashed and which points are crosses now comes from ANYgeometry, which marks what it calculated for display
   only, instead of from the names of the plates concerned. An exact line stays solid if its two plates are refused for another place. No model is
   known where the drawing changes with the pinned ANYgeometry. With an older one, which does not mark them, every line and point that can be
