@@ -1962,3 +1962,37 @@ def test_a_cancellation_is_never_told_as_a_failed_check():
 
     with pytest.raises(SolveCancelled):
         coarse_mesh_warning(bare(mesh), (SimpleNamespace(name="a", pressure_loads=dict.fromkeys(mesh.shells, 1.0)),), safe_point)
+
+
+# ----------------------------------------------------------------------
+# Twenty-eighth review.
+
+
+@pytest.mark.parametrize("rows", [48, 49, 120, 200])
+def test_more_elements_along_the_longer_span_do_not_hide_the_shorter_one(rows):
+    mesh = plate(8, rows, beams_at=(0, 8), rows_at=(0, rows))
+    for point in mesh.nodes.values():
+        point *= (1.0, 12.0 / rows, 1.0)
+    found = across_of(mesh)
+    assert set(found.values()) == {(8, 16)}
+    # Beyond the cells that are walked, those towards the ends of a very long row stay silent.
+    assert len(found) == len(mesh.shells) if rows <= 120 else len(found) > 0.9 * len(mesh.shells)
+
+
+def test_many_beams_over_each_other_on_one_plate_stay_cheap():
+    """A shallow bowl of many facets, with beams across the elements that each have their own plane."""
+
+    def took(size):
+        mesh = plate(size, size, height=lambda x, y: 1e-4 * ((x - size / 2) ** 2 + (y - size / 2) ** 2))
+        key = lambda i, j: 1 + i + j * (size + 1)
+        for number, i in enumerate(range(0, size - 1, 2)):
+            for j in range(0, size // 4):
+                mesh.beams[10 ** 6 + 1000 * number + j] = (key(i, j), key(size - i, size - j))
+        best = np.inf
+        for _ in range(2):
+            start = time.perf_counter()
+            MeshCheck(mesh)
+            best = min(best, time.perf_counter() - start)
+        return best
+
+    assert took(80) < 32.0 * took(20)  # 16 when it grows with the mesh, 256 with its square

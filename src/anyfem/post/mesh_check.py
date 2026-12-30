@@ -52,7 +52,8 @@ NEEDED = {3: 16, 4: 16, 6: 8, 8: 6}
 # The same along the longer of two spans, by the number that is needed across the shorter one.
 LEAST = {16: 4, 8: 4, 6: 2}
 
-_STEPS = 16  # cells walked from the start cell, each way
+_STEPS = 128  # cells walked from the start cell, each way: enough to tell which span is the shorter one
+_LOOKS = 20  # cells looked at for the beams across a plate, per cell of it
 _PLAIN = 0.1  # degrees: the two sides of an edge, or the two halves of a cell, are in one plane
 _BEND = 10.0  # degrees in the plane: a walk may bend no more
 _JUNCTION = 30.0  # degrees between two of the planes that meet at a junction
@@ -181,7 +182,8 @@ def coarse_mesh_warning(built: Any, cases: Iterable[Any], safe_point: Callable[[
             continue
         if check is None:
             try:
-                check = MeshCheck(built.mesh, quiet_nodes(built), silent_shells(built), safe_point)
+                held = _held(built)
+                check = MeshCheck(built.mesh, quiet_nodes(built, held), silent_shells(built, held), safe_point)
             except SolveCancelled:
                 raise
             except Exception as exc:  # it would fail again for every case
@@ -202,7 +204,7 @@ def coarse_mesh_warning(built: Any, cases: Iterable[Any], safe_point: Callable[[
     return worst[1] + (f" Not all load cases were looked at: {unread[0]}." if unread else "")
 
 
-def quiet_nodes(built: Any) -> set[int]:
+def quiet_nodes(built: Any, held: Any = None) -> set[int]:
     """The nodes beside which the check says nothing.
 
     Those of ties between shells and between the nodes of supports, and those that an
@@ -210,7 +212,7 @@ def quiet_nodes(built: Any) -> set[int]:
     """
 
     model, mesh = built.fe_model, built.mesh
-    quiet = _held(built)[0]
+    quiet = set((held or _held(built))[0])
     if mesh.couplings:
         # Welds of a plate edge inside other elements; a tied beam is the check's own business.
         shell_nodes = set(chain.from_iterable(mesh.shells.values()))
@@ -255,7 +257,7 @@ def _held(built: Any) -> tuple[set[int], dict[int, list[tuple[bool, np.ndarray]]
     return quiet, held
 
 
-def silent_shells(built: Any) -> list[int]:
+def silent_shells(built: Any, held: Any = None) -> list[int]:
     """The shells on which the check says nothing: of faces that are not flat or that the project
     no longer has, and those that a support or a rigid connection holds at a node, square to
     their plane or from turning out of it.
@@ -265,7 +267,7 @@ def silent_shells(built: Any) -> list[int]:
     connection that only spreads a load.
     """
 
-    mesh, held = built.mesh, _held(built)[1]
+    mesh, held = built.mesh, (held or _held(built))[1]
     out = _curved_shells(built)
     for element_id, nodes in mesh.shells.items() if held else ():
         if not held.keys().isdisjoint(nodes):
@@ -316,6 +318,8 @@ def _is_flat(geometry: Any, face_id: int) -> bool:
                                                                   + np.outer(np.sin(angle), curve.v_vector)))
                 else:
                     parts.extend(span[:, :3] / span[:, 3:] for span in edge_spans(geometry, oriented.edge))
+        except SolveCancelled:
+            raise
         except Exception:  # a curve without control points
             return False
         points = np.vstack(parts)
@@ -439,7 +443,6 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds, safe_point)
         rise = np.abs(np.einsum("ij,ikj->ik", normal, np.stack((ends[:, 1], middle), axis=1)[shared.col]
                                 - ends[shared.col, :1])).max(axis=1)
         cell = points[corners[shared.row]]
-        centre = cell.mean(axis=1)
         cell = np.linalg.norm(np.roll(cell, -1, axis=1) - cell, axis=2).max(axis=1)  # its longest side
         # A brace that leaves the plating by more than a cell only stands on it.
         lies = ~steep & (rise <= cell)
@@ -634,21 +637,27 @@ def _within(cells, patch, middle, reach, beam, foot, safe_point) -> np.ndarray:
                                 return_index=True, return_inverse=True)
     plane = plane.ravel()
     order = np.argsort(plane, kind="stable")
-    pool, own, tree, widest, facing = -1, some[:0], None, 0.0, None
+    pool, own, tree, widest, facing, looks = -1, some[:0], None, 0.0, None, 0
     for one, group in zip(first.tolist(), np.split(beam[order], np.cumsum(np.bincount(plane))[:-1])):
         safe_point()
         if home[one] != pool:  # the planes come sorted by patch
             pool = home[one]
             own = some[np.searchsorted(patch[some], pool):np.searchsorted(patch[some], pool, side="right")]
+            looks = _LOOKS * len(own)
             if len(own):
                 facing, tree, widest = _normal(cells[own]), cKDTree(centre[own]), radius[own].max()
         if not len(own):
+            continue
+        if looks < 0:  # very many beams over each other: every cell within their reach, whatever its plane
+            within[near(own, np.unique(beam[home == pool]))] = True
+            own = own[:0]
             continue
         group = np.unique(group)
         # Only the cells about these beams: many panels, each with its own plane, stay cheap.
         around, most = middle[group].mean(axis=0), reach[group].max()
         far = np.linalg.norm(middle[group] - around, axis=1).max() + most + widest
         at = np.array(tree.query_ball_point(around, far * (1.0 + 1e-9)), dtype=np.int64)
+        looks -= len(at)
         off = np.abs(centre[own[at]] @ normal[one] - away[one])
         # Folds that count as flat may add up on the way.
         flush = (np.abs(facing[at] @ normal[one]) >= _ACROSS) & (off <= 0.1 * radius[own[at]] + 2.0 * np.radians(_PLAIN) * most)

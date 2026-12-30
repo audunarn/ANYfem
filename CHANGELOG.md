@@ -6,7 +6,7 @@
   the local plate bending stress under pressure. The shorter span between two supporting lines needs 16 3-/4-node, 8 six-node or 6
   eight-node elements, the longer one four, or two eight-node ones; two triangles that form a quadrilateral count as one. There is one
   message per result, about the worst place, naming the load case where there are several. It is shown in the progress log, the Results
-  panel and automation, and saved in the result. The mesh is looked at after the solve, with the loads as they are then: no result number
+  panel and, for a single load case, automation, and saved in the result. The mesh is looked at after the solve, with the loads as they are then: no result number
   changes, and nothing is blocked. The panel buckling check does not depend on it. A supporting line is a stiffener along the element sides,
   also with an element size of its own, or a place where at least three plates meet, two of them at an angle of 30 degrees or more. The
   check says nothing about plating between other lines, such as supports (also a single panel clamped at its edges), free edges or a fold
