@@ -53,6 +53,8 @@ The optional `pardiso` extra installs pypardiso (BSD-3-Clause) separately; pypar
 
 The optional fatigue workflow uses ANYfatigue (MPL-2.0), installed separately.
 
+The optional buckling check of plate panels uses ANYbuckling (GPL-3.0-or-later), installed separately.
+
 ## Bundled free-threaded runtime (thread route, Windows x64)
 
 The optional thread route runs plan computation in a child process on a bundled free-threaded CPython. The runtime folder
