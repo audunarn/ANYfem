@@ -3,8 +3,8 @@
 ## Unreleased
 
 - The pinned ANYgeometry is ee08f4c8. **Faster, same results:** after a small change of a model with curved plates cut from one cylinder, cone or
-  extruded wall, the intersections of neighbouring plates are no longer calculated again, and the panels along a curved girder are found
-  without measuring every arc of it. On the leg example, with 240 plates, the background calculation after a new beam takes 3 s instead of 63 s.
+  extruded wall, the intersections of neighbouring plates are no longer calculated again, except of rectangular plates of one cylinder that meet
+  along a side and are on no common sheet. The panels along a curved girder are found without measuring every arc of it. On the leg example, with 240 plates, the background calculation after a new beam takes 3 s instead of 63 s.
   The first calculation there still takes over a minute. **Changed results** from the same ANYgeometry update: a cylinder or cone plate whose outline goes past its stored surface, as in SAT imports, now gets the crossings
   that were missed without a message, or is refused by name; a beam on a flat plate that goes on past its stored axes gets the right place on that plate. Several
   separate flat plates can now be cut against one NURBS shell, and plates against a NURBS shell are calculated faster.

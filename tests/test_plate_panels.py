@@ -1242,6 +1242,21 @@ def test_a_ring_girder_is_measured_only_near_each_panel(monkeypatch):
         assert found == [edge for edge in beams.edges[member] if any(distance(beams, edge, at) <= tolerance for at in places)]
 
 
+@pytest.mark.parametrize("start, sweep, at, tolerance, off", [
+    (1e13, 6., .8343098958333334, 1e-8, 0.),            # the curve itself is 1.1e-6 outside its box
+    (0., np.pi / 2, 1., 0., 1e-170)])                   # a distance that is rounded to zero
+def test_the_rounding_of_a_curve_does_not_change_its_edges(start, sweep, at, tolerance, off):
+    project = Project("arc")
+    curve = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), start, sweep)
+    first, last = (project.geometry.add_point(*curve.evaluate(end)) for end in (0., 1.))
+    arc = project.geometry.add_curve(first, last, curve)
+    beams = _Beams(project, project.geometry)
+    place = tuple(curve.evaluate(at) + [0, 0, off])
+    assert beams._distance(arc, place) <= tolerance
+    beams.edges[1] = [arc, project.geometry.add_line(last, project.geometry.add_point(9, 9, 9))]
+    assert beams.along(1, (place,) * 3, tolerance) == [arc]
+
+
 def test_the_box_of_a_curve_decides_nothing_near_the_tolerance():
     random, tolerance, near = np.random.default_rng(1), 1e-6, 0
     for size in (1., 1e3, 1e6):

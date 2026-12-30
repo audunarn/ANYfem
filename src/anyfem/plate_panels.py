@@ -139,11 +139,14 @@ class _Beams:
         """Whether the point is within the tolerance of the edge.  A curve whose box is farther away is not measured."""
         if edge not in self._curves:
             box = getattr(self._project.geometry.edges[edge].curve, "bounds", None)     # exact curves; rounded outwards
-            self._curves[edge] = None if box is None else tuple(tuple(map(float, corner)) for corner in box())
-        box = self._curves[edge]
-        # Twice the tolerance, so that the rounding of the two distances cannot matter.
-        if box is not None and math.hypot(*(max(low - at, at - high, 0.) for low, high, at in zip(*box, point))) > 2 * tolerance:
-            return False
+            if box is not None:             # one hundredth wider, for the rounding of the curve itself
+                low, high = (tuple(map(float, corner)) for corner in box())
+                box = low, high, .01 * math.dist(low, high)
+            self._curves[edge] = box
+        if self._curves[edge] is not None:
+            low, high, spare = self._curves[edge]
+            if math.hypot(*(max(a - at, at - b, 0.) for a, b, at in zip(low, high, point))) > 2 * tolerance + spare:
+                return False
         return self._distance(edge, point) <= tolerance
 
     def _distance(self, edge, point):
