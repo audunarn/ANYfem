@@ -346,24 +346,14 @@ def test_the_share_of_a_side_has_a_new_formula_at_each_of_its_nodes(places):
         assert expected == pytest.approx(np.array([17, 14, 1]) / 192, abs=1e-8)
 
 
-def with_triangles(strips, number):
-    """Each element of this panel as two triangles."""
-    mesh, parts = strips.mesh, {}
-    for new, element in enumerate(strips.found.elements[number], max(mesh.quads) + 1000):
-        one, two, three, four = mesh.quads.pop(element)
-        mesh.tris[element], mesh.tris[new], parts[element] = (one, two, three), (one, three, four), new
-    all_of = lambda names: [name for element in names for name in ((element, parts[element]) if element in parts else (element,))]
-    for key in ("elements_of_face", "elements_of_sheet"):
-        setattr(mesh, key, {face: all_of(names) for face, names in getattr(mesh, key).items()})
-    strips.found = replace(strips.found, elements=tuple(tuple(all_of(names)) for names in strips.found.elements))
-
-
 def test_a_dry_panel_whose_change_of_stress_is_not_known_keeps_its_compression_too():
     strips = Strips("simple", count=4, order="linear")
     strips.project.shell_formulation_policy = ShellFormulationPolicy.qualified_q4_only()
     wet, dry = strips.inner
-    with_triangles(strips, dry)
-    before, after = strips.without(of_case(strips, wet, pressure=150 * P))
+    operator, shapes, before = strips.solve(of_case(strips, wet, pressure=150 * P))
+    before.slopes[:3, :, dry] = np.nan                          # as with too few elements to show it
+    before = replace(before, coarse=frozenset({dry}))
+    after = strips.cleaned(operator, shapes, before)
     assert before.along[dry, 0] > 50 and np.isnan(before.slopes[0, :, dry, 0]).any()
     assert after.along[dry, 0] == pytest.approx(before.along[dry, 0], rel=1e-9) and strips.left[dry, 0] > 50
     given, found = (check_panels(strips.project, strips.found, strips.frames, loads, variation=False)[dry][0] for loads in (before, strips.whole))

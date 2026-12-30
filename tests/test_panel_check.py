@@ -357,6 +357,8 @@ def test_a_warning_in_a_load_that_does_not_govern_is_not_lost():
     assert run.warnings(0) == ("near: a", "in b: near: b", "in b, c: side: open") and run.warnings(1) == ()
     legend = panel_check_scene(Scene(), run).legend
     assert legend["note"].endswith("; panels with warnings, see the table: 1") and legend["short note"].endswith(": 1")
+    both = ((item(0, .9, "NOT RELIABLE: use a finer mesh"), item(1, .5, "NOT RELIABLE: use a finer mesh")),)
+    assert replace(run, results=both).warnings(0) == ("NOT RELIABLE: use a finer mesh", "also in b: NOT RELIABLE")
 
 
 def test_choices_that_differ_in_spaces_only_or_have_a_comma_are_told_apart(monkeypatch):
@@ -368,8 +370,6 @@ def test_choices_that_differ_in_spaces_only_or_have_a_comma_are_told_apart(monke
     assert names == ["Wave   (combination)", "a  b (1 of 2)", "a b (2 of 2)", "b", "Wave (combination) (combination)"]
     listed = lambda *loads: panel_check.PanelCheckRun(RP_C201, loads, (), (), (), ()).load_names
     assert listed("A, B", "C") == "'A, B', C" and len({listed("A, B", "C"), listed("A", "B, C"), listed("A", "B", "C"), listed("'A", "B', C")}) == 4
-    both = ((item(0, .9, "NOT RELIABLE: use a finer mesh"), item(1, .5, "NOT RELIABLE: use a finer mesh")),)
-    assert replace(run, results=both).warnings(0) == ("NOT RELIABLE: use a finer mesh", "also in b: NOT RELIABLE")
 
 
 def one_row_solved(*cases):
