@@ -6,12 +6,14 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from anygeometry import OrientedEdge, Plane
+from anygeometry import EllipticArc, OrientedEdge, Plane
 from anygeometry.operations import trim_face
 from anyfem import Project, steel
+from anyfem.application.leg_example import LegDimensions, tripod_leg_section
 from anyfem.commands import NeutralTrimHole
 from anyfem.model.sections import BeamSection, PlateSection
 from anyfem.plan_handover import PlanShelf
+from anyfem.plate_panels import _Beams
 from anyfem.presentation.intersections import geometry_intersections, intersect_snapshot_project
 from anyfem.presentation.panels import _slabs, describe_panel, describe_plate, panel_at
 
@@ -1222,3 +1224,39 @@ def test_a_line_of_the_model_is_drawn_once_beside_a_field_with_an_opening():
 def test_a_beam_and_a_plate_that_touch_in_one_point_are_both_named():
     p = model(); face = field(p); beam(p, (2, 1, 0), (2, 1, 1)); plate(p, ((2, 1, 0), (2.5, 1, -1), (1.5, 1, -1)))
     panel, = of(panels(p), face); assert panel.refused == ("a beam that meets it in a point", "a plate that touches it in a point")
+
+
+def test_a_ring_girder_is_measured_only_near_each_panel(monkeypatch):
+    project = tripod_leg_section(LegDimensions(bays=1, stiffeners_per_turn=36))
+    measured, asked, distance, along = [], [], _Beams._distance, _Beams.along
+
+    def asking(beams, member, points, tolerance):
+        asked.append((beams, member, points, tolerance, along(beams, member, points, tolerance)))
+        return asked[-1][-1]
+    monkeypatch.setattr(_Beams, "_distance", lambda self, *place: measured.append(place) or distance(self, *place))
+    monkeypatch.setattr(_Beams, "along", asking)
+    assert len(geometry_intersections(project).panels.panels) == 36
+    assert len(asked) == 2 * 36 and len(measured) <= 3 * 2 * 36        # three places on the two sides of each panel; before 7632
+    for beams, member, points, tolerance, found in asked:               # the same as with every arc measured
+        places = points[1], points[len(points) // 2], points[-2]
+        assert found == [edge for edge in beams.edges[member] if any(distance(beams, edge, at) <= tolerance for at in places)]
+
+
+def test_the_box_of_a_curve_decides_nothing_near_the_tolerance():
+    random, tolerance, near = np.random.default_rng(1), 1e-6, 0
+    for size in (1., 1e3, 1e6):
+        project = Project("arcs")
+        geometry = project.geometry
+        for _ in range(20):
+            center, u, v = random.normal(size=(3, 3)) * [[size], [2.], [2.]]
+            curve = EllipticArc(center, u, v, random.uniform(-7, 7), random.uniform(.05, 6))
+            ends = [geometry.add_point(*curve.evaluate(at)) for at in (0., 1.)]
+            edge, beams = geometry.add_curve(*ends, curve), _Beams(project, geometry)
+            for at in random.uniform(0, 1, 5):
+                away = random.normal(size=3)
+                for far in (0., .5, .999, 1.001, 1.9, 2.1, 5., 1e6):
+                    point = tuple(curve.evaluate(at) + far * tolerance * away / np.linalg.norm(away))
+                    lies = beams._distance(edge, point) <= tolerance
+                    near += lies
+                    assert beams._lies_on(edge, point, tolerance) == lies
+    assert near > 500

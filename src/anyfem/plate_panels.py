@@ -106,7 +106,7 @@ class _Beams:
         for use in geometry.member_edge_uses.values():
             self.edges[use.member_id].append(use.edge_id)
             self.on_edge[use.edge_id].append(use.member_id)
-        self._project, self._frames, self._depths, self._going, self._boxes = project, {}, {}, {}, None
+        self._project, self._frames, self._depths, self._going, self._boxes, self._curves = project, {}, {}, {}, None, {}
 
     def sections(self, edges):
         return {self._project.beam_sections.get(self._project.edge_sections.get(edge)) for edge in edges}
@@ -120,7 +120,7 @@ class _Beams:
             stations = [tuple(a + part * (b - a) for a, b in zip(*points)) for part in (.01, .5, .99)]
         else:
             stations = [points[1], points[len(points) // 2], points[-2]]
-        return [edge for edge in edges if any(self._distance(edge, point) <= tolerance for point in stations)] or edges
+        return [edge for edge in edges if any(self._lies_on(edge, point, tolerance) for point in stations)] or edges
 
     def goes_on(self, member):
         """Whether it is certain that no two edges of a member lie on each other: straight ones, one after the other in some direction."""
@@ -134,6 +134,17 @@ class _Beams:
             self._going[member] = len(edges) == 1 or bool(all(type(edge.curve) is Straight for edge in edges) and np.all(steps) and np.all(
                 along[1:, 0] >= along[:-1, 1] - 1e-12 * np.ptp(along)))
         return self._going[member]
+
+    def _lies_on(self, edge, point, tolerance):
+        """Whether the point is within the tolerance of the edge.  A curve whose box is farther away is not measured."""
+        if edge not in self._curves:
+            box = getattr(self._project.geometry.edges[edge].curve, "bounds", None)     # exact curves; rounded outwards
+            self._curves[edge] = None if box is None else tuple(tuple(map(float, corner)) for corner in box())
+        box = self._curves[edge]
+        # Twice the tolerance, so that the rounding of the two distances cannot matter.
+        if box is not None and math.hypot(*(max(low - at, at - high, 0.) for low, high, at in zip(*box, point))) > 2 * tolerance:
+            return False
+        return self._distance(edge, point) <= tolerance
 
     def _distance(self, edge, point):
         from anygeometry import Straight
