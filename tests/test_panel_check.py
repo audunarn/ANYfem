@@ -156,11 +156,11 @@ def test_a_solved_result_is_checked_as_in_a_worker(method):
     """Bytes in, a result that can be sent back out; equal to the direct call for the same loads."""
     project, solution = solved()
     choices = load_choices(solution)
-    assert choices == (("default", (1., 0.)), ("water", (0., 1.)), ("both", (1.2, 1.)))
+    assert choices == (("default", (1., 0.)), ("water", (0., 1.)), ("both (combination)", (1.2, 1.)))
     seen = []
     run = calculate(payload=payload_of(solution), loads=choices[:1] + choices[2:], method=method, progress=seen.append)
     run = pickle.loads(pickle.dumps(run))
-    assert run.method == method and run.loads == ("default", "both") and run.factors == ((1., 0.), (1.2, 1.))
+    assert run.method == method and run.loads == ("default", "both (combination)") and run.factors == ((1., 0.), (1.2, 1.))
     assert len(run.results) == len(run.panels) == len(run.elements) and all(len(own) == 2 for own in run.results)
     assert {result.method for own in run.results for result in own} == {method}
     assert [step.fraction for step in seen] == sorted(step.fraction for step in seen) and seen[-1].fraction == 1
@@ -175,7 +175,7 @@ def test_combinations_come_from_the_present_project():
     changed.load_cases.update(project.load_cases, unsolved=LoadCase("unsolved"))
     changed.add_combination("later", {"water": 2.})
     changed.add_combination("other", {"water": 1., "unsolved": 1.})
-    assert load_choices(solution, changed)[2:] == (("later", (0., 2.)),)
+    assert load_choices(solution, changed)[2:] == (("later (combination)", (0., 2.)),)
 
 
 def test_what_cannot_be_checked_says_why():
@@ -315,7 +315,7 @@ def test_a_load_case_that_was_solved_twice_is_two_loads(monkeypatch):
     one = SimpleNamespace(built=SimpleNamespace(combination=None))
     monkeypatch.setattr(panel_check, "_shapes", lambda _solution: ((one,) * 3, ("Wind", "Wind", "Wind (1 of 2)")))
     names, factors = zip(*panel_check.load_choices(None, SimpleNamespace(load_cases={}, combinations={"wind": SimpleNamespace(factors={"Wind": 2.}), "design": SimpleNamespace(factors={"Wind (1 of 2)": 1.35})})))
-    assert names[-1] == "design" and len(names) == 4 and factors[-1] == (0., 0., 1.35)          # "Wind" is not one solution
+    assert names[-1] == "design (combination)" and len(names) == 4 and factors[-1] == (0., 0., 1.35)          # "Wind" is not one solution
     names, factors = names[:-1], factors[:-1]
     assert len(set(names)) == 3 and all("Wind" in name for name in names) and factors == ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.))
 
@@ -344,9 +344,7 @@ def test_a_combination_is_never_taken_for_the_load_case_with_its_name():
     of_combination, of_case = run(combination="default"), run(load_case="default")
     for solution in (of_combination, decode_result(read(payload_of(of_combination)))):          # as it comes back from a job, too
         assert load_choices(solution) == (("default (combination)", (1.,)),)
-    assert load_choices(of_case) == (("default", (1.,)), ("default (combination)", (.1,)), ("check", (1.,)))
-    project.load_cases.pop("default")
-    assert load_choices(of_combination, project) == (("default", (1.,)),)
+    assert load_choices(of_case) == (("default", (1.,)), ("default (combination)", (.1,)), ("check (combination)", (1.,)))
 
 
 def test_a_warning_in_a_load_that_does_not_govern_is_not_lost():
@@ -356,6 +354,17 @@ def test_a_warning_in_a_load_that_does_not_govern_is_not_lost():
     item = lambda case, use, *warnings: SimpleNamespace(use=use, case=case, uncertain=False, warnings=warnings, reasons=())
     results = ((item(0, .9, "near: a"), item(1, .5, "near: b", "side: open"), item(2, .4, "side: open"), item(3, None)), (item(0, .3),))
     run = panel_check.PanelCheckRun(RP_C201, ("a", "b", "c", "d"), ((1.,),) * 4, ({}, {}), ((7,), (8,)), results)
-    assert run.warnings(0) == ("near: a", "in b: side: open") and run.warnings(1) == ()
+    assert run.warnings(0) == ("near: a", "in b: near: b", "in b: side: open") and run.warnings(1) == ()
     legend = panel_check_scene(Scene(), run).legend
     assert legend["note"].endswith("; panels with warnings, see the table: 1") and legend["short note"].endswith(": 1")
+
+
+def test_choices_that_differ_in_spaces_only_or_have_a_comma_are_told_apart(monkeypatch):
+    from types import SimpleNamespace
+    one = SimpleNamespace(built=SimpleNamespace(combination=None))
+    project = SimpleNamespace(load_cases={}, combinations={"Wave": SimpleNamespace(factors={"b": 2.})})
+    monkeypatch.setattr(panel_check, "_shapes", lambda _solution: ((one,) * 4, ("Wave   (combination)", "a  b", "a b", "b")))
+    names = [name for name, _factors in load_choices(None, project)]
+    assert names == ["Wave   (combination)", "a  b (1 of 2)", "a b (2 of 2)", "b", "Wave (combination) (combination)"]
+    listed = lambda *loads: panel_check.PanelCheckRun(RP_C201, loads, (), (), (), ()).load_names
+    assert listed("A, B", "C") == "'A, B', C" and len({listed("A, B", "C"), listed("A", "B, C"), listed("A", "B", "C"), listed("'A", "B', C")}) == 4

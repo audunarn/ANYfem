@@ -159,7 +159,7 @@ class PanelCheckDialog(QDialog):
             self.loads.clear()
             for index, (name, factors) in enumerate(self._choices):
                 combined = index >= len(factors)
-                item = QListWidgetItem(f"{name}   (combination)" if combined else name)
+                item = QListWidgetItem(name)
                 item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
                 item.setData(Qt.UserRole, (self._job, name))
                 item.setCheckState(before.get((self._job, name), Qt.Checked if combined or not combinations else Qt.Unchecked))
@@ -268,7 +268,7 @@ class PanelCheckDialog(QDialog):
             refused = sum(run.refused(number) is not None for number in range(len(run.results)))
             uncertain = sum(worst is not None and worst.uncertain for worst in map(run.worst, range(len(run.results))))
             text = (f"<b>{run.title}</b>, material factor {MATERIAL_FACTOR}: {len(run.results)} panels, {above} above 1, {refused} refused in "
-                    f"one load or more{f', <b>{uncertain} NOT RELIABLE</b> (one row of 3-node triangles)' if uncertain else ''}; loads: {escape(', '.join(run.loads))}")
+                    f"one load or more{f', <b>{uncertain} NOT RELIABLE</b> (one row of 3-node triangles)' if uncertain else ''}; loads: {escape(run.load_names)}")
             self.title.setText(f"<span style='color:#c0392b'><b>OUT OF DATE</b>: {why}.</span><br>{text}" if why else text)
         self.table.setEnabled(run is not None and not why)
         current = run is not None and not why

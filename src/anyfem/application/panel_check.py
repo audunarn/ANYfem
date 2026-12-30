@@ -78,6 +78,11 @@ class PanelCheckRun:
         """The method and its edition: ``DNV-RP-C201, October 2010``."""
         return ", ".join(filter(None, (METHODS[self.method], self.edition.partition(", ")[2])))
 
+    @property
+    def load_names(self) -> str:
+        """All loads in one line; a name with a comma or a quote is quoted."""
+        return ", ".join(repr(name) if set(name) & set(",'\"") else name for name in self.loads)
+
     def worst(self, number):
         """The highest usage factor of a panel's calculated loads, or None."""
         return max((item for item in self.results[number] if item.use is not None), key=lambda item: item.use, default=None)
@@ -87,14 +92,14 @@ class PanelCheckRun:
         return next((item for item in self.results[number] if item.use is None), None)
 
     def warnings(self, number) -> tuple[str, ...]:
-        """All warnings of a panel: those of its worst load, then each other kind with the first load that has it."""
+        """All warnings of a panel: those of its worst load, then every other one with the first load that has it."""
         worst = self.worst(number)
         found = () if worst is None else tuple(worst.warnings)
-        kinds = {text.partition(":")[0] for text in found}
+        texts = set(found)
         for item in self.results[number]:
             for text in () if item is worst or item.use is None else item.warnings:
-                if text.partition(":")[0] not in kinds:
-                    kinds.add(text.partition(":")[0])
+                if text not in texts:
+                    texts.add(text)
                     found += (f"in {self.loads[item.case]}: {text}",)
         return found
 
@@ -142,29 +147,37 @@ def _shapes(solution):
     raise PanelCheckError("the panel check needs a result of Linear static or Batch linear static")
 
 
+COMBINATION = " (combination)"              # after the name of each
+
+
 def load_choices(solution, project=None) -> tuple:
     """``(name, factor of every solved case)``: each solved case, and each combination that is made of them.
 
-    A load case and a combination can have the same name.  Only solved load cases are parts of a combination.
+    A load case and a combination can have the same name, and a load case can be solved twice: each choice has a name of its own, the
+    same everywhere, that differs from the others in more than spaces.  Only solved load cases are parts of a combination.
 
     The combinations are those of ``project``, so that one which was made or changed after the solution counts; else of the submitted model.
     """
     solved, names = _shapes(solution)
-    # The same load case can be solved twice; each is a load of its own, with a name of its own
-    own = names
-    while len(set(own)) != len(own):
-        own = [f"{one} ({own[:at].count(one) + 1} of {own.count(one)})" if own.count(one) > 1 else one for at, one in enumerate(own)]
-    project = project or solved[0].built.project
+    project, plain = project or solved[0].built.project, lambda name: " ".join(name.split())
     combined = len(solved) == 1 and solved[0].built.combination is not None
-    if combined and names[0] in project.load_cases:
-        own = (f"{names[0]} (combination)",)
-    choices = [(one, tuple(float(at == other) for other in range(len(names)))) for at, one in enumerate(own)]
+    cases = [plain(name) for name in names]
+    choices, taken = [], {name for name in cases if cases.count(name) == 1 and not combined}
+
+    def choice(name, factors, mark=""):
+        name += mark
+        while mark and plain(name) in taken:
+            name += mark
+        taken.add(plain(name))
+        choices.append((name, factors))
+    for at, name in enumerate(names):
+        many = cases.count(plain(name))
+        choice(name, tuple(float(at == other) for other in range(len(names))),
+               COMBINATION if combined else f" ({cases[:at].count(plain(name)) + 1} of {many})" if many > 1 else "")
     for name, combination in () if combined else project.combinations.items():
         factors = combination.factors
         if all(names.count(case) == 1 for case in factors):         # each of its cases is solved once
-            while name in (*names, *(taken for taken, _factors in choices)):
-                name = f"{name} (combination)"
-            choices.append((name, tuple(float(factors.get(case, 0.)) for case in names)))
+            choice(name, tuple(float(factors.get(case, 0.)) for case in names), COMBINATION)
     return tuple(choices)
 
 

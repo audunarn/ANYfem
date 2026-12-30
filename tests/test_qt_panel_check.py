@@ -56,7 +56,7 @@ def cells(dialog, column):
 
 def test_the_check_shows_the_chosen_method_only(dialog, window, qapp, tmp_path):
     assert dialog.method.currentData() == RP_C201 == window.project.panel_check_method       # selected at first
-    assert [name for name, _factors in dialog._choices] == ["default", "water", "both"]
+    assert [name for name, _factors in dialog._choices] == ["default", "water", "both (combination)"]
     choose(dialog, RP_C201)
     run, why = calculate(dialog, qapp)
     assert run.method == RP_C201 and not why
@@ -88,13 +88,13 @@ def test_the_check_shows_the_chosen_method_only(dialog, window, qapp, tmp_path):
 
 
 def test_other_loads_factors_and_edits_make_it_out_of_date(dialog, window, qapp):
-    choose(dialog, RP_C201, ("default", "both"))
+    choose(dialog, RP_C201, ("default", "both (combination)"))
     run, why = calculate(dialog, qapp)
-    assert run.loads == ("default", "both") and not why
+    assert run.loads == ("default", "both (combination)") and not why
     dialog.draw()
     choose(dialog, RP_C201, ("default",))
     assert "loads or factors" in dialog.current_run()[1] and window._view_mode == "mesh"
-    choose(dialog, RP_C201, ("default", "both"))
+    choose(dialog, RP_C201, ("default", "both (combination)"))
     assert not dialog.current_run()[1]
     with window.session.transaction("change a factor"):
         window.project.combinations["both"].factors["default"] = 1.5
@@ -112,7 +112,7 @@ def test_nothing_out_of_date_is_drawn_or_exported_before_the_window_has_followed
     """The window looks three times a second; a click can come before that."""
     from copy import copy
     dialog._watch.stop()
-    choose(dialog, RP_C201, ("both",))
+    choose(dialog, RP_C201, ("both (combination)",))
     calculate(dialog, qapp)
     job, solution, path = window.active_job_id, window.solution, tmp_path / "no.csv"
 
@@ -285,7 +285,7 @@ def test_a_pass_that_is_not_reliable_never_looks_like_one(dialog, window, qapp, 
 
 def test_the_window_follows_a_change_at_once(dialog, window, qapp, tmp_path):
     dialog._watch.stop()
-    choose(dialog, RP_C201, ("both",))
+    choose(dialog, RP_C201, ("both (combination)",))
     run, _why = calculate(dialog, qapp)
     with window.session.transaction("change a factor"):
         window.project.combinations["both"].factors["default"] = 1.5
@@ -319,7 +319,7 @@ def test_undo_of_the_method_keeps_the_result(dialog, window, qapp):
 
 
 def test_cancel_ends_the_process_and_leaves_no_result(dialog, window, qapp):
-    choose(dialog, SEMI_ANALYTICAL, ("default", "water", "both"))
+    choose(dialog, SEMI_ANALYTICAL, ("default", "water", "both (combination)"))
     dialog.run_button.click()
     worker = dialog.worker
     wait_until(qapp, lambda: worker.process is not None and "panel 1 of" in dialog.status.text())

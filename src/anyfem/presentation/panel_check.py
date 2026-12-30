@@ -51,7 +51,7 @@ def panel_check_scene(scene, run):
     warned = sum(bool(run.warnings(number)) for number in range(len(run.results)))
     more = f"; panels with warnings, see the table: {warned}" * bool(warned)
     result.legend = {"title": f"Panel buckling, usage factor: {run.title}", "entries": entries,
-                     "note": (f"Highest of {len(run.loads)} loads: {', '.join(run.loads)}" if len(run.loads) > 1 else run.loads[0]) + more,
+                     "note": (f"Highest of {len(run.loads)} loads: {run.load_names}" if len(run.loads) > 1 else run.loads[0]) + more,
                      "short note": (f"Highest of {len(run.loads)} loads" if len(run.loads) > 1 else run.loads[0] if len(run.loads[0]) <= 40 else f"{run.loads[0][:40]}...") + more}
     return result
 
