@@ -106,7 +106,7 @@ class _Beams:
         for use in geometry.member_edge_uses.values():
             self.edges[use.member_id].append(use.edge_id)
             self.on_edge[use.edge_id].append(use.member_id)
-        self._project, self._frames, self._depths, self._going, self._boxes = project, {}, {}, {}, None
+        self._project, self._frames, self._depths, self._going, self._boxes, self._curves = project, {}, {}, {}, None, {}
 
     def sections(self, edges):
         return {self._project.beam_sections.get(self._project.edge_sections.get(edge)) for edge in edges}
@@ -120,7 +120,7 @@ class _Beams:
             stations = [tuple(a + part * (b - a) for a, b in zip(*points)) for part in (.01, .5, .99)]
         else:
             stations = [points[1], points[len(points) // 2], points[-2]]
-        return [edge for edge in edges if any(self._distance(edge, point) <= tolerance for point in stations)] or edges
+        return [edge for edge in edges if any(self._lies_on(edge, point, tolerance) for point in stations)] or edges
 
     def goes_on(self, member):
         """Whether it is certain that no two edges of a member lie on each other: straight ones, one after the other in some direction."""
@@ -134,6 +134,22 @@ class _Beams:
             self._going[member] = len(edges) == 1 or bool(all(type(edge.curve) is Straight for edge in edges) and np.all(steps) and np.all(
                 along[1:, 0] >= along[:-1, 1] - 1e-12 * np.ptp(along)))
         return self._going[member]
+
+    def _lies_on(self, edge, point, tolerance):
+        """Whether the point is within the tolerance of the edge.  An arc whose box is farther away is not measured."""
+        if edge not in self._curves:
+            from anygeometry import EllipticArc
+            curve, box = self._project.geometry.edges[edge].curve, None
+            if type(curve) is EllipticArc and abs(curve.start_angle) + abs(curve.sweep_angle) <= 100:
+                # With such angles (radians) its points and its box are rounded by less than 1e-12 of these lengths.
+                low, high = (tuple(map(float, corner)) for corner in curve.bounds())
+                box = low, high, 1e-12 * sum(math.hypot(*vector) for vector in (curve.center, curve.u_vector, curve.v_vector))
+            self._curves[edge] = box
+        if self._curves[edge] is not None:
+            low, high, spare = self._curves[edge]
+            if math.hypot(*(max(a - at, at - b, 0.) for a, b, at in zip(low, high, point))) > 2 * tolerance + spare:
+                return False
+        return self._distance(edge, point) <= tolerance
 
     def _distance(self, edge, point):
         from anygeometry import Straight
