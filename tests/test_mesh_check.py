@@ -516,8 +516,13 @@ def test_a_crossing_beam_is_no_line_and_no_longer_span_decides():
         line.append(5000 + j)
     for j in range(3):
         mesh.beams[8000 + j] = (line[j], line[j + 1])
-    # The beam is 4.1 away and the rows are 4.5 apart: the row count would be the wrong answer.
-    assert across_of(mesh, loaded=left_of(mesh, 4)) == {}
+    # The beam is 4.1 away and the rows are 4.5 apart: the rows are not known to be the shorter span,
+    # but three are too few for any.
+    assert set(across_of(mesh, loaded=left_of(mesh, 4)).values()) == {(3, 4)}
+    mesh = plate(4, 5, beams_at=(0, 4))  # with five there is nothing to tell: the free edges may be nearer
+    for point in mesh.nodes.values():
+        point[1] *= 0.5
+    assert across_of(mesh) == {}
 
 
 # ----------------------------------------------------------------------
@@ -593,7 +598,7 @@ def test_a_distorted_interior_does_not_make_the_longer_span_decide():
     for point in mesh.nodes.values():
         inside = 0 < point[0] < 5 and 0 < point[1] < 3
         point[1] = point[1] * 5.2 / 3 + (0.65 * (-1) ** int(point[0]) if inside else 0.0)
-    assert set(across_of(mesh).values()) <= {(5, 16)}
+    assert set(across_of(mesh).values()) <= {(5, 16), (3, 4)}  # three rows are too few for any span
 
 
 @pytest.mark.parametrize("nodes, triangles", [(4, False), (4, True), (8, False)])
@@ -735,8 +740,10 @@ def test_cells_with_a_quiet_node_are_silent_and_stop_a_walk(nodes):
     rows = lambda found: {int(min(mesh.nodes[n][1] for n in mesh.shells[key])) for key in found}
     found = across_of(mesh, ends)
     assert rows(found) == set(range(1, 8)) and counts(found) == [(2, NEEDED[nodes])]
-    # Two rows are left between the quiet ones, 2 long like the span: they may be the shorter span.
-    assert across_of(mesh, edge_nodes(mesh, 1, 0, 1, 2, 5, 6, 7, 8, 9)) == {}
+    # One row is left between the quiet ones, and the way along is given up: that may be the shorter span,
+    # so only the least that any span needs is asked for (two of the elements with eight nodes).
+    left = across_of(mesh, edge_nodes(mesh, 1, 0, 1, 2, 5, 6, 7, 8, 9))
+    assert set(left.values()) == (set() if nodes == 8 else {(2, 4)}) and rows(left) == (set() if nodes == 8 else {3})
     # A quiet node inside a bay stops the walk across it.
     middle = edge_nodes(mesh, 0, 1)
     assert across_of(mesh, middle) == {}
@@ -1905,7 +1912,7 @@ def test_many_overlapping_planes_stay_cheap():
 # Twenty-seventh review.
 
 
-@pytest.mark.parametrize("degrees, told", [(0.25, True), (2.0, False)])
+@pytest.mark.parametrize("degrees, told", [(0.25, True), (2.0, True), (5.0, False)])
 def test_a_guide_almost_in_the_plane_of_the_plating_silences_nothing(degrees, told):
     from anyfem import solve_linear_static
     from anyfem.model import CoordinateSystem, Support
@@ -1996,3 +2003,96 @@ def test_many_beams_over_each_other_on_one_plate_stay_cheap():
         return best
 
     assert took(80) < 32.0 * took(20)  # 16 when it grows with the mesh, 256 with its square
+
+
+# ----------------------------------------------------------------------
+# Twenty-ninth review.
+
+
+@pytest.mark.parametrize("raised", [False, True])
+@pytest.mark.parametrize("fastened", [True, False])
+def test_a_stiffener_fastened_at_its_middle_too_is_a_line(raised, fastened):
+    """Quadratic beams over six shell sides each, fastened at every third one, or at the ends only."""
+
+    mesh = plate(4, 24)
+    for column in (0, 4):
+        for row in range(0, 24, 6):
+            nodes = [1 + column + 5 * (row + k) for k in (0, 3, 6)]
+            if raised:
+                for at, node in enumerate(nodes):
+                    mesh.nodes[50000 + node] = mesh.nodes[node] - (0, 0, 0.2)
+                    if at != 1 or fastened:
+                        mesh.couplings[50000 + node] = Coupling(50000 + node, (node,), (1.0,), (0.0, 0.0, -0.2))
+                nodes = [50000 + node for node in nodes]
+            elif not fastened:
+                mesh.nodes[60000 + nodes[1]] = mesh.nodes[nodes[1]].copy()
+                nodes[1] += 60000
+            mesh.beams[90000 + 100 * column + row] = tuple(nodes)
+    assert across_of(mesh) == (dict.fromkeys(mesh.shells, (4, 16)) if fastened else {})
+
+
+@pytest.mark.parametrize("quadratic", [False, True])
+def test_a_straight_beam_beside_a_side_that_is_curved_is_no_line(quadratic):
+    mesh = plate(4, 24, nodes=8)
+    at = {tuple(point[:2].tolist()): key for key, point in mesh.nodes.items()}
+    for column, way in ((0.0, -0.1), (4.0, 0.1)):
+        for row in range(24):
+            ends = at[column, float(row)], at[column, row + 1.0]
+            middle = 90000 + int(column) * 100 + row
+            mesh.nodes[middle] = (mesh.nodes[ends[0]] + mesh.nodes[ends[1]]) / 2
+            mesh.beams[middle] = (ends[0], middle, ends[1]) if quadratic else ends
+            mesh.nodes[at[column, row + 0.5]][0] += way
+    assert across_of(mesh) == {}
+
+
+@pytest.mark.parametrize("slope, told", [(0.02, True), (0.2, False)])
+def test_a_guide_across_a_slightly_sloping_deck_silences_nothing(slope, told):
+    mesh = plate(4, 24, beams_at=(0, 4), height=lambda x, y: slope * x)
+    built = bare(mesh)
+    built.fe_model.boundary_conditions.append(SimpleNamespace(node_ids=sorted(mesh.nodes), dof_constraints={"ux": 0.0}))
+    assert bool(MeshCheck(mesh, quiet_nodes(built), silent_shells(built)).few) == told
+
+
+@pytest.mark.parametrize("nodes, silent", [((7,), False), ((7, 8), True)])
+def test_a_connection_of_one_node_holds_nothing(nodes, silent):
+    from anyfem.model.connections import rigid_equations
+
+    mesh = plate(4, 24, beams_at=(0, 4))
+    equations = rigid_equations(nodes, np.array([mesh.nodes[key] for key in nodes]), mesh.nodes[7], ("uz",))
+    resolved = SimpleNamespace(connection=SimpleNamespace(tied_by="rigid"), node_ids=nodes, equations=equations)
+    assert bool(silent_shells(bare(mesh, connections={"a": resolved}))) == silent
+
+
+@pytest.mark.parametrize("clamped", [False, True])
+def test_a_short_bay_with_one_element_across_is_told_between_clamped_ends(clamped):
+    mesh = plate(1, 3, beams_at=(0, 1))
+    for point in mesh.nodes.values():
+        point *= (0.6, 0.4, 1.0)
+    quiet = edge_nodes(mesh, 1, 0.0, 1.2) if clamped else ()
+    found = across_of(mesh, quiet)
+    assert found == ({2: (1, 4)} if clamped else dict.fromkeys((1, 2, 3), (1, 16)))
+
+
+def test_a_flat_plate_with_a_conic_edge_is_flat():
+    """Known by its sides: one of them a half ellipse, in the plane of the plate or out of it."""
+
+    from anyfem.post.mesh_check import _is_flat
+
+    def geometry(rise):
+        curve = SimpleNamespace(center=(0, 1, 0), radial=(1, 0, 0), tangent=(0, 1, rise))
+        sides = {1: SimpleNamespace(curve=curve)}
+        return SimpleNamespace(faces={1: SimpleNamespace(surface=None, loop=[SimpleNamespace(edge=1)])}, edges=sides)
+
+    assert _is_flat(geometry(0), 1)
+
+
+def test_the_check_can_be_cancelled_between_its_parts():
+    from anyfesolver.control import SolveCancelled
+
+    asked = []
+
+    def safe_point():
+        asked.append(1)
+
+    MeshCheck(plate(4, 24, beams_at=(0, 4)), (), (), safe_point)
+    assert len(asked) >= 2

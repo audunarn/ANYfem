@@ -78,13 +78,14 @@ class Deck:
             seen.append(self.at[axis][high] - self.at[axis][low])
             if below and above:
                 spans.append((seen[-1], high - low))
+        least = LEAST[self.nodes]
+        told = [(count, least) for _, count in spans if count < least]
         if not spans or len(spans) == 1 and max(seen) <= 1.02 * spans[0][0]:
-            return []
+            return told
         spans.sort()
         nearly = [count for width, count in spans if width <= (1.0 + 1e-6) * spans[0][0]]
-        count, need, least = max(nearly), NEEDS[self.nodes], LEAST[self.nodes]
-        told = [(count, need)] + [(other, least) for _, other in spans if len(spans) == 2]
-        return [one for one in told if one[0] < one[1]]
+        count, need = max(nearly), NEEDS[self.nodes]
+        return [(count, need)] * (count < need) + told
 
     def damage(self, kind):
         rng, (nx, ny) = self.rng, self.shape

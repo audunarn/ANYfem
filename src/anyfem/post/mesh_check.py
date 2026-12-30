@@ -24,8 +24,7 @@ curved cell, a cell a beam crosses other than along its sides, an unpaired trian
 cell with a quiet node (:func:`quiet_nodes`) or of a curved face, and where the walking direction bends.
 The shorter of the two spans decides, and of two equally long spans the one with more of
 the elements it needs; if a direction that was given up could be the shorter one, nothing
-is claimed.  Either span needs its ``LEAST``, also where the other one has more elements than
-are walked.  Elements are counted; how their size varies along the way is not looked at.
+is claimed.  But either span needs its ``LEAST``, whatever the other one is.  Elements are counted; how their size varies along the way is not looked at.
 
 A beam that does not follow the cell sides holds the plating only where it is fastened
 to it; near one that lies along the plating nothing is said.
@@ -59,7 +58,7 @@ _BEND = 10.0  # degrees in the plane: a walk may bend no more
 _JUNCTION = 30.0  # degrees between two of the planes that meet at a junction
 _ACROSS = np.cos(np.radians(45.0))
 _PATCH = 1.0  # degrees: neighbouring shells that turn no more belong to one plate for a beam across them
-_SQUARE = 5e-3  # a direction held with no more than this part of it square to a plate is in its plane
+_SQUARE = 0.05  # a direction held with no more than this part of it square to a plate is in its plane
 _FASTENED = 4.0  # shell sides between two points where a beam along them is fastened to the plating
 _EQUAL = 1.0 + 1e-6  # spans within this ratio count as equally long
 _LONGER = 1.02  # a direction given up is not the shorter one only when walked this much further
@@ -68,7 +67,7 @@ _BOWED = 0.01  # of its length: a beam with a loose middle node further out does
 _NO_PRESSURE = 1e-6  # Pa: what is left where pressures cancel up to rounding
 
 # How a walk goes on from one side of a cell, or how it ended.
-_STEP, _CARRY, _UNKNOWN, _FAR = range(4)  # far: not ended within ``_STEPS``
+_STEP, _CARRY, _UNKNOWN = range(3)
 
 
 class MeshCheck:
@@ -98,6 +97,7 @@ class MeshCheck:
         placed = np.searchsorted(node_ids, flat)
         silent = np.isin(node_ids, np.fromiter(quiet, dtype=np.int64))
         under, crossed = _beam_lines(mesh, node_ids, points, corners, placed, kinds, safe_point)
+        safe_point()
         cells, members = _cells(points, corners, np.isin(kinds, (3, 6)), under)
         table = np.zeros(10, dtype=np.int64)
         for nodes, needed in NEEDED.items():
@@ -108,6 +108,7 @@ class MeshCheck:
         odd |= np.logical_or.reduceat(silent[placed], offset) | np.isin(ids, np.fromiter(left_out, dtype=np.int64))
         odd = odd[members[:, 0]] | second & odd[members[:, 1]]
         need[second] = np.maximum(need[second], table[kinds[members[second, 1]]])
+        safe_point()
         count, needed = _strips(points, cells, need, odd, under)
         cell = np.empty(len(ids), dtype=np.int64)  # per shell
         cell[members[:, 0]] = np.arange(len(members))
@@ -250,7 +251,7 @@ def _held(built: Any) -> tuple[set[int], dict[int, list[tuple[bool, np.ndarray]]
             held.setdefault(terms[0][0], []).append(
                 (terms[0][1] > 2, _unit(sum(factor * np.eye(3)[local % 3] for _, local, factor in terms))))
     for resolved in built.connections.values():
-        if resolved.connection.tied_by == "rigid":
+        if resolved.connection.tied_by == "rigid" and len(resolved.node_ids) > 1:  # one node just takes the reference along
             for equation in resolved.equations:
                 key, local = equation.dependent
                 held.setdefault(int(key), []).append((local > 2, np.eye(3)[local % 3]))
@@ -316,6 +317,9 @@ def _is_flat(geometry: Any, face_id: int) -> bool:
                     away = np.where(np.arange(bits + 1) % 2, 1.0 / math.cos(curve.sweep_angle / bits), 1.0)[:, None]
                     parts.append(np.array(curve.center) + away * (np.outer(np.cos(angle), curve.u_vector)
                                                                   + np.outer(np.sin(angle), curve.v_vector)))
+                elif all(hasattr(curve, name) for name in ("center", "radial", "tangent")):  # another conic: the box about it
+                    center, one, two = (np.array(way, dtype=float) for way in (curve.center, curve.radial, curve.tangent))
+                    parts.append(np.array([center + a * one + b * two for a in (-1, 1) for b in (-1, 1)]))
                 else:
                     parts.extend(span[:, :3] / span[:, 3:] for span in edge_spans(geometry, oriented.edge))
         except SolveCancelled:
@@ -395,13 +399,14 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds, safe_point)
     follows &= np.abs(np.einsum("ij,ij->i", _unit(points[b] - points[a]), direction[beam])) >= _ACROSS
     # A straight beam does not follow a side that is curved in its plane.
     bent = _bent_sides(points, shell_nodes, kinds, corners)
-    follows &= ~(_among(key, bent) & (lengths[beam] == 2))
     # Nor does one that bows away from the straight way between its ends, unless its middle is
     # fastened too, to the same side or at a corner of its own (then ``follows`` tells).
     held_at = np.bincount(position, minlength=len(along)) > 0
     middle = points[np.searchsorted(node_ids, along[np.where(lengths > 2, first + 1, first)])]
     way = middle - ends[:, 0]
     out = np.linalg.norm(way - np.einsum("ij,ij->i", way, direction)[:, None] * direction, axis=1)
+    straight = out <= _BOWED * np.linalg.norm(ends[:, 1] - ends[:, 0], axis=1)
+    follows &= ~(_among(key, bent) & straight[beam])
     runs = (sits[first] >= 0) & (sits[last] >= 0)
     halfway = first + (lengths > 2)
     away = np.zeros(len(along), dtype=bool)  # fastened elsewhere than to the side between the two ends
@@ -413,7 +418,7 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds, safe_point)
         its = np.where(side_of[place] == side, middle_of[place], -1)
     whose = owner[position]
     away[position[(node != sits[first][whose]) & (node != sits[last][whose]) & (node != its[whose])]] = True
-    runs &= held_at[halfway] & (~away[halfway] | (sits[halfway] >= 0)) | (out <= _BOWED * np.linalg.norm(ends[:, 1] - ends[:, 0], axis=1))
+    runs &= held_at[halfway] & (~away[halfway] | (sits[halfway] >= 0)) | straight
     runs[beam[~follows]] = False
     ends_only = np.zeros(len(beams), dtype=bool)
     keys = key[runs[beam]]
@@ -536,11 +541,13 @@ def _beside(mesh, which, beams, node_ids, points, corners, shell_nodes, kinds, d
     own = points[np.searchsorted(node_ids, ends)].reshape(-1, 2, 3)
     way = _unit(own[:, 1] - own[:, 0])
     good = (length > 0.0) & (np.abs(np.einsum("ij,ij->i", way, axis)) >= _ACROSS)
+    pinned = np.zeros(len(which), dtype=bool)  # fastened at the middle too
     inner = [(at, node) for at, one in enumerate(which.tolist()) for node in beams[one][1:-1]]
     if inner:
         at, node = np.array(inner, dtype=np.int64).T
         bow = np.linalg.norm(np.cross(points[np.searchsorted(node_ids, node)] - own[at, 0], way[at]), axis=1)
         good[at[bow > 1e-3 * length[at]]] = False
+        pinned[at] = np.isin(node, source) | np.isin(node, node_ids[shell_nodes])
     # One shell corner on the way of each beam to start from; most stray beams have none.
     begin, beam = about[held].ravel(), np.repeat(end_of // 2, 2)
     near = np.linalg.norm(np.cross(points[begin] - a[beam], axis[beam]), axis=1) <= slack[beam]
@@ -581,7 +588,7 @@ def _beside(mesh, which, beams, node_ids, points, corners, shell_nodes, kinds, d
             keys = np.array([key for key, _, _ in passed], dtype=np.int64)
             if not passed or _among(keys, bent).any():
                 continue
-            if sum(high - low for _, low, high in passed) > _FASTENED * (1.0 + 1e-6):
+            if sum(high - low for _, low, high in passed) > _FASTENED * (1.0 + pinned[one]) * (1.0 + 1e-6):
                 longer.append(int(which[one]))
                 continue
             found.append(int(which[one]))
@@ -628,7 +635,9 @@ def _within(cells, patch, middle, reach, beam, foot, safe_point) -> np.ndarray:
     if not len(some):
         return within
     some = some[np.argsort(patch[some], kind="stable")]
+    lot = patch[some]
     normal, home, foot = _normal(cells[foot]), patch[foot], centre[foot]
+    by_home = np.argsort(home, kind="stable")
     # The planes, by their normal with one sign and their distance from the origin.
     largest = np.take_along_axis(normal, np.abs(np.round(normal, 6)).argmax(axis=1)[:, None], axis=1)
     normal = normal * np.where(largest < 0.0, -1.0, 1.0)
@@ -642,14 +651,15 @@ def _within(cells, patch, middle, reach, beam, foot, safe_point) -> np.ndarray:
         safe_point()
         if home[one] != pool:  # the planes come sorted by patch
             pool = home[one]
-            own = some[np.searchsorted(patch[some], pool):np.searchsorted(patch[some], pool, side="right")]
+            own = some[np.searchsorted(lot, pool):np.searchsorted(lot, pool, side="right")]
             looks = _LOOKS * len(own)
             if len(own):
                 facing, tree, widest = _normal(cells[own]), cKDTree(centre[own]), radius[own].max()
         if not len(own):
             continue
         if looks < 0:  # very many beams over each other: every cell within their reach, whatever its plane
-            within[near(own, np.unique(beam[home == pool]))] = True
+            low, high = np.searchsorted(home, (pool, pool + 1), sorter=by_home)
+            within[near(own, np.unique(beam[by_home[low:high]]))] = True
             own = own[:0]
             continue
         group = np.unique(group)
@@ -843,7 +853,7 @@ def _strips(points, cells, need, odd, under):
     over = np.flatnonzero(action == _STEP)
     action[over[~clean[twin[over] // 4]]] = _UNKNOWN
 
-    end, steps, last, most = _walk(action, twin ^ 2, clean, out.reshape(-1, 3), need)
+    end, steps, last, most = _walk(action, twin ^ 2, clean, out.reshape(-1, 3), need, middle.reshape(-1, 3))
 
     # The two directions of each cell: sides 0 and 2, sides 1 and 3.
     across = 1 + steps[:, :2] + steps[:, 2:]
@@ -863,24 +873,24 @@ def _strips(points, cells, need, odd, under):
     pick = np.where(equal, finer, np.argmin(rank, axis=1))
     rows = np.arange(number)
     decides = usable[rows, pick] & clean
-    # Whichever is the shorter one, either needs its least; the other one may have more cells than are walked.
+    # Whichever is the shorter one, either needs its least.
     table = np.zeros(max(LEAST) + 1, dtype=np.int64)
     table[list(LEAST)] = list(LEAST.values())
-    known = np.isin(end, (_CARRY, _FAR))
-    known = known[:, :2] & known[:, 2:]
     counts = np.column_stack((np.where(decides, across[rows, pick], 0),
-                              np.where(span & known[:, ::-1] & clean[:, None], across, 0)))
+                              np.where(span & clean[:, None], across, 0)))
     needs = np.column_stack((needed[rows, pick], table[needed]))
     few = np.where((counts > 0) & (counts < needs), counts / np.maximum(needs, 1), np.inf)
     worst = np.argmin(few, axis=1)  # the first where none is
     return counts[rows, worst], needs[rows, worst]
 
 
-def _walk(action, following, clean, out, need):
+def _walk(action, following, clean, out, need, middle):
     """For every side of every cell, how the walk over that side ends within ``_STEPS`` cells.
 
     Returns the end, the cells walked, the side it ended at and the largest need met.
-    One that bends in the plane is unknown.
+    One that bends in the plane, or has not ended, is unknown.  After every sixteen steps only
+    those go on that can still tell something: beside a span with too few cells, if they
+    may turn out to be shorter.
     """
 
     limit = np.cos(np.radians(_BEND))
@@ -898,8 +908,15 @@ def _walk(action, following, clean, out, need):
     steps = np.zeros(len(action), dtype=np.int64)
     most = np.repeat(need, 4)
     live = np.flatnonzero(np.repeat(clean, 4))
-    for _ in range(_STEPS):
+    for step in range(_STEPS):
         live = live[action[last[live]] == _STEP]
+        if step and step % 16 == 0 and len(live):
+            done = ((end < 0) & (action[last] == _CARRY)).reshape(-1, 4)
+            place = middle[last].reshape(-1, 4, 3)
+            wide = np.linalg.norm(place[:, :2] - place[:, 2:], axis=2)
+            few = done[:, :2] & done[:, 2:] & (1 + steps.reshape(-1, 4)[:, :2] + steps.reshape(-1, 4)[:, 2:] < max(LEAST))
+            wanted = (few & (wide[:, ::-1] < 1.5 * wide))[:, ::-1]  # the other direction is not yet known to be longer
+            live = live[wanted[owner[live], live % 2]]
         if not len(live):
             break
         to = following[last[live]]
@@ -914,5 +931,5 @@ def _walk(action, following, clean, out, need):
         most[live] = np.maximum(most[live], need[owner[to]])
     ended = end < 0
     end[ended] = action[last[ended]]
-    end[end == _STEP] = _FAR
+    end[end == _STEP] = _UNKNOWN
     return tuple(values.reshape(-1, 4) for values in (end, steps, last, most))

@@ -46,14 +46,17 @@ def test_a_reopened_report_tells_the_warning_of_the_result(window,qapp,retained,
 
 def test_beam_end_stresses_are_listed_only_when_the_displayed_result_carries_them(window):
     panel=window.panels["Results"]
-    def solution(names):
-        stress=None if names is None else SimpleNamespace(element_stresses={7:dict.fromkeys(names,1.0)})
-        return SimpleNamespace(built=SimpleNamespace(mesh=SimpleNamespace(beams={7:(1,2)},shells={})),
+    def solution(names):  # the first beam reports only its axial stress
+        stress=None if names is None else SimpleNamespace(element_stresses={6:{"axial_stress":1.0},7:dict.fromkeys(names,1.0)})
+        return SimpleNamespace(built=SimpleNamespace(mesh=SimpleNamespace(beams={6:(1,2),7:(1,2)},shells={})),
                                _stress=stress)
     for names,expected in ((None,[]),(("axial_stress",),[]),
                            (("bending_stress_y_end1",),["bending_stress_y_end1"])):
         window.solution=solution(names)
         assert [n for n in panel.live_field_names() if "_end" in n]==expected
+    # The displayed shape decides, not another one that carries more.
+    window.solution=SimpleNamespace(shapes=(solution(("axial_stress",)),solution(("bending_stress_y_end1",))))
+    assert not [n for n in panel.live_field_names() if "_end" in n]
     window.solution=None
 
 
