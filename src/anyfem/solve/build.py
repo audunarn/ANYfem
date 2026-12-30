@@ -961,9 +961,12 @@ def _is_flat(geometry: Any, face_id: int) -> bool:
             parts = []
             for oriented in face.loop:
                 curve = geometry.edges[oriented.edge].curve
-                if isinstance(curve, EllipticArc):  # within the parallelogram about its ellipse
-                    u, v = np.array(curve.u_vector), np.array(curve.v_vector)
-                    parts.append(np.array(curve.center) + np.array((u + v, u - v, -u - v, v - u)))
+                if isinstance(curve, EllipticArc):  # within its ends and where their tangents meet, bit by bit
+                    bits = 2 * max(1, math.ceil(abs(curve.sweep_angle) / (math.pi / 2)))
+                    angle = curve.start_angle + curve.sweep_angle * np.arange(bits + 1) / bits
+                    away = np.where(np.arange(bits + 1) % 2, 1.0 / math.cos(curve.sweep_angle / bits), 1.0)[:, None]
+                    parts.append(np.array(curve.center) + away * (np.outer(np.cos(angle), curve.u_vector)
+                                                                  + np.outer(np.sin(angle), curve.v_vector)))
                 else:
                     parts.extend(span[:, :3] / span[:, 3:] for span in edge_spans(geometry, oriented.edge))
         except Exception:  # a curve without control points
@@ -1527,7 +1530,7 @@ def _accumulate_case(
                 f"pressure {load.id!r} has an empty or unresolved scope in the "
                 "active mesh"
             )
-        if target.pressure_loads:
+        if target.pressure_loads and type(load.value) is float:
             largest = max(largest, abs(factor * load.value))
         for element_id in element_ids:
             target.pressure_loads[element_id] = (
@@ -2532,10 +2535,15 @@ def _note_pressure(target: SolverLoadCase, source: Any) -> None:
 
 
 def _largest(values: Any) -> float:
-    """The largest of some pressures, whatever their sign; 0 when it cannot be told: it never stops a solve."""
+    """The largest of some pressures, whatever their sign; 0 when it cannot be told: it never stops a solve.
+
+    Only a plain array is read: of anything else a look could change what is assembled from it.
+    """
 
     try:
-        return float(np.abs(np.asarray(values, dtype=float)).max(initial=0.0))
+        if type(values) is not np.ndarray or values.dtype.kind not in "biuf":
+            return 0.0
+        return float(np.abs(values).max(initial=0.0))
     except Exception:
         return 0.0
 

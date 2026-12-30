@@ -1266,11 +1266,13 @@ def test_the_cell_under_an_unevenly_tied_beam_is_silent():
     assert across_of(mesh, loaded=crossed) == {}
 
 
-def test_a_beam_longer_than_the_sides_it_follows_is_not_overlooked():
+def test_a_beam_fastened_only_far_apart_holds_the_plating_at_its_ends_only():
     mesh = plate(4, 8, beams_at=(0, 4))
     assert set(across_of(mesh).values()) == {(4, 16)}
     mesh.beams[90000] = tuple(key for y in (0, 8) for key in edge_nodes(mesh, 0, 2) if mesh.nodes[key][1] == y)
-    assert across_of(mesh) == {}
+    # It is eight elements long along the sides: the plating between bends over all four, the end rows are unknown.
+    found = across_of(mesh)
+    assert set(found.values()) == {(4, 16)} and {(key - 1) // 4 for key in found} == set(range(1, 7))
 
 
 def test_a_case_of_a_batch_solved_again_still_tells_rounding_from_pressure():
@@ -1560,6 +1562,187 @@ def test_a_flat_plate_with_an_exact_elliptic_side_is_flat():
         edges = {key: replace(edge, curve=curve) if key == sides[0] else edge for key, edge in geometry.edges.items()}
         assert _is_flat(SimpleNamespace(faces=geometry.faces, edges=edges, vertices=geometry.vertices,
                                         evaluate_edge_many=geometry.evaluate_edge_many), face) == flat
+
+
+def test_a_pressure_that_changes_when_read_is_read_as_often_as_without_the_check(monkeypatch):
+    from anyfem.model import WetPressure, WetSurface
+    from anyfem.solve import build
+
+    class Once:
+        def __init__(self):
+            self.left = 100.0
+
+        def __float__(self):
+            value, self.left = self.left, 0.0
+            return value
+
+        def __mul__(self, _):
+            return self
+
+        __rmul__ = __mul__
+        __eq__ = lambda self, other: False
+
+    def values(case, load, element_ids, by_face, pick, centroids):
+        made = np.empty(len(pick), dtype=object)
+        made[:] = [Once() for _ in pick]
+        return made
+
+    project = strip_project(0.0)
+    mesh = project.generate_mesh(target_size=0.3)
+    for face in project.geometry.faces:
+        project.add_wet_surface(WetSurface(ref=project.face(face)))
+    case = project.load_case("wet")
+    case.wet_pressures += [WetPressure(value=1.0)]
+    monkeypatch.setattr(build, "_wet_pressure_values", values)
+    loads = build._build_load_case(project, mesh, case).pressure_loads
+    assert loads and {abs(value) for value in loads.values()} == {100.0}
+
+
+def test_the_solver_reads_a_request_before_the_check_does():
+    from anyfem.solve import PatternLoadRequest, prepare_linear_static_response_evaluator
+
+    seen = []
+
+    class Meta(type):
+        def __hash__(cls):
+            seen.append("hash")
+            return 1
+
+    class Number(metaclass=Meta):
+        pass
+
+    def outcome(coefficients, look):
+        with prepare_linear_static_response_evaluator(
+                strip_project(), target_size=0.3, patterns={"q": "default", "n": "point"}) as evaluator:
+            if not look:
+                evaluator._pattern_warning = lambda record: None
+            with pytest.raises(Exception) as error:
+                list(evaluator.iter_batches([PatternLoadRequest("a", coefficients)]))
+        return type(error.value), str(error.value)
+
+    bad = {"q": Number()}
+    assert outcome(bad, False) == outcome(bad, True)
+    seen.clear()
+    from anyfem.post.mesh_check import _presses, plain
+    assert not plain(Number()) and not _presses(Number(), 0.0) and not _presses((Number(),), 0.0) and not seen
+
+
+def test_a_case_is_looked_at_only_when_the_solver_has_taken_it(monkeypatch):
+    from anyfem.solve import PatternLoadRequest, prepare_linear_static_response_evaluator
+
+    looked = []
+    with prepare_linear_static_response_evaluator(
+            strip_project(), target_size=0.3, patterns={"q": "default", "n": "point"}) as evaluator:
+        warn = evaluator._pattern_warning
+        evaluator._pattern_warning = lambda record: looked.append(record.case_id) or warn(record)
+        with pytest.raises(Exception):
+            list(evaluator.iter_batches([PatternLoadRequest("good", {"q": 1.0}), PatternLoadRequest("bad", {"q": "x"})]))
+        assert "bad" not in looked
+        blocks = list(evaluator.iter_batches([PatternLoadRequest(str(i), {"q": 1.0}) for i in range(5)], batch_size=2))
+    assert [len(block.mesh_warnings) for block in blocks] == [2, 2, 1]
+    assert all(text for block in blocks for text in block.mesh_warnings)
+
+
+def test_a_stiffener_with_too_long_elements_silences_only_the_rows_it_is_fastened_at():
+    wide = _restationed(plate(12, 18, beams_at=(0, 4, 12), offset=True), (0, 4.5, 9, 13.5, 18), column=4)
+    found = across_of(wide)
+    assert {(key - 1) // 12 for key in found} == {1, 2, 6, 7, 10, 11, 15, 16}  # not at the nodes it is tied to
+    assert set(found.values()) == {(12, 16)}  # what the solved model has: it is held at single points between
+
+
+@pytest.mark.parametrize("stations", [(0, 2.25, 4.25, 8.25), (0, 0.25, 4.25, 8.25)])
+def test_the_length_of_a_stiffener_element_is_counted_in_the_sides_it_passes(stations):
+    def graded():
+        mesh = plate(12, 9, beams_at=(0, 4, 12), offset=True)
+        for point in mesh.nodes.values():
+            point[1] = max(0.0, point[1] - 0.75)
+        return mesh
+
+    expected = across_of(graded())
+    assert expected and across_of(_restationed(graded(), stations, column=4)) == expected
+
+
+def test_two_beams_over_the_same_half_of_a_side_do_not_cover_it():
+    whole = plate(12, 8, beams_at=(0, 4, 12), offset=True)
+    halves = _restationed(plate(12, 8, beams_at=(0, 4, 12), offset=True), (0, 2, 4, 5.5), column=4)
+    row = {(key - 1) // 12 for key in across_of(halves) if (key - 1) % 12 < 4}
+    assert row == {0, 1, 2, 3, 4}
+    last = max(halves.beams)
+    halves.beams[last + 1] = halves.beams[last]
+    assert {(key - 1) // 12 for key in across_of(halves) if (key - 1) % 12 < 4} == row
+    # The other half by another beam covers it.
+    a, _ = halves.beams[last]
+    end = _tie(halves, (4, 6, -0.2), [key for key in edge_nodes(halves, 0, 4) if halves.nodes[key][1] == 6
+                                      and key < 50000], (1.0,))
+    halves.beams[last + 2] = (halves.beams[last][1], end)
+    assert {(key - 1) // 12 for key in across_of(halves) if (key - 1) % 12 < 4} == row | {5}
+    assert across_of(whole)
+
+
+@pytest.mark.parametrize("bow, line", [(0.0, True), (0.15, False)])
+def test_straight_beams_do_not_follow_sides_that_are_curved_in_the_plate(bow, line):
+    mesh = plate(4, 8, nodes=8, beams_at=(0, 4))
+    for key, nodes in list(mesh.beams.items()):
+        a, middle, b = nodes
+        mesh.beams[key] = (a, b)
+        mesh.nodes[middle] = mesh.nodes[middle] + (bow, 0.0, 0.0)
+    assert bool(across_of(mesh)) == line
+
+
+@pytest.mark.parametrize("angle", [0.0, 30.0, 45.0])
+def test_a_turned_model_gets_the_same_answer_about_a_brace(angle):
+    turn = np.radians(angle)
+    turn = np.array([[np.cos(turn), -np.sin(turn), 0.0], [np.sin(turn), np.cos(turn), 0.0], [0.0, 0.0, 1.0]])
+    mesh = plate(16, 24, beams_at=(0, 4, 8, 12, 16))
+    top = 90000
+    mesh.nodes[top] = np.array([6.0, 14.0, 1.1])
+    mesh.beams[90001] = (1 + 6 + 8 * 17, top)
+    mesh.couplings[top] = Coupling(top, (1 + 6 + 14 * 17,), (1.0,), (0.0, 0.0, 1.1))
+    straight = across_of(mesh)
+    for key in mesh.nodes:
+        mesh.nodes[key] = turn @ mesh.nodes[key]
+    assert across_of(mesh) == straight
+
+
+def test_the_order_of_the_plates_at_a_junction_does_not_matter():
+    answers = []
+    for slopes in ((0.0, 20.0, -20.0), (20.0, 0.0, -20.0), (20.0, -20.0, 0.0)):
+        mesh, name, number = Mesh(), {}, 0
+        for branch, degrees in enumerate((*slopes, None)):
+            for i in range(5):
+                for j in range(9):
+                    way = (-1.0, 0.0) if degrees is None else (np.cos(np.radians(degrees)), np.sin(np.radians(degrees)))
+                    spot = (0, j) if i == 0 else (branch, i, j)
+                    if spot not in name:
+                        name[spot] = len(name) + 1
+                        mesh.nodes[name[spot]] = np.array([i * way[0], j, i * way[1]])
+            at = lambda i, j: name[(0, j) if i == 0 else (branch, i, j)]
+            for i in range(4):
+                for j in range(8):
+                    number += 1
+                    mesh.quads[number] = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1))
+            if degrees is None:
+                for j in range(8):
+                    mesh.beams[10000 + j] = (at(4, j), at(4, j + 1))
+        answers.append(sorted(across_of(mesh, loaded=range(97, 129)).values()))
+    assert answers == [[(4, 16)] * 32] * 3
+
+
+@pytest.mark.parametrize("sweep, flat", [(1e-3, False), (np.pi / 2, False)])
+def test_a_long_ellipse_does_not_hide_a_camber(sweep, flat):
+    from anyfem import Project
+    from anyfem.solve.build import _is_flat
+    from anygeometry.exact_curves import EllipticArc
+
+    geometry = Project(name="camber").geometry
+    corners = [geometry.add_point(*point) for point in ((0, 0, 0), (10, 0, 0), (10, 10, 1e-3), (0, 10, 0))]
+    sides = [geometry.add_line(p, q) for p, q in zip(corners, corners[1:] + corners[:1])]
+    face = geometry.add_face(sides)
+    assert not _is_flat(geometry, face)
+    curve = EllipticArc((0, -2000, 0), (2000, 0, 0), (0, 2000, 0), np.pi / 2 - sweep / 2, sweep)
+    edges = {key: replace(edge, curve=curve) if key == sides[0] else edge for key, edge in geometry.edges.items()}
+    assert _is_flat(SimpleNamespace(faces=geometry.faces, edges=edges, vertices=geometry.vertices,
+                                    evaluate_edge_many=geometry.evaluate_edge_many), face) == (flat or sweep > 1.0)
 
 
 def test_a_built_model_of_an_older_caller_is_solved_in_silence():

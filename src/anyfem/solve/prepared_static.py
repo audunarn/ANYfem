@@ -602,7 +602,15 @@ class PreparedStaticEvaluator:
         labels: dict[int, str] = {}
         evaluator = self
         mesh_warnings: dict[int, str | None] = {}
+        taken = []  # cases to look at once the solver has accepted them: it reads its input first
         told = False
+
+        def check_taken():
+            while taken:
+                at, record, native = taken.pop(0)
+                if not evaluator._closed:
+                    mesh_warnings[at] = (evaluator._pattern_warning(record) if native is None
+                                         else evaluator._mesh_check(native))
 
         def records():
             source = None
@@ -630,11 +638,10 @@ class PreparedStaticEvaluator:
                     evaluator._prepared_cases += 1
                     if native is None:
                         native = getattr(record, "canonical_load_case", None)
-                    mesh_warnings[index] = (
-                        evaluator._pattern_warning(record) if native is None
-                        else evaluator._mesh_check(native))
+                    taken.append((index, record, native))
                     index += 1
                     yield record
+                    check_taken()
             finally:
                 try:
                     close = getattr(source, "close", None)
@@ -658,6 +665,7 @@ class PreparedStaticEvaluator:
             active = (iterator, cases)
             self._active.append(active)
             for block in iterator:
+                check_taken()
                 block_labels = tuple(labels.pop(index) for index in block.input_indices)
                 block_warnings = tuple(mesh_warnings.pop(index, None) for index in block.input_indices)
                 if not told and any(block_warnings):

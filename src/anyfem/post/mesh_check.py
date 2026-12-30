@@ -13,7 +13,7 @@ reported von Mises stress was at most about 20 % below the converged one.
 It speaks only for flat, regular plating between stiffeners and other plates, and is
 silent everywhere else.  From every cell (a quadrilateral, or two triangles sharing
 their one longest edge) it walks both ways in both directions, to a line that carries the
-plate: a beam along the cell sides, fastened at least at every fourth, or a junction where at least three plates meet,
+plate: a beam along the cell sides, fastened at least at every fourth one, or a junction where at least three plates meet,
 two of them 30 degrees or more apart.
 Supports and folds between two plates do not count as such lines.
 
@@ -137,11 +137,11 @@ class MeshCheck:
 
         some = {key: float(np.sum(pressures[key])) for key in filter(self.few.__contains__, pressures)
                 if _presses(pressures[key], limit)}
-        parts = [(tuple(some), np.fromiter(some.values(), dtype=float, count=len(some))), *waves]
         if not self.few:
             return np.empty(0, dtype=np.int64), np.empty(0)
-        at = np.concatenate([self._places_of(ids) for ids, _ in parts])
-        values = np.concatenate([values for _, values in parts])
+        at = np.concatenate([self._look_up(tuple(some)), *(self._places_of(ids) for ids, _ in waves)])
+        values = np.concatenate([np.fromiter(some.values(), dtype=float, count=len(some)),
+                                 *(values for _, values in waves)])
         kept = np.flatnonzero((at < len(self.few)) & (values != 0.0))
         kept = kept[np.argsort(at[kept], kind="stable")]
         return at[kept], values[kept]
@@ -160,38 +160,40 @@ class MeshCheck:
         return None
 
     def _places_of(self, ids: Any) -> np.ndarray:
-        """The place in ``few`` of each element, and one past its end for the others.
-
-        All frames of a wave history share one object with its element ids: it is looked up once.
-        """
+        """:meth:`_look_up`, once for the one object with element ids that all frames of a wave history share."""
 
         known = self._places.get(id(ids))
         if known is None:
-            asked = np.asarray(ids, dtype=np.int64)
-            near = np.minimum(np.searchsorted(self._keys, asked), len(self._keys) - 1)
-            places = np.where(self._keys[near] == asked, self._rank[near], len(self._keys))
             if len(self._places) >= 64:
                 self._places.clear()
-            known = self._places[id(ids)] = (ids, places)  # kept with ``ids``, so that no other gets its id
+            known = self._places[id(ids)] = (ids, self._look_up(ids))  # kept with ``ids``: no other gets its id
         return known[1]
+
+    def _look_up(self, ids: Any) -> np.ndarray:
+        """The place in ``few`` of each element, and one past its end for the others."""
+
+        asked = np.asarray(ids, dtype=np.int64)
+        near = np.minimum(np.searchsorted(self._keys, asked), len(self._keys) - 1)
+        return np.where(self._keys[near] == asked, self._rank[near], len(self._keys))
 
 
 _PLAIN_NUMBERS = frozenset((bool, int, float, *(np.dtype(code).type for code in
                                                 np.typecodes["AllInteger"] + np.typecodes["Float"] + "?")))
+_PLAIN_IDS = frozenset(map(id, _PLAIN_NUMBERS))  # not even the hash of a type of the caller's is asked for
 
 
 def plain(value: Any) -> bool:
-    """Whether looking at a number runs no code of the caller's: the check comes before the solver's own."""
+    """Whether looking at this number, or array of numbers, runs no code of the caller's."""
 
-    return type(value) in _PLAIN_NUMBERS
+    return id(type(value)) in _PLAIN_IDS or type(value) is np.ndarray and value.dtype.kind in "biuf"
 
 
 def _presses(value: Any, limit: float) -> bool:
-    if plain(value):
-        return bool(abs(value) > limit)
-    if type(value) in (tuple, list):
+    if type(value) is np.ndarray:
+        return plain(value) and bool(value.any())
+    if type(value) is tuple or type(value) is list:
         return all(map(plain, value)) and any(value)
-    return type(value) is np.ndarray and value.dtype.kind in "biuf" and bool(value.any())
+    return plain(value) and bool(abs(value) > limit)
 
 
 def warning_text(across: int, needed: int, element: int) -> str:
@@ -360,14 +362,19 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
     direction = _unit(ends[:, 1] - ends[:, 0])
     follows = _among(key, np.sort(_side_keys(corners, size), axis=None))
     follows &= np.abs(np.einsum("ij,ij->i", _unit(points[b] - points[a]), direction[beam])) >= _ACROSS
+    # A straight beam does not follow a side that is curved in its plane.
+    bent = _bent_sides(points, shell_nodes, kinds, corners)
+    follows &= ~(_among(key, bent) & (lengths[beam] == 2))
     runs = (sits[first] >= 0) & (sits[last] >= 0)
     runs[beam[~follows]] = False
+    ends_only = np.zeros(len(beams), dtype=bool)
     keys = key[runs[beam]]
     held_at = np.bincount(position, minlength=len(along)) > 0
     other = np.flatnonzero(~runs & held_at[first] & held_at[last])
     if len(other):
-        found, more, partly = _beside(mesh, other, beams, node_ids, points, corners, shell_nodes, kinds, keys)
-        runs[found] = True
+        found, longer, more, partly = _beside(
+            mesh, other, beams, node_ids, points, corners, shell_nodes, kinds, keys, bent)
+        runs[found] = ends_only[longer] = True
         keys = np.concatenate((keys, more))
         crossed |= partly
 
@@ -385,12 +392,13 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
                   @ member(node[stray], owner[position[stray]], (size, len(beams)))).tocoo()
         normal = _normal(points[corners[shared.row]])
         rise = np.abs(np.einsum("ij,ij->i", normal, direction[shared.col]))
-        cell = np.ptp(points[corners[shared.row]], axis=1).max(axis=1)
+        cell = points[corners[shared.row]]
+        cell = np.linalg.norm(np.roll(cell, -1, axis=1) - cell, axis=2).max(axis=1)  # its longest side
         # A brace that leaves the plating by more than a cell only stands on it.
         lies = (rise <= _ACROSS) & (rise * np.linalg.norm(ends[:, 1] - ends[:, 0], axis=1)[shared.col] <= cell)
         crossed[shared.row] = True
 
-        along_plating = ~runs & held_at[first] & held_at[last]
+        along_plating = ~(runs | ends_only) & held_at[first] & held_at[last]
         along_plating[shared.col[~lies]] = False
         middle = ends.mean(axis=1)
         reach = np.zeros(len(beams))
@@ -400,13 +408,13 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
     return np.sort(keys), crossed
 
 
-def _beside(mesh, which, beams, node_ids, points, corners, shell_nodes, kinds, done):
+def _beside(mesh, which, beams, node_ids, points, corners, shell_nodes, kinds, done, bent):
     """Beams that run straight along shell sides with other stations than the shell corners.
 
     As where a stiffener has its own element size, or linear beams meet at the middle of a
-    quadratic side.  Returns those of ``which``, the keys of the sides they cover over their
-    whole length, and the shells at sides they cover only partly.  A beam longer than
-    ``_FASTENED`` of the sides it passes holds the plating at its ends only, and is not one.
+    quadratic side.  Returns those of ``which``; the ones that pass more than ``_FASTENED``
+    sides, which hold the plating at their ends only and are no lines; the keys of the sides
+    the first cover over their whole length; and the shells at sides they cover only partly.
     """
 
     size = len(node_ids)
@@ -460,7 +468,7 @@ def _beside(mesh, which, beams, node_ids, points, corners, shell_nodes, kinds, d
     walks, first = np.unique(beam[near], return_index=True)
     begin = begin[near][first]
 
-    found, covered = [], {}
+    found, longer, covered = [], [], {}
     if len(walks):
         lines = np.unique(sides[sides >= 0])
         start, to = np.concatenate((lines // size, lines % size)), np.concatenate((lines % size, lines // size))
@@ -482,21 +490,35 @@ def _beside(mesh, which, beams, node_ids, points, corners, shell_nodes, kinds, d
                 low, high = sorted((place, place + sign * step))
                 shared = min(high, length[one]) - max(low, 0.0)
                 if shared > slack[one]:
-                    passed.append((min(node, following) * size + max(node, following), shared / step, step))
+                    part = (np.array((max(low, 0.0), min(high, length[one]))) - place) * sign / step
+                    part = np.sort(part if node < following else 1.0 - part)
+                    passed.append((min(node, following) * size + max(node, following), *part.tolist()))
                 node, place = following, place + sign * step
             else:
                 continue
             break  # the sides end before the beam does
         else:
-            if passed and length[one] <= _FASTENED * min(step for _, _, step in passed) * (1.0 + 1e-6):
-                found.append(int(which[one]))
-                for key, part, _ in passed:
-                    covered[key] = covered.get(key, 0.0) + part
+            keys = np.array([key for key, _, _ in passed], dtype=np.int64)
+            if not passed or _among(keys, bent).any():
+                continue
+            if sum(high - low for _, low, high in passed) > _FASTENED * (1.0 + 1e-6):
+                longer.append(int(which[one]))
+                continue
+            found.append(int(which[one]))
+            for key, low, high in passed:
+                covered.setdefault(key, []).append((low, high))
     keys = np.fromiter(covered, dtype=np.int64, count=len(covered))
-    whole = np.fromiter(covered.values(), dtype=float, count=len(covered)) > 1.0 - 1e-3
+    whole = np.zeros(len(keys), dtype=bool)
+    for at, parts in enumerate(covered.values()):  # beams may lie over each other
+        reached = 0.0
+        for low, high in sorted(parts):
+            if low > reached + 1e-3:
+                break
+            reached = max(reached, high)
+        whole[at] = reached > 1.0 - 1e-3
     whole |= np.isin(keys, done)
     partly = _among(sides.ravel(), np.sort(keys[~whole])).reshape(sides.shape).any(axis=1)
-    return np.array(found, dtype=np.int64), keys[whole], partly
+    return np.array(found, dtype=np.int64), np.array(longer, dtype=np.int64), keys[whole], partly
 
 
 def _within(cells, middle, reach) -> np.ndarray:
@@ -513,6 +535,21 @@ def _within(cells, middle, reach) -> np.ndarray:
         these = size == one
         within |= cKDTree(middle[these]).query(centre)[0] <= reach[these].max() + radius
     return within
+
+
+def _bent_sides(points, nodes, kinds, corners) -> np.ndarray:
+    """Sorted keys of the quadratic sides with their middle node off the straight way between the corners."""
+
+    offset, keys = np.cumsum(kinds) - kinds, [np.empty(0, dtype=np.int64)]
+    for number, sides in ((6, 3), (8, 4)):
+        row = np.flatnonzero(kinds == number)
+        for side in range(sides):
+            first, second = corners[row, side], corners[row, (side + 1) % sides]
+            way = points[second] - points[first]
+            off = np.linalg.norm(np.cross(points[nodes[offset[row] + sides + side]] - points[first], _unit(way)), axis=1)
+            off = off > 0.01 * np.linalg.norm(way, axis=1)
+            keys.append(np.minimum(first, second)[off] * len(points) + np.maximum(first, second)[off])
+    return np.unique(np.concatenate(keys))
 
 
 def _bowed(points, nodes, offset, kinds, corners) -> np.ndarray:
@@ -653,11 +690,15 @@ def _strips(points, cells, need, odd, under):
     turn[two] = _turn(points, edges[two] // len(points), edges[two] % len(points),
                       centre[one_slot // 4], centre[two_slot // 4])
 
-    # Plates that meet at a junction, compared with the first of them.
-    lead = normal[order[start] // 4]
-    cosine = np.abs(np.einsum("ij,ij->i", normal[order // 4], lead[edge[order]]))
+    # The largest angle between two of the plates that meet at a junction.
     apart = np.zeros(len(edges))
-    np.maximum.at(apart, edge[order], np.degrees(np.arccos(np.clip(cosine, 0.0, 1.0))))
+    group = edge[order]
+    turned = np.arange(len(order)) - start[group]
+    for shift in range(1, int(count.max(initial=0)) // 2 + 1):
+        some = np.flatnonzero((count[group] > 2) & (shift <= count[group] // 2))
+        other = start[group[some]] + (turned[some] + shift) % count[group[some]]
+        cosine = np.abs(np.einsum("ij,ij->i", normal[order[some] // 4], normal[order[other] // 4]))
+        np.maximum.at(apart, group[some], np.degrees(np.arccos(np.clip(cosine, 0.0, 1.0))))
 
     # How a walk goes on over each side; later lines overrule earlier ones.
     action = np.full(4 * number, _UNKNOWN, dtype=np.int8)
