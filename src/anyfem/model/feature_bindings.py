@@ -6,6 +6,7 @@ from typing import Any, Dict, TYPE_CHECKING
 from anygeometry import EntityRef, GeometryError
 from ..mesh.refinement import Refinement
 from .attributes import LineLoad, Pressure, Support, SurfaceTraction
+from .regions import Region, RegionDomain
 if TYPE_CHECKING:
     from .project import Project
 
@@ -157,22 +158,28 @@ def _cut_pieces(geometry):
 
 
 def _divided_by_opening(geometry, reference, targets):
-    """The targets are all the parts of one plate, or of one plate edge, that an opening over the edge has divided."""
-    if len(targets) < 2 or set(targets) != set(geometry.resolve_ref(reference)) or {t.kind for t in targets} != {reference.kind}:
+    """The targets hold all the parts of the plate or plate edge ``reference`` that an opening over the edge has divided.
+
+    A region can name more than this one; that is in the targets too.
+    """
+    parts = set(geometry.resolve_ref(reference))
+    if len(parts) < 2 or not parts <= set(targets) or {t.kind for t in targets} != {reference.kind}:
         return False
     pieces = _cut_pieces(geometry)
     if reference.kind == "face":
-        return set(targets) <= pieces
+        return parts <= pieces
     return reference.kind == "edge" and any(
-        EntityRef("face", face) in pieces for target in targets for face in geometry.faces_using_edge(target.id))
+        EntityRef("face", face) in pieces for part in parts for face in geometry.faces_using_edge(part.id))
 
 
 def _previous_scope(project, previous, item):
-    region = getattr(item, "region", None)
-    if region is None:
-        return set(previous.resolve_ref(item.ref))
+    region = getattr(item, "region", None) or project.raw_geometry_attachment_region(item)
+    return set(previous.resolve_ref(item.ref)) if region is None else _region_scope(project, previous, region.id)
+
+
+def _region_scope(project, previous, identifier):
     try:
-        return set(project.regions.resolve(region.id, geometry=previous,
+        return set(project.regions.resolve(identifier, geometry=previous,
                                            feature_resolver=lambda anchor: previous.features.resolve(anchor, previous)))
     except (KeyError, ValueError):                                  # reported below, for the new geometry
         return set()
@@ -189,10 +196,11 @@ def _refuse_partial_merges(project, previous, scopes):
         for new in geometry.resolve_ref(old):
             together.setdefault(new, set()).add(old)
     for item, before in scopes:
+        what = f"region {item.name!r}" if isinstance(item, Region) else type(item).__name__
         for new, group in together.items():
             if len(group) > 1 and before & group and group - before:
                 raise GeometryError(
-                    f"the edited opening joins parts of a plate, and a {type(item).__name__} acts on some of them only ({new}); "
+                    f"the edited opening joins parts of a plate, and a {what} acts on some of them only ({new}); "
                     "remove it or give it to all parts first")
 
 
@@ -200,11 +208,13 @@ def _rebind_feature_attachments(project: Project, log, *, previous_geometry=None
     """Preserve authored compatibility refs and validate canonical live scope."""
     replacements = dict(log)
     if previous_geometry is not None and _cut_pieces(previous_geometry):
-        records = [*project.supports, *(item for case in project.load_cases.values() for name in (
+        records = [*project.supports, *project.refinements, *(item for case in project.load_cases.values() for name in (
             "pressures", "line_loads", "surface_tractions") for item in getattr(case, name))]
         _refuse_partial_merges(project, previous_geometry, [
             (item, _previous_scope(project, previous_geometry, item)) for item in records
-            if isinstance(getattr(item, "ref", None), EntityRef)])
+            if isinstance(getattr(item, "ref", None), EntityRef)]
+            + [(region, _region_scope(project, previous_geometry, region.id)) for region in project.regions
+               if not region.hidden and region.domain is RegionDomain.GEOMETRY])
     inactive = _inactive_feature_ids(project)
     inactive_refs = set()
     if previous_geometry is not None:

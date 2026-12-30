@@ -2705,6 +2705,24 @@ class Project:
         # Non-planar means a support other than Plane, ANYfem's existing curved-support classification.
         return bool(classify_curved_support(self))
 
+    def _current_divisions(self, edge_id: int, divisions: int) -> tuple[int, tuple[int, ...]]:
+        """A pinned number of divisions, and the edges it is for now.
+
+        An opening over the edge of a plate divides the edge.  The parts that are left keep the spacing, so the number goes
+        down by the length in the opening.  An edge that is gone without a successor is still refused by name.
+        """
+        from ..opening_loads import in_opening
+
+        if edge_id in self.geometry.edges:
+            return divisions, (edge_id,)
+        parts = [ref for ref in self.geometry.resolve_ref(EntityRef("edge", edge_id)) if ref.kind == "edge"]
+        if not parts:
+            return divisions, (edge_id,)
+        left = [ref.id for ref in parts if not in_opening(self, ref)]
+        whole = sum(self.geometry.edge_length(ref.id) for ref in parts)
+        share = sum(map(self.geometry.edge_length, left)) / whole if whole > 0. else 1.
+        return max(1, round(divisions * share)), tuple(left)
+
     def _generate_mesh_once(
         self,
         target_size: float | None = None,
@@ -3084,7 +3102,8 @@ class Project:
         )
         working_overrides: dict[int, int] = {}
         for source_id, divisions in source_overrides.items():
-            made = descendants("edge", int(source_id))
+            divisions, parts = self._current_divisions(int(source_id), int(divisions))
+            made = tuple(item for part in parts for item in descendants("edge", part))
             if not made:
                 continue
             lengths = [working.edge_length(item.id) for item in made]
@@ -3102,7 +3121,7 @@ class Project:
                         ),
                     )
                     share = min(share, remaining - (len(made) - index - 1))
-                working_overrides[item.id] = int(share)
+                working_overrides[item.id] = working_overrides.get(item.id, 0) + int(share)
                 remaining -= int(share)
 
         source_refinements = (
@@ -3146,6 +3165,14 @@ class Project:
                     f"{refinement.ref.kind} {refinement.ref.id}, which does not "
                     "exist in the model"
                 )
+            if getattr(refinement, "mode", "refine") != "override":
+                for item in made:
+                    if item.kind == "face" and len(working.faces[item.id].corners) != 4:
+                        raise ProjectError(
+                            f"mesh size {refinement.name!r} is a zone round plate {item.id}, which has not four sides, for example "
+                            "because an opening crosses its edge; the mesher cannot lay out the zone. Give the plate itself the size "
+                            "(mode 'override'), or put the zone round its edges"
+                        )
             working_refinements.extend(
                 replace(refinement, ref=item) for item in made
             )

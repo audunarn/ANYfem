@@ -1133,7 +1133,8 @@ def _project_from_dict(data: Mapping[str, Any]) -> Project:
                     f"refinement {refinement.name!r}: entity size overrides "
                     f"need project format {ENTITY_SIZES_FORMAT}"
                 )
-            if project.mesh_only or refinement.ref in project.geometry_attachment_regions:
+            divided = refinement.ref is not None and len(project.geometry.resolve_ref(refinement.ref)) > 1
+            if project.mesh_only or divided or refinement.ref in project.geometry_attachment_regions:
                 project.refinements.append(refinement)
             else:
                 project.add_refinement(refinement)
@@ -1642,6 +1643,8 @@ def _existing_ref(
             return project.geometry.entity_ref(ref.kind, ref.id)
         except (KeyError, ValueError):
             resolved = project.geometry.resolve_ref(ref)
+            if raw_attachment and region is None and len(resolved) > 1 and {item.kind for item in resolved} == {ref.kind}:
+                return ref  # no region holds the scope: the predecessor is what names all its parts
             if resolved:
                 return sorted(resolved, key=lambda item: (item.kind, item.id))[0]
             if region is not None:

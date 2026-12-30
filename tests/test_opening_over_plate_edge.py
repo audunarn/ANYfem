@@ -181,6 +181,9 @@ def test_supports_and_mesh_sizes_on_the_cut_edge():
     built = build_fe_model(project, mesh)
     held = {node for node, point in mesh.nodes.items() if abs(point[1]) < 1e-9}
     assert held and all(not 3+1e-9 < mesh.nodes[node][0] < 5-1e-9 for node in held)
+    along = sorted(mesh.nodes[node][0] for node in held)
+    steps = [b-a for a, b in zip(along, along[1:]) if not (a > 3-1e-9 and b < 5+1e-9)]
+    assert len(steps) >= 6/.25 and max(steps) <= .25                    # near the .2 that the edge was given, on both parts
     assert solve_linear_static(project, mesh=mesh) is not None and built is not None
 
 
@@ -273,3 +276,196 @@ def test_refusals_are_named_and_change_nothing():
         with pytest.raises(ValueError, match=reason):
             stack.run(commands.CutPlateWithSketch(EntityRef("face", face), source.feature_id))
         assert json.dumps(project_to_dict(project), sort_keys=True) == before
+
+
+# --- what names the plate or its edge goes to every piece ---------------------------------------------------------------------------
+SHAPES = {"inside": rectangle(3, 2, 4, 3), "over": rectangle(3, -1, 4, 3), "across": rectangle(3, -1, 4, 7)}
+
+
+@pytest.mark.parametrize("authored", [False, True])
+@pytest.mark.parametrize("order", [("inside", "over", "across", "inside"), ("across", "over", "inside", "across")])
+def test_everything_that_names_the_plate_follows_every_piece(authored, order):
+    from anyfem.application.output_requests import freeze_output_requests
+    from anyfem.model.records import OutputRequest
+    from anyfem.model.regions import ManualRegion, Region, RegionRef
+    project, face, stack = plate_project(authored)
+    root = EntityRef("face", face)
+    low = EntityRef("edge", edge_at(project, (0, 0), (8, 0))[0])
+    case = project.load_case()
+    case.add_pressure(root, 1000.)
+    case.add_surface_traction(root, (1., 0., 0.))
+    case.add_line_load(low, (0., 0., -100.))
+    project.add_support(support(low, ux=0.))
+    project.refinements += [Refinement(size=.3, ref=root, mode="override"), Refinement(size=.25, ref=low)]
+    plate = project.regions.add(Region("My plate", "geometry", "face", ManualRegion((root,))))
+    line = project.regions.add(Region("My edge", "geometry", "edge", ManualRegion((low,))))
+    project.output_requests["s"] = OutputRequest(("S",), RegionRef(plate.id), "element", id="s")
+    project.output_requests["u"] = OutputRequest(("U",), RegionRef(line.id), "node", id="u")
+    source, _feature = cut(stack, face, SHAPES[order[0]][0])
+
+    def check(model, name):
+        shape = SHAPES[name][1]
+        pieces, parts = set(now(model, root)), set(now(model, low))
+        assert {item.id for item in pieces} == set(model.geometry.faces) and len(pieces) == (2 if name == "across" else 1)
+        assert len(parts) == (1 if name == "inside" else 3)
+        assert [set(model.resolve_geometry_attachment(item.ref)) for item in model.refinements] == [pieces, parts]
+        find = lambda region: set(model.regions.resolve(
+            region.id, geometry=model.geometry, feature_resolver=lambda ref: model.geometry.features.resolve(ref, model.geometry)))
+        assert (find(plate), find(line)) == (pieces, parts)
+        mesh = model.generate_mesh(.5)
+        left = PLATE.difference(shape)
+        built = build_fe_model(model, mesh, require_supports=False)
+        assert pressure_force(built, mesh) == pytest.approx(1000.*left.area)
+        assert sum(float(item[0]) for item in built.load_case.nodal_loads.values()) == pytest.approx(left.area)
+        assert line_force(built) == pytest.approx(-100.*(8 if name == "inside" else 7))
+        frozen = freeze_output_requests(model, ["s", "u"], mesh, mesh_id="m")
+        assert frozen is not None
+    check(project, order[0])
+    for name in order[1:]:
+        stack.run(commands.EditFeature(source.feature_id, parameters=SHAPES[name][0].to_parameters() | PLANE))
+        check(project, name)
+        check(project_from_dict(json.loads(json.dumps(project_to_dict(project)))), name)
+
+
+def test_a_mesh_size_of_the_plate_goes_to_all_pieces_after_reload():
+    project, face, stack = plate_project()
+    low = EntityRef("edge", edge_at(project, (0, 0), (8, 0))[0])
+    project.add_refinement(Refinement(size=.2, ref=EntityRef("face", face)))
+    project.add_refinement(Refinement(size=.2, ref=low))
+    cut(stack, face, SHAPES["across"][0])
+    copy = project_from_dict(json.loads(json.dumps(project_to_dict(project))))
+    for index, count in ((0, 2), (1, 3)):
+        found = [set(model.resolve_geometry_attachment(model.refinements[index].ref)) for model in (project, copy)]
+        assert found[0] == found[1] and len(found[0]) == count
+    assert len(copy.generate_mesh(.5).shells) == len(project.generate_mesh(.5).shells)
+
+
+@pytest.mark.parametrize("name", ["over", "across"])
+def test_a_fixed_number_of_divisions_is_kept_on_the_parts_that_are_left(name):
+    project, face, stack = plate_project()
+    low, = edge_at(project, (0, 0), (8, 0))
+    project.seeding_overrides[low] = 32
+    cut(stack, face, SHAPES[name][0])
+    mesh = project.generate_mesh(.5)
+    parts = [part.id for part in now(project, EntityRef("edge", low)) if mesh.nodes_of_edge.get(part.id)]
+    assert sorted(len(mesh.nodes_of_edge[part])-1 for part in parts) == [12, 16]              # 3 m and 4 m of 8 m
+
+
+def test_a_load_on_a_piece_between_two_openings_stays_there():
+    """One opening like a fork leaves three pieces; the middle one joins the left one when the left prong is moved off the plate."""
+    def fork(a, b):
+        return polygon((a, -1), (b, -1), (b, 7), (5, 7), (5, -1), (6, -1), (6, 8), (a, 8))[0]
+    project, face, stack = plate_project()
+    source, feature = cut(stack, face, fork(2, 3))
+    middle = next(ref for ref in feature.outputs.values() if elements_x(project, ref) == pytest.approx((3, 5)))
+    project.load_case().add_pressure(middle, 1000.)
+    before = json.dumps(project_to_dict(project), sort_keys=True)
+    with pytest.raises(ValueError, match="joins parts of a plate, and a Pressure"):
+        stack.run(commands.EditFeature(source.feature_id, parameters=fork(-3, -2).to_parameters() | PLANE))
+    assert json.dumps(project_to_dict(project), sort_keys=True) == before
+    stack.run(commands.EditFeature(source.feature_id, parameters=fork(2.5, 3.5).to_parameters() | PLANE))
+    assert elements_x(project, now(project, project.load_case().pressures[0].ref)[0]) == pytest.approx((3.5, 5))
+
+
+def elements_x(project, reference):
+    face = project.geometry.faces[now(project, reference)[0].id]
+    x = [project.geometry.vertex_position(vertex)[0] for use in face.loop
+         for vertex in (project.geometry.edges[use.edge].start, project.geometry.edges[use.edge].end)]
+    return min(x), max(x)
+
+
+def test_a_line_load_on_two_edges_when_one_of_them_is_cut():
+    from anyfem.model.regions import ManualRegion, Region, RegionRef
+    project, face, stack = plate_project()
+    low = EntityRef("edge", edge_at(project, (0, 0), (8, 0))[0])
+    high = EntityRef("edge", edge_at(project, (0, 6), (8, 6))[0])
+    region = project.regions.add(Region("Both sides", "geometry", "edge", ManualRegion((low, high))))
+    project.load_case().add_line_load(low, (0., 0., -100.), region=RegionRef(region.id))
+    cut(stack, face, CASES["rectangle-edge"][0][0])
+    built = build_fe_model(project, project.generate_mesh(.5), require_supports=False)
+    assert line_force(built) == pytest.approx(-100.*(6+8))
+
+
+@pytest.mark.parametrize("authored", [False, True])
+def test_a_second_opening_in_one_piece(authored):
+    project, face, stack = plate_project(authored)
+    first, feature = cut(stack, face, rectangle(3, -1, 4, 7)[0])
+    second, _feature = cut(stack, feature.outputs["face/0"].id, rectangle(1, -1, 2, 7)[0])
+    assert len(project.geometry.faces) == 3
+    stack.run(commands.EditFeature(first.feature_id, parameters=rectangle(3.2, -1, 4.2, 7)[0].to_parameters() | PLANE))
+    stack.run(commands.EditFeature(second.feature_id, parameters=rectangle(1.1, -1, 2.1, 7)[0].to_parameters() | PLANE))
+    assert sum(item.area for item in elements(project.generate_mesh(.5))) == pytest.approx(36)
+    assert set(project.face_sections) == set(project.geometry.faces)
+
+
+# --- stiffeners inside the plate --------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("definition", [rectangle(3, 2, 5, 4)[0], rectangle(3, -1, 5, 2)[0], rectangle(3, -1, 5, 7)[0],
+                                        rectangle(-1, 2, 9, 4)[0]], ids=["inside", "over", "across, along it", "across, crossing it"])
+def test_a_stiffener_goes_on_through_the_opening(definition):
+    """As for an opening inside the plate, where nothing has changed: the beam is whole, and has no plate where the opening is."""
+    project, face, stack = plate_project()
+    ends = project.geometry.add_points([(4, 0, 0), (4, 6, 0)])
+    beam = project.geometry.add_line(*ends)
+    project.add_beam_section(BeamSection(name="bar", profile="Flatbar", material=next(iter(project.materials)),
+                                         flange_width=.1, flange_thickness=.02, web_direction=(0., 0., 1.)))
+    project.assign_beam(beam, "bar")
+    cut(stack, face, definition)
+    mesh = project.generate_mesh(.5)
+    assert now(project, EntityRef("edge", beam)) and set(project.edge_sections) >= {
+        part.id for part in now(project, EntityRef("edge", beam))}
+    length = sum(np.linalg.norm(np.subtract(mesh.nodes[item[0]], mesh.nodes[item[1]])) for item in mesh.beams.values())
+    assert length == pytest.approx(6)
+
+
+# --- a line load that loses a part ------------------------------------------------------------------------------------------------
+def test_the_user_is_told_what_a_line_load_loses(tmp_path):
+    from anyfem.opening_loads import lost_line_loads, told_warnings
+    project, face, stack, _low = loaded_plate(False, False)
+    assert lost_line_loads(project) == ()
+    cut(stack, face, CASES["rectangle-edge"][0][0])
+    lost, = lost_line_loads(project)
+    assert (lost.length, lost.whole, lost.per_length) == pytest.approx((2, 8, 100))
+    assert "2 m of the 8 m" in str(lost) and "200 N of 800 N is not applied" in str(lost)
+    said = []
+    solution = solve_linear_static(project, target_size=.5, progress=lambda text, *_rest: said.append(str(text)))
+    assert any(text.startswith("warning: ") and "200 N of 800 N" in text for text in said), said
+    assert "200 N of 800 N" in told_warnings(solution.info)[0]
+    stack.undo()
+    assert lost_line_loads(project) == ()
+
+
+def test_nothing_is_said_where_a_beam_carries_the_load_or_the_opening_is_inside():
+    from anyfem.opening_loads import lost_line_loads
+    project, face, stack, _low = loaded_plate(False, True)
+    cut(stack, face, CASES["rectangle-edge"][0][0])
+    assert lost_line_loads(project) == ()
+    project, face, stack, _low = loaded_plate(False, False)
+    cut(stack, face, rectangle(3, 2, 5, 4)[0])
+    assert lost_line_loads(project) == ()
+    assert "load_warning" not in solve_linear_static(project, target_size=.5).info
+
+
+# --- finished holes ---------------------------------------------------------------------------------------------------------------
+def test_a_finished_round_hole_over_a_slanted_edge_is_refused():
+    project = Project()
+    stack = commands.CommandStack(project)
+    face = project.geometry.add_plate(project.geometry.add_points([(0, 0, 0), (10, 0, 0), (7, 10, 0), (2, 10, 0)]))
+    length = float(np.hypot(3, 10))
+    before = json.dumps(project_to_dict(project), sort_keys=True)
+    with pytest.raises(ValueError, match="not strictly inside"):
+        stack.run(commands.NeutralTrimHole(face, (8.5-10/length*.599, 5-3/length*.599, 0.), .6))
+    assert json.dumps(project_to_dict(project), sort_keys=True) == before
+
+
+def test_a_finer_zone_round_a_whole_plate_that_gets_a_notch_is_refused_with_a_reason():
+    """The mesher lays out such a zone from the four sides of the plate. A size for the plate itself needs none."""
+    project, face, stack = plate_project()
+    project.add_refinement(Refinement(size=.25, ref=EntityRef("face", face), name="finer"))
+    source, _feature = cut(stack, face, SHAPES["over"][0])
+    with pytest.raises(ValueError, match="mesh size 'finer' is a zone round plate .* has not four sides"):
+        project.generate_mesh(.5)
+    project.refinements[0] = Refinement(size=.25, ref=project.refinements[0].ref, name="finer", mode="override")
+    assert len(project.generate_mesh(.5).shells) > 500
+    stack.run(commands.EditFeature(source.feature_id, parameters=SHAPES["across"][0].to_parameters() | PLANE))
+    project.refinements[0] = Refinement(size=.25, ref=project.refinements[0].ref, name="finer")
+    assert len(project.generate_mesh(.5).shells) > 500

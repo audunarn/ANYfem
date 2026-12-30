@@ -4,9 +4,11 @@
 
 - **Changed result:** Cut plate with sketch now takes an opening that crosses an edge of the plate, or of a hole in it, and cuts only the part on the
   plate, for outlines of lines and circular arcs. It was refused before. An opening right across gives two or more plates, all kept, with the same thickness,
-  material, loads, supports and mesh sizes. A beam on the cut edge spans the notch; a line load or support on the edge stays where plate or beam is left.
+  material, loads, supports, mesh sizes, named regions and result selections. A beam on the cut edge spans the notch; a line load or support on the edge stays where plate
+  or beam is left. The line load that is lost in the opening is told in length and force: at the cut, in the model tree, when solving and with the results.
   Refused by name: an opening that cuts nothing, covers the whole plate or touches an edge only in a point. A plate with a wet surface, mass or
-  imperfection cannot be cut right across. Openings inside the plate are as before. Needs an ANYgeometry that has it; the pinned one still refuses.
+  imperfection cannot be cut right across. A finer mesh zone round a whole plate that has got a notch is refused with the reason;
+  a size for the plate itself works. `NeutralTrimHole` refuses a hole that reaches over a slanted edge. Openings inside the plate are as before. Needs an ANYgeometry that has it; the pinned one still refuses.
 - The pinned ANYgeometry is ee08f4c8. **Faster, same results:** after a small change of a model with curved plates cut from one cylinder, cone or
   extruded wall, the intersections of neighbouring plates are no longer calculated again, except of rectangular plates of one cylinder that meet
   along a side and are on no common sheet. The panels along a curved girder are found without measuring every arc of it. On the leg example, with 240 plates, the background calculation after a new beam takes 3 s instead of 63 s.

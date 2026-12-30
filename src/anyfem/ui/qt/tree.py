@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QTreeView,QHeaderView,QMenu,QLineEdit,QVBoxLayout,
 from anygeometry import feature_entity_owners,EntityRef
 from ...presentation.tree import bounded_entity_ids, bounded_unowned_entity_ids
 from ...presentation.points import displayed_geometry_point_ids
+from ...opening_loads import lost_line_loads
 from .geometry_actions import is_geometry_set,set_references
 from ...presentation.sets import is_user_set,set_geometry_references
 
@@ -208,11 +209,12 @@ class QtModelTree(QTreeView):
             self._sync_records("Analyses", "analyses")
             jobs, results = self._job_rows()
             self._sync_group("Jobs", jobs)
-            loads=[]
+            loads=[];lost={item.load_id:item for item in lost_line_loads(self.project)}
             for case in self.project.load_cases.values():
                 for collection in ("point_loads","pressures","line_loads","surface_tractions","wet_pressures","connection_loads"):
                     for value in getattr(case,collection,()):
                         label=f"{case.name}: Wet pressure ({value.kind})" if collection=="wet_pressures" else f"{case.name}: Connection load ({value.name})" if collection=="connection_loads" else f"{case.name}: {type(value).__name__}"
+                        if value.id in lost:label+=f" — {lost[value.id].length:.4g} of {lost[value.id].whole:.4g} m in an opening"
                         loads.append((value.id,label,"",("load",value.id)))
                         self._resolve_row(collections, "load", value)
             unit=self.project.units

@@ -21,6 +21,7 @@ from anygeometry.entities import EntityRef
 from ..document import canonical_hash
 from ..io.artifacts import ArtifactError, LazyResultDataset
 from ..model.records import ResultQuantityDescriptor
+from ..opening_loads import told_warnings
 from .extract import PathResult, probe
 from .fields import evaluate_field, field_unit
 
@@ -73,9 +74,7 @@ def report_markdown(
         lines.append(f"- load case: {built.load_case.name}")
     if project.imperfections:
         lines.append(f"- imperfections: {len(project.imperfections)}")
-    warning = (getattr(solution, "info", None) or {}).get("mesh_warning")
-    if warning:
-        lines.append(f"- warning: {warning}")
+    lines += [f"- warning: {warning}" for warning in told_warnings(getattr(solution, "info", None))]
 
     lines += ["", "## Summary", "", solution.summary()]
 

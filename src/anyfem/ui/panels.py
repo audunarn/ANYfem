@@ -57,6 +57,7 @@ from ..post.extract import along_line, envelope, probe
 from ..post.fields import available_fields
 from ..post.history import history_series
 from ..post.report import field_to_csv, result_report_context
+from ..opening_loads import told_warnings
 from ..selection import SELECTION_MODES
 from .plot import HistoryPlot
 from .numeric_input import parse_numeric_sequence
@@ -6146,7 +6147,7 @@ class ResultsPanel(_AppearancePanel):
                     if "displacement" in keys
                     else "deformation unavailable (undeformed display)"
                 )
-                warning = summary.get("mesh_warning")
+                warning = "\nwarning: ".join(told_warnings(summary))
                 self._summary.configure(
                     text=f"{text}\n{deformation}" + (f"\nwarning: {warning}" if warning else ""))
                 status = str(summary.get("status", "persisted result"))
@@ -6205,7 +6206,7 @@ class ResultsPanel(_AppearancePanel):
         # Summary refresh must not scan every nodal DOF on the owner thread.
         displacement_text = "Translation statistics load with the requested result field."
         constitutive = self._constitutive_summary(shape)
-        warning = (getattr(solution, "info", None) or {}).get("mesh_warning")
+        warning = "\nwarning: ".join(told_warnings(getattr(solution, "info", None)))
         self._summary.configure(
             text=(
                 f"{solution.summary()}\n"

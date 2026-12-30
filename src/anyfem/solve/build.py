@@ -2477,13 +2477,9 @@ def _without_opening_edges(project: Project, targets: Sequence[Any]) -> tuple[An
     edge acts on the parts that are left, and on a beam that spans the opening.  A target that is only such a part stays, and is
     refused as one without mesh.
     """
-    geometry = project.geometry
-    kept = tuple(
-        target for target in targets
-        if not (isinstance(target, EntityRef) and target.kind == "edge"
-                and "cut_opening_edge" in geometry.tags_for(target)
-                and not geometry.faces_using_edge(target.id) and target.id not in project.edge_sections))
-    return kept or tuple(targets)
+    from ..opening_loads import in_opening
+
+    return tuple(target for target in targets if not in_opening(project, target)) or tuple(targets)
 
 
 def _attribute_targets(

@@ -12,13 +12,14 @@ that puts the message on a queue.
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
 import numpy as np
 
 from ..mesh.mapped import Mesh
 from ..model.attributes import LoadCase
 from ..model.project import Project, ProjectError
+from ..opening_loads import lost_load_warning
 from .build import BuiltModel, build_fe_model
 from .static_options import StaticConstraintMode, allows_free_static
 
@@ -114,13 +115,32 @@ def _resolve_built(
                 "and nonlinear-static consumption only; this analysis requires "
                 "separate qualification"
             )
-    if built is not None:
-        return built
-    if project is None:
-        raise ValueError("pass either a project or an already-built model")
-    resolved = _resolve_mesh(project, mesh, target_size, overrides)
-    _report(progress, "building the model")
-    return build_fe_model(project, resolved, **build_options)
+    if built is None:
+        if project is None:
+            raise ValueError("pass either a project or an already-built model")
+        resolved = _resolve_mesh(project, mesh, target_size, overrides)
+        _report(progress, "building the model")
+        built = build_fe_model(project, resolved, **build_options)
+    lost = lost_load_warning(built.project, _case_names(built))
+    if lost:
+        _report(progress, "warning: " + lost)
+    return built
+
+
+def _case_names(built: BuiltModel) -> Optional[tuple[str, ...]]:
+    """The load cases of the project that a built model has; None where that is not known."""
+    cases = built.project.load_cases if built.project is not None else {}
+    if built.combination:
+        combination = built.project.combinations.get(built.combination)
+        return None if combination is None else tuple(name for name in combination.factors if name in cases)
+    name = getattr(built.load_case, "name", None)
+    return (name,) if name in cases else None
+
+
+def _lost_load_info(built: BuiltModel, cases: Optional[Iterable[str]]) -> Dict[str, Any]:
+    """The warning about line loads that lose a part to an opening, for the saved result; changes no number."""
+    lost = lost_load_warning(built.project, cases)
+    return {"load_warning": lost} if lost else {}
 
 
 # ----------------------------------------------------------------------
@@ -234,6 +254,7 @@ def solve_linear_static(
         )
     if not inertia_relief and _is_solved(info):
         info = {**info, **_coarse_mesh_info(progress, built, (built.load_case,), cancellation_token)}
+    info = {**info, **_lost_load_info(built, _case_names(built))}
     return LinearSolution(
         displacements=displacements, built=built, info=info,
         label="static (inertia relief)" if inertia_relief else "static"
@@ -370,6 +391,7 @@ def solve_linear_static_many(
         )
     if not inertia_relief and _is_solved(info):
         info = {**info, **_coarse_mesh_info(progress, built, solver_cases, cancellation_token)}
+    info = {**info, **_lost_load_info(built, [name for name in case_names if name in resolved_project.load_cases])}
     shapes = []
     case_results = info.get("case_results", ()) if constraint_mode == "nullspace" or inertia_relief else ()
     if inertia_relief:
