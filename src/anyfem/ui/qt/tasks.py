@@ -954,6 +954,11 @@ class ResultsTask(QWidget):
         self.panel_check_dialog.sync()
         return self.panel_check_dialog
 
+    def close_panel_check(self):
+        """For another project, and when the program ends.  The window follows another result by itself."""
+        if self.panel_check_dialog is not None:
+            self.panel_check_dialog.close()
+
     def live_field_names(self):
         solution=self.app.solution
         fn=getattr(solution,"available_fields",None)

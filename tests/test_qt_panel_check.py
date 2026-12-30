@@ -126,6 +126,19 @@ def test_cancel_ends_the_process_and_leaves_no_result(dialog, window, qapp):
     assert dialog.current_run() == (None, "") and dialog.run_button.isEnabled()
 
 
+def test_a_new_project_closes_the_window_and_ends_its_process(dialog, window, qapp):
+    from anyfem.model import Project
+    results = window.panels["Results"]
+    results.reset()                                     # another result: the window follows it
+    assert results.panel_check_dialog is dialog and not dialog._closed
+    choose(dialog, SEMI_ANALYTICAL)
+    dialog.run_button.click()
+    worker = dialog.worker
+    window._set_project(Project())
+    assert results.panel_check_dialog is None and dialog._closed and dialog.worker is None
+    wait_until(qapp, worker.isFinished, timeout=60)
+
+
 def test_a_result_that_was_opened_from_a_file_says_what_to_do(dialog, window, qapp):
     window.solutions.pop(window.active_job_id); dialog.sync()
     assert "solve it again" in dialog.source.text() and not dialog.run_button.isEnabled()

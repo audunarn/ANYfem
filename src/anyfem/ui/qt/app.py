@@ -1296,6 +1296,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         self.viewport.cancel_plate()
         self.panels["Scripts"].reset()
         self.panels["Results"].reset()
+        self.panels["Results"].close_panel_check()
         self._cancel_intersections()
         super()._set_project(*args,**kwargs)
         self.panels["Solve"].reset()  # only after a successful replacement: a failed switch keeps the Solve controls
@@ -1376,6 +1377,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         self.panels["Solve"].graph_timer.stop()
         self.panels["Scripts"].reset()
         self.panels["Results"].reset()
+        self.panels["Results"].close_panel_check()
         self.panels["Visualization"].presentation_controls.close()
         self.close_result_access()
         from .barge_fatigue_example import release_example_copy
