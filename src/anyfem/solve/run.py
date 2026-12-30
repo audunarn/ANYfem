@@ -504,7 +504,12 @@ def _coarse_mesh_info(progress: Progress, built: BuiltModel, cases: Sequence[Any
     def safe_point() -> None:
         cancellation_safe_point(cancellation_token, "static.mesh_check")
 
-    text = coarse_mesh_warning(built, cases, safe_point)
+    try:
+        text = coarse_mesh_warning(built, cases, safe_point)
+    except SolveCancelled:
+        raise
+    except Exception as exc:  # nor does a check that fails
+        text = f"the mesh could not be checked for local plate bending stress ({type(exc).__name__})"
     safe_point()
     if text is None:
         return {}

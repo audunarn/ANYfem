@@ -9,8 +9,8 @@ changes no number.
 The limits were measured on 2026-12-28 with flat plates clamped at all edges, side
 ratio 1 to 4 and thickness 6 to 25 mm: with ``NEEDED`` elements across, the largest
 reported von Mises stress was at most about 20 % below the converged one.  That is across
-the shorter span; along the longer one ``LEAST`` elements were enough for the same (measured
-2026-12-30, side ratio 1 to 3), but with fewer nearly all of the stress was lost.
+the shorter span.  Along the longer one ``LEAST`` elements gave 73 to 168 % of the converged
+stress (measured 2026-12-30, side ratio 1 to 3), and one element 0 to 13 %.
 
 It speaks only for flat, regular plating between stiffeners and other plates, and is
 silent everywhere else.  From every cell (a quadrilateral, or two triangles sharing
@@ -23,8 +23,9 @@ A walk is given up at the edge of the plating, a fold, a warped, strongly skewed
 curved cell, a cell a beam crosses other than along its sides, an unpaired triangle, a
 cell with a quiet node (:func:`quiet_nodes`) or of a curved face, and where the walking direction bends.
 The shorter of the two spans decides, and of two equally long spans the one with more of
-the elements it needs; where it has enough, the other one is looked at for its ``LEAST``; if a direction that was given up could be the shorter one, nothing
-is claimed.
+the elements it needs; if a direction that was given up could be the shorter one, nothing
+is claimed.  Either span needs its ``LEAST``, also where the other one has more elements than
+are walked.  Elements are counted; how their size varies along the way is not looked at.
 
 A beam that does not follow the cell sides holds the plating only where it is fastened
 to it; near one that lies along the plating nothing is said.
@@ -55,6 +56,7 @@ _PLAIN = 0.1  # degrees: the two sides of an edge, or the two halves of a cell, 
 _BEND = 10.0  # degrees in the plane: a walk may bend no more
 _JUNCTION = 30.0  # degrees between two of the planes that meet at a junction
 _ACROSS = np.cos(np.radians(45.0))
+_PATCH = 1.0  # degrees: neighbouring shells that turn no more belong to one plate for a beam across them
 _FASTENED = 4.0  # shell sides between two points where a beam along them is fastened to the plating
 _EQUAL = 1.0 + 1e-6  # spans within this ratio count as equally long
 _LONGER = 1.02  # a direction given up is not the shorter one only when walked this much further
@@ -63,7 +65,7 @@ _BOWED = 0.01  # of its length: a beam with a loose middle node further out does
 _NO_PRESSURE = 1e-6  # Pa: what is left where pressures cancel up to rounding
 
 # How a walk goes on from one side of a cell, or how it ended.
-_STEP, _CARRY, _UNKNOWN = range(3)
+_STEP, _CARRY, _UNKNOWN, _FAR = range(4)  # far: not ended within ``_STEPS``
 
 
 class MeshCheck:
@@ -117,7 +119,17 @@ class MeshCheck:
         few = self.few
         near = few if 8 * len(pressures) >= len(few) else sorted(  # a small patch: look at its elements alone
             filter(few.__contains__, pressures), key=lambda key: (few[key][0] / few[key][1], key))
-        return next((key for key in near if key in pressures and _presses(pressures[key])), None)
+        problem = None
+        for key in near:
+            if key in pressures:
+                try:
+                    if _presses(pressures[key]):
+                        return key
+                except Exception as exc:  # the next place may be read
+                    problem = problem or exc
+        if problem is not None:
+            raise problem
+        return None
 
 
 def _presses(value: Any) -> bool:
@@ -145,9 +157,12 @@ def coarse_mesh_warning(built: Any, cases: Iterable[Any], safe_point: Callable[[
         return None
     cases, check, worst, unread = tuple(cases), None, None, []
     failed = "the mesh could not be checked for local plate bending stress"
-    for case in cases:
+    for number, case in enumerate(cases, 1):
         safe_point()
-        named = f"load case {case.name}: " if len(cases) > 1 else ""
+        try:
+            named = f"load case {case.name}: " if len(cases) > 1 else ""
+        except Exception:
+            named = f"load case number {number}: "
         try:
             pressures = getattr(case, "pressure_loads", None)
             if not pressures:
@@ -157,7 +172,7 @@ def coarse_mesh_warning(built: Any, cases: Iterable[Any], safe_point: Callable[[
             continue
         if check is None:
             try:
-                check = MeshCheck(built.mesh, quiet_nodes(built), curved_shells(built))
+                check = MeshCheck(built.mesh, quiet_nodes(built), silent_shells(built))
             except Exception as exc:  # it would fail again for every case
                 return f"{failed} ({type(exc).__name__})"
         try:
@@ -177,38 +192,13 @@ def coarse_mesh_warning(built: Any, cases: Iterable[Any], safe_point: Callable[[
 def quiet_nodes(built: Any) -> set[int]:
     """The nodes beside which the check says nothing.
 
-    Those of supports, rigid connections and ties between shells, and those that an
-    imperfection moved.  Supports are taken from the solved model; one that only
-    keeps the plating from moving in its own plane does not matter for its bending, nor does a
-    connection that only spreads a load.
+    Those that a support or a rigid connection keeps from turning, those of ties between
+    shells, and those that an imperfection moved.  A connection that only spreads a load
+    does not matter.
     """
 
     model, mesh = built.fe_model, built.mesh
-    quiet: set[int] = set()
-    held: dict[int, list[np.ndarray]] = {}  # node -> the directions it cannot move in, if it can turn
-    for condition in model.boundary_conditions:
-        ways = [np.eye(3)["xyz".index(name[1])] for name in condition.dof_constraints if name in ("ux", "uy", "uz")]
-        if len(ways) < len(condition.dof_constraints):
-            quiet.update(condition.node_ids)
-        else:
-            for key in condition.node_ids:
-                held.setdefault(key, []).extend(ways)
-    for equation in model.constraint_equations:  # as of a support in a turned system
-        if equation.source_id.startswith("connection:"):
-            continue
-        terms = [(*model.mesh.dof_manager.get_dof_info(dof)[:2], factor) for dof, factor in equation.terms]
-        if len({key for key, _, _ in terms}) > 1 or any(local > 2 for _, local, _ in terms):
-            quiet.update(key for key, _, _ in terms)
-        else:
-            held.setdefault(terms[0][0], []).append(_unit(sum(factor * np.eye(3)[local] for _, local, factor in terms)))
-    if held:
-        for nodes in mesh.shells.values():
-            if not held.keys().isdisjoint(nodes):
-                normal = _normal(np.array([[mesh.nodes[nodes[i]] for i in ((0, 1, 2, 3) if len(nodes) in (4, 8) else (0, 1, 2, 2))]]))[0]
-                quiet.update(key for key in held.keys() & nodes if any(abs(way @ normal) > 1e-3 for way in held[key]))
-    for resolved in built.connections.values():
-        if resolved.connection.tied_by == "rigid":
-            quiet.update(resolved.node_ids)
+    quiet = _held(built)[0]
     if mesh.couplings:
         # Welds of a plate edge inside other elements; a tied beam is the check's own business.
         shell_nodes = set(chain.from_iterable(mesh.shells.values()))
@@ -225,9 +215,59 @@ def quiet_nodes(built: Any) -> set[int]:
     return quiet
 
 
-def curved_shells(built: Any) -> list[int]:
-    """The shells of faces that are not flat, or that the project no longer has."""
+def _held(built: Any) -> tuple[set[int], dict[int, list[np.ndarray]]]:
+    """The nodes that supports and rigid connections of the solved model hold in more than their
+    translations, and the directions in which others cannot move."""
 
+    model = built.fe_model
+    quiet: set[int] = set()
+    held: dict[int, list[np.ndarray]] = {}
+    for condition in model.boundary_conditions:
+        ways = [np.eye(3)["xyz".index(name[1])] for name in condition.dof_constraints if name in ("ux", "uy", "uz")]
+        if len(ways) < len(condition.dof_constraints):
+            quiet.update(condition.node_ids)
+        else:
+            for key in condition.node_ids:
+                held.setdefault(key, []).extend(ways)
+    for equation in model.constraint_equations:  # as of a support in a turned system
+        if equation.source_id.startswith("connection:"):
+            continue
+        terms = [(*model.mesh.dof_manager.get_dof_info(dof)[:2], factor) for dof, factor in equation.terms]
+        if len({key for key, _, _ in terms}) > 1 or any(local > 2 for _, local, _ in terms):
+            quiet.update(key for key, _, _ in terms)
+        else:
+            held.setdefault(terms[0][0], []).append(_unit(sum(factor * np.eye(3)[local] for _, local, factor in terms)))
+    for resolved in built.connections.values():
+        if resolved.connection.tied_by == "rigid":
+            for equation in resolved.equations:
+                key, local = equation.dependent
+                if local > 2:
+                    quiet.add(int(key))
+                else:
+                    held.setdefault(int(key), []).append(np.eye(3)[local])
+    return quiet, held
+
+
+def silent_shells(built: Any) -> list[int]:
+    """The shells on which the check says nothing: of faces that are not flat or that the project
+    no longer has, and those that are held square to their plane at a node.
+
+    Being held in its own plane does not matter for the bending of a plate, so a guide on
+    the joint of a deck and a wall may matter for the one and not for the other.
+    """
+
+    mesh, held = built.mesh, _held(built)[1]
+    out = _curved_shells(built)
+    for element_id, nodes in mesh.shells.items() if held else ():
+        if not held.keys().isdisjoint(nodes):
+            corners = nodes[:4] if len(nodes) in (4, 8) else (*nodes[:3], nodes[2])
+            normal = _normal(np.array([[mesh.nodes[key] for key in corners]]))[0]
+            if any(abs(way @ normal) > 1e-3 for key in held.keys() & nodes for way in held[key]):
+                out.append(element_id)
+    return out
+
+
+def _curved_shells(built: Any) -> list[int]:
     geometry = built.project.geometry
     flat = {key for key in set(built.shell_faces.values()) if key in geometry.faces and _is_flat(geometry, key)}
     return [element_id for element_id, face_id in built.shell_faces.items() if face_id not in flat]
@@ -342,13 +382,24 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
     # A straight beam does not follow a side that is curved in its plane.
     bent = _bent_sides(points, shell_nodes, kinds, corners)
     follows &= ~(_among(key, bent) & (lengths[beam] == 2))
-    # Nor does one that bows away from the straight way between its ends, unless its middle is fastened too.
+    # Nor does one that bows away from the straight way between its ends, unless its middle is
+    # fastened too, to the same side or at a corner of its own (then ``follows`` tells).
     held_at = np.bincount(position, minlength=len(along)) > 0
     middle = points[np.searchsorted(node_ids, along[np.where(lengths > 2, first + 1, first)])]
     way = middle - ends[:, 0]
     out = np.linalg.norm(way - np.einsum("ij,ij->i", way, direction)[:, None] * direction, axis=1)
     runs = (sits[first] >= 0) & (sits[last] >= 0)
-    runs &= held_at[first + (lengths > 2)] | (out <= _BOWED * np.linalg.norm(ends[:, 1] - ends[:, 0], axis=1))
+    halfway = first + (lengths > 2)
+    away = np.zeros(len(along), dtype=bool)  # fastened elsewhere than to the side between the two ends
+    side = np.minimum(sits[first], sits[last]) * size + np.maximum(sits[first], sits[last])
+    side_of, middle_of = _middle_nodes(shell_nodes, kinds, corners, size)
+    its = np.full(len(beams), -1, dtype=np.int64)
+    if len(side_of):
+        place = np.minimum(np.searchsorted(side_of, side), len(side_of) - 1)
+        its = np.where(side_of[place] == side, middle_of[place], -1)
+    whose = owner[position]
+    away[position[(node != sits[first][whose]) & (node != sits[last][whose]) & (node != its[whose])]] = True
+    runs &= held_at[halfway] & (~away[halfway] | (sits[halfway] >= 0)) | (out <= _BOWED * np.linalg.norm(ends[:, 1] - ends[:, 0], axis=1))
     runs[beam[~follows]] = False
     ends_only = np.zeros(len(beams), dtype=bool)
     keys = key[runs[beam]]
@@ -389,8 +440,45 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
         reach = np.zeros(len(beams))
         np.maximum.at(reach, owner[position], np.linalg.norm(points[node] - middle[owner[position]], axis=1))
         at = np.flatnonzero(lies & (reach[shared.col] > 0.0))
-        crossed |= _within(points[corners], middle, reach, shared.col[at], normal[at], centre[at])
+        if len(at):
+            crossed |= _within(points[corners], _patches(points, corners), middle, reach, shared.col[at], shared.row[at])
     return np.sort(keys), crossed
+
+
+def _middle_nodes(shell_nodes, kinds, corners, size):
+    """Sorted keys of the quadratic sides, and the middle node of each."""
+
+    offset, keys, nodes = np.cumsum(kinds) - kinds, [np.empty(0, dtype=np.int64)], [np.empty(0, dtype=np.int64)]
+    for number, around in ((6, 3), (8, 4)):
+        row = np.flatnonzero(kinds == number)
+        for side in range(around):
+            a, b = corners[row, side], corners[row, (side + 1) % around]
+            keys.append(np.minimum(a, b) * size + np.maximum(a, b))
+            nodes.append(shell_nodes[offset[row] + around + side])
+    keys, at = np.unique(np.concatenate(keys), return_index=True)
+    return keys, np.concatenate(nodes)[at]
+
+
+def _patches(points, corners) -> np.ndarray:
+    """A number per shell, the same for those joined side to side in about one plane, also past a junction."""
+
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    normal, keys = _normal(points[corners]), _side_keys(corners, len(points)).ravel()
+    order = np.argsort(keys, kind="stable")
+    order = order[np.count_nonzero(keys < 0):]
+    keys, joined = keys[order], []
+    for shift in range(1, len(keys)):
+        same = np.flatnonzero(keys[shift:] == keys[:-shift])
+        if not len(same):
+            break
+        a, b = order[same] // 4, order[same + shift] // 4
+        flush = np.abs(np.einsum("ij,ij->i", normal[a], normal[b])) >= np.cos(np.radians(_PATCH))
+        joined.append(np.column_stack((a, b))[flush])
+    a, b = np.concatenate(joined or [np.empty((0, 2), dtype=np.int64)]).T
+    return connected_components(csr_matrix((np.ones(len(a), dtype=np.int8), (a, b)), shape=(len(corners),) * 2),
+                                directed=False)[1]
 
 
 def _beside(mesh, which, beams, node_ids, points, corners, shell_nodes, kinds, done, bent):
@@ -500,11 +588,11 @@ def _beside(mesh, which, beams, node_ids, points, corners, shell_nodes, kinds, d
     return np.array(found, dtype=np.int64), np.array(longer, dtype=np.int64), keys[whole], partly
 
 
-def _within(cells, middle, reach, beam, normal, foot) -> np.ndarray:
-    """The cells that may come within ``reach`` of the ``middle`` of a beam: a few too many, never too few.
+def _within(cells, patch, middle, reach, beam, foot) -> np.ndarray:
+    """The cells that may come within ``reach`` of the ``middle`` of a beam, in the plates it is fastened to.
 
-    Only cells in a plane the beam lies along, given by the ``normal`` and centre of cells at its
-    ends: not those of another deck, or of a wall.
+    Only cells of the ``patch`` of a cell at its end (``foot``) and in the plane of that cell:
+    not those of another deck, however close, or of a wall.
     """
 
     from scipy.spatial import cKDTree
@@ -526,25 +614,34 @@ def _within(cells, middle, reach, beam, normal, foot) -> np.ndarray:
     some = near(np.arange(len(cells)), np.unique(beam))
     if not len(some):
         return within
-    facing, tree, widest = _normal(cells[some]), cKDTree(centre[some]), radius[some].max()
+    some = some[np.argsort(patch[some], kind="stable")]
+    normal, home, foot = _normal(cells[foot]), patch[foot], centre[foot]
     # The planes, by their normal with one sign and their distance from the origin.
     largest = np.take_along_axis(normal, np.abs(np.round(normal, 6)).argmax(axis=1)[:, None], axis=1)
     normal = normal * np.where(largest < 0.0, -1.0, 1.0)
     away = np.einsum("ij,ij->i", normal, foot)
-    _, first, plane = np.unique(np.round(np.column_stack((normal, away)), 5), axis=0,
+    _, first, plane = np.unique(np.column_stack((home, np.round(np.column_stack((normal, away)), 5))), axis=0,
                                 return_index=True, return_inverse=True)
     plane = plane.ravel()
     order = np.argsort(plane, kind="stable")
+    pool, own, tree, widest, facing = -1, some[:0], None, 0.0, None
     for one, group in zip(first.tolist(), np.split(beam[order], np.cumsum(np.bincount(plane))[:-1])):
+        if home[one] != pool:  # the planes come sorted by patch
+            pool = home[one]
+            own = some[np.searchsorted(patch[some], pool):np.searchsorted(patch[some], pool, side="right")]
+            if len(own):
+                facing, tree, widest = _normal(cells[own]), cKDTree(centre[own]), radius[own].max()
+        if not len(own):
+            continue
         group = np.unique(group)
         # Only the cells about these beams: many panels, each with its own plane, stay cheap.
         around, most = middle[group].mean(axis=0), reach[group].max()
         far = np.linalg.norm(middle[group] - around, axis=1).max() + most + widest
         at = np.array(tree.query_ball_point(around, far * (1.0 + 1e-9)), dtype=np.int64)
-        off = np.abs(centre[some[at]] @ normal[one] - away[one])
-        # Folds that count as flat may add up on the way, but another deck may be close.
-        flush = (np.abs(facing[at] @ normal[one]) >= _ACROSS) & (off <= 0.1 * radius[some[at]] + 2.0 * np.radians(_PLAIN) * most)
-        within[near(some[at[flush]], group)] = True
+        off = np.abs(centre[own[at]] @ normal[one] - away[one])
+        # Folds that count as flat may add up on the way.
+        flush = (np.abs(facing[at] @ normal[one]) >= _ACROSS) & (off <= 0.1 * radius[own[at]] + 2.0 * np.radians(_PLAIN) * most)
+        within[near(own[at[flush]], group)] = True
     return within
 
 
@@ -746,20 +843,24 @@ def _strips(points, cells, need, odd, under):
     pick = np.where(equal, finer, np.argmin(rank, axis=1))
     rows = np.arange(number)
     decides = usable[rows, pick] & clean
-    count, need = np.where(decides, across[rows, pick], 0), needed[rows, pick]
-    # Where the shorter span has enough, the longer one still needs a few.
-    least = np.zeros(max(LEAST) + 1, dtype=np.int64)
-    least[list(LEAST)] = list(LEAST.values())
-    least = least[needed[rows, 1 - pick]]
-    long = (count >= need) & decides & span[rows, 1 - pick] & (across[rows, 1 - pick] < least)
-    return np.where(long, across[rows, 1 - pick], count), np.where(long, least, need)
+    # Whichever is the shorter one, either needs its least; the other one may have more cells than are walked.
+    table = np.zeros(max(LEAST) + 1, dtype=np.int64)
+    table[list(LEAST)] = list(LEAST.values())
+    known = np.isin(end, (_CARRY, _FAR))
+    known = known[:, :2] & known[:, 2:]
+    counts = np.column_stack((np.where(decides, across[rows, pick], 0),
+                              np.where(span & known[:, ::-1] & clean[:, None], across, 0)))
+    needs = np.column_stack((needed[rows, pick], table[needed]))
+    few = np.where((counts > 0) & (counts < needs), counts / np.maximum(needs, 1), np.inf)
+    worst = np.argmin(few, axis=1)  # the first where none is
+    return counts[rows, worst], needs[rows, worst]
 
 
 def _walk(action, following, clean, out, need):
     """For every side of every cell, how the walk over that side ends within ``_STEPS`` cells.
 
     Returns the end, the cells walked, the side it ended at and the largest need met.
-    A walk that has not ended is unknown, like one that bends in the plane.
+    One that bends in the plane is unknown.
     """
 
     limit = np.cos(np.radians(_BEND))
@@ -793,5 +894,5 @@ def _walk(action, following, clean, out, need):
         most[live] = np.maximum(most[live], need[owner[to]])
     ended = end < 0
     end[ended] = action[last[ended]]
-    end[end == _STEP] = _UNKNOWN
+    end[end == _STEP] = _FAR
     return tuple(values.reshape(-1, 4) for values in (end, steps, last, most))

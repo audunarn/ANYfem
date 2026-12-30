@@ -2,7 +2,7 @@
 
 Nothing here uses the check's own geometry: a random rectangular deck knows between
 which lines each of its elements lies.  A clean deck must give exactly those counts; a
-damaged one must per element give the same count or nothing.
+damaged one must per element give a count that is true and too few, or nothing.
 """
 
 from __future__ import annotations
@@ -54,7 +54,12 @@ class Deck:
         return (at[index // 2] + at[(index + 1) // 2]) / 2
 
     def expected(self, cell):
-        """(elements across, needed) of the span that decides at a cell, or None.
+        """The worst of ``shortfalls`` at a cell, or None."""
+
+        return min(self.shortfalls(cell), key=lambda one: one[0] / one[1], default=None)
+
+    def shortfalls(self, cell):
+        """(elements across, needed) of the span that decides at a cell, and of either for its least, where too few.
 
         A cell on a clamped edge is silent, and a way across ends there as at the edge of
         the deck: such a direction is only known not to be shorter than what was seen.
@@ -66,7 +71,7 @@ class Deck:
             first = 1 if self.edges[axis][0] == "clamp" else 0  # the cells that may speak
             last -= self.edges[axis][1] == "clamp"
             if not first <= index < last:
-                return None
+                return []
             below = [line for line in self.lines[axis].tolist() if first <= line <= index]
             above = [line for line in self.lines[axis].tolist() if index < line <= last]
             low, high = max(below, default=first), min(above, default=last)
@@ -74,12 +79,12 @@ class Deck:
             if below and above:
                 spans.append((seen[-1], high - low))
         if not spans or len(spans) == 1 and max(seen) <= 1.02 * spans[0][0]:
-            return None
+            return []
         spans.sort()
         nearly = [count for width, count in spans if width <= (1.0 + 1e-6) * spans[0][0]]
         count, need, least = max(nearly), NEEDS[self.nodes], LEAST[self.nodes]
-        other = min(count for _, count in spans)
-        return (other, least) if count >= need and other < least else (count, need)
+        told = [(count, need)] + [(other, least) for _, other in spans if len(spans) == 2]
+        return [one for one in told if one[0] < one[1]]
 
     def damage(self, kind):
         rng, (nx, ny) = self.rng, self.shape
@@ -210,7 +215,7 @@ def test_clean_decks_give_the_counts_of_their_lines(block):
         deck = Deck(seed)
         loaded, found = _found(deck)
         wanted = {key: deck.expected(deck.cell_of[key]) for key in loaded}
-        assert found == {key: value for key, value in wanted.items() if value and value[0] < value[1]}, seed
+        assert found == {key: value for key, value in wanted.items() if value}, seed
 
 
 @pytest.mark.parametrize("damage", DAMAGES)
@@ -222,6 +227,6 @@ def test_damaged_decks_give_the_right_count_or_nothing(damage):
         loaded, found = _found(deck)
         told += len(found)
         wrong = {key: (value, deck.expected(deck.cell_of[key])) for key, value in found.items()
-                 if value != deck.expected(deck.cell_of[key])}
+                 if value not in deck.shortfalls(deck.cell_of[key])}
         assert not wrong, (seed, deck.nodes, deck.shape, wrong)
     assert told  # silence everywhere would pass the comparison

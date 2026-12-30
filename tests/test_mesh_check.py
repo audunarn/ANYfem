@@ -1533,7 +1533,7 @@ def _two_decks(height=3.0):
     return lower
 
 
-@pytest.mark.parametrize("height", [3.0, 0.5, 0.2])
+@pytest.mark.parametrize("height", [3.0, 0.5, 0.2, 0.05])
 @pytest.mark.parametrize("normal", [(0, 0, 1), (1, -2, 0.5)])
 def test_a_beam_across_one_deck_does_not_silence_another(normal, height):
     mesh = _two_decks(height)
@@ -1739,20 +1739,20 @@ def test_a_curved_neighbour_does_not_silence_a_flat_bay():
     assert set(few) == set(mesh.shells) - set(flange) and set(few.values()) == {(4, 16)}
 
 
-def test_curved_shells_are_told_by_their_faces():
-    from anyfem.post.mesh_check import curved_shells
+def test_silent_shells_are_told_by_their_faces():
+    from anyfem.post.mesh_check import silent_shells
     from anyfem.solve.build import build_fe_model
 
     project = strip_project()
     built = build_fe_model(project, project.generate_mesh(target_size=0.3))
-    assert curved_shells(built) == []
+    assert silent_shells(built) == []
     first, second = sorted(project.geometry.faces)
     # A face that was taken out of the project after the build is not known any more: silent, as nothing is lost.
     geometry = project.geometry
     left = SimpleNamespace(faces={key: face for key, face in geometry.faces.items() if key != first}, edges=geometry.edges,
                            vertices=geometry.vertices, evaluate_edge_many=geometry.evaluate_edge_many)
     edited = SimpleNamespace(**{**vars(built), "project": SimpleNamespace(geometry=left)})
-    assert set(curved_shells(edited)) == {key for key, face in built.shell_faces.items() if face == first}
+    assert set(silent_shells(edited)) == {key for key, face in built.shell_faces.items() if face == first}
     told = coarse_mesh_warning(edited, (built.load_case,))
     assert "down to 2 elements" in told
 
@@ -1766,10 +1766,137 @@ def test_a_failed_solve_is_not_warned_about():
     told: list[str] = []
     solution = solve_linear_static(project, target_size=0.3, constraint_mode="transformation", progress=told.append)
     assert solution.info["convergence_info"]["status"] == "failed" and "mesh_warning" not in solution.info
-    try:
-        batch = solve_linear_static_many(project, target_size=0.3, load_cases=["default"], progress=told.append)
-    except Exception:  # refused outright
-        pass
-    else:
-        assert "mesh_warning" not in batch.info
+    batch = solve_linear_static_many(project, target_size=0.3, load_cases=["default"],
+                                     constraint_mode="transformation", progress=told.append)
+    assert batch.info["status"] == "failed" and "mesh_warning" not in batch.info
     assert not any(text.startswith("warning: The mesh") for text in told)
+
+
+# ----------------------------------------------------------------------
+# Twenty-sixth review.
+
+
+def test_a_case_whose_name_cannot_be_read_costs_nothing(monkeypatch):
+    from anyfem import solve_linear_static_many
+    from anyfem.post import mesh_check
+
+    class Awkward:
+        def __format__(self, spec):
+            raise RuntimeError("no name")
+
+    mesh = plate(4, 24, beams_at=(0, 4))
+    pressed = dict.fromkeys(mesh.shells, 1.0)
+    cases = [SimpleNamespace(name="calm", pressure_loads={}), SimpleNamespace(name=Awkward(), pressure_loads=pressed)]
+    assert coarse_mesh_warning(bare(mesh), cases).startswith("load case number 2: The mesh is too coarse")
+
+    def broken(*args):
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(mesh_check, "coarse_mesh_warning", broken)
+    batch = solve_linear_static_many(strip_project(), target_size=0.3, load_cases=["default"])
+    assert batch.info["status"] == "converged" and "could not be checked" in batch.info["mesh_warning"]
+
+
+def test_an_unreadable_pressure_does_not_hide_the_next_one():
+    mesh = plate(4, 24, beams_at=(0, 4))
+    check = MeshCheck(mesh)
+    first, second = list(check.few)[:2]
+    assert check.worst({first: "much", second: 1.0}) == second
+    with pytest.raises(ValueError):
+        check.worst({first: "much"})
+
+
+@pytest.mark.parametrize("column, line", [(3, True), (4, False)])
+def test_a_brace_whose_middle_is_fastened_elsewhere_is_no_line(column, line):
+    """Quadratic braces with their ends at column 3 and their middle at the middle of a side of ``column``."""
+
+    mesh = plate(6, 24, nodes=8, beams_at=(0, 6))
+    assert across_of(mesh) == {}
+    at = {tuple(point[:2].tolist()): key for key, point in mesh.nodes.items()}
+    for row in range(24):
+        mesh.beams[90000 + row] = (at[3.0, float(row)], at[float(column), row + 0.5], at[3.0, row + 1.0])
+    assert counts(across_of(mesh)) == ([(3, 6)] if line else [])
+
+
+@pytest.mark.parametrize("kind", ["rigid", "spring"])
+@pytest.mark.parametrize("dofs, told", [(("ux",), True), (("uy",), True), (("uz",), False), (("ux", "ry"), False)])
+def test_a_rigid_tie_in_the_plane_of_the_plating_silences_nothing(kind, dofs, told):
+    from anyfem.model.connections import Connection
+    from anyfem.solve.build import build_fe_model
+
+    project = strip_project(0.0, bays=3)
+    project.load_case("pressed").add_pressure(project.face(sorted(project.geometry.faces)[1]), 1.0e3)
+    project.supports[:] = project.supports[-2:]
+    more = {} if kind == "rigid" else {"stiffness": (1.0e6,) * 6}
+    project.add_connection(Connection(ref=project.edge(sorted(project.beam_edges)[1]), kind=kind, dofs=dofs, name="tie", **more))
+    built = build_fe_model(project, project.generate_mesh(target_size=0.3), load_case="pressed", require_supports=False)
+    text = coarse_mesh_warning(built, (built.load_case,))
+    assert (text is not None and text.startswith("The mesh is too coarse")) == told
+
+
+@pytest.mark.parametrize("way, deck, web", [(0, True, False), (1, True, True), (2, False, True)])
+def test_a_guide_at_a_joint_silences_only_the_plate_it_holds(way, deck, web):
+    """A deck on webs along y, guided in one direction at the middle web."""
+
+    from anyfem.post.mesh_check import silent_shells
+
+    mesh = plate(8, 24, beams_at=(0, 8))
+    top = {tuple(point[:2].tolist()): key for key, point in mesh.nodes.items()}
+    low = {}
+    for level in range(1, 5):
+        for j in range(25):
+            low[level, j] = 5000 + 100 * level + j
+            mesh.nodes[low[level, j]] = np.array([4.0, j, -float(level)])
+    low.update({(0, j): top[4.0, float(j)] for j in range(25)})
+    webs = []
+    for level in range(4):
+        for j in range(24):
+            webs.append(9000 + 24 * level + j)
+            mesh.quads[webs[-1]] = (low[level, j], low[level, j + 1], low[level + 1, j + 1], low[level + 1, j])
+    beam_along(mesh, [low[4, j] for j in range(25)])
+    built = bare(mesh)
+    guide = SimpleNamespace(node_ids=[top[4.0, float(j)] for j in range(25)], dof_constraints={"u" + "xyz"[way]: 0.0})
+    built.fe_model.boundary_conditions.append(guide)
+    few = MeshCheck(mesh, quiet_nodes(built), silent_shells(built)).few
+    assert bool(set(few) - set(webs)) == deck and bool(set(few) & set(webs)) == web
+
+
+@pytest.mark.parametrize("columns", [16, 17, 33, 34, 60])
+@pytest.mark.parametrize("rows, few", [(2, {(2, 4)}), (4, set())])
+def test_more_elements_one_way_do_not_hide_too_few_the_other_way(columns, rows, few):
+    mesh = plate(columns, rows, beams_at=(0, columns), rows_at=(0, rows))
+    for point in mesh.nodes.values():
+        point *= (1.0 / columns, 2.0 / rows, 1.0)
+    found = across_of(mesh)
+    assert set(found.values()) == few and len(found) == (len(mesh.shells) if few else 0)
+
+
+def test_the_worse_of_the_two_ways_is_told():
+    mesh = plate(15, 1, beams_at=(0, 15), rows_at=(0, 1))
+    for point in mesh.nodes.values():
+        point *= (1.0 / 15, 2.0, 1.0)
+    assert set(across_of(mesh).values()) == {(1, 4)}
+
+
+def test_many_overlapping_planes_stay_cheap():
+    """Panels in planes close to each other, each with a diagonal."""
+
+    def took(panels):
+        mesh, size = Mesh(), 12
+        for panel in range(panels):
+            for j in range(size + 1):
+                for i in range(size + 1):
+                    mesh.nodes[1 + i + 13 * j + 200 * panel] = np.array([float(i), float(j), 0.01 * panel])
+            for j in range(size):
+                for i in range(size):
+                    a = 1 + i + 13 * j + 200 * panel
+                    mesh.quads[1 + i + 12 * j + 200 * panel] = (a, a + 1, a + 14, a + 13)
+            mesh.beams[10 ** 6 + panel] = (1 + 200 * panel + 14, 1 + 200 * panel + 14 * 11)
+        best = np.inf
+        for _ in range(3):
+            start = time.perf_counter()
+            MeshCheck(mesh)
+            best = min(best, time.perf_counter() - start)
+        return best
+
+    assert took(320) < 8.0 * took(80)  # 4 when it grows with the mesh, 16 with its square
