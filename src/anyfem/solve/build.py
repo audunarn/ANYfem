@@ -867,10 +867,10 @@ def _implied_zero_clamp_nodes(project: Project, mesh: Mesh) -> set[int]:
     return implied
 
 
-def _add_supports(project: Project, mesh: Mesh, fe_model: FEModel) -> set[int]:
-    """Add the supports; returns the nodes they are on."""
+def _add_supports(project: Project, mesh: Mesh, fe_model: FEModel) -> list:
+    """Add the supports; returns the collections of nodes they are on."""
 
-    held: set[int] = set()
+    held: list = []
     implied_zero = _implied_zero_clamp_nodes(project, mesh)
     for support in project.supports:
         targets = _attribute_targets(project, support.region, support.ref)
@@ -889,7 +889,7 @@ def _add_supports(project: Project, mesh: Mesh, fe_model: FEModel) -> set[int]:
                 "the active mesh"
             )
         system = _coordinate_system(project, support.coordinate_system_id)
-        held.update(node_ids)
+        held.append(node_ids)
         if system.id == "global":
             if all(value == 0. for value in support.constraints.values()):
                 node_ids = [node for node in node_ids if node not in implied_zero]
@@ -968,7 +968,7 @@ def _is_flat(geometry: Any, face_id: int) -> bool:
     return bool(size[2] <= 1.0e-6 * size[1])
 
 
-def _quiet_nodes(project: Project, mesh: Mesh, fe_model: FEModel, held: Iterable[int],
+def _quiet_nodes(project: Project, mesh: Mesh, fe_model: FEModel, held: Iterable[Iterable[int]],
                  connections: Mapping[str, Any], shell_faces: Mapping[int, int]) -> Optional[frozenset]:
     """The nodes beside which the coarse-mesh check says nothing (``post.mesh_check``).
 
@@ -977,7 +977,7 @@ def _quiet_nodes(project: Project, mesh: Mesh, fe_model: FEModel, held: Iterable
     """
 
     try:
-        quiet = set(map(int, held))
+        quiet = set(map(int, chain.from_iterable(held)))
         for connection in connections.values():
             quiet.update(map(int, connection.node_ids))
         if mesh.couplings:
@@ -2524,11 +2524,11 @@ def _note_pressure(target: SolverLoadCase, source: Any) -> None:
 
 
 def _largest(values: Any) -> float:
-    """The largest of some pressures, whatever their sign; 0 when they are not plain numbers."""
+    """The largest of some pressures, whatever their sign; 0 when it cannot be told: it never stops a solve."""
 
     try:
         return float(np.abs(np.asarray(values, dtype=float)).max(initial=0.0))
-    except (TypeError, ValueError):
+    except Exception:
         return 0.0
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import time
 from types import SimpleNamespace
 
@@ -1307,6 +1308,54 @@ def test_a_solve_cancelled_during_the_check_returns_no_result(monkeypatch):
             patch.setattr(mesh_check.CaseWarnings, "__call__", lambda self, case: token.cancel())
             with pytest.raises(SolveCancelled):
                 solve(strip_project(), target_size=0.3, cancellation_token=token)
+
+
+def test_a_batch_cancelled_during_the_check_stops_at_the_next_case():
+    from anyfesolver import CancellationToken, SolveCancelled
+
+    from anyfem.solve.run import _coarse_mesh_info
+
+    token, asked = CancellationToken(), []
+
+    class Case(SimpleNamespace):
+        @property
+        def pressure_loads(self):
+            asked.append(self.name)
+            token.cancel()
+            return {1: 1.0}
+
+    built = SimpleNamespace(mesh=plate(4, 4), quiet_nodes=frozenset())
+    with pytest.raises(SolveCancelled):
+        _coarse_mesh_info(None, built, [Case(name=str(i)) for i in range(5)], token)
+    assert set(asked) == {"0"}
+
+
+def test_running_out_of_memory_in_the_notes_costs_no_solution(monkeypatch):
+    from anyfem import solve_linear_static
+    from anyfem.model import WetPressure, WetSurface
+    from anyfem.solve import build
+
+    project = strip_project(0.0)
+    for face in project.geometry.faces:
+        project.add_wet_surface(WetSurface(ref=project.face(face)))
+    project.load_case("wet").wet_pressures.append(WetPressure(value=5.0))
+    expected = solve_linear_static(project, target_size=0.3, load_case="wet").displacements
+
+    class Full:
+        """A stand-in for numpy and the chain of nodes that has no memory left for the notes."""
+
+        def __getattr__(self, name):
+            if name in ("abs", "from_iterable") and sys._getframe(1).f_code.co_name in ("_largest", "_quiet_nodes"):
+                raise MemoryError(name)
+            return getattr(self.real, name)
+
+    for name in ("np", "chain"):
+        full = Full()
+        full.real = getattr(build, name)
+        monkeypatch.setattr(build, name, full)
+    solution = solve_linear_static(project, target_size=0.3, load_case="wet")
+    assert np.array_equal(solution.displacements, expected) and solution.built.quiet_nodes is None
+    assert "mesh_warning" not in solution.info
 
 
 def test_a_solve_cancelled_by_the_receiver_of_the_warning_returns_no_result():

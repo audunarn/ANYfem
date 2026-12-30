@@ -499,6 +499,7 @@ def _coarse_mesh_info(progress: Progress, built: BuiltModel, cases: Sequence[Any
 
     check, named = CaseWarnings(built.mesh, built.quiet_nodes), ""
     for case in cases:
+        cancellation_safe_point(cancellation_token, "static.mesh_check")
         before = check.worst
         check(case)
         if check.worst is not before and len(cases) > 1:

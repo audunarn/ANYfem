@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Linear static solves (single, batch, prepared and streamed) now warn when the mesh is too coarse for the local plate bending stress under
-  pressure: fewer than 16 3-/4-node, 8 six-node or 6 eight-node elements between two supporting lines. One message per result, about the
+  pressure: fewer than 16 3-/4-node, 8 six-node or 6 eight-node elements between two supporting lines; two triangles that
+  form a quadrilateral count as one. One message per result, about the
   worst place, naming the load case where there are several; streamed and prepared solves give it per load case with each
   block, and tell the first one in the progress log. It is shown in the progress log, the Results panel and automation, and saved in the
   result. No result number changes, and nothing is blocked. The panel buckling check does not depend on it. A supporting line is

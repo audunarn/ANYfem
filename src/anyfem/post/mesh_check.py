@@ -229,9 +229,11 @@ class CaseWarnings:
         return self._tell(lambda: loaded if isinstance(loaded, (set, frozenset)) else set(loaded))
 
     def _tell(self, pressed: Any) -> str | None:
+        if self.quiet is None:
+            return None
         try:
             loaded = pressed()
-            if not loaded or self.quiet is None:
+            if not loaded:
                 return None
             if loaded is self._last[0] or loaded == self._last[0]:  # a series presses on the same elements case after case
                 return self._last[1]
