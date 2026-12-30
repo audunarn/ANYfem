@@ -6146,7 +6146,9 @@ class ResultsPanel(_AppearancePanel):
                     if "displacement" in keys
                     else "deformation unavailable (undeformed display)"
                 )
-                self._summary.configure(text=f"{text}\n{deformation}")
+                warning = summary.get("mesh_warning")
+                self._summary.configure(
+                    text=f"{text}\n{deformation}" + (f"\nwarning: {warning}" if warning else ""))
                 status = str(summary.get("status", "persisted result"))
                 self._outcome_status.configure(
                     text=status.replace("_", " ").upper(), foreground="#b71c1c" if dataset.identity.get("partial",False) or status.lower() not in {"ok","complete","completed","success","converged"} else "#2e7d32"
@@ -6203,11 +6205,13 @@ class ResultsPanel(_AppearancePanel):
         # Summary refresh must not scan every nodal DOF on the owner thread.
         displacement_text = "Translation statistics load with the requested result field."
         constitutive = self._constitutive_summary(shape)
+        warning = (getattr(solution, "info", None) or {}).get("mesh_warning")
         self._summary.configure(
             text=(
                 f"{solution.summary()}\n"
                 f"showing {getattr(shape, 'label', 'static')}\n"
                 f"{displacement_text}\n{constitutive}"
+                + (f"\nwarning: {warning}" if warning else "")
             )
         )
 

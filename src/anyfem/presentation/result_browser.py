@@ -1,7 +1,7 @@
 """Metadata-only result navigation; numerical recovery stays with its owners."""
 from dataclasses import dataclass
 
-from ..post.fields import DISPLACEMENT_FIELDS, STRESS_FIELDS, field_unit
+from ..post.fields import BEAM_END_STRESSES, DISPLACEMENT_FIELDS, STRESS_FIELDS, field_unit
 
 
 @dataclass(frozen=True)
@@ -41,6 +41,12 @@ def component_label(key):
     return names.get(key, key.replace("_", " ").replace(".", " · "))
 
 
+def _end_stress_label(key):
+    """The label of a beam end stress, or None; saved keys have a prefix (``stress_...``)."""
+    if not key.endswith(BEAM_END_STRESSES):return None
+    return f"Bending stress {key.split('_')[-2]}, end {key[-1]}"
+
+
 def result_entries(*, live_fields=(), live_quantities=(), dataset=None):
     """Use only advertised field names/descriptors; never read field arrays."""
     entries=[]
@@ -50,7 +56,10 @@ def result_entries(*, live_fields=(), live_quantities=(), dataset=None):
             prefix=next((name for name in ("membrane","bending","top","bottom","shear")
                          if key.startswith(name+"_")),None)
             # Beam bending/shear have different semantics from shell tensors.
-            if key.endswith("stress_y") or key.endswith("stress_z") or key in ("axial_stress","torsional_stress"):
+            if key in BEAM_END_STRESSES:
+                path+=("Beam",)
+                label=_end_stress_label(key)
+            elif key.endswith("stress_y") or key.endswith("stress_z") or key in ("axial_stress","torsional_stress"):
                 path+=("Beam",)
             elif prefix:
                 path+=(prefix.capitalize()+" surface" if prefix in ("top","bottom") else prefix.capitalize(),)
@@ -69,6 +78,8 @@ def result_entries(*, live_fields=(), live_quantities=(), dataset=None):
             descriptor=dataset.field(key).descriptor
             family=result_family(getattr(descriptor,"quantity_id",key),descriptor.label)
             path=("Retained fields",family,descriptor.label)
+            end=_end_stress_label(key)
+            if end:path=("Retained fields","Stress","Beam",end)
             location=descriptor.location;unit=descriptor.unit
             # Tensor parents inspect the full table; component leaves color
             # exact saved columns. A component norm is never called Von Mises.

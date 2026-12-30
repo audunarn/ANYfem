@@ -2364,6 +2364,9 @@ def _base_summary(solution: Any, builder: _Builder) -> dict[str, Any]:
     deleted = getattr(solution, "deleted_elements", ()) or ()
     if deleted:
         summary["deleted_element_ids"] = [int(value) for value in deleted]
+    info = getattr(solution, "info", None)
+    if isinstance(info, Mapping) and info.get("mesh_warning"):
+        summary["mesh_warning"] = str(info["mesh_warning"])
     return summary
 
 

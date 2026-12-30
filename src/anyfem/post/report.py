@@ -73,6 +73,9 @@ def report_markdown(
         lines.append(f"- load case: {built.load_case.name}")
     if project.imperfections:
         lines.append(f"- imperfections: {len(project.imperfections)}")
+    warning = (getattr(solution, "info", None) or {}).get("mesh_warning")
+    if warning:
+        lines.append(f"- warning: {warning}")
 
     lines += ["", "## Summary", "", solution.summary()]
 
