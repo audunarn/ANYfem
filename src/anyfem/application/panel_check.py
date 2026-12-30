@@ -136,7 +136,11 @@ def load_choices(solution, project=None) -> tuple:
     The combinations are those of ``project``, so that one which was made or changed after the solution counts; else of the submitted model.
     """
     solved, names = _shapes(solution)
-    choices = [(one, tuple(float(one == other) for other in names)) for one in names]
+    # The same load case can be solved twice; each is a load of its own, with a name of its own
+    own = names
+    while len(set(own)) != len(own):
+        own = [f"{one} ({own[:at].count(one) + 1} of {own.count(one)})" if own.count(one) > 1 else one for at, one in enumerate(own)]
+    choices = [(one, tuple(float(at == other) for other in range(len(names)))) for at, one in enumerate(own)]
     if len(set(names)) == len(names):
         for name, combination in (project or solved[0].built.project).combinations.items():
             factors = combination.factors

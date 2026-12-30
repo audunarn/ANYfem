@@ -293,7 +293,7 @@ def test_two_names_never_look_the_same_in_a_saved_picture():
     from anyfem.presentation.panel_check import with_legend
     made = [with_legend(Image.new("RGB", (900, 300)), {"title": "t", "entries": [], "note": note}).tobytes()
             for note in ("\u98a8\u8377\u91cd", "\u96ea\u8377\u91cd", "\\u98a8\\u8377\\u91cd", "b\u00f8lge", "blge")]
-    assert made[0] != made[1] and made[0] == made[2] and made[3] != made[4]
+    assert len(set(made)) == 5
 
 
 @pytest.mark.parametrize("size", [(16, 300), (400, 300), (3840, 2160)])
@@ -307,3 +307,21 @@ def test_the_legend_of_a_saved_picture_has_room(size):
     text = made.crop((0, size[1], *made.size)).convert("L")
     dark = text.point(lambda value: 255 * (value < 100)).getbbox()
     assert dark[2] < made.width - 5 and dark[3] < text.height           # nothing is cut off at the right or below
+
+
+def test_a_load_case_that_was_solved_twice_is_two_loads(monkeypatch):
+    """One of them has its own solution only, not the sum of both."""
+    from types import SimpleNamespace
+    monkeypatch.setattr(panel_check, "_shapes", lambda _solution: ((), ("Wind", "Wind", "Wind (1 of 2)")))
+    names, factors = zip(*panel_check.load_choices(None, SimpleNamespace(combinations={})))
+    assert len(set(names)) == 3 and all("Wind" in name for name in names) and factors == ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.))
+
+
+def test_a_long_name_of_one_load_leaves_room_for_the_colours():
+    from types import SimpleNamespace
+    from anyfem.presentation.panel_check import panel_check_scene
+    from anyfem.ui.scene import Scene
+    name = "Operating condition with a long name " * 9
+    run = panel_check.PanelCheckRun(RP_C201, (name,), ((1.,),), ({},), ((7,),), ((SimpleNamespace(use=.3, case=0, uncertain=False),),))
+    legend = panel_check_scene(Scene(), run).legend
+    assert legend["note"] == name and legend["short note"] == name[:40] + "..."

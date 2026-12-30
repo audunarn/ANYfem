@@ -215,6 +215,12 @@ def test_a_small_window_shows_the_colours_before_a_long_list_of_loads(dialog, wi
     from anyfem.presentation.panel_check import panel_check_scene
     choose(dialog, RP_C201)
     run, _why = calculate(dialog, qapp)
+    kept = dialog._runs()[RP_C201]
+    dialog._runs()[RP_C201] = dialog._runs()["last"] = replace(kept, run=replace(run, loads=("Wind <i>port</i> & sea",)))
+    dialog.refresh()
+    assert "Wind &lt;i&gt;port&lt;/i&gt; &amp; sea" in dialog.title.text()      # a name is text
+    dialog._runs()[RP_C201] = dialog._runs()["last"] = kept
+    dialog.refresh()
     dialog.draw()
     viewport, names = window.viewport, tuple(f"Operating condition CASE {number:02}" for number in range(8))
     label, data = viewport._colour_legend, viewport._colour_legend_data

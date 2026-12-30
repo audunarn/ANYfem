@@ -15,7 +15,7 @@ from anyfem.model.attributes import Combination, Envelope, LoadCase, Pressure, S
 from anyfem.model.regions import RegionRef
 from anyfem.panel_buckling import ESTIMATED, UNCERTAIN, MembraneOperator, PanelFrame, PanelLoads, _Beside, _estimated_pressure, _unknown_load, check_panels, combined, panel_frames, panel_loads
 from anyfem.panel_mesh import element_corners, polygon_measures
-from anyfem.panel_pressure import CHANGED, FORCES, NOT_NOTED, PER_ELEMENT, sources
+from anyfem.panel_pressure import CHANGED, FORCES, NOT_NOTED, PER_ELEMENT, TRIANGLES, sources
 from anyfem.presentation.definitions import region_from_selection
 from anyfem.selection import MeshEntityRef
 from anyfem.solve.build import _build_combination, _build_load_case, build_fe_model
@@ -213,21 +213,18 @@ def test_the_change_of_a_pressure_for_each_element_is_estimated_from_those_besid
     assert (number, 0) in both.estimated and (number, 1) not in both.estimated
 
 
-@pytest.mark.parametrize("everywhere", [False, True])
-def test_the_estimate_works_with_triangles(everywhere):
-    """A pressure that varies evenly, or has a waterline, is never higher in the panel than the estimate."""
+@pytest.mark.parametrize("only", [None, 1])
+def test_a_pressure_for_each_element_of_triangles_is_refused_with_its_own_reason(only):
+    """Beside the outer side of a plate the estimate could be far too low; an equation is known everywhere."""
     project, mesh, found, frames, number, _make = strips()
     project.shell_formulation_policy = ShellFormulationPolicy.qualified_q4_only()
-    for panel in range(len(found.panels)) if everywhere else [number]:
-        found = cut(mesh, found, panel)
+    found = cut(mesh, found, number, only)
     operator, cases = MembraneOperator(build_fe_model(project, mesh), found, frames), []
-    for text, value in (("1e4", lambda x, y, z: 1e4), ("1e4 + 5e3*x + 2e4*y", lambda x, y, z: 1e4 + 5e3 * x + 2e4 * y), ("1e5*max(0, y - 1.)", lambda x, y, z: 1e5 * max(0, y - 1.))):
-        cases += [_build_load_case(project, mesh, case) for case in (by_element(project, mesh, value), wet(text))]
+    for case in (by_element(project, mesh, lambda x, y, z: 1e4), by_element(project, mesh, lambda x, y, z: 0.), wet("1e4")):
+        cases.append(_build_load_case(project, mesh, case))
     loads = panel_loads(operator, found, frames, np.zeros((6 * len(mesh.nodes), len(cases))), cases, mesh)
-    assert number in loads.one_row and not any(key[0] == number for key in loads.case_reasons)
-    highest = [abs(loads.pressure[number, case]) + np.abs(loads.slopes[3, :, number, case]).sum() / 2 + loads.beyond[number, case] for case in range(len(cases))]
-    assert all(np.isfinite(highest)) and all(guess >= right * (1 - 1e-9) for guess, right in zip(highest[::2], highest[1::2]))
-    assert highest[0] == pytest.approx(highest[1], rel=1e-9) and highest[2] < 1.1 * highest[3]
+    given, dry, known = check_panels(project, found, frames, loads)[number]
+    assert given.reasons == (TRIANGLES,) and dry.use is not None and known.use is not None
 
 
 def test_the_estimate_by_hand():

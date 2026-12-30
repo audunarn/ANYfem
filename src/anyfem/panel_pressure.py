@@ -19,8 +19,10 @@ from hashlib import sha256
 
 import numpy as np
 
-__all__ = ["CHANGED", "NOT_NOTED", "PER_ELEMENT", "note_plate_pressure", "note_wet_pressures", "pressure_over", "sources"]
+__all__ = ["CHANGED", "NOT_NOTED", "PER_ELEMENT", "TRIANGLES", "note_plate_pressure", "note_wet_pressures", "pressure_over", "sources"]
 
+TRIANGLES = ("one row of elements with triangles, and a pressure that is known for each element only: that does not show how high it is at the "
+             "corners of the panel. Give the pressure as an equation, or use a finer mesh here")
 PER_ELEMENT = ("one row of elements, a pressure that is known for each element only, and no plate beside it in the same plane that shows how "
                "the pressure varies: at least two rows each way are needed")
 CHANGED = "one row of elements and a pressure on them that is not what its loads give: solve again"
