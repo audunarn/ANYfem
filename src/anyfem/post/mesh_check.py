@@ -44,6 +44,7 @@ from itertools import chain
 from typing import Any, Callable, Iterable, Mapping
 
 import numpy as np
+from anyfesolver.control import SolveCancelled
 from anygeometry import CoonsSurface, Plane, RuledSurface
 
 # Elements between supporting lines, by the number of nodes of the shell element.
@@ -57,6 +58,7 @@ _BEND = 10.0  # degrees in the plane: a walk may bend no more
 _JUNCTION = 30.0  # degrees between two of the planes that meet at a junction
 _ACROSS = np.cos(np.radians(45.0))
 _PATCH = 1.0  # degrees: neighbouring shells that turn no more belong to one plate for a beam across them
+_SQUARE = 5e-3  # a direction held with no more than this part of it square to a plate is in its plane
 _FASTENED = 4.0  # shell sides between two points where a beam along them is fastened to the plating
 _EQUAL = 1.0 + 1e-6  # spans within this ratio count as equally long
 _LONGER = 1.02  # a direction given up is not the shorter one only when walked this much further
@@ -74,7 +76,8 @@ class MeshCheck:
     It says nothing at the ``quiet`` nodes, nor on the shells ``left_out``.
     """
 
-    def __init__(self, mesh: Any, quiet: Iterable[int] = (), left_out: Iterable[int] = ()) -> None:
+    def __init__(self, mesh: Any, quiet: Iterable[int] = (), left_out: Iterable[int] = (),
+                 safe_point: Callable[[], Any] = lambda: None) -> None:
         shells = mesh.shells
         ids = np.array(sorted(shells), dtype=np.int64)
         connectivity = [shells[key] for key in ids.tolist()]
@@ -93,7 +96,7 @@ class MeshCheck:
             (np.zeros_like(fourth), np.ones_like(fourth), np.full_like(fourth, 2), fourth))])
         placed = np.searchsorted(node_ids, flat)
         silent = np.isin(node_ids, np.fromiter(quiet, dtype=np.int64))
-        under, crossed = _beam_lines(mesh, node_ids, points, corners, placed, kinds)
+        under, crossed = _beam_lines(mesh, node_ids, points, corners, placed, kinds, safe_point)
         cells, members = _cells(points, corners, np.isin(kinds, (3, 6)), under)
         table = np.zeros(10, dtype=np.int64)
         for nodes, needed in NEEDED.items():
@@ -125,6 +128,8 @@ class MeshCheck:
                 try:
                     if _presses(pressures[key]):
                         return key
+                except SolveCancelled:
+                    raise
                 except Exception as exc:  # the next place may be read
                     problem = problem or exc
         if problem is not None:
@@ -150,7 +155,7 @@ def coarse_mesh_warning(built: Any, cases: Iterable[Any], safe_point: Callable[[
     """The one warning about the worst of these solved load cases, named where there are several.
 
     A failed check is told as text: it never costs the solution.  ``safe_point`` is called
-    before each case and may raise, to cancel.
+    before each case and while the mesh is searched, and may raise ``SolveCancelled``.
     """
 
     if getattr(built, "shell_faces", None) is None:  # not built from faces: what it is made of is not known
@@ -161,22 +166,30 @@ def coarse_mesh_warning(built: Any, cases: Iterable[Any], safe_point: Callable[[
         safe_point()
         try:
             named = f"load case {case.name}: " if len(cases) > 1 else ""
+        except SolveCancelled:
+            raise
         except Exception:
             named = f"load case number {number}: "
         try:
             pressures = getattr(case, "pressure_loads", None)
             if not pressures:
                 continue
+        except SolveCancelled:
+            raise
         except Exception as exc:
             unread.append(f"{named}{failed} ({type(exc).__name__})")
             continue
         if check is None:
             try:
-                check = MeshCheck(built.mesh, quiet_nodes(built), silent_shells(built))
+                check = MeshCheck(built.mesh, quiet_nodes(built), silent_shells(built), safe_point)
+            except SolveCancelled:
+                raise
             except Exception as exc:  # it would fail again for every case
                 return f"{failed} ({type(exc).__name__})"
         try:
             key = check.worst(pressures)
+        except SolveCancelled:
+            raise
         except Exception as exc:
             unread.append(f"{named}{failed} ({type(exc).__name__})")
             continue
@@ -192,9 +205,8 @@ def coarse_mesh_warning(built: Any, cases: Iterable[Any], safe_point: Callable[[
 def quiet_nodes(built: Any) -> set[int]:
     """The nodes beside which the check says nothing.
 
-    Those that a support or a rigid connection keeps from turning, those of ties between
-    shells, and those that an imperfection moved.  A connection that only spreads a load
-    does not matter.
+    Those of ties between shells and between the nodes of supports, and those that an
+    imperfection moved.  For what else holds a node see :func:`silent_shells`.
     """
 
     model, mesh = built.fe_model, built.mesh
@@ -215,45 +227,42 @@ def quiet_nodes(built: Any) -> set[int]:
     return quiet
 
 
-def _held(built: Any) -> tuple[set[int], dict[int, list[np.ndarray]]]:
-    """The nodes that supports and rigid connections of the solved model hold in more than their
-    translations, and the directions in which others cannot move."""
+def _held(built: Any) -> tuple[set[int], dict[int, list[tuple[bool, np.ndarray]]]]:
+    """The nodes that constraints of the solved model join, and how supports and rigid
+    connections hold the others: (whether from turning, the direction or axis)."""
 
     model = built.fe_model
     quiet: set[int] = set()
-    held: dict[int, list[np.ndarray]] = {}
+    held: dict[int, list[tuple[bool, np.ndarray]]] = {}
     for condition in model.boundary_conditions:
-        ways = [np.eye(3)["xyz".index(name[1])] for name in condition.dof_constraints if name in ("ux", "uy", "uz")]
-        if len(ways) < len(condition.dof_constraints):
-            quiet.update(condition.node_ids)
-        else:
-            for key in condition.node_ids:
-                held.setdefault(key, []).extend(ways)
+        ways = [(name[0] == "r", np.eye(3)["xyz".index(name[1])]) for name in condition.dof_constraints]
+        for key in condition.node_ids:
+            held.setdefault(key, []).extend(ways)
     for equation in model.constraint_equations:  # as of a support in a turned system
         if equation.source_id.startswith("connection:"):
             continue
         terms = [(*model.mesh.dof_manager.get_dof_info(dof)[:2], factor) for dof, factor in equation.terms]
-        if len({key for key, _, _ in terms}) > 1 or any(local > 2 for _, local, _ in terms):
+        if len({(key, local > 2) for key, local, _ in terms}) > 1:
             quiet.update(key for key, _, _ in terms)
         else:
-            held.setdefault(terms[0][0], []).append(_unit(sum(factor * np.eye(3)[local] for _, local, factor in terms)))
+            held.setdefault(terms[0][0], []).append(
+                (terms[0][1] > 2, _unit(sum(factor * np.eye(3)[local % 3] for _, local, factor in terms))))
     for resolved in built.connections.values():
         if resolved.connection.tied_by == "rigid":
             for equation in resolved.equations:
                 key, local = equation.dependent
-                if local > 2:
-                    quiet.add(int(key))
-                else:
-                    held.setdefault(int(key), []).append(np.eye(3)[local])
+                held.setdefault(int(key), []).append((local > 2, np.eye(3)[local % 3]))
     return quiet, held
 
 
 def silent_shells(built: Any) -> list[int]:
     """The shells on which the check says nothing: of faces that are not flat or that the project
-    no longer has, and those that are held square to their plane at a node.
+    no longer has, and those that a support or a rigid connection holds at a node, square to
+    their plane or from turning out of it.
 
     Being held in its own plane does not matter for the bending of a plate, so a guide on
-    the joint of a deck and a wall may matter for the one and not for the other.
+    the joint of a deck and a wall may matter for the one and not for the other.  Nor does a
+    connection that only spreads a load.
     """
 
     mesh, held = built.mesh, _held(built)[1]
@@ -262,7 +271,8 @@ def silent_shells(built: Any) -> list[int]:
         if not held.keys().isdisjoint(nodes):
             corners = nodes[:4] if len(nodes) in (4, 8) else (*nodes[:3], nodes[2])
             normal = _normal(np.array([[mesh.nodes[key] for key in corners]]))[0]
-            if any(abs(way @ normal) > 1e-3 for key in held.keys() & nodes for way in held[key]):
+            if any((np.linalg.norm(np.cross(way, normal)) if turns else abs(way @ normal)) > _SQUARE
+                   for key in held.keys() & nodes for turns, way in held[key]):
                 out.append(element_id)
     return out
 
@@ -330,7 +340,7 @@ def _ties(mesh) -> list[tuple[int, int, float]]:
 
 
 # ----------------------------------------------------------------------
-def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
+def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds, safe_point):
     """Keys of the shell sides a beam runs along, and the shells a beam crosses elsewhere.
 
     A beam runs along sides when both its ends, and every node of it that sits on a
@@ -441,7 +451,7 @@ def _beam_lines(mesh, node_ids, points, corners, shell_nodes, kinds):
         np.maximum.at(reach, owner[position], np.linalg.norm(points[node] - middle[owner[position]], axis=1))
         at = np.flatnonzero(lies & (reach[shared.col] > 0.0))
         if len(at):
-            crossed |= _within(points[corners], _patches(points, corners), middle, reach, shared.col[at], shared.row[at])
+            crossed |= _within(points[corners], _patches(points, corners), middle, reach, shared.col[at], shared.row[at], safe_point)
     return np.sort(keys), crossed
 
 
@@ -465,7 +475,7 @@ def _patches(points, corners) -> np.ndarray:
     from scipy.sparse import csr_matrix
     from scipy.sparse.csgraph import connected_components
 
-    normal, keys = _normal(points[corners]), _side_keys(corners, len(points)).ravel()
+    centre, keys = points[corners].mean(axis=1), _side_keys(corners, len(points)).ravel()
     order = np.argsort(keys, kind="stable")
     order = order[np.count_nonzero(keys < 0):]
     keys, joined = keys[order], []
@@ -474,8 +484,8 @@ def _patches(points, corners) -> np.ndarray:
         if not len(same):
             break
         a, b = order[same] // 4, order[same + shift] // 4
-        flush = np.abs(np.einsum("ij,ij->i", normal[a], normal[b])) >= np.cos(np.radians(_PATCH))
-        joined.append(np.column_stack((a, b))[flush])
+        turn = _turn(points, keys[same] // len(points), keys[same] % len(points), centre[a], centre[b])
+        joined.append(np.column_stack((a, b))[turn < _PATCH])
     a, b = np.concatenate(joined or [np.empty((0, 2), dtype=np.int64)]).T
     return connected_components(csr_matrix((np.ones(len(a), dtype=np.int8), (a, b)), shape=(len(corners),) * 2),
                                 directed=False)[1]
@@ -588,7 +598,7 @@ def _beside(mesh, which, beams, node_ids, points, corners, shell_nodes, kinds, d
     return np.array(found, dtype=np.int64), np.array(longer, dtype=np.int64), keys[whole], partly
 
 
-def _within(cells, patch, middle, reach, beam, foot) -> np.ndarray:
+def _within(cells, patch, middle, reach, beam, foot, safe_point) -> np.ndarray:
     """The cells that may come within ``reach`` of the ``middle`` of a beam, in the plates it is fastened to.
 
     Only cells of the ``patch`` of a cell at its end (``foot``) and in the plane of that cell:
@@ -626,6 +636,7 @@ def _within(cells, patch, middle, reach, beam, foot) -> np.ndarray:
     order = np.argsort(plane, kind="stable")
     pool, own, tree, widest, facing = -1, some[:0], None, 0.0, None
     for one, group in zip(first.tolist(), np.split(beam[order], np.cumsum(np.bincount(plane))[:-1])):
+        safe_point()
         if home[one] != pool:  # the planes come sorted by patch
             pool = home[one]
             own = some[np.searchsorted(patch[some], pool):np.searchsorted(patch[some], pool, side="right")]

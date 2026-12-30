@@ -12,7 +12,7 @@ import pytest
 
 from anymesher.mesh import Coupling, Mesh
 
-from anyfem.post.mesh_check import NEEDED, MeshCheck, coarse_mesh_warning, quiet_nodes, warning_text
+from anyfem.post.mesh_check import NEEDED, MeshCheck, coarse_mesh_warning, quiet_nodes, silent_shells, warning_text
 
 
 def plate(nx, ny, *, nodes=4, beams_at=(), rows_at=(), offset=False, height=lambda x, y: 0.0,
@@ -853,15 +853,17 @@ def test_a_bay_with_a_built_in_dent_is_silent():
     first = sorted(project.geometry.faces)[0]
     project.load_case("dented").add_pressure(project.face(first), 1.0e3)
     mesh = project.generate_mesh(target_size=0.3)
-    held = quiet_nodes(build_fe_model(project, mesh, load_case="dented"))
-    assert held == {key for key, point in mesh.nodes.items() if point[1] in (0.0, 2.4)}
+    whole = build_fe_model(project, mesh, load_case="dented")
+    held = {key for key, point in mesh.nodes.items() if point[1] in (0.0, 2.4)}
+    assert quiet_nodes(whole) == set()
+    assert set(silent_shells(whole)) == {key for key, nodes in mesh.shells.items() if held & set(nodes)}
     assert "down to 2 elements" in _solved_warning(project, 0.3, load_case="dented")
     project.add_imperfection(plate_mode(project.face(first), amplitude=0.024, waves=(1, 2)))
     assert _solved_warning(project, 0.3, load_case="dented") is None
     built = build_fe_model(project, mesh, load_case="dented")
     solved = built.fe_model.mesh.nodes
     moved = {key for key, point in mesh.nodes.items() if abs(solved[key].coords()[2] - point[2]) > 1e-9}
-    assert moved and quiet_nodes(built) == held | moved
+    assert moved and quiet_nodes(built) == moved
 
 
 @pytest.mark.parametrize("kind", ["fixed", "rigid"])
@@ -1232,8 +1234,8 @@ def test_a_deck_whose_stiffeners_have_a_size_of_their_own_still_warns(strategy):
     own = [size_override(project.edge(edge), 0.8) for edge in project.beam_edges]
     mesh = project.generate_mesh(target_size=0.3, strategy=strategy, refinements=own)
     assert len(mesh.shells) == len(plain_mesh.shells) and len(mesh.beams) != len(plain_mesh.beams)
-    few = [MeshCheck(one, quiet_nodes(build_fe_model(project, one, load_case="default"))).few
-           for one in (plain_mesh, mesh)]
+    built = [build_fe_model(project, one, load_case="default") for one in (plain_mesh, mesh)]
+    few = [MeshCheck(one.mesh, quiet_nodes(one), silent_shells(one)).few for one in built]
     assert len(few[0]) == 36 and sorted(few[1].values()) == sorted(few[0].values())
 
 
@@ -1653,7 +1655,7 @@ def test_a_brace_that_bows_over_one_side_is_no_line(bow, line):
 
 
 @pytest.mark.parametrize("turned", [False, True])
-@pytest.mark.parametrize("held, told", [("ux", True), ("uy", True), ("uz", False), ("ry", False)])
+@pytest.mark.parametrize("held, told", [("ux", True), ("uy", True), ("uz", False), ("ry", False), ("rz", True)])
 def test_a_support_in_the_plane_of_the_plating_silences_nothing(turned, held, told):
     from anyfem import solve_linear_static
     from anyfem.model import CoordinateSystem, Support
@@ -1740,19 +1742,18 @@ def test_a_curved_neighbour_does_not_silence_a_flat_bay():
 
 
 def test_silent_shells_are_told_by_their_faces():
-    from anyfem.post.mesh_check import silent_shells
     from anyfem.solve.build import build_fe_model
 
     project = strip_project()
     built = build_fe_model(project, project.generate_mesh(target_size=0.3))
-    assert silent_shells(built) == []
+    clamped = set(silent_shells(built))  # beside the supports
     first, second = sorted(project.geometry.faces)
     # A face that was taken out of the project after the build is not known any more: silent, as nothing is lost.
     geometry = project.geometry
     left = SimpleNamespace(faces={key: face for key, face in geometry.faces.items() if key != first}, edges=geometry.edges,
                            vertices=geometry.vertices, evaluate_edge_many=geometry.evaluate_edge_many)
     edited = SimpleNamespace(**{**vars(built), "project": SimpleNamespace(geometry=left)})
-    assert set(silent_shells(edited)) == {key for key, face in built.shell_faces.items() if face == first}
+    assert set(silent_shells(edited)) == clamped | {key for key, face in built.shell_faces.items() if face == first}
     told = coarse_mesh_warning(edited, (built.load_case,))
     assert "down to 2 elements" in told
 
@@ -1819,7 +1820,7 @@ def test_a_brace_whose_middle_is_fastened_elsewhere_is_no_line(column, line):
 
 
 @pytest.mark.parametrize("kind", ["rigid", "spring"])
-@pytest.mark.parametrize("dofs, told", [(("ux",), True), (("uy",), True), (("uz",), False), (("ux", "ry"), False)])
+@pytest.mark.parametrize("dofs, told", [(("ux",), True), (("uy",), True), (("uz",), False), (("ux", "ry"), False), (("rz",), True), (("rx",), False)])
 def test_a_rigid_tie_in_the_plane_of_the_plating_silences_nothing(kind, dofs, told):
     from anyfem.model.connections import Connection
     from anyfem.solve.build import build_fe_model
@@ -1837,8 +1838,6 @@ def test_a_rigid_tie_in_the_plane_of_the_plating_silences_nothing(kind, dofs, to
 @pytest.mark.parametrize("way, deck, web", [(0, True, False), (1, True, True), (2, False, True)])
 def test_a_guide_at_a_joint_silences_only_the_plate_it_holds(way, deck, web):
     """A deck on webs along y, guided in one direction at the middle web."""
-
-    from anyfem.post.mesh_check import silent_shells
 
     mesh = plate(8, 24, beams_at=(0, 8))
     top = {tuple(point[:2].tolist()): key for key, point in mesh.nodes.items()}
@@ -1900,3 +1899,66 @@ def test_many_overlapping_planes_stay_cheap():
         return best
 
     assert took(320) < 8.0 * took(80)  # 4 when it grows with the mesh, 16 with its square
+
+
+# ----------------------------------------------------------------------
+# Twenty-seventh review.
+
+
+@pytest.mark.parametrize("degrees, told", [(0.25, True), (2.0, False)])
+def test_a_guide_almost_in_the_plane_of_the_plating_silences_nothing(degrees, told):
+    from anyfem import solve_linear_static
+    from anyfem.model import CoordinateSystem, Support
+
+    project = strip_project()
+    angle = np.radians(degrees)
+    system = project.add_coordinate_system(CoordinateSystem(
+        name="tilted", axis=(-np.sin(angle), 0.0, np.cos(angle)), reference=(np.cos(angle), 0.0, np.sin(angle)))).id
+    project.add_support(Support(name="guide", ref=project.edge(sorted(project.beam_edges)[1]), constraints={"ux": 0.0},
+                                coordinate_system_id=system))
+    assert ("mesh_warning" in solve_linear_static(project, target_size=0.3).info) == told
+
+
+@pytest.mark.parametrize("opening", [0.5, 5.0])
+def test_a_beam_across_one_of_two_skins_that_meet_at_a_seam(opening):
+    """Two decks that share an edge and lie over each other, with a small angle between them."""
+
+    lower = plate(16, 24, beams_at=(0, 4, 8, 12, 16))
+    mesh, slope = Mesh(), np.tan(np.radians(opening))
+    mesh.nodes.update(lower.nodes)
+    mesh.quads.update(lower.quads)
+    mesh.beams.update(lower.beams)
+    mesh.beams.update({key + 20000: tuple(node if lower.nodes[node][1] == 0.0 else node + 20000 for node in nodes)
+                       for key, nodes in lower.beams.items()})
+    over = {key: key if point[1] == 0.0 else key + 20000 for key, point in lower.nodes.items()}
+    for key, point in lower.nodes.items():
+        mesh.nodes[over[key]] = point + (0.0, 0.0, slope * point[1])
+    for key, nodes in lower.quads.items():
+        mesh.quads[key + 20000] = tuple(over[node] for node in nodes)
+    before = across_of(mesh)
+    at = {tuple(point[:2].tolist()): over[key] for key, point in lower.nodes.items()}
+    mesh.beams[90000] = (at[2.0, 3.0], at[14.0, 21.0])
+    after = across_of(mesh)
+    assert set(before) - set(after) and not {key for key in set(before) - set(after) if key < 20000}
+
+
+def test_a_cancellation_is_never_told_as_a_failed_check():
+    from anyfesolver.control import SolveCancelled
+
+    class Loads(dict):
+        def __getitem__(self, key):
+            raise SolveCancelled("stop")
+
+    mesh = plate(4, 24, beams_at=(0, 4))
+    with pytest.raises(SolveCancelled):
+        coarse_mesh_warning(bare(mesh), (SimpleNamespace(name="a", pressure_loads=Loads({key: 1.0 for key in mesh.shells})),))
+    beam_along(mesh, [7, 7 + 5 * 6 + 1])  # across the elements: a search that can be cancelled
+    asked = []
+
+    def safe_point():
+        asked.append(1)
+        if len(asked) == 2:
+            raise SolveCancelled("stop")
+
+    with pytest.raises(SolveCancelled):
+        coarse_mesh_warning(bare(mesh), (SimpleNamespace(name="a", pressure_loads=dict.fromkeys(mesh.shells, 1.0)),), safe_point)
