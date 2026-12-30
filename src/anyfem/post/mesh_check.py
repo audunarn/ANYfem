@@ -137,7 +137,7 @@ def warning_text(across: int, needed: int, element: int) -> str:
 def first_warning(labels: Iterable[str], warnings: Iterable[str | None]) -> str:
     """The line for the progress log about the first case of a block that has a warning."""
 
-    return next(f"warning: load case {label}: {text}" for label, text in zip(labels, warnings) if text)
+    return next(f"warning: case {label}: {text}" for label, text in zip(labels, warnings) if text)
 
 
 def loaded_shells(solver_case: Any) -> set[int]:
@@ -519,7 +519,7 @@ def _strips(points, cells, need, odd, under):
     shared = twin >= 0
     degrees = np.where(shared, turn[edge], 0.0)
     action[shared & (degrees < _PLAIN)] = _STEP
-    action[(times > 2) & (apart[edge] >= _JUNCTION)] = _CARRY
+    action[(times > 2) & (apart[edge] >= _JUNCTION - 1e-6)] = _CARRY
     # A warped cell has no plane to meet others at an angle.
     warped = ~flat & (cells[:, 2] != cells[:, 3])
     action[(np.bincount(edge_of, warped[slot // 4], len(edges)) > 0)[edge]] = _UNKNOWN

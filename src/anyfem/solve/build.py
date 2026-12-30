@@ -955,7 +955,7 @@ def _is_flat(geometry: Any, face_id: int) -> bool:
         points = np.vstack((surface.first_boundary, surface.second_boundary))
     elif isinstance(surface, CoonsSurface) and surface.bottom is not None:
         points = np.vstack((surface.bottom, surface.right, surface.top, surface.left))
-    elif isinstance(surface, CoonsSurface):
+    elif surface is None or isinstance(surface, CoonsSurface):  # given by its sides
         try:
             spans = [span for oriented in face.loop for span in edge_spans(geometry, oriented.edge)]
         except Exception:  # a curve without control points

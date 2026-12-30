@@ -140,13 +140,13 @@ def _phase(time, origin, step, count):
     return int(position) % count
 
 
-def _take_pressed(solver_case):
-    """The ids of the elements this source presses on."""
+def _take_pressed(solver_case, taken):
+    """Note the ids of the elements this source presses on; that must never stop a preparation."""
 
     try:
-        return np.array(sorted(loaded_shells(solver_case)), dtype=np.int64)
-    except Exception:  # noting what is pressed must never stop a preparation
-        return np.empty(0, dtype=np.int64)
+        taken[id(solver_case)] = np.array(sorted(loaded_shells(solver_case)), dtype=np.int64)
+    except Exception:
+        pass
 
 
 def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory_limit=None, pressed=None):
@@ -166,7 +166,7 @@ def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory
         context.clear_case_caches()
         try:
             result = _resolve_record(owned.project, owned, context, _capture_request(request)).load_case
-            taken[id(result)] = _take_pressed(result)
+            _take_pressed(result, taken)
             retained += _input_storage_bytes(result)
             if memory_limit is not None and retained > memory_limit:
                 raise ProjectError("prepared response input library exceeds memory_limit_bytes")
@@ -247,9 +247,12 @@ def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory
             "period": period, "step": step, "origin": origin, "phase_count": count,
             "phase_times": tuple(phase_times), "wet_names": tuple(names), "direct_reason": reason}
     if pressed is not None:
-        pressed.update({name: taken[id(case)] for name, case in native.items()})
-        if native_baseline is not None:
-            pressed[None] = taken[id(native_baseline)]
+        try:
+            pressed.update((name, taken[id(case)]) for name, case in native.items() if id(case) in taken)
+            if id(native_baseline) in taken:
+                pressed[None] = taken[id(native_baseline)]
+        except Exception:
+            pass
     state["pattern_names"] = tuple(native)
     state["pattern_build_count"] = len(native)
     return {"patterns": native, "baseline_load_case": native_baseline}, state
@@ -257,7 +260,7 @@ def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory
 
 class PreparedStaticResponseEvaluator(PreparedStaticEvaluator):
     _pressed: Mapping = {}  # per source name (None: the baseline), the ids of the pressed elements
-    _last_pattern_warning = None  # (the sources of the last case, its warning)
+    _pattern_warnings: Mapping = {}  # the warning per set of sources that was asked for
 
     def _configure_prepared(self, state):
         self._response_state = state
@@ -270,7 +273,7 @@ class PreparedStaticResponseEvaluator(PreparedStaticEvaluator):
         try:
             super().close()
         finally:
-            self._pressed, self._last_pattern_warning = {}, None
+            self._pressed, self._pattern_warnings = {}, {}
             if hasattr(self, "_response_state"):
                 self._response_state = {**self._response_state, "periodic": None}
 
@@ -280,15 +283,17 @@ class PreparedStaticResponseEvaluator(PreparedStaticEvaluator):
             pairs = (values.items() if isinstance(values, Mapping)
                      else zip(self._response_state["pattern_names"], values))
             names = (None, *(name for name, value in pairs if value))
-            if self._last_pattern_warning is not None and self._last_pattern_warning[0] == names:
-                return self._last_pattern_warning[1]
+            if names in self._pattern_warnings:
+                return self._pattern_warnings[names]
             loaded = set()
             for name in names:
                 loaded.update(np.asarray(self._pressed.get(name, ()), dtype=np.int64).tolist())
         except Exception:  # the solver refuses bad coefficients itself
             return None
         warning = self._mesh_check.elements(loaded)
-        self._last_pattern_warning = (names, warning)
+        if not 0 < len(self._pattern_warnings) < 1000:  # its own first one, and never too many
+            self._pattern_warnings = {}
+        self._pattern_warnings[names] = warning
         return warning
 
     def diagnostics(self):

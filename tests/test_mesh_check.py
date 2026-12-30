@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import sys
 import time
@@ -356,14 +357,14 @@ def test_streamed_and_prepared_solves_warn_per_case():
                                              load_cases=["point", "default", "default"], progress=told.append))
     warnings = [warning for block in blocks for warning in block.mesh_warnings]
     assert warnings[0] is None and "down to 2 elements" in warnings[1] and warnings[2] == warnings[1]
-    assert told.count("warning: load case default: " + warnings[1]) == 1
+    assert told.count("warning: case default: " + warnings[1]) == 1
 
     told.clear()
     with prepare_linear_static_evaluator(strip_project(), target_size=0.3) as evaluator:
         blocks = list(evaluator.iter_batches(["point", "default"], progress=told.append))
     warnings = [warning for block in blocks for warning in block.mesh_warnings]
     assert warnings[0] is None and "down to 2 elements" in warnings[1]
-    assert told.count("warning: load case default: " + warnings[1]) == 1
+    assert told.count("warning: case default: " + warnings[1]) == 1
 
 
 def test_a_failed_check_is_told_and_does_not_cost_the_solution(monkeypatch):
@@ -533,7 +534,7 @@ def test_prepared_patterns_without_a_canonical_case_tell_about_their_own_loads(f
             [PatternLoadRequest("a", {"q": factor, "n": 1.0})], progress=told.append))
     warning = blocks[0].mesh_warnings[0]
     if factor:
-        assert "down to 2 elements" in warning and told.count("warning: load case a: " + warning) == 1
+        assert "down to 2 elements" in warning and told.count("warning: case a: " + warning) == 1
     else:
         assert warning is None
 
@@ -824,7 +825,7 @@ def test_a_closed_evaluator_keeps_no_pressed_elements():
             strip_project(), target_size=0.3, patterns={"p": "default"}) as evaluator:
         block, = evaluator.iter_batches([PatternLoadRequest("a", {"p": 1.0})])
         assert block.mesh_warnings[0] and evaluator._pressed
-    assert not evaluator._pressed and evaluator._last_pattern_warning is None
+    assert not evaluator._pressed and not evaluator._pattern_warnings
 
 
 # ----------------------------------------------------------------------
@@ -1179,6 +1180,19 @@ def test_a_local_bulge_is_seen_wherever_it_is(kind, rise):
     assert _is_flat(geometry, 1) == (rise == 0.0)
 
 
+@pytest.mark.parametrize("points, flat", [
+    ([(0, 0, 0), (2, 0, 0), (0, 1, 0)], True), ([(0, 0, 0), (2, 0, 0), (2, 1, 0), (1, 2, 0), (0, 1, 0)], True),
+    ([(0, 0, 0), (2, 0, 0), (2, 1, 0), (1, 2, 0.3), (0, 1, 0)], False)])
+def test_a_plate_given_only_by_its_sides_is_flat_when_they_are(points, flat):
+    from anyfem import Project
+    from anyfem.solve.build import _is_flat
+
+    geometry = Project(name="sides").geometry
+    corners = [geometry.add_point(*point) for point in points]
+    face = geometry.add_face([geometry.add_line(a, b) for a, b in zip(corners, corners[1:] + corners[:1])])
+    assert _is_flat(geometry, face) == flat
+
+
 def test_a_flat_plate_with_a_curved_side_is_flat():
     from anyfem.solve.build import _is_flat
 
@@ -1308,6 +1322,40 @@ def test_a_solve_cancelled_during_the_check_returns_no_result(monkeypatch):
             patch.setattr(mesh_check.CaseWarnings, "__call__", lambda self, case: token.cancel())
             with pytest.raises(SolveCancelled):
                 solve(strip_project(), target_size=0.3, cancellation_token=token)
+
+
+def test_a_built_model_of_an_older_caller_is_solved_in_silence():
+    from anyfem.solve import (iter_linear_static_batches, prepare_linear_static_evaluator, solve_linear_static,
+                              solve_linear_static_many)
+    from anyfem.solve.build import build_fe_model
+
+    project = strip_project()
+    now = build_fe_model(project, project.generate_mesh(target_size=0.3), load_case="default")
+    known = {key: value for key, value in vars(now).items() if key != "quiet_nodes"}
+    then = dataclasses.make_dataclass("Then", list(known))(**known)
+    expected = solve_linear_static(built=now)
+    alone = solve_linear_static(built=then)
+    assert np.array_equal(alone.displacements, expected.displacements)
+    assert "mesh_warning" in expected.info and "mesh_warning" not in alone.info
+    assert "mesh_warning" not in solve_linear_static_many(built=then, load_cases=["default"]).info
+    block, = iter_linear_static_batches(built=then, load_cases=["default"])
+    assert block.mesh_warnings == (None,)
+    with prepare_linear_static_evaluator(built=then) as evaluator:
+        block, = evaluator.iter_batches(["default"])
+    assert block.mesh_warnings == (None,)
+
+
+def test_alternating_patterns_are_looked_at_once_each(monkeypatch):
+    from anyfem.post.mesh_check import CaseWarnings
+    from anyfem.solve import PatternLoadRequest, prepare_linear_static_response_evaluator
+
+    asked, elements = [], CaseWarnings.elements
+    monkeypatch.setattr(CaseWarnings, "elements", lambda self, some: asked.append(1) or elements(self, some))
+    with prepare_linear_static_response_evaluator(
+            strip_project(), target_size=0.3, patterns={"q": "default", "n": "point"}) as evaluator:
+        blocks = evaluator.iter_batches([PatternLoadRequest(str(i), {"qn"[i % 2]: 1.0 + i}) for i in range(8)])
+        told = [text for block in blocks for text in block.mesh_warnings]
+    assert len(asked) == 2 and all(told[::2]) and not any(told[1::2])
 
 
 def test_a_batch_cancelled_during_the_check_stops_at_the_next_case():

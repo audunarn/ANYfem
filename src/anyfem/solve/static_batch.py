@@ -283,7 +283,7 @@ def iter_linear_static_batches(
     )
     labels: dict[int, str] = {}
     mesh_check = (lambda load_case: None) if solver_options.get("inertia_relief") else CaseWarnings(
-        built.mesh, built.quiet_nodes)
+        built.mesh, getattr(built, "quiet_nodes", None))
     mesh_warnings: dict[int, str | None] = {}
     told = False
 

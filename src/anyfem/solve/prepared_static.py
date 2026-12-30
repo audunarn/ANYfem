@@ -743,7 +743,7 @@ def _prepare_linear_static_evaluator(
     owned = builder.BuiltModel(
         fe_model=built.fe_model, load_case=None, mesh=owned_mesh,
         project=owned_project, connections=owned_connections,
-        quiet_nodes=built.quiet_nodes,
+        quiet_nodes=getattr(built, "quiet_nodes", None),
     )
     context = _PreparedLoadContext(owned)
     context.capture_geometry_normals()
