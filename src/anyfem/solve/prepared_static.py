@@ -664,6 +664,8 @@ class PreparedStaticEvaluator:
                     told = True
                     _report(progress, first_warning(block_labels, block_warnings))
                     cancellation_safe_point(cancellation_token, "prepared_static.mesh_check")
+                    if self._closed:  # by the callback
+                        raise ValueError("the prepared static evaluator is closed")
                 yield PreparedStaticBlock(
                     block, self._connections, block_labels, self._node_dofs,
                     self._provenance, block_warnings,

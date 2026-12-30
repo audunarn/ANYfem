@@ -13,7 +13,8 @@ reported von Mises stress was at most about 20 % below the converged one.
 It speaks only for flat, regular plating between stiffeners and other plates, and is
 silent everywhere else.  From every cell (a quadrilateral, or two triangles sharing
 their longest edge) it walks both ways in both directions, to a line that carries the
-plate: a beam along the cell sides, or a junction where at least three plates meet.
+plate: a beam along the cell sides, or a junction where at least three plates meet,
+two of them 30 degrees or more apart.
 Supports and folds between two plates do not count as such lines.
 
 A walk is given up at the edge of the plating, a fold, a warped, strongly skewed or

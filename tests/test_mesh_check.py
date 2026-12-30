@@ -1244,9 +1244,10 @@ def test_the_cell_under_an_unevenly_tied_beam_is_silent():
         low = mesh.nodes[mesh.quads[key][0]]
         u, v = (x - low[0]) / 0.3, (y - low[1]) / 0.3
         ends.append(_tie(mesh, (x, y, 0.1), mesh.quads[key], ((1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v)))
-    mesh.beams[90000] = tuple(ends)
     crossed = [k for k, nodes in mesh.quads.items() if np.allclose(mesh.nodes[nodes[0]][:2], (0.6, 0.9))]
-    assert len(crossed) == 1 and across_of(mesh, loaded=crossed) == {}
+    assert across_of(mesh, loaded=crossed) == {crossed[0]: (2, 16)}
+    mesh.beams[90000] = tuple(ends)
+    assert across_of(mesh, loaded=crossed) == {}
 
 
 def test_a_beam_longer_than_the_sides_it_follows_is_not_overlooked():
@@ -1330,6 +1331,26 @@ def test_a_solve_cancelled_by_the_receiver_of_the_warning_returns_no_result():
         cancelled(lambda **options: list(evaluator.iter_batches(["default"], **options)))
     with prepare_linear_static_response_evaluator(project, mesh=mesh, patterns={"q": "default"}) as evaluator:
         cancelled(lambda **options: list(evaluator.iter_batches([PatternLoadRequest("a", {"q": 1.0})], **options)))
+
+
+def test_an_evaluator_closed_by_the_receiver_of_the_warning_hands_out_nothing():
+    from anyfem.solve import (PatternLoadRequest, prepare_linear_static_evaluator,
+                              prepare_linear_static_response_evaluator)
+
+    project = strip_project()
+    mesh = project.generate_mesh(target_size=0.3)
+    for prepare, request in (
+            (lambda: prepare_linear_static_evaluator(project, mesh=mesh), "default"),
+            (lambda: prepare_linear_static_response_evaluator(project, mesh=mesh, patterns={"q": "default"}),
+             PatternLoadRequest("a", {"q": 1.0}))):
+        with prepare() as evaluator:
+            blocks = []
+            with pytest.raises(ValueError, match="closed"):
+                for block in evaluator.iter_batches(
+                        [request, request], batch_size=1,
+                        progress=lambda text: evaluator.close() if text.startswith("warning:") else None):
+                    blocks.append(block)
+            assert not blocks
 
 
 def test_a_request_changed_while_the_warning_is_told_was_already_solved():
