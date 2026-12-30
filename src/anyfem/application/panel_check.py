@@ -92,16 +92,14 @@ class PanelCheckRun:
         return next((item for item in self.results[number] if item.use is None), None)
 
     def warnings(self, number) -> tuple[str, ...]:
-        """All warnings of a panel: those of its worst load, then every other one with the first load that has it."""
+        """All warnings of a panel: those of its worst load, then those of the other loads with the names of the loads."""
         worst = self.worst(number)
-        found = () if worst is None else tuple(worst.warnings)
-        texts = set(found)
+        found, others = () if worst is None else tuple(worst.warnings), {}
         for item in self.results[number]:
             for text in () if item is worst or item.use is None else item.warnings:
-                if text not in texts:
-                    texts.add(text)
-                    found += (f"in {self.loads[item.case]}: {text}",)
-        return found
+                others.setdefault(text, []).append(self.loads[item.case])
+        return found + tuple(f"also in {', '.join(names)}: {text.partition(':')[0]}" if text in found else f"in {', '.join(names)}: {text}"
+                             for text, names in others.items())
 
 
 @dataclass(frozen=True)

@@ -879,7 +879,7 @@ def solution_loads(operator: MembraneOperator, found: MeshPanels, frames, soluti
             wrong[case] = "a result of another model"
     size = max((len(item.displacements) for case, item in enumerate(solutions) if case not in wrong), default=1 + int(operator._dofs.max(initial=0)))
     moved = np.column_stack([np.zeros(size) if case in wrong else item.displacements for case, item in enumerate(solutions)])
-    loads = panel_loads(operator, found, frames, moved, [nothing if case in wrong else item.built.load_case for case, item in enumerate(solutions)], mesh)
+    loads = panel_loads(operator, found, frames, moved, [nothing if case in wrong or item.built.load_case is None else item.built.load_case for case, item in enumerate(solutions)], mesh)
     for case, reason in wrong.items():
         for number in range(len(found.panels)):
             loads.case_reasons[number, case] = (reason, *loads.case_reasons.get((number, case), ()))
@@ -1319,8 +1319,8 @@ def _result(number, case, made, names, linear=False, one_row=False, four_nodes=F
     if estimated:
         notes += (ESTIMATED,)
     warnings, more = _warnings(use, one_row, linear or four_nodes, broken, three_nodes), ()
-    if open_side:
-        more += (OPEN_SIDE,)
+    if open_side:                           # above 1 too: the factor can be higher still
+        warnings += (OPEN_SIDE,)
     own, change, left, why = own
     if why:
         more += ("the stiffeners' own bending under the pressure is not all taken out of the stress and counts twice: " + "; ".join(why),)

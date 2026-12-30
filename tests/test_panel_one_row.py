@@ -249,7 +249,7 @@ def test_a_pressure_for_each_element_has_a_warning_at_a_free_edge():
     assert not any(key[0] == aside for key in loads.open_side)                                  # not on the surface with the pressure
     assert loads.pressure[last, 4] == 0 and (last, 4) in loads.open_side                       # dry in its middle, wet elsewhere
     results = check_panels(project, found, frames, loads)[last]
-    assert [OPEN_SIDE in result.warnings for result in results] == [result.use <= 1 and case in (0, 4) for case, result in enumerate(results)] and results[0].use <= 1
+    assert [OPEN_SIDE in result.warnings for result in results] == [case in (0, 4) for case in range(5)] and results[0].use <= 1
     plain = check_panels(project, found, frames, replace(loads, open_side=frozenset()))[last]
     assert [replace(item, warnings=(), notes=()) for item in plain] == [replace(item, warnings=(), notes=()) for item in results]
     mean = check_panels(project, found, frames, loads, variation=False)[last][0]
@@ -257,7 +257,7 @@ def test_a_pressure_for_each_element_has_a_warning_at_a_free_edge():
     both = combined(loads, [[1., 0., 0., 0., 0.], [0., 0., 1., 0., 0.]])
     assert (last, 0) in both.open_side and (last, 1) not in both.open_side
     heavy = check_panels(project, found, frames, combined(loads, [[1e3, 0., 0., 0., 0.]]))[last][0]
-    assert heavy.use > 1 and OPEN_SIDE in heavy.notes and OPEN_SIDE not in heavy.warnings
+    assert heavy.use > 1 and heavy.warnings == (OPEN_SIDE,)                                       # it can be higher still
     for number in own:              # a panel with plate all around has no such side
         beside = _Beside(mesh)
         assert ((number, 0) in loads.open_side) == (not all(beside.shown(name, frames[number]) for name in found.elements[number]))

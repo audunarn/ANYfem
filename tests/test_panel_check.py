@@ -354,7 +354,7 @@ def test_a_warning_in_a_load_that_does_not_govern_is_not_lost():
     item = lambda case, use, *warnings: SimpleNamespace(use=use, case=case, uncertain=False, warnings=warnings, reasons=())
     results = ((item(0, .9, "near: a"), item(1, .5, "near: b", "side: open"), item(2, .4, "side: open"), item(3, None)), (item(0, .3),))
     run = panel_check.PanelCheckRun(RP_C201, ("a", "b", "c", "d"), ((1.,),) * 4, ({}, {}), ((7,), (8,)), results)
-    assert run.warnings(0) == ("near: a", "in b: near: b", "in b: side: open") and run.warnings(1) == ()
+    assert run.warnings(0) == ("near: a", "in b: near: b", "in b, c: side: open") and run.warnings(1) == ()
     legend = panel_check_scene(Scene(), run).legend
     assert legend["note"].endswith("; panels with warnings, see the table: 1") and legend["short note"].endswith(": 1")
 
@@ -368,3 +368,71 @@ def test_choices_that_differ_in_spaces_only_or_have_a_comma_are_told_apart(monke
     assert names == ["Wave   (combination)", "a  b (1 of 2)", "a b (2 of 2)", "b", "Wave (combination) (combination)"]
     listed = lambda *loads: panel_check.PanelCheckRun(RP_C201, loads, (), (), (), ()).load_names
     assert listed("A, B", "C") == "'A, B', C" and len({listed("A, B", "C"), listed("A", "B, C"), listed("A", "B", "C"), listed("'A", "B', C")}) == 4
+    both = ((item(0, .9, "NOT RELIABLE: use a finer mesh"), item(1, .5, "NOT RELIABLE: use a finer mesh")),)
+    assert replace(run, results=both).warnings(0) == ("NOT RELIABLE: use a finer mesh", "also in b: NOT RELIABLE")
+
+
+def one_row_solved(*cases):
+    """Four strips of plate side by side, each with one row of elements, solved in these load cases."""
+    from test_panel_one_row import strips
+    project, mesh, _found, _frames, number, _make = strips()
+    project.load_cases = {case.name: case for case in cases}
+    solution = solve_linear_static_many(project, mesh=mesh, load_cases=tuple(project.load_cases), load_tolerance=None)
+    return project, mesh, mesh._anyfem_panels, number, solution
+
+
+def test_one_row_of_elements_gives_the_same_after_the_worker_process():
+    """Where a pressure comes from is kept beside the load case: it is sent with the result, there and back."""
+    from anyfem.job_process import loads as read
+    from anyfem.model.attributes import WetPressure
+    from anyfem.panel_buckling import OPEN_SIDE, MembraneOperator, combined, solution_loads
+    from anyfem.panel_own_bending import without_own_bending
+    from anyfem.panel_pressure import sources
+    from anyfem.result_transport import decode_result
+    from test_panel_one_row import strips
+    project, mesh, *_rest = strips()
+    values = {name: 0. if at % 2 else 1.5e4 for at, name in enumerate(mesh.elements_of_face[project.ground])}
+    project, mesh, found, number, solution = one_row_solved(
+        LoadCase("field", wet_pressures=[WetPressure(expression="10000 + 5000*y")]),
+        LoadCase("each", wet_pressures=[WetPressure(mapping=values, mapping_key="element")]),
+        LoadCase("plate", pressures=[Pressure(EntityRef("face", project.ground), 2e4)]))
+    shapes = solution.shapes
+    frames = panel_frames(project, found)
+    operator = MembraneOperator(shapes[0].built, found, frames)
+    loads = without_own_bending(operator, found, frames, shapes, solution_loads(operator, found, frames, shapes, mesh), mesh)
+    direct = check_panels(project, found, frames, combined(loads, [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]), material_factor=panel_check.MATERIAL_FACTOR)
+    assert all(item.use is not None for item in direct[number]) and OPEN_SIDE in direct[number][1].warnings
+    back = decode_result(read(payload_of(solution)))                            # from the solution's process to the window
+    assert [sources(shape.built.load_case) for shape in back.shapes] and all(sources(shape.built.load_case) for shape in back.shapes)
+    run = calculate(payload=payload_of(back), loads=load_choices(back), method=RP_C201)         # and to that of the check
+    assert repr(run.results) == repr(direct)
+
+
+def test_a_note_that_cannot_be_sent_does_not_stop_the_result():
+    from anyfem.job_process import loads as read
+    from anyfem.model.attributes import WetPressure
+    from anyfem.panel_pressure import _noted
+    from anyfem.result_transport import decode_result
+    _project, _mesh, _found, number, solution = one_row_solved(LoadCase("field", wet_pressures=[WetPressure(expression="10000 + 5000*y")]))
+    noted = _noted(solution.shapes[0].built.load_case)
+    at = next(at for at, item in enumerate(noted) if hasattr(item, "field"))
+    noted[at] = replace(noted[at], field=lambda *_: None)
+    back = decode_result(read(payload_of(solution)))
+    run = calculate(payload=payload_of(back), loads=load_choices(back), method=RP_C201)
+    assert "cannot be evaluated again" in run.results[number][0].reasons[0]
+
+
+def test_a_given_movement_without_a_load_is_checked():
+    from test_panel_one_row import floor
+    project, mesh, found, _frames, number, _make = floor()
+    upright = [face for face in project.geometry.faces if face != project.ground]
+    ends = [face for face in upright if abs(project.geometry.faces[face].surface.normal[0]) > .5] or upright
+    project.load_cases = {}
+    project.wet_surfaces.clear()
+    project.supports.clear()
+    project.add_support(Support("one", EntityRef("face", ends[0]), dict.fromkeys(("ux", "uy", "uz", "rx", "ry", "rz"), 0.)))
+    project.add_support(Support("other", EntityRef("face", ends[1]), {"ux": -1e-4}))
+    solution = solve_linear_static(project, mesh=mesh)
+    assert solution.built.load_case is None
+    run = calculate(payload=payload_of(solution), loads=load_choices(solution), method=RP_C201)
+    assert run.loads == ("load case",) and run.results[number][0].use is not None

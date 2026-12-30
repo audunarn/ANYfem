@@ -105,6 +105,25 @@ def sources(case) -> tuple:
     return tuple(noted) if kept is not None and kept() is case else ()
 
 
+def notes_to_send(case) -> tuple:
+    """The notes of a case for another process, with its result.  One that cannot be sent never stops the result: its panels are refused."""
+    from .result_transport import _probe
+    made = []
+    for source in sources(case):
+        try:
+            _probe(source)
+        except Exception as error:          # as in _wet_notes: any record that ANYfem can solve with
+            source = _Lost(f"a pressure that cannot be evaluated again: {error}", getattr(source, "surfaces", None))
+        made.append(source)
+    return tuple(made)
+
+
+def notes_arrived(case, notes) -> None:
+    """Put the notes back beside the case that came with them."""
+    if notes and case is not None:
+        _noted(case)[:] = notes
+
+
 def note_plate_pressure(target, elements, value) -> None:
     _noted(target).append(_Plate(frozenset(elements), float(value)))
 

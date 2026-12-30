@@ -234,7 +234,8 @@ def without_own_bending(operator, found, frames, solutions, loads: PanelLoads, m
     """
     from anyfesolver import solve_linear_many
     from .post.results import LinearSolution
-    use = [case for case, item in enumerate(solutions) if type(item) is LinearSolution and item.built.fe_model is operator.model]
+    use = [case for case, item in enumerate(solutions) if type(item) is LinearSolution and item.built.fe_model is operator.model
+           and item.built.load_case is not None]                    # none: a given movement only, so no pressure
     cases = [solutions[case].built.load_case for case in use]
     edges = panel_edges(operator.project, found, frames)
     made, wrong = moved_loads(operator.project, found, frames, cases, mesh, edges=edges)
