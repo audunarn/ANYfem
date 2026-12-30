@@ -47,8 +47,21 @@ Editing the source sketch updates its cuts. Existing holes and plate section
 assignments are retained. Remove dependent cuts before deleting or suppressing
 their source sketch. A successful geometry edit invalidates the existing mesh.
 
-Cut contours must lie strictly inside a coplanar, flat plate. Open,
-self-intersecting, touching and nested contours are refused. Separated circular
+A contour may cross an edge of the plate or of a hole in it: only the part on
+the plate is cut, and the mesh follows the notch. A contour right across gives
+two or more plates; all are kept, with the same section and the same loads,
+supports and mesh sizes. This works for lines and circular arcs, on a flat plate. A beam on the
+cut edge stays whole and spans the notch. A line load or support on the edge
+stays on the parts where plate or beam is left. What acts on a
+corner that is cut away is reported when the model is built. A plate with a wet
+surface, mass or imperfection cannot be cut right across.
+
+The contours must be coplanar with a flat plate. Refused, each with its reason:
+open, self-intersecting, touching and nested contours, a contour that cuts
+nothing or covers the whole plate, and one that touches an edge only in a point.
+An edit of the sketch is refused, with nothing changed, if a later cut is on a
+piece that would be gone, or if it joins pieces and a load or support acts on
+some of them only. Separated circular
 and spline holes can coexist. A contour combining arcs and NURBS, or mixed
 contours with overlapping conservative bounds, is currently refused when its
 validity cannot be certified. Display sampling is never used to accept an

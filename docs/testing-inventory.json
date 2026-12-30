@@ -1731,6 +1731,16 @@
       "runtime_budget_scope": "shared application route budget; not per-module authority"
     },
     {
+      "path": "tests/test_opening_over_plate_edge.py",
+      "disposition": "required application",
+      "owner": "ANYfem",
+      "purpose": "manager/application regression contracts",
+      "trigger": "full release",
+      "runtime_budget_seconds": 1200,
+      "coverage_gap": null,
+      "runtime_budget_scope": "shared application route budget; not per-module authority"
+    },
+    {
       "path": "tests/test_orcawave_pressure.py",
       "disposition": "required application",
       "owner": "ANYfem",

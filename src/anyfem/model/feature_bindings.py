@@ -4,6 +4,8 @@ from copy import copy, deepcopy
 from dataclasses import replace
 from typing import Any, Dict, TYPE_CHECKING
 from anygeometry import EntityRef, GeometryError
+from ..mesh.refinement import Refinement
+from .attributes import LineLoad, Pressure, Support, SurfaceTraction
 if TYPE_CHECKING:
     from .project import Project
 
@@ -144,9 +146,65 @@ def _resolve_attachment_scope(project, region_id, *, inactive=None):
     return targets, bool(inactive_targets)
 
 
+#: What acts on all parts of a plate or edge that an opening divides.  Others need one plate, and are refused by name.
+_DIVISIBLE = (Support, Pressure, LineLoad, SurfaceTraction, Refinement)
+
+
+def _cut_pieces(geometry):
+    """The plates that sketch cuts have left."""
+    return {reference for record in geometry.features.records if record.kind == "geometry.sketch.cut"
+            for output in record.outputs.values() for reference in geometry.resolve_ref(output)}
+
+
+def _divided_by_opening(geometry, reference, targets):
+    """The targets are all the parts of one plate, or of one plate edge, that an opening over the edge has divided."""
+    if len(targets) < 2 or set(targets) != set(geometry.resolve_ref(reference)) or {t.kind for t in targets} != {reference.kind}:
+        return False
+    pieces = _cut_pieces(geometry)
+    if reference.kind == "face":
+        return set(targets) <= pieces
+    return reference.kind == "edge" and any(
+        EntityRef("face", face) in pieces for target in targets for face in geometry.faces_using_edge(target.id))
+
+
+def _previous_scope(project, previous, item):
+    region = getattr(item, "region", None)
+    if region is None:
+        return set(previous.resolve_ref(item.ref))
+    try:
+        return set(project.regions.resolve(region.id, geometry=previous,
+                                           feature_resolver=lambda anchor: previous.features.resolve(anchor, previous)))
+    except (KeyError, ValueError):                                  # reported below, for the new geometry
+        return set()
+
+
+def _refuse_partial_merges(project, previous, scopes):
+    """An edited opening can join parts of a plate or edge again. What acted on some of them only would then act on all."""
+    geometry, together = project.geometry, {}
+    pieces = _cut_pieces(previous)
+    parts = [reference for reference in pieces if reference.id not in geometry.faces]
+    parts += [EntityRef("edge", edge) for edge in sorted({use.edge for piece in pieces for loop in (
+        previous.faces[piece.id].loop, *previous.faces[piece.id].holes) for use in loop}) if edge not in geometry.edges]
+    for old in parts:
+        for new in geometry.resolve_ref(old):
+            together.setdefault(new, set()).add(old)
+    for item, before in scopes:
+        for new, group in together.items():
+            if len(group) > 1 and before & group and group - before:
+                raise GeometryError(
+                    f"the edited opening joins parts of a plate, and a {type(item).__name__} acts on some of them only ({new}); "
+                    "remove it or give it to all parts first")
+
+
 def _rebind_feature_attachments(project: Project, log, *, previous_geometry=None) -> None:
     """Preserve authored compatibility refs and validate canonical live scope."""
     replacements = dict(log)
+    if previous_geometry is not None and _cut_pieces(previous_geometry):
+        records = [*project.supports, *(item for case in project.load_cases.values() for name in (
+            "pressures", "line_loads", "surface_tractions") for item in getattr(case, name))]
+        _refuse_partial_merges(project, previous_geometry, [
+            (item, _previous_scope(project, previous_geometry, item)) for item in records
+            if isinstance(getattr(item, "ref", None), EntityRef)])
     inactive = _inactive_feature_ids(project)
     inactive_refs = set()
     if previous_geometry is not None:
@@ -180,6 +238,9 @@ def _rebind_feature_attachments(project: Project, log, *, previous_geometry=None
         if len(lineage) == 1 and lineage[0].kind == reference.kind and lineage[0] in targets:
             # The authored scalar cache may name a predecessor. Canonical
             # regions own scope; consumers materialize their live targets.
+            return item
+        if isinstance(item, _DIVISIBLE) and _divided_by_opening(project.geometry, reference, targets):
+            # Everything that reads one of these resolves its scope, so it acts on all parts.
             return item
         if reference in targets:
             target = reference

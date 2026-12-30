@@ -2470,6 +2470,22 @@ def _coordinate_system(project: Project, coordinate_system_id: str):
         ) from None
 
 
+def _without_opening_edges(project: Project, targets: Sequence[Any]) -> tuple[Any, ...]:
+    """The targets without the parts of a cut plate edge that lie in the opening and carry nothing.
+
+    ANYgeometry marks them (``cut_opening_edge``) when an opening crosses the edge of a plate.  A load or support on the whole
+    edge acts on the parts that are left, and on a beam that spans the opening.  A target that is only such a part stays, and is
+    refused as one without mesh.
+    """
+    geometry = project.geometry
+    kept = tuple(
+        target for target in targets
+        if not (isinstance(target, EntityRef) and target.kind == "edge"
+                and "cut_opening_edge" in geometry.tags_for(target)
+                and not geometry.faces_using_edge(target.id) and target.id not in project.edge_sections))
+    return kept or tuple(targets)
+
+
 def _attribute_targets(
     project: Project,
     region_ref: RegionRef | None,
@@ -2521,6 +2537,7 @@ def _attribute_targets(
             ) from exc
     if not targets:
         raise ProjectError(f"region {getattr(region_ref, 'id', '')!r} resolves to nothing")
+    targets = _without_opening_edges(project, targets)
 
     geometry_allowed = None if geometry_kinds is None else set(geometry_kinds)
     mesh_allowed = None if mesh_kinds is None else set(mesh_kinds)

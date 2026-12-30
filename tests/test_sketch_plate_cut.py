@@ -82,7 +82,8 @@ def test_source_delete_suppress_and_invalid_edit_are_non_mutating():
         with pytest.raises(ValueError, match="Access hole"):
             stack.run(command)
         assert json.dumps(project_to_dict(project), sort_keys=True) == before
-    parameters = circle_definition(.1, 1.).to_parameters() | {"plane": source.parameters["plane"]}
+    # Beside the plate.  Over its edge is valid since the owner's decision of 2026-12-30 (test_opening_over_plate_edge.py).
+    parameters = circle_definition(-20., 1.).to_parameters() | {"plane": source.parameters["plane"]}
     with pytest.raises(ValueError):
         stack.run(commands.EditFeature(source.feature_id, parameters=parameters))
     assert json.dumps(project_to_dict(project), sort_keys=True) == before
