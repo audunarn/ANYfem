@@ -105,10 +105,10 @@ class PanelCheckDialog(QDialog):
         self.loads.itemChanged.connect(lambda _item: self.refresh())
         self.run_button.clicked.connect(self.calculate)
         self.cancel_button.clicked.connect(self.cancel)
-        self.shown.currentIndexChanged.connect(lambda _index: self._fill())
+        self.shown.currentIndexChanged.connect(lambda _index: (self.sync(), self._fill()))
         self.draw_button.clicked.connect(self.draw)
         self.export_button.clicked.connect(self.export)
-        self.table.selectionModel().currentRowChanged.connect(lambda now, _before: self._explain(now.row()))
+        self.table.selectionModel().currentRowChanged.connect(lambda now, _before: self._choose_row(now.row()))
         self._shown_run = self._was = None
         self._watch = QTimer(self)
         self._watch.setInterval(300)
@@ -198,6 +198,8 @@ class PanelCheckDialog(QDialog):
             self.status.setText(text)
 
     def _finished(self, worker, runs, kept, problem=""):
+        if not self._closed:
+            self.sync()                         # another job may have become the active one: that cancels this
         if worker is not self.worker:           # cancelled
             return
         self.worker, self._running = None, ()
@@ -234,6 +236,8 @@ class PanelCheckDialog(QDialog):
 
     def _to_use(self, shown):
         """The check that the user sees, to draw or export it now; an error if it is out of date or the window shows another one."""
+        if self._closed:                        # while a file was being chosen
+            raise ValueError("the window of the panel check was closed")
         self.sync()                             # there may have been no look since the last change
         kept, why = self._current()
         if kept is None or why or kept.run is not shown:
@@ -286,6 +290,12 @@ class PanelCheckDialog(QDialog):
         self._numbers = tuple(numbers)
         self.table.show_rows(HEADERS, rows)
         self.details.clear()
+
+    def _choose_row(self, row):
+        shown = self._shown_run
+        self.sync()
+        if self._shown_run is shown and self.table.isEnabled():     # else the window has just changed, and the row with it
+            self._explain(row)
 
     def _explain(self, row):
         run = self._shown_run

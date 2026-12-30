@@ -1086,6 +1086,8 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
             self._update_wordmark()
             self._last_refreshed_revision=revision
             self.close_stale_panel_check()
+            dialog=self.panels["Results"].panel_check_dialog
+            if dialog is not None:dialog.sync()
         finally:self._refreshing=False
 
     def _refresh_committed_views(self):

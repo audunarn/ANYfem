@@ -2633,6 +2633,18 @@ class WorkbenchWorkflow:
         self.set_status(f"Panel buckling shown: {run.title}")
 
 
+    def panel_check_legend(self):
+        """The legend for a picture of the panel check that is saved now, or None in any other view; an error if it is out of date."""
+
+        if self._view_mode != "panel-check":
+            return None
+        from .panel_check import why_out_of_date
+        why = why_out_of_date(self, self._panel_check_shown)
+        if why:
+            raise ValueError(f"the panel check is out of date: {'; '.join(why)}")
+        return self.viewport._scene.legend
+
+
     def close_stale_panel_check(self) -> None:
         """After every change: a picture of a panel check that is out of date gives way to the mesh."""
 

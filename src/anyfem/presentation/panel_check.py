@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import replace
 
-__all__ = ["REFUSED", "BANDS", "panel_check_scene"]
+__all__ = ["REFUSED", "BANDS", "panel_check_scene", "with_legend"]
 
 #: Up to this usage factor, its text and its colour.  The last one fails.
 BANDS = ((.5, "up to 0.5", "#9ad0ae"), (.8, "0.5 to 0.8", "#d3e29a"), (.95, "0.8 to 0.95", "#f7d774"), (1., "0.95 to 1", "#f4a259"),
@@ -41,5 +41,29 @@ def panel_check_scene(scene, run):
     entries = [(f"{text}: {counts[text]}", colour) for text, colour in (FAILS_AND_REFUSED, *(band[1:] for band in reversed(BANDS))) if counts[text]]
     entries += [(f"refused: {counts['refused']}", REFUSED)] * bool(counts["refused"]) + [("no panel", NO_PANEL)] * bare
     result.legend = {"title": f"Panel buckling, usage factor: {run.title}", "entries": entries,
-                     "note": f"Highest of {len(run.loads)} loads" if len(run.loads) > 1 else run.loads[0]}
+                     "note": f"Highest of {len(run.loads)} loads: {_names(run.loads)}" if len(run.loads) > 1 else run.loads[0]}
+    return result
+
+
+def _names(loads, most=8):
+    return ", ".join(loads[:most]) + (f" and {len(loads) - most} more" if len(loads) > most else "")
+
+
+def with_legend(image, legend):
+    """A captured picture with its legend below it.  A saved picture names its method even when the legend of the window is off."""
+    from textwrap import wrap
+    from PIL import Image, ImageDraw, ImageFont
+    size = max(12, min(image.width, image.height) // 45)
+    font, gap = ImageFont.load_default(size), size // 2
+    wide = max(10, int((image.width - 4 * size) / font.getlength("x")))
+    lines = [(text, colour if first else None) for entry, colour in ((legend["title"], None), *legend["entries"], (legend["note"], None))
+             for first, text in ((index == 0, part) for index, part in enumerate(wrap(entry, wide)))]
+    result = Image.new("RGB", (image.width, image.height + gap * 2 + len(lines) * (size + gap)), "white")
+    result.paste(image, (0, 0))
+    draw, down = ImageDraw.Draw(result), image.height + gap
+    for text, colour in lines:
+        if colour is not None:
+            draw.rectangle((gap, down, gap + size, down + size), fill=colour, outline="black")
+        draw.text((gap * 2 + size, down), text, fill="black", font=font)
+        down += size + gap
     return result

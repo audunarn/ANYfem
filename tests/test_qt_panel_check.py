@@ -145,6 +145,7 @@ def test_the_picture_is_that_of_the_shown_method_and_job(dialog, window, qapp):
     calculate(dialog, qapp)
     dialog.draw()
     assert window._view_mode == "panel-check" and "October 2010" in window.viewport._scene.legend["title"]
+    assert window.viewport._scene.legend["note"] == "default"
     choose(dialog, SEMI_ANALYTICAL)                     # its own check is still there, and is not what was drawn
     assert not dialog.current_run()[1] and window._view_mode == "mesh"
     dialog.draw()
@@ -163,6 +164,54 @@ def test_the_picture_is_that_of_the_shown_method_and_job(dialog, window, qapp):
     assert window.project.panel_check_method == RP_C201
     with pytest.raises(ValueError, match="out of date"):
         window.show_panel_check(window._panel_check_shown)
+
+
+def test_a_saved_picture_names_the_method_and_is_never_out_of_date(dialog, window, qapp, monkeypatch, tmp_path):
+    from PIL import Image
+    controls = window.panels["Visualization"].presentation_controls
+    monkeypatch.setattr(type(window.viewport), "capture_image", lambda _self: Image.new("RGB", (400, 300), "white"))
+    assert controls.capture_composite().size == (400, 300)                  # other pictures are as they were
+    pictures = {}
+    for method in (SEMI_ANALYTICAL, RP_C201):
+        choose(dialog, method)
+        calculate(dialog, qapp)
+        dialog.draw()
+        picture = pictures[method] = controls.capture_composite()
+        assert picture.width == 400 and picture.height > 300
+        assert picture.crop((0, 300, 400, picture.height)).getcolors() != [(400 * (picture.height - 300), (255, 255, 255))]
+    assert pictures[RP_C201].tobytes() != pictures[SEMI_ANALYTICAL].tobytes()
+    window._panel_check_shown, kept = dialog._runs()[SEMI_ANALYTICAL], window._panel_check_shown
+    monkeypatch.setattr(window.dialogs, "save_file", lambda **_options: str(tmp_path / "no.png"))
+    with pytest.raises(ValueError, match="out of date"):
+        controls.capture()
+    assert not (tmp_path / "no.png").exists()
+    window._panel_check_shown = kept
+
+
+def test_the_window_follows_a_change_at_once(dialog, window, qapp, tmp_path):
+    dialog._watch.stop()
+    choose(dialog, RP_C201, ("both",))
+    run, _why = calculate(dialog, qapp)
+    with window.session.transaction("change a factor"):
+        window.project.combinations["both"].factors["default"] = 1.5
+    dialog.table.selectRow(0)
+    assert "OUT OF DATE" in dialog.title.text() and not dialog.table.isEnabled() and not dialog.details.toPlainText()
+    dialog.close()
+    with pytest.raises(ValueError, match="closed"):                          # the choice of a file was still open
+        dialog.write(tmp_path / "no.csv", run)
+
+
+def test_an_answer_for_another_job_says_nothing_about_this_one(dialog, window, qapp):
+    from copy import copy
+    dialog._watch.stop()
+    choose(dialog, RP_C201)
+    dialog.run_button.click()
+    worker = dialog.worker
+    job = window.active_job_id
+    window.solutions["other"], window.active_job_id = copy(window.solution), "other"
+    wait_until(qapp, lambda: worker.isFinished() and dialog.worker is None, timeout=300)
+    assert not dialog.status.text().startswith("Calculated") and dialog.current_run() == (None, "")
+    window.active_job_id = job
 
 
 def test_undo_of_the_method_keeps_the_result(dialog, window, qapp):
