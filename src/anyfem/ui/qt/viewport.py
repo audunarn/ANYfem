@@ -733,6 +733,7 @@ class QtViewport(SceneViewport):
         label=getattr(self,"_colour_legend",None)
         data=getattr(self,"_colour_legend_data",None)
         if label is None or data is None:return
+        import re
         from html import escape
         width=max(80,min(self.visualization.legend_width,self.widget.width()-24))
         label.ensurePolished()      # the style sheet sets the padding, which is part of the height
@@ -746,12 +747,13 @@ class QtViewport(SceneViewport):
             rows=['<b>'+escape(str(data.get("title","")))+'</b>']
             rows += ['<span style="color:'+escape(color)+'">■</span> '+escape(text) for text,color in entries[:count]]
             if len(entries)>count:rows.append('+'+str(len(entries)-count)+' more categories')
-            if note:rows.append(escape(str(note)))
+            if note:rows.append(escape(re.sub(r"(\S{20})(?=\S)","\\1\u200b",str(note))))      # a long word is broken too
             label.setText('<br>'.join(rows))
             return max(1,label.heightForWidth(width))
         needed=render(count)
-        if needed>height and data.get("short note"):      # the colours come before a long note
-            note=data["short note"];needed=render(count)
+        for shorter in (data["short note"],None) if "short note" in data else ():      # the colours come before the note
+            if needed>height:
+                note=shorter;needed=render(count)
         while needed>height and count>0:
             count-=1;needed=render(count)
         if needed>height:

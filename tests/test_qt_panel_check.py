@@ -226,11 +226,23 @@ def test_a_small_window_shows_the_colours_before_a_long_list_of_loads(dialog, wi
     label, data = viewport._colour_legend, viewport._colour_legend_data
     data.update(panel_check_scene(viewport._scene, replace(run, loads=names)).legend)
     data["entries"] = [("up to 1, but NOT RELIABLE: 3-node triangles: 24", "#8e44ad")]
-    for height, note in ((2000, names[7]), (260, "Highest of 8 loads")):
+    seen = set()
+    for height in range(900, 100, -10):
         viewport.widget.height = lambda height=height: height
         viewport._position_colour_legend()
-        assert "NOT RELIABLE" in label.text() and note in label.text()
-    assert names[7] not in label.text()
+        text = label.text()
+        note = "all" if names[7] in text else "short" if "Highest of 8 loads" in text else "none"
+        seen.add(note)
+        assert "NOT RELIABLE" in text or note == "none"
+        if note == "none" and "NOT RELIABLE" in text:
+            seen.add("colours only")
+    assert seen == {"all", "short", "none", "colours only"}
+    viewport.widget.height = lambda: 2000
+    data["note"] = "Wind" + "W" * 120 + "Port"
+    viewport._position_colour_legend()
+    high, data["note"] = label.height(), "Wind"
+    viewport._position_colour_legend()
+    assert high > label.height() + 40                                       # a long word goes on in the next lines
 
 
 def test_a_pass_that_is_not_reliable_never_looks_like_one(dialog, window, qapp, tmp_path):

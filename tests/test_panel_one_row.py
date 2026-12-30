@@ -13,7 +13,7 @@ from anygeometry import EntityRef
 
 from anyfem.model.attributes import Combination, Envelope, LoadCase, Pressure, Support, WetPressure, WetSurface
 from anyfem.model.regions import RegionRef
-from anyfem.panel_buckling import ESTIMATED, UNCERTAIN, MembraneOperator, PanelFrame, PanelLoads, _Beside, _estimated_pressure, _unknown_load, check_panels, combined, panel_frames, panel_loads
+from anyfem.panel_buckling import ESTIMATED, OPEN_SIDE, UNCERTAIN, MembraneOperator, PanelFrame, PanelLoads, _Beside, _estimated_pressure, _unknown_load, check_panels, combined, panel_frames, panel_loads
 from anyfem.panel_mesh import element_corners, polygon_measures
 from anyfem.panel_pressure import CHANGED, FORCES, NOT_NOTED, PER_ELEMENT, TRIANGLES, sources
 from anyfem.presentation.definitions import region_from_selection
@@ -214,7 +214,7 @@ def test_the_change_of_a_pressure_for_each_element_is_estimated_from_those_besid
 
 
 @pytest.mark.parametrize("only", [None, 1])
-def test_a_pressure_for_each_element_of_triangles_is_refused_with_its_own_reason(only):
+def test_a_pressure_for_each_element_of_triangles_is_refused_with_its_own_reason(only, monkeypatch):
     """Beside the outer side of a plate the estimate could be far too low; an equation is known everywhere."""
     project, mesh, found, frames, number, _make = strips()
     project.shell_formulation_policy = ShellFormulationPolicy.qualified_q4_only()
@@ -225,6 +225,64 @@ def test_a_pressure_for_each_element_of_triangles_is_refused_with_its_own_reason
     loads = panel_loads(operator, found, frames, np.zeros((6 * len(mesh.nodes), len(cases))), cases, mesh)
     given, dry, known = check_panels(project, found, frames, loads)[number]
     assert given.reasons == (TRIANGLES,) and dry.use is not None and known.use is not None
+    monkeypatch.setattr("anyfem.panel_buckling._uneven", lambda *_: True)                       # elements of other shapes, two pressures
+    twice = replace(by_element(project, mesh, lambda x, y, z: 1e4), wet_pressures=by_element(project, mesh, lambda x, y, z: 1e4).wet_pressures * 2)
+    loads = panel_loads(operator, found, frames, np.zeros((6 * len(mesh.nodes), 1)), [_build_load_case(project, mesh, twice)], mesh)
+    assert loads.case_reasons[number, 0] == (TRIANGLES,)
+
+
+def test_a_pressure_for_each_element_has_a_warning_at_a_free_edge():
+    """A waterline just inside the outermost panel is not seen in the middle of its elements; the usage factor stays as it is."""
+    project, mesh, found, frames, inside, make = strips()
+    plate = set(mesh.elements_of_face[project.ground])
+    own = [number for number, names in enumerate(found.elements) if set(names) <= plate and frames[number] is not None]
+    across = lambda number: np.mean([mesh.nodes[node][1] for name in found.elements[number] for node in mesh.quads[name]])
+    order = sorted(own, key=across)
+    top = max(place[1] for place in mesh.nodes.values())
+    wide = top / len(order)
+    line = lambda x, y, z: 1e6 * max(0., y - (top - .4 * wide))
+    loads = make(by_element(project, mesh, lambda x, y, z: 1e4), by_element(project, mesh, line), wet("1e4"), by_element(project, mesh, lambda x, y, z: 0.),
+                 by_element(project, mesh, lambda x, y, z: 1e4 if y < wide else 0.))
+    last = order[-1]
+    assert (last, 0) in loads.open_side and not {(last, 2), (last, 3)} & loads.open_side
+    aside = next(number for number, frame in enumerate(frames) if frame is not None and number not in own)
+    assert not any(key[0] == aside for key in loads.open_side)                                  # not on the surface with the pressure
+    assert loads.pressure[last, 4] == 0 and (last, 4) in loads.open_side                       # dry in its middle, wet elsewhere
+    results = check_panels(project, found, frames, loads)[last]
+    assert [OPEN_SIDE in result.warnings for result in results] == [result.use <= 1 and case in (0, 4) for case, result in enumerate(results)] and results[0].use <= 1
+    plain = check_panels(project, found, frames, replace(loads, open_side=frozenset()))[last]
+    assert [replace(item, warnings=(), notes=()) for item in plain] == [replace(item, warnings=(), notes=()) for item in results]
+    mean = check_panels(project, found, frames, loads, variation=False)[last][0]
+    assert OPEN_SIDE not in mean.warnings                                                      # nothing is estimated there
+    both = combined(loads, [[1., 0., 0., 0., 0.], [0., 0., 1., 0., 0.]])
+    assert (last, 0) in both.open_side and (last, 1) not in both.open_side
+    heavy = check_panels(project, found, frames, combined(loads, [[1e3, 0., 0., 0., 0.]]))[last][0]
+    assert heavy.use > 1 and OPEN_SIDE in heavy.notes and OPEN_SIDE not in heavy.warnings
+    for number in own:              # a panel with plate all around has no such side
+        beside = _Beside(mesh)
+        assert ((number, 0) in loads.open_side) == (not all(beside.shown(name, frames[number]) for name in found.elements[number]))
+
+
+def test_a_side_with_half_of_it_covered_is_open():
+    from types import SimpleNamespace
+    square = lambda x, y, size: [(x, y, 0.), (x + size, y, 0.), (x + size, y + size, 0.), (x, y + size, 0.)]
+    places, elements = [], {}
+
+    def add(name, corners):
+        for place in corners:
+            if place not in places:
+                places.append(place)
+        elements[name] = tuple(places.index(place) for place in corners)
+    middles = [(1., 0., 0.), (2., 1., 0.), (1., 2., 0.), (0., 1., 0.)]
+    add(1, square(0., 0., 2.) + middles)
+    for name, corner in ((2, (-2., 0.)), (3, (2., 0.)), (4, (0., -2.))):
+        add(name, square(*corner, 2.))
+    add(5, square(0., 2., 1.))
+    frame = SimpleNamespace(origin=np.zeros(3), along=np.array([1., 0, 0]), across=np.array([0, 1., 0]), normal=np.array([0, 0, 1.]), width=2.)
+    mesh = lambda: SimpleNamespace(quads=elements, tris={}, nodes=dict(enumerate(places)))
+    assert not _Beside(mesh()).shown(1, frame)
+    add(6, square(1., 2., 1.))
+    assert _Beside(mesh()).shown(1, frame)
 
 
 def test_the_estimate_by_hand():
@@ -636,7 +694,7 @@ def test_the_note_of_the_estimate_needs_the_estimate():
 
 def test_the_fields_of_the_loads_keep_their_order():
     """Earlier ones stay in place, because they can be given by position."""
-    assert [item.name for item in fields(PanelLoads)][-6:] == ["linear", "one_row", "own", "four_nodes", "estimated", "three_nodes"]
+    assert [item.name for item in fields(PanelLoads)][-7:] == ["linear", "one_row", "own", "four_nodes", "estimated", "three_nodes", "open_side"]
 
 
 @pytest.mark.parametrize("ends", [(-1, 3), ()])

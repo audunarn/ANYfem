@@ -141,11 +141,10 @@ def load_choices(solution, project=None) -> tuple:
     while len(set(own)) != len(own):
         own = [f"{one} ({own[:at].count(one) + 1} of {own.count(one)})" if own.count(one) > 1 else one for at, one in enumerate(own)]
     choices = [(one, tuple(float(at == other) for other in range(len(names)))) for at, one in enumerate(own)]
-    if len(set(names)) == len(names):
-        for name, combination in (project or solved[0].built.project).combinations.items():
-            factors = combination.factors
-            if set(factors) <= set(names) and name not in names:
-                choices.append((name, tuple(float(factors.get(case, 0.)) for case in names)))
+    for name, combination in (project or solved[0].built.project).combinations.items():
+        factors = combination.factors
+        if all(names.count(case) == 1 for case in factors) and name not in (*names, *own):         # each of its cases solved once
+            choices.append((name, tuple(float(factors.get(case, 0.)) for case in names)))
     return tuple(choices)
 
 

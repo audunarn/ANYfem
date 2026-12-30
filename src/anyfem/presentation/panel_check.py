@@ -68,7 +68,7 @@ def with_legend(image, legend):
 
     def drawn(text):
         """A letter that the font does not have is written as its number: two names never look the same."""
-        return "".join("\\\\" if letter == "\\" else letter if letter.isspace() or letter.isascii() or bytes(font.getmask(letter)) not in missing else f"\\u{ord(letter):04x}" for letter in text)
+        return "".join("\\\\" if letter == "\\" else letter if letter.isspace() or letter.isascii() or bytes(font.getmask(letter)) not in missing else f"\\u{{{ord(letter):04x}}}" for letter in text)
     lines = [(text, colour if first else None) for entry, colour in ((legend["title"], None), *legend["entries"], (legend["note"], None))
              for first, text in ((index == 0, part) for index, part in enumerate(wrap(drawn(entry), wide)))]
     result = Image.new("RGB", (width, image.height + gap * 2 + len(lines) * (size + gap)), "white")

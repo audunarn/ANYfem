@@ -165,6 +165,11 @@ def known_for_each_element(mesh, case) -> set:
             for name in (_on_surfaces(mesh, source.surfaces)[0] if source.elements is None else source.elements)}
 
 
+def surfaces_for_each_element(mesh, case) -> set:
+    """All elements of the surfaces of those parts, also the ones that are given as dry."""
+    return {name for source in sources(case) if isinstance(source, _Each) for name in _on_surfaces(mesh, source.surfaces)[0]}
+
+
 def note_complete(target) -> None:
     """The case has all its loads: from here on a change of a pressure that nothing else shows is noticed.  Never stops the build."""
     if any(isinstance(source, _Each) for source in sources(target)):

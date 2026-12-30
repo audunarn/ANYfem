@@ -1220,6 +1220,10 @@ A panel with one row of 3-node triangles is checked, but its usage factor can be
 table, the picture and the file mark it as **NOT RELIABLE**, also when it passes: use a finer mesh
 there.
 
+A pressure that is given as one value for each element does not show how high it is at the free edge
+of a plate. A panel there with one row of elements has a warning that its usage factor can be too low:
+give the pressure as an equation, or use a finer mesh. With triangles it is refused.
+
 A result that was opened from a file, an imported mesh and a mesh that was made anew in a part
 cannot be checked: make the mesh of the whole model and solve again. (An update that makes the whole
 plate anew is a mesh of the whole model.)
