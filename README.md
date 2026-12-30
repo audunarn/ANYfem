@@ -1216,8 +1216,9 @@ as out of date and cannot be drawn or exported. In the picture, a panel that is 
 and refused in another has a colour of its own. The calculation runs in a process of its own and can
 be cancelled.
 
-A result that was opened from a file, and an imported mesh, cannot be checked: make the mesh and
-solve again.
+A result that was opened from a file, an imported mesh and a mesh that was made anew in a part
+cannot be checked: make the mesh of the whole model and solve again. (An update that makes the whole
+plate anew is a mesh of the whole model.)
 
 ### Fatigue in Results
 
