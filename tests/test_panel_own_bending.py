@@ -3,6 +3,7 @@ import gc
 import weakref
 from collections import defaultdict
 from dataclasses import replace
+from functools import cache
 from types import SimpleNamespace
 
 import numpy as np
@@ -91,7 +92,10 @@ class Strips:
 
     def cleaned(self, operator, shapes, loads):
         """As the check uses them; ``own`` is what was taken out, ``whole`` the loads that the check gets."""
-        self.whole = without_own_bending(operator, self.found, self.frames, shapes, loads, self.mesh)
+        return self.taken_out(without_own_bending(operator, self.found, self.frames, shapes, loads, self.mesh))
+
+    def taken_out(self, whole):
+        self.whole = whole
         after, self.own, self.change, self.left = own_bending_taken_out(self.whole)
         return after
 
@@ -101,11 +105,53 @@ class Strips:
         return (frame.origin + (frame.along * frame.length + frame.across * frame.width) / 2)[1]
 
 
+def of_case(strips, pressures, name="some"):
+    """Pressure on these panels only, one value for each element."""
+    if not strips.project.wet_surfaces:
+        strips.project.wet_surfaces = [WetSurface(EntityRef("face", strips.face), "water", fluid_side="negative_normal")]
+    return LoadCase(name, wet_pressures=[WetPressure(surfaces=(strips.project.wet_surfaces[0].id,), mapping_key="element", mapping={
+        element: pressure * strips.up for number, pressure in pressures.items() for element in strips.found.elements[number]})])
+
+
+@cache
+def solved(order, rows):
+    """One model with all the cases that the tests below ask of it, solved together: without Numba, each solution of 8-node elements costs
+    many seconds."""
+    strips = Strips("simple", order, rows=rows)
+    one, two = strips.inner
+    cases = [strips.case("water", P), strips.case("none", 0.)] + (
+        [strips.case("suction", -P), strips.case("same", P), strips.case("more", 3 * P)] if rows == 1 else
+        [of_case(strips, pressures, name) for name, pressures in {
+            "first wet": {one: 5 * P}, "first sucked": {one: -5 * P}, "some, more": {one: .1 * P, two: 10 * P},
+            "some suction, more": {one: -.1 * P, two: 10 * P}}.items()])
+    operator, shapes, loads = strips.solve(*cases)
+    return strips, {case.name: place for place, case in enumerate(cases)}, operator, shapes, loads, without_own_bending(
+        operator, strips.found, strips.frames, shapes, loads, strips.mesh)
+
+
+def only(loads, places):
+    """These cases of the loads.  All that a test may change is a copy."""
+    new = {place: column for column, place in enumerate(places)}
+    pick = lambda values: None if values is None else values[..., places]
+    marks = lambda found: frozenset((number, new[case]) for number, case in found if case in new)
+    reasons = lambda found: {(number, new[case]): why for (number, case), why in found.items() if case in new}
+    own = loads.own if loads.own is None else OwnBending(
+        pick(loads.own.mean), pick(loads.own.slopes), loads.own.across.copy(), loads.own.most.copy(), reasons(loads.own.reasons))
+    return replace(loads, **{name: pick(getattr(loads, name)) for name in ("along", "across", "shear", "pressure", "slopes", "beyond")}, own=own,
+                   case_reasons=reasons(loads.case_reasons), estimated=marks(loads.estimated), open_side=marks(loads.open_side))
+
+
+def shared(*names, order="quadratic", rows=1):
+    """``(strips, operator, solutions, loads before, loads after)`` of these cases of ``solved``; the strips say the rest, as after ``cleaned``."""
+    strips, at, operator, shapes, loads, whole = solved(order, rows)
+    places = [at[name] for name in names]
+    return strips, operator, [shapes[place] for place in places], only(loads, places), strips.taken_out(only(whole, places))
+
+
 @pytest.mark.parametrize("order, near", [("quadratic", .05), ("linear", .12)])
 @pytest.mark.parametrize("side", [1, -1])
 def test_a_simply_supported_span_keeps_no_stress_at_all(order, near, side):
-    strips = Strips("simple", order)
-    before, after = strips.without(strips.case("water", side * P))
+    strips, _operator, _shapes, before, after = shared("water" if side > 0 else "suction", order=order)
     assert before.along[strips.inner, 0] == pytest.approx(side * theory(), rel=near)        # the axial force is zero, so all of it is bending
     assert after.along[strips.inner, 0] == pytest.approx(0, abs=1e-6)
     assert after.slopes[0, :, strips.inner, 0] == pytest.approx(0, abs=1e-5)
@@ -144,12 +190,11 @@ def test_stiffeners_across_the_long_side():
 
 @pytest.mark.parametrize("order", ["quadratic", "linear"])
 @pytest.mark.parametrize("field", [lambda x, y: 1., lambda x, y: x, lambda x, y: y * y - x])
-def test_the_moved_forces_are_those_of_the_pressure(order, field):
-    strips = Strips("simple", order, rows=2)
-    _operator, shapes, _loads = strips.solve(strips.case("water", P))
+def test_the_moved_forces_are_those_of_the_pressure(monkeypatch, order, field):
+    strips, _operator, shapes, _before, _after = shared("water", order=order, rows=2)
     case = shapes[0].built.load_case
     middle = {element: np.mean(element_corners(strips.mesh, element), axis=0) for element in case.pressure_loads}
-    case.pressure_loads = {element: P * field(*point[:2]) for element, point in middle.items()}
+    monkeypatch.setattr(case, "pressure_loads", {element: P * field(*point[:2]) for element, point in middle.items()})
     (made,), reasons = moved_loads(strips.project, strips.found, strips.frames, [case], strips.mesh)
     assert not reasons and set(made.pressure_loads) == set(case.pressure_loads)             # also the outer panels, with a wall at one side
     force, moment, size = np.zeros(3), np.zeros(3), 0.
@@ -165,24 +210,21 @@ def test_the_moved_forces_are_those_of_the_pressure(order, field):
 
 def test_nothing_changes_without_pressure(monkeypatch):
     import anyfesolver
-    strips = Strips("simple")
-    operator, shapes, loads = strips.solve(strips.case("water", P), strips.case("none", 0.))
-    after = strips.cleaned(operator, shapes, loads)
+    strips, operator, shapes, loads, after = shared("water", "none")
     assert np.array_equal(after.along[:, 1], loads.along[:, 1]) and np.array_equal(after.slopes[..., 1], loads.slopes[..., 1]) and not strips.own[:, 1].any()
     for name in ("across", "shear", "pressure"):
         assert np.array_equal(getattr(after, name), getattr(loads, name))
     monkeypatch.setattr(anyfesolver, "solve_linear_many", None)                             # nothing to solve
-    only = strips.cleaned(operator, shapes[1:], replace(loads, **{
-        name: getattr(loads, name)[..., 1:] for name in ("along", "across", "shear", "pressure", "slopes", "beyond")}))
-    assert np.array_equal(only.along[:, 0], loads.along[:, 1])
+    alone = strips.cleaned(operator, shapes[1:], only(loads, [1]))
+    assert np.array_equal(alone.along[:, 0], loads.along[:, 1])
 
 
 def test_a_given_movement_of_a_support_is_not_taken_out():
     strips = Strips("simple", pushed=1e-3)
-    operator, shapes, loads = strips.solve(strips.case("water", P))
-    after = strips.cleaned(operator, shapes, loads)
+    operator, shapes, loads = strips.solve(strips.case("water", P), strips.case("none", 0.))
+    after = strips.cleaned(operator, shapes[:1], only(loads, [0]))
     assert operator.moved
-    wanted = Strips("simple", pushed=1e-3).solve(strips.case("none", 0.))[2].along[strips.inner, 0]
+    wanted = loads.along[strips.inner, 1]
     assert (wanted > 70).all() and after.along[strips.inner, 0] == pytest.approx(wanted, abs=.3)
     assert abs(strips.own[strips.inner, 0]).max() < 2 * theory()
 
@@ -192,8 +234,7 @@ def results(strips, loads, **options):
 
 
 def test_the_result_says_what_was_taken_out():
-    strips = Strips("simple")
-    before, after = strips.without(strips.case("water", -P))
+    strips, _operator, _shapes, before, _after = shared("suction")
     for result, old in zip(results(strips, strips.whole), results(strips, before)):
         assert result.own_bending == pytest.approx(-theory(), rel=.05)
         assert any("MPa of the stiffeners' own bending" in note for note in result.notes)
@@ -202,8 +243,7 @@ def test_the_result_says_what_was_taken_out():
 
 
 def test_combinations_take_the_same_part():
-    strips = Strips("simple")
-    before, after = strips.without(strips.case("water", P), strips.case("more", 3 * P))
+    strips, _operator, _shapes, before, _after = shared("water", "more")
     factors = [[1., 0.], [1.5, -.5], [.25, .25]]
     one, taken, _change, left = own_bending_taken_out(combined(strips.whole, factors))
     two = combined(before, factors)
@@ -211,12 +251,11 @@ def test_combinations_take_the_same_part():
     assert taken[strips.inner, 0] == pytest.approx(theory(), rel=.05) and left[strips.inner].max() < 1e-9
 
 
-def test_where_it_cannot_be_done_the_stress_stays_and_the_result_says_so():
-    strips = Strips("simple")
-    operator, shapes, loads = strips.solve(strips.case("water", P))
+def test_where_it_cannot_be_done_the_stress_stays_and_the_result_says_so(monkeypatch):
+    strips, operator, shapes, loads, _after = shared("water")
     lost, beside = strips.inner
     pressures = shapes[0].built.load_case.pressure_loads
-    pressures[strips.found.elements[lost][0]] = (P,) * 8                    # one value for each node
+    monkeypatch.setitem(pressures, strips.found.elements[lost][0], (P,) * 8)            # one value for each node
     after = strips.cleaned(operator, shapes, loads)
     reasons = strips.whole.own.reasons
     kept = {number for number, _case in reasons}
@@ -230,26 +269,16 @@ def test_where_it_cannot_be_done_the_stress_stays_and_the_result_says_so():
 
 def test_a_case_that_is_not_solved_leaves_the_stress(monkeypatch):
     import anyfesolver
-    strips = Strips("simple")
-    operator, shapes, loads = strips.solve(strips.case("water", P))
+    strips, operator, shapes, loads, _after = shared("water")
     monkeypatch.setattr(anyfesolver, "solve_linear_many", lambda model, cases, **options: (np.zeros((len(shapes[0].displacements), 1)), {"status": "failed"}))
     after = strips.cleaned(operator, shapes, loads)
     assert np.array_equal(after.along, loads.along) and "did not converge" in strips.whole.own.reasons[strips.inner[0], 0][0]
 
 
-def of_case(strips, *numbers, pressure=P):
-    """Solved with pressure on these panels only, one value for each element."""
-    face = WetSurface(EntityRef("face", strips.face), "water", fluid_side="negative_normal")
-    strips.project.wet_surfaces = [face]
-    return LoadCase("some", wet_pressures=[WetPressure(surfaces=(face.id,), mapping_key="element", mapping={
-        element: pressure * strips.up for number in numbers for element in strips.found.elements[number]})])
-
-
 def test_a_dry_panel_keeps_the_compression_from_the_panel_beside_it():
     """RP-C201 adds nothing for a panel without pressure."""
-    strips = Strips("simple", rows=2)
+    strips, _operator, _shapes, before, after = shared("first wet", rows=2)
     wet, dry = strips.inner
-    before, after = strips.without(of_case(strips, wet, pressure=5 * P))
     assert before.along[dry, 0] > .15 * 5 * theory() and before.pressure[dry, 0] == 0
     assert after.along[dry, 0] == before.along[dry, 0] and np.array_equal(after.slopes[0, :, dry, 0], before.slopes[0, :, dry, 0])
     assert after.along[wet, 0] == pytest.approx(0, abs=1e-6)
@@ -259,29 +288,21 @@ def test_a_dry_panel_keeps_the_compression_from_the_panel_beside_it():
 
 def test_tension_from_the_panel_beside_it_does_not_count():
     """The flange of the stiffener has compression from it, which the check does not see."""
-    strips = Strips("simple", rows=2)
+    strips, _operator, _shapes, before, after = shared("first sucked", rows=2)
     wet, dry = strips.inner
-    before, after = strips.without(of_case(strips, wet, pressure=-5 * P))
     assert before.along[dry, 0] < -.15 * 5 * theory() and after.along[dry, 0] == pytest.approx(0, abs=1e-6)
 
 
 def test_no_more_compression_is_taken_out_than_the_own_pressure_gives():
-    strips = Strips("simple", rows=2)
-    wet, wetter = strips.inner
-    low, high = strips.found.elements[wet], strips.found.elements[wetter]
-    case = of_case(strips, wet, wetter)
-    load, = case.wet_pressures
-    before = {}
-    for part in (.1, -.1):
-        case.wet_pressures = [replace(load, mapping={element: strips.up * P * (part if element in low else 10) for element in (*low, *high)})]
-        before[part], after = strips.without(case)
-        removed = strips.own[wet, 0] + np.abs(before[part].slopes[0, :, wet, 0] - after.slopes[0, :, wet, 0]).sum() / 2      # in a corner
-        assert before[part].along[wet, 0] > 10 and removed == pytest.approx(max(part, 0) * theory() * 1.10, rel=1e-6)       # suction gives tension
+    for part, name in ((.1, "some, more"), (-.1, "some suction, more")):
+        strips, _operator, _shapes, before, after = shared(name, rows=2)
+        wet, _wetter = strips.inner
+        removed = strips.own[wet, 0] + np.abs(before.slopes[0, :, wet, 0] - after.slopes[0, :, wet, 0]).sum() / 2       # in a corner
+        assert before.along[wet, 0] > 10 and removed == pytest.approx(max(part, 0) * theory() * 1.10, rel=1e-6)         # suction gives tension
 
 
 def test_a_combination_says_both_what_was_taken_out_and_what_was_not():
-    strips = Strips("simple")
-    before, _after = strips.without(strips.case("water", P), strips.case("more", P))
+    strips, _operator, _shapes, before, _after = shared("water", "same")
     number = strips.inner[0]
     own = strips.whole.own
     own.mean[number, 1], own.slopes[:, number, 1] = 0, 0
@@ -292,8 +313,7 @@ def test_a_combination_says_both_what_was_taken_out_and_what_was_not():
 
 
 def test_a_pressure_that_changes_sign_over_the_panel_is_reported():
-    strips = Strips("simple", rows=2)
-    _operator, _shapes, loads = strips.solve(strips.case("water", P), strips.case("none", 0.))
+    strips, _operator, _shapes, loads, _after = shared("water", "none", rows=2)
     loads = combined(loads, [[0., 1.]])
     number = strips.inner[0]
     loads.slopes[3, 1, number, 0] = .1
@@ -350,7 +370,7 @@ def test_a_dry_panel_whose_change_of_stress_is_not_known_keeps_its_compression_t
     strips = Strips("simple", count=4, order="linear")
     strips.project.shell_formulation_policy = ShellFormulationPolicy.qualified_q4_only()
     wet, dry = strips.inner
-    operator, shapes, before = strips.solve(of_case(strips, wet, pressure=150 * P))
+    operator, shapes, before = strips.solve(of_case(strips, {wet: 150 * P}))
     before.slopes[:3, :, dry] = np.nan                          # as with too few elements to show it
     before = replace(before, coarse=frozenset({dry}))
     after = strips.cleaned(operator, shapes, before)
