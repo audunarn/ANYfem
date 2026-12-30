@@ -35,7 +35,7 @@ do not check the mesh.
 
 from __future__ import annotations
 
-from itertools import chain
+from itertools import chain, islice
 from typing import Any, Iterable, Mapping
 
 import numpy as np
@@ -96,6 +96,9 @@ class MeshCheck:
         low = np.flatnonzero((count > 0) & (count < needed))
         low = low[np.lexsort((ids[low], count[low] / needed[low]))]
         self.few = dict(zip(ids[low].tolist(), zip(count[low].tolist(), needed[low].tolist())))
+        self._keys = np.sort(ids[low])
+        self._rank = np.argsort(ids[low])  # of each key, its place in ``few``
+        self._places: dict[int, tuple[Any, np.ndarray]] = {}
 
     def worst(self, pressures: Mapping[int, Any], limit: float = 0.0) -> int | None:
         """The element of the worst place among those with a pressure larger than ``limit``."""
@@ -103,7 +106,46 @@ class MeshCheck:
         if 8 * len(pressures) < len(self.few):  # a small patch: look at its elements alone
             return min((key for key in filter(self.few.__contains__, pressures) if _presses(pressures[key], limit)),
                        key=lambda key: (self.few[key][0] / self.few[key][1], key), default=None)
-        return next((key for key in filter(pressures.__contains__, self.few) if _presses(pressures[key], limit)), None)
+        pressed = filter(pressures.__contains__, self.few)
+        for key in islice(pressed, 64):
+            if _presses(pressures[key], limit):
+                return key
+        try:  # most are zero, as where load cases cancel: look at all sizes in one go
+            sizes = np.abs(np.fromiter(pressures.values(), dtype=float, count=len(pressures)))
+        except (TypeError, ValueError):  # not plain numbers
+            return next((key for key in pressed if _presses(pressures[key], limit)), None)
+        kept = np.fromiter(pressures, dtype=np.int64, count=len(pressures))[sizes > limit]
+        return next(filter(set(kept.tolist()).__contains__, pressed), None) if len(kept) else None
+
+    def worst_in_waves(self, waves: Iterable[tuple[Any, Any]]) -> int | None:
+        """The element of the worst place where these (element ids, pressures) do not cancel."""
+
+        waves = tuple(waves)
+        if not waves or not self.few:
+            return None
+        at = np.concatenate([self._places_of(ids) for ids, _ in waves])
+        values = np.concatenate([values for _, values in waves])
+        size = len(self._keys)
+        net = np.bincount(at, values, size + 1)[:size]
+        gross = np.bincount(at, np.abs(values), size + 1)[:size]
+        kept = np.flatnonzero(np.abs(net) > 1e-9 * gross)  # more than rounding
+        return next(islice(self.few, int(kept[0]), None)) if len(kept) else None
+
+    def _places_of(self, ids: Any) -> np.ndarray:
+        """The place in ``few`` of each element, and one past its end for the others.
+
+        All frames of a wave history share one object with its element ids: it is looked up once.
+        """
+
+        known = self._places.get(id(ids))
+        if known is None:
+            asked = np.asarray(ids, dtype=np.int64)
+            near = np.minimum(np.searchsorted(self._keys, asked), len(self._keys) - 1)
+            places = np.where(self._keys[near] == asked, self._rank[near], len(self._keys))
+            if len(self._places) >= 8:
+                self._places.clear()
+            known = self._places[id(ids)] = (ids, places)  # kept with ``ids``, so that no other gets its id
+        return known[1]
 
 
 def _presses(value: Any, limit: float) -> bool:
@@ -126,19 +168,6 @@ def first_warning(labels: Iterable[str], warnings: Iterable[str | None]) -> str:
     """The line for the progress log about the first case of a block that has a warning."""
 
     return next(f"warning: case {label}: {text}" for label, text in zip(labels, warnings) if text)
-
-
-def wave_pressures(notes: Mapping) -> dict[int, float]:
-    """The elements with their part of the noted wave pressures, where these do not cancel."""
-
-    waves = notes.get(None, ())
-    if not waves:
-        return {}
-    ids, at = np.unique(np.concatenate([np.asarray(ids, dtype=np.int64) for ids, _ in waves]), return_inverse=True)
-    values = np.concatenate([values for _, values in waves])
-    net, gross = np.bincount(at, values, len(ids)), np.bincount(at, np.abs(values), len(ids))
-    kept = np.abs(net) > 1e-9 * gross  # more than rounding
-    return dict(zip(ids[kept].tolist(), net[kept].tolist()))
 
 
 _ROUNDING = 1e-12  # of the largest pressure that was added: what cancelled pressures can leave
@@ -179,13 +208,13 @@ class CaseWarnings:
         try:
             loads = getattr(solver_case, "pressure_loads", None) or {}
             notes = pressure_notes(solver_case)
-            waves = wave_pressures(notes)
+            waves = notes.get(None, ())
             if not loads and not waves:
                 return None
             if self._check is None:
                 self._check = MeshCheck(self.mesh, self.quiet)
             places = (self._check.worst(loads, _ROUNDING * max(notes.get(LARGEST, ()), default=0.0)),
-                      self._check.worst(waves))
+                      self._check.worst_in_waves(waves))
             found = min(((across / needed, key, warning_text(across, needed, key)) for key in places
                          if key is not None for across, needed in (self._check.few[key],)), default=None)
         except Exception as exc:

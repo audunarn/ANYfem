@@ -1324,6 +1324,40 @@ def test_a_solve_cancelled_during_the_check_returns_no_result(monkeypatch):
                 solve(strip_project(), target_size=0.3, cancellation_token=token)
 
 
+def test_the_worst_pressed_place_is_found_however_the_pressures_are_given():
+    mesh = plate(24, 30, rows_at=(0, 3, 8, 14, 30))
+    check, keys, rng = MeshCheck(mesh), sorted(mesh.shells), np.random.default_rng(20)
+    assert {across for across, _ in check.few.values()} == {3, 5, 6}
+    rank = {key: (check.few[key][0], key) for key in check.few}
+    for part, zeros in ((0.02, 0.5), (0.3, 0.9), (1.0, 0.0), (1.0, 0.99), (1.0, 0.999), (1.0, 1.0)) * 20:
+        some = rng.permutation(keys)[:max(1, int(part * len(keys)))].tolist()
+        values = np.where(rng.random(len(some)) < zeros, 0.0, rng.normal(size=len(some)))
+        left = {key: value for key, value in zip(some, values.tolist()) if value}
+        expected = min((key for key in left if key in rank), key=rank.get, default=None)
+        noisy = dict(zip(some, (values + 1e-17).tolist()))
+        assert check.worst(noisy, 1e-12) == expected
+        assert check.worst({key: np.full(3, value) for key, value in zip(some, values)}) == expected
+        # As two wave pressures that cancel where ``left`` has nothing.
+        base = rng.normal(size=len(some))
+        waves = [(tuple(some), base), (tuple(some[::-1]), (values - base)[::-1])]
+        assert check.worst_in_waves(waves) == expected and check.worst_in_waves(waves) == expected
+    assert check.worst_in_waves(()) is None and len(check._places) <= 8
+
+
+def test_cancelled_and_wave_cases_look_little_at_single_elements(monkeypatch):
+    from anyfem.post import mesh_check
+
+    check = MeshCheck(plate(160, 160, rows_at=tuple(range(0, 161, 8))))
+    looked, presses = [], mesh_check._presses
+    monkeypatch.setattr(mesh_check, "_presses", lambda *args: looked.append(1) or presses(*args))
+    zero = dict.fromkeys(check.few, 0.0)
+    assert len(zero) == 25600 and check.worst(zero) is None and check.worst({**zero, 25600: 1.0}) == 25600
+    assert len(looked) <= 128
+    ids = np.arange(1, 25601)
+    assert [check.worst_in_waves([(ids, np.full(25600, i % 2.0))]) for i in range(6)] == [None, 1] * 3
+    assert len(looked) <= 128 and len(check._places) == 1
+
+
 def test_a_built_model_of_an_older_caller_is_solved_in_silence():
     from anyfem.solve import (iter_linear_static_batches, prepare_linear_static_evaluator, solve_linear_static,
                               solve_linear_static_many)

@@ -523,7 +523,6 @@ def test_cancelled_wave_following_pressure_does_not_warn(no_bem, tmp_path):
 
 def test_a_traction_does_not_revive_a_cancelled_wave_following_pressure(no_bem, tmp_path):
     from anyfesolver import LoadCase as SolverLoadCase
-    from anyfem.post.mesh_check import wave_pressures
     from anyfem.solve import build
     p, mesh, _ = barge()
     prepared = prepared_for(p, mesh, tmp_path)
@@ -536,7 +535,11 @@ def test_a_traction_does_not_revive_a_cancelled_wave_following_pressure(no_bem, 
             build._accumulate_case(p, mesh, case, factor, target)
         for node in mesh.nodes:
             build._add_nodal(target, node, (1., 0., 0.), (0., 0., 0.))
-        return set(wave_pressures(build.pressure_notes(target))), told_with_stiffeners(mesh, target)
+        net = {}
+        for ids, values in build.pressure_notes(target).get(None, ()):
+            for key, value in zip(ids, values):
+                net[key] = net.get(key, 0.) + value
+        return {key for key, value in net.items() if abs(value) > 1e-6}, told_with_stiffeners(mesh, target)
     assert told(.1, .2, -.3) == (set(), None)
     pressed, warning = told(1., -.5)
     assert pressed and pressed == told(1.)[0] and 'too coarse' in warning
