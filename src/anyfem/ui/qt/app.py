@@ -384,6 +384,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
                         viewport.clear()
                     else:
                         viewport.show(previous_scene, interaction_scene=interaction)
+                        self.close_stale_panel_check()
                 finally:
                     viewport.set_collection_highlight(previous_refs)
             elif viewport._visibility_scene is parent_scene:

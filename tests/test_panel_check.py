@@ -208,6 +208,7 @@ def test_every_row_and_the_file_name_the_method(method):
 
 
 def test_a_factor_above_one_is_never_shown_as_one():
+    assert shown_use(.62, True) == "0.620 NOT RELIABLE" and shown_use(None, True) == "refused"
     assert [shown_use(value) for value in (None, .99999, 1., 1.0000001, 1.2, float("inf"))] == [
         "refused", "1.000", "1.000", "1.001", "1.200", "no resistance"]
 
@@ -248,7 +249,7 @@ def test_the_picture_never_hides_a_refused_load(uses, text):
     from types import SimpleNamespace
     from anyfem.presentation.panel_check import panel_check_scene
     from anyfem.ui.scene import Scene
-    results = (tuple(SimpleNamespace(use=use, case=case) for case, use in enumerate(uses)),)
+    results = (tuple(SimpleNamespace(use=use, case=case, uncertain=False) for case, use in enumerate(uses)),)
     run = panel_check.PanelCheckRun(RP_C201, ("a", "b"), ((1., 0.), (0., 1.)), ({},), ((7,),), results, edition=panels.EDITION)
     legend = panel_check_scene(Scene(), run).legend
     assert [entry for entry, _colour in legend["entries"]] == [f"{text}: 1"] and legend["title"].endswith("DNV-RP-C201, October 2010")
@@ -270,3 +271,26 @@ def test_the_panels_of_a_plate_that_was_meshed_anew_as_a_whole_have_its_new_elem
     found = new._anyfem_panels
     assert len(old.panels) == len(found.panels) == 1 and not found.problem and not any(found.reasons)
     assert sorted(found.elements[0]) == sorted(new.quads) and not set(found.elements[0]) & set(old.elements[0])
+
+
+@pytest.mark.parametrize("use, text", [(.3, "up to 1, but NOT RELIABLE: 3-node triangles"), (1.3, "above 1")])
+def test_the_picture_marks_a_pass_that_is_not_reliable(use, text):
+    from types import SimpleNamespace
+    from anyfem.presentation.panel_check import BANDS, UNCERTAIN, panel_check_scene
+    from anyfem.ui.scene import Scene
+    run = panel_check.PanelCheckRun(RP_C201, ("a",), ((1.,),), ({},), ((7,),), ((SimpleNamespace(use=use, case=0, uncertain=True),),))
+    (entry, colour), = panel_check_scene(Scene(), run).legend["entries"]
+    assert entry == f"{text}: 1" and (colour in {band[2] for band in BANDS[:-1]}) is False and UNCERTAIN[1] not in {band[2] for band in BANDS}
+
+
+@pytest.mark.parametrize("size", [(16, 300), (400, 300), (3840, 2160)])
+def test_the_legend_of_a_saved_picture_has_room(size):
+    """Every line fits, also below a picture that is narrower than the words."""
+    from PIL import Image
+    from anyfem.presentation.panel_check import with_legend
+    title = "Panel buckling, usage factor: Semi-analytical (ANYbuckling S3/U3), ultimate capacity"
+    made = with_legend(Image.new("RGB", size, "blue"), {"title": title, "entries": [("above 1: 3", "#c0392b")], "note": ", ".join(f"load {n}" for n in range(40))})
+    assert made.width == max(size[0], 320) and made.crop((0, 0, *size)).getcolors(10 ** 7) == [(size[0] * size[1], (0, 0, 255))]
+    text = made.crop((0, size[1], *made.size)).convert("L")
+    dark = text.point(lambda value: 255 * (value < 100)).getbbox()
+    assert dark[2] < made.width - 5 and dark[3] < text.height           # nothing is cut off at the right or below

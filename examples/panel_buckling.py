@@ -97,7 +97,8 @@ def report(made, folder, name):
         plate = panel.cells[0]
         rows.append({"panel": number, "plate": plate[0], "cell": plate[1], "length m": panel.length, "width m": panel.width,
                      "thickness mm": None if panel.thickness is None else panel.thickness * 1e3, "elements": len(found.elements[number]),
-                     "method": METHODS[made["method"]], "usage factor": None if worst is None else worst.use, "governing check": "" if worst is None else worst.governs,
+                     "method": METHODS[made["method"]], "usage factor": None if worst is None else worst.use,
+                     "reliable": "" if worst is None else "NO: see warnings" if worst.uncertain else "", "governing check": "" if worst is None else worst.governs,
                      "load": "" if worst is None else names[worst.case], **({} if worst is None else worst.inputs),
                      "refused": "" if refused is None else ("" if worst is None else f"{names[refused.case]}: ") + "; ".join(refused.reasons), "notes": "" if worst is None else "; ".join(worst.notes),
                      "warnings": "" if worst is None else "; ".join(worst.warnings), "warned in other loads": sum(bool(item.warnings) for item in checked if item is not worst),
@@ -128,7 +129,7 @@ def report(made, folder, name):
         use = np.array([row["usage factor"] for row in checked])
         print(f"usage factor: highest {use.max():.3f}, median {np.median(use):.3f}, above 1: {(use > 1).sum()}")
         for row in sorted(checked, key=lambda row: -row["usage factor"])[:5]:
-            print(f"  panel {row['panel']:4d} on plate {row['plate']}: {row['usage factor']:.3f}  {row['governing check']}  ({row['load']})")
+            print(f"  panel {row['panel']:4d} on plate {row['plate']}: {row['usage factor']:.3f}{' NOT RELIABLE' * (row['reliable'][:2] == 'NO')}  {row['governing check']}  ({row['load']})")
     (folder / f"{named}-times.json").write_text(json.dumps(made["clock"].times, indent=1), encoding="utf-8")
     return rows
 

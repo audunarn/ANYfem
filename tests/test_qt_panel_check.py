@@ -180,12 +180,56 @@ def test_a_saved_picture_names_the_method_and_is_never_out_of_date(dialog, windo
         assert picture.width == 400 and picture.height > 300
         assert picture.crop((0, 300, 400, picture.height)).getcolors() != [(400 * (picture.height - 300), (255, 255, 255))]
     assert pictures[RP_C201].tobytes() != pictures[SEMI_ANALYTICAL].tobytes()
-    window._panel_check_shown, kept = dialog._runs()[SEMI_ANALYTICAL], window._panel_check_shown
+    legend = window.viewport._scene.legend
+    kept, legend["check"] = legend["check"], dialog._runs()[SEMI_ANALYTICAL]
     monkeypatch.setattr(window.dialogs, "save_file", lambda **_options: str(tmp_path / "no.png"))
     with pytest.raises(ValueError, match="out of date"):
         controls.capture()
+    legend["check"] = kept
+    monkeypatch.setattr(window.dialogs, "save_file", lambda **_options: (window.show_mesh(), str(tmp_path / "no.png"))[1])
+    with pytest.raises(ValueError, match="view was changed"):               # while the file was chosen
+        controls.capture()
     assert not (tmp_path / "no.png").exists()
-    window._panel_check_shown = kept
+
+
+def test_a_kept_picture_that_is_shown_again_is_still_of_the_active_result(dialog, window, qapp):
+    """A dialog, such as the cut of a plate, keeps the scene and puts it back when it is closed."""
+    from copy import copy
+    from anyfem.ui.qt.sketch_cut import SketchCutDialog
+    choose(dialog, RP_C201)
+    calculate(dialog, qapp)
+    dialog.draw()
+    cut = SketchCutDialog(window)
+    cut.restore_view()
+    assert window.panel_check_legend()["check"] is dialog._runs()[RP_C201]      # still right
+    job, solution = window.active_job_id, window.solution
+    window.solutions["other"], window.active_job_id = copy(solution), "other"
+    window.show_mesh()
+    cut.done(0)
+    assert (window.viewport._scene.legend or {}).get("check") is None and window.panel_check_legend() is None
+    window.active_job_id = job
+
+
+def test_a_pass_that_is_not_reliable_never_looks_like_one(dialog, window, qapp, tmp_path):
+    from dataclasses import replace
+    from anyfem.panel_buckling import UNCERTAIN
+    choose(dialog, RP_C201)
+    run, _why = calculate(dialog, qapp)
+    runs = dialog._runs()
+    results = tuple(tuple(replace(item, uncertain=True, warnings=(UNCERTAIN,)) if item.use is not None else item for item in own) for own in run.results)
+    runs[RP_C201] = runs["last"] = replace(runs[RP_C201], run=replace(run, results=results))
+    dialog.refresh()
+    checked = sum(run.worst(number) is not None for number in range(len(run.results)))
+    assert checked and sum("NOT RELIABLE" in text for text in cells(dialog, 2)) == checked and f"{checked} NOT RELIABLE" in dialog.title.text()
+    dialog.shown.setCurrentText("Not reliable")
+    assert len(cells(dialog, 0)) == checked
+    dialog.table.selectRow(0)
+    assert "NOT RELIABLE" in dialog.details.toPlainText()
+    dialog.draw()
+    assert any("NOT RELIABLE" in text for text, _colour in window.viewport._scene.legend["entries"])
+    dialog.write(tmp_path / "one.csv")
+    rows = list(csv.DictReader(open(tmp_path / "one.csv", encoding="utf-8")))
+    assert sum(row["reliable"].startswith("NO") and UNCERTAIN in row["warnings"] for row in rows) == checked
 
 
 def test_the_window_follows_a_change_at_once(dialog, window, qapp, tmp_path):

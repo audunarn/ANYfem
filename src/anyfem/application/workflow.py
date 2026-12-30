@@ -2626,6 +2626,7 @@ class WorkbenchWorkflow:
             raise ValueError(f"the panel check is out of date: {'; '.join(why)}")
         run = kept.run
         scene = panel_check_scene(build_mesh_scene(self.project, self.mesh, show_nodes=False), run)
+        scene.legend["check"] = kept        # goes with the picture, wherever it is kept, shown again or saved
         self._panel_check_shown = kept
         self._view_mode = "panel-check"
         self.viewport.show(scene)
@@ -2634,20 +2635,35 @@ class WorkbenchWorkflow:
 
 
     def panel_check_legend(self):
-        """The legend for a picture of the panel check that is saved now, or None in any other view; an error if it is out of date."""
+        """The legend of the panel check that is drawn at this moment, or None if none is; an error if it is out of date."""
 
-        if self._view_mode != "panel-check":
+        legend = getattr(getattr(self.viewport, "_scene", None), "legend", None) or {}
+        if legend.get("check") is None:
             return None
         from .panel_check import why_out_of_date
-        why = why_out_of_date(self, self._panel_check_shown)
+        why = why_out_of_date(self, legend["check"])
         if why:
             raise ValueError(f"the panel check is out of date: {'; '.join(why)}")
-        return self.viewport._scene.legend
+        return legend
+
+
+    def leave_panel_check(self) -> None:
+        """Take away the picture of a panel check: the mesh instead, or the view that was opened while a dialog kept the picture."""
+
+        if self._view_mode == "panel-check":
+            self.show_mesh()
+        else:
+            self.refresh_views()
 
 
     def close_stale_panel_check(self) -> None:
-        """After every change: a picture of a panel check that is out of date gives way to the mesh."""
+        """After every change, and when a kept picture is shown again: a panel check that is out of date gives way."""
 
+        try:
+            self.panel_check_legend()
+        except ValueError:
+            self.leave_panel_check()
+            return
         if self._view_mode == "panel-check":
             from .panel_check import why_out_of_date
             if self.mesh is None or why_out_of_date(self, self._panel_check_shown):

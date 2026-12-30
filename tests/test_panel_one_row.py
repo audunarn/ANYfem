@@ -13,12 +13,13 @@ from anygeometry import EntityRef
 
 from anyfem.model.attributes import Combination, Envelope, LoadCase, Pressure, Support, WetPressure, WetSurface
 from anyfem.model.regions import RegionRef
-from anyfem.panel_buckling import ESTIMATED, TOO_FEW, MembraneOperator, PanelFrame, PanelLoads, _Beside, _estimated_pressure, _unknown_load, check_panels, combined, panel_frames, panel_loads
+from anyfem.panel_buckling import ESTIMATED, UNCERTAIN, MembraneOperator, PanelFrame, PanelLoads, _Beside, _estimated_pressure, _unknown_load, check_panels, combined, panel_frames, panel_loads
 from anyfem.panel_mesh import element_corners, polygon_measures
 from anyfem.panel_pressure import CHANGED, FORCES, NOT_NOTED, PER_ELEMENT, sources
 from anyfem.presentation.definitions import region_from_selection
 from anyfem.selection import MeshEntityRef
 from anyfem.solve.build import _build_combination, _build_load_case, build_fe_model
+from anyfem.model.formulations import ShellFormulationPolicy
 from test_panel_buckling import bent_plate, strip
 from test_panel_own_bending import Strips
 
@@ -43,16 +44,44 @@ def test_one_row_gives_the_result_of_more_rows():
     assert not any("added" in note for note in coarse.notes)
 
 
+def cut(mesh, found, number, only=None):
+    """Each four-sided element of a panel (or some of them) as two triangles with 3 or 6 nodes, the diagonals in turn."""
+    new, parts = max((*mesh.quads, *mesh.tris, *mesh.beams, *mesh.couplings, *mesh.nodes)) + 1, {}
+    for turn, element in enumerate(found.elements[number][:only]):
+        nodes = mesh.quads.pop(element)
+        corners, middles = [[*own[turn % 2:], *own[:turn % 2]] for own in (list(nodes[:4]), list(nodes[4:]))]
+        one, two = corners[:3], [corners[0], *corners[2:]]
+        if middles:
+            mesh.nodes[new + 1] = (np.array(mesh.nodes[corners[0]]) + mesh.nodes[corners[2]]) / 2
+            one, two = [*one, *middles[:2], new + 1], [*two, new + 1, *middles[2:]]
+        mesh.tris[element], mesh.tris[new], parts[element] = tuple(one), tuple(two), new
+        new += 2
+    all_of = lambda names: [name for element in names for name in ((element, parts[element]) if element in parts else (element,))]
+    for key in ("elements_of_face", "elements_of_sheet"):
+        setattr(mesh, key, {owner: all_of(names) for owner, names in getattr(mesh, key).items()})
+    return replace(found, elements=tuple(tuple(all_of(names)) for names in found.elements))
+
+
+def triangles(order, only=None):
+    """``floor`` with triangles in its panel."""
+    project, mesh, found, frames, number, _make = floor(order=order)
+    project.shell_formulation_policy = ShellFormulationPolicy.qualified_q4_only()
+    return project, mesh, cut(mesh, found, number, only), frames, number
+
+
 def bent_elements(seed, order):
     """The stresses of a panel with one row under any displacements, against each element's own forces put together by hand."""
-    project, mesh, found, frames, number, make = floor(order=order)
+    if order.startswith("triangles"):
+        project, mesh, found, frames, number = triangles(order.split()[1])
+    else:
+        project, mesh, found, frames, number, _make = floor(order=order)
     built = build_fe_model(project, mesh)
     operator = MembraneOperator(built, found, frames)
     moved = np.random.default_rng(seed).normal(size=(6 * len(mesh.nodes), 2)) * 1e-4
     return built, mesh, found, frames[number], number, panel_loads(operator, found, frames, moved, [built.load_case] * 2, mesh), moved
 
 
-@pytest.mark.parametrize("order, nodes", [("linear", 4), ("quadratic", 8)])
+@pytest.mark.parametrize("order, nodes", [("linear", 4), ("quadratic", 8), ("triangles linear", 3), ("triangles quadratic", 6)])
 def test_the_change_is_the_work_of_the_nodal_forces(order, nodes):
     """Force of the panel on a field with the strain x, y or both, about the middle of the panel: one sum over all nodal forces."""
     built, mesh, found, frame, number, loads, moved = bent_elements(1, order)
@@ -357,16 +386,27 @@ def test_more_rows_of_linear_elements_add_nothing():
     assert result.use > 0 and result.before is None and not any("added" in note for note in result.notes)
 
 
-def test_one_row_with_triangles_is_refused():
-    """Not measured yet; each quadrilateral of the panel is said to be a triangle, which is all that the check looks at."""
-    project, mesh, found, frames, number, _make = floor()
-    built = build_fe_model(project, mesh)
-    operator = MembraneOperator(built, found, frames)
-    other = copy(mesh)
-    one = found.elements[number][1]
-    other.tris = {**mesh.tris, one: mesh.quads[one][:3]}
-    loads = panel_loads(operator, found, frames, np.zeros((6 * len(mesh.nodes), 1)), [built.load_case], other)
-    assert loads.coarse == {number} and check_panels(project, found, frames, loads)[number][0].reasons == (TOO_FEW,)
+@pytest.mark.parametrize("order, only", [("linear", None), ("quadratic", None), ("linear", 1), ("quadratic", 1)])
+def test_one_row_with_triangles_is_checked(order, only):
+    """With 6 nodes as elements with 8 nodes; with 3 nodes, one is enough, never as an ordinary pass (owner, 2026-12-30)."""
+    results = {}
+    for cut_up in (False, True):
+        if cut_up:
+            project, mesh, found, frames, number = triangles(order, only)
+        else:
+            project, mesh, found, frames, number, _make = floor(order=order)
+        built = build_fe_model(project, mesh)
+        moved = np.zeros((6 * len(mesh.nodes), 1))                          # a constant strain: all elements show it exactly
+        for node, place in mesh.nodes.items():
+            moved[built.node_dofs(node)[:3], 0] = -2e-4 * (np.array(place) @ frames[number].along) * frames[number].along
+        loads = panel_loads(MembraneOperator(built, found, frames), found, frames, moved, [built.load_case], mesh)
+        assert not loads.coarse and number in loads.one_row and (number in loads.linear) == (order == "linear")
+        assert (number in loads.three_nodes) == (cut_up and order == "linear") == (number in combined(loads, [[.5], [1.]]).three_nodes)
+        results[cut_up], = check_panels(project, found, frames, loads)[number]
+    plain, made = results[False], results[True]
+    assert made.use == pytest.approx(plain.use, rel=1e-6) and made.use > .01 and made.governs == plain.governs
+    assert (made.before is None) == (order == "quadratic") and not plain.uncertain and UNCERTAIN not in plain.warnings
+    assert made.uncertain == (UNCERTAIN in made.warnings) == (order == "linear")
 
 
 def test_something_between_the_sides_is_seen_with_one_row_too():
@@ -582,7 +622,7 @@ def test_the_note_of_the_estimate_needs_the_estimate():
 
 def test_the_fields_of_the_loads_keep_their_order():
     """Earlier ones stay in place, because they can be given by position."""
-    assert [item.name for item in fields(PanelLoads)][-5:] == ["linear", "one_row", "own", "four_nodes", "estimated"]
+    assert [item.name for item in fields(PanelLoads)][-6:] == ["linear", "one_row", "own", "four_nodes", "estimated", "three_nodes"]
 
 
 @pytest.mark.parametrize("ends", [(-1, 3), ()])

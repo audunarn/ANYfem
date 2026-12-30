@@ -528,8 +528,11 @@ class PresentationControls(QWidget):
         return json.dumps(signature,sort_keys=True,allow_nan=False)
 
     def capture(self):
+        before=self.app.panel_check_legend()
         path=self.app.dialogs.save_file(filetypes=[('PNG image','*.png')],defaultextension='.png')
         if not path:return
+        now=self.app.panel_check_legend()
+        if (before or {}).get('check') is not (now or {}).get('check'):raise ValueError('the view was changed while the file was chosen: nothing is saved')
         result=self.capture_composite()
         destination=Path(path);destination.parent.mkdir(parents=True,exist_ok=True)
         fd,temp=tempfile.mkstemp(prefix='.'+destination.name,suffix='.png',dir=destination.parent);os.close(fd)

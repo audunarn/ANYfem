@@ -11,6 +11,7 @@ BANDS = ((.5, "up to 0.5", "#9ad0ae"), (.8, "0.5 to 0.8", "#d3e29a"), (.95, "0.8
          (float("inf"), "above 1", "#c0392b"))
 REFUSED, NO_PANEL = "#8a8f98", "#dfe3e8"
 FAILS_AND_REFUSED = ("above 1, and refused in another load", "#7b241c")
+UNCERTAIN = ("up to 1, but NOT RELIABLE: 3-node triangles", "#8e44ad")
 
 
 def _look(run, number):
@@ -20,6 +21,8 @@ def _look(run, number):
         return BANDS[-1][1:] if refused is None else FAILS_AND_REFUSED
     if refused is not None or worst is None:
         return "refused", REFUSED
+    if worst.uncertain:
+        return UNCERTAIN
     return next((text, colour) for limit, text, colour in BANDS if worst.use <= limit)
 
 
@@ -38,27 +41,26 @@ def panel_check_scene(scene, run):
             colours.append(NO_PANEL if number is None else looks[number][1])
         result.faces.append(replace(patch, colors=colours))
     counts = Counter(text for text, _colour in looks)
-    entries = [(f"{text}: {counts[text]}", colour) for text, colour in (FAILS_AND_REFUSED, *(band[1:] for band in reversed(BANDS))) if counts[text]]
+    entries = [(f"{text}: {counts[text]}", colour) for text, colour in (FAILS_AND_REFUSED, BANDS[-1][1:], UNCERTAIN, *(band[1:] for band in reversed(BANDS[:-1]))) if counts[text]]
     entries += [(f"refused: {counts['refused']}", REFUSED)] * bool(counts["refused"]) + [("no panel", NO_PANEL)] * bare
     result.legend = {"title": f"Panel buckling, usage factor: {run.title}", "entries": entries,
-                     "note": f"Highest of {len(run.loads)} loads: {_names(run.loads)}" if len(run.loads) > 1 else run.loads[0]}
+                     "note": f"Highest of {len(run.loads)} loads: {', '.join(run.loads)}" if len(run.loads) > 1 else run.loads[0]}
     return result
 
 
-def _names(loads, most=8):
-    return ", ".join(loads[:most]) + (f" and {len(loads) - most} more" if len(loads) > most else "")
-
-
 def with_legend(image, legend):
-    """A captured picture with its legend below it.  A saved picture names its method even when the legend of the window is off."""
+    """A captured picture with its legend below it.  A saved picture names its method even when the legend of the window is off.
+
+    A picture that is too narrow for the text gets white beside it.
+    """
     from textwrap import wrap
     from PIL import Image, ImageDraw, ImageFont
-    size = max(12, min(image.width, image.height) // 45)
+    size, width = max(12, min(image.width, image.height) // 45), max(image.width, 320)
     font, gap = ImageFont.load_default(size), size // 2
-    wide = max(10, int((image.width - 4 * size) / font.getlength("x")))
+    wide = max(10, int((width - 4 * size) / font.getlength("W")))
     lines = [(text, colour if first else None) for entry, colour in ((legend["title"], None), *legend["entries"], (legend["note"], None))
              for first, text in ((index == 0, part) for index, part in enumerate(wrap(entry, wide)))]
-    result = Image.new("RGB", (image.width, image.height + gap * 2 + len(lines) * (size + gap)), "white")
+    result = Image.new("RGB", (width, image.height + gap * 2 + len(lines) * (size + gap)), "white")
     result.paste(image, (0, 0))
     draw, down = ImageDraw.Draw(result), image.height + gap
     for text, colour in lines:

@@ -206,7 +206,8 @@ def panel_rows(run) -> list[dict]:
         rows.append({
             "panel": number, "plate": panel["plate"], "cell": panel["cell"], "length m": panel["length"], "width m": panel["width"],
             "thickness mm": None if panel["thickness"] is None else panel["thickness"] * 1e3, "elements": len(run.elements[number]),
-            "method": METHODS[run.method], "usage factor": None if worst is None else worst.use, "governing check": "" if worst is None else worst.governs,
+            "method": METHODS[run.method], "usage factor": None if worst is None else worst.use,
+            "reliable": "" if worst is None else "NO: see warnings" if worst.uncertain else "", "governing check": "" if worst is None else worst.governs,
             "load": "" if worst is None else run.loads[worst.case], **({} if worst is None else worst.inputs),
             "refused": "" if refused is None else ("" if worst is None else f"{run.loads[refused.case]}: ") + "; ".join(refused.reasons),
             "notes": "" if worst is None else "; ".join(worst.notes), "warnings": "" if worst is None else "; ".join(worst.warnings),
@@ -224,10 +225,12 @@ def rows_as_csv(rows) -> str:
     return made.getvalue()
 
 
-def shown_use(use) -> str:
-    """A usage factor for the table; one above 1 is never shown as 1."""
+def shown_use(use, uncertain=False) -> str:
+    """A usage factor for the table; one above 1 is never shown as 1, and one that is not to be relied on says so."""
     if use is None:
         return "refused"
+    if uncertain:
+        return f"{shown_use(use)} NOT RELIABLE"
     if math.isinf(use):
         return "no resistance"
     return "1.001" if 1 < use < 1.0005 else f"{use:.3f}"

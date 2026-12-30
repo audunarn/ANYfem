@@ -21,7 +21,8 @@ from .table import ResultTable
 HEADERS = ("Panel", "Plate", "Usage factor", "Governing check", "Load", "Method", "Remarks")
 #: The filters of the table and what they let through.
 SHOWN = {"All panels": lambda worst, refused: True, "Above 1": lambda worst, refused: worst is not None and worst.use > 1,
-         "Refused": lambda worst, refused: refused is not None, "With warnings": lambda worst, refused: worst is not None and bool(worst.warnings)}
+         "Refused": lambda worst, refused: refused is not None, "With warnings": lambda worst, refused: worst is not None and bool(worst.warnings),
+         "Not reliable": lambda worst, refused: worst is not None and worst.uncertain}
 
 
 class PanelCheckWorker(DiagnosisWorker):
@@ -262,15 +263,17 @@ class PanelCheckDialog(QDialog):
         else:
             above = sum(worst is not None and worst.use > 1 for worst in map(run.worst, range(len(run.results))))
             refused = sum(run.refused(number) is not None for number in range(len(run.results)))
+            uncertain = sum(worst is not None and worst.uncertain for worst in map(run.worst, range(len(run.results))))
             text = (f"<b>{run.title}</b>, material factor {MATERIAL_FACTOR}: {len(run.results)} panels, {above} above 1, {refused} refused in "
-                    f"one load or more; loads: {', '.join(run.loads)}".replace("&", "&amp;"))
+                    f"one load or more{f', <b>{uncertain} NOT RELIABLE</b> (one row of 3-node triangles)' if uncertain else ''}; loads: {', '.join(run.loads)}".replace("&", "&amp;"))
             self.title.setText(f"<span style='color:#c0392b'><b>OUT OF DATE</b>: {why}.</span><br>{text}" if why else text)
         self.table.setEnabled(run is not None and not why)
         current = run is not None and not why
         self.draw_button.setEnabled(current)
         self.export_button.setEnabled(current)
-        if getattr(self.app, "_view_mode", "") == "panel-check" and not (current and self.app._panel_check_shown is kept):
-            self.app.show_mesh()
+        drawn = ((getattr(self.app.viewport, "_scene", None) and self.app.viewport._scene.legend) or {}).get("check")
+        if drawn is not None and not (current and drawn is kept):
+            self.app.leave_panel_check()
         self._fill()
 
     def _fill(self):
@@ -285,7 +288,7 @@ class PanelCheckDialog(QDialog):
                 remarks = [*(() if refused is None else (f"refused in {run.loads[refused.case]}: {'; '.join(refused.reasons)}",)),
                            *(() if worst is None else worst.warnings)]
                 numbers.append(number)
-                rows.append((number, run.panels[number]["plate"], shown_use(None if worst is None else worst.use), "" if worst is None else worst.governs,
+                rows.append((number, run.panels[number]["plate"], shown_use(None if worst is None else worst.use, worst is not None and worst.uncertain), "" if worst is None else worst.governs,
                              "" if worst is None else run.loads[worst.case], run.title, "; ".join(remarks)))
         self._numbers = tuple(numbers)
         self.table.show_rows(HEADERS, rows)
@@ -308,7 +311,7 @@ class PanelCheckDialog(QDialog):
         thickness = "" if panel["thickness"] is None else f", {panel['thickness'] * 1e3:g} mm"
         lines.append(f"Panel {number} on plate {panel['plate']}{size}{thickness}. Method: {run.title}")
         for result in run.results[number]:
-            lines += ["", f"{run.loads[result.case]}: {shown_use(result.use)}   {result.governs}   {result.clause}   [{result.edition}]"]
+            lines += ["", f"{run.loads[result.case]}: {shown_use(result.use, result.uncertain)}   {result.governs}   {result.clause}   [{result.edition}]"]
             lines += [f"  {name}: {shown_use(value)}" for name, value in result.checks.items()]
             lines += [f"  refused: {text}" for text in result.reasons] + [f"  warning: {text}" for text in result.warnings]
             lines += [f"  note: {text}" for text in result.notes]

@@ -34,10 +34,14 @@ from .panel_pressure import FORCES, NOTHING, PER_ELEMENT, forces_on, known_for_e
 __all__ = ["MembraneOperator", "PanelFrame", "PanelLoads", "PanelResult", "PanelStiffener", "check_panels", "combined", "panel_edges",
            "METHODS", "RP_C201", "SEMI_ANALYTICAL", "panel_frames", "solution_loads"]
 
-TOO_FEW = ("one row of elements with triangles, which do not show how the stress varies over the panel: at least two rows each way "
-           "are needed, which smaller elements give, and in most panels the mesh setting \"mesh for buckling\"")
+TOO_FEW = ("too few elements to show how the stress varies over the panel: at least two rows each way are needed, which smaller "
+           "elements give, and in most panels the mesh setting \"mesh for buckling\"")
 ONE_ROW_LINEAR = .10                        # added to the usage factor with one row of linear elements (owner, 2026-12-28)
-NEAR_LIMIT = {"linear": .95, "8-node": .90}   # a warning from here to 1, any addition included (owner, 2026-12-28)
+# A warning from here to 1, any addition included (owner, 2026-12-28; two rows or more of 8-node elements 2026-12-30)
+NEAR_LIMIT = {"linear": .95, "8-node": .90, "8-node, more rows": .95}
+# One row with triangles of 3 nodes is checked, and always has this warning (owner, 2026-12-30)
+UNCERTAIN = ("NOT RELIABLE: one row of 3-node triangles. The usage factor can be far too low: in tests the right one was up to 6.48 for a panel that passed. "
+             "Use a finer mesh here")
 ESTIMATED = "pressure change estimated from neighbouring elements"
 C208_LIMITS = (.016, .04, .063, .1)      # thickness classes of the steel table [m]
 STIFFENER_TYPES = {"T-bar": "T", "Angle": "L", "L-bulb": "L-bulb", "Flatbar": "FB"}
@@ -111,6 +115,7 @@ class PanelLoads:
     own: OwnBending | None = None           # still in the stresses; the check takes it out
     four_nodes: frozenset = frozenset()     # panels with linear elements, one row or more
     estimated: frozenset = frozenset()      # (panel, case) where the pressure is known for each element only, and one row does not show its change
+    three_nodes: frozenset = frozenset()    # panels with one row of elements, with triangles of 3 nodes among them
 
 
 @dataclass(frozen=True)
@@ -130,6 +135,7 @@ class PanelResult:
     warnings: tuple[str, ...] = ()          # the result stands, but the mesh may be too coarse for it, or a part counts twice
     own_bending: float | None = None        # the stiffeners' own bending under the pressure that was taken out, mean over the panel, MPa; None: not taken out
     method: str = RP_C201                   # of METHODS, also for a refused panel
+    uncertain: bool = False                 # one row of 3-node triangles: a pass is not to be relied on
 
 
 def panel_frames(project, found: MeshPanels) -> tuple:
@@ -608,7 +614,7 @@ def panel_loads(operator: MembraneOperator, found: MeshPanels, frames, displacem
         for case in range(cases):
             mean[kind, :, case] = np.divide(np.bincount(operator.panel, operator.area * values[kind, :, case], count), total,
                                             out=np.full(count, np.nan), where=total > 0)
-    beyond, coarse, linear, one_row, four_nodes, estimated = np.zeros((count, cases)), set(), set(), {}, set(), set()
+    beyond, coarse, linear, one_row, four_nodes, estimated, three_nodes = np.zeros((count, cases)), set(), set(), {}, set(), set(), set()
     order = np.argsort(operator.panel, kind="stable")
     bounds = np.searchsorted(operator.panel[order], np.arange(count + 1))
     for number, frame in enumerate(frames):
@@ -622,7 +628,7 @@ def panel_loads(operator: MembraneOperator, found: MeshPanels, frames, displacem
         if number not in operator._rows or np.linalg.matrix_rank(plane, tol=1e-6) < 3:
             # One row of elements: their own nodal forces show how the stress varies, and the loads how the pressure does.
             names = operator.element[own].tolist()
-            if number in operator._rows or any(name in mesh.tris for name in names):
+            if number in operator._rows:    # two rows by the sides, but all in one line
                 beyond[number] = np.abs(values[3, own] - mean[3, number]).max(axis=0)
                 coarse.add(number)
                 continue
@@ -631,6 +637,8 @@ def panel_loads(operator: MembraneOperator, found: MeshPanels, frames, displacem
             one_row[number] = own
             if number in four_nodes:
                 linear.add(number)
+            if any(len(mesh.tris.get(name, ())) == 3 for name in names):
+                three_nodes.add(number)
             continue
         root = np.sqrt(operator.area[own])
         matrix = np.linalg.pinv(plane * root[:, None])
@@ -654,7 +662,7 @@ def panel_loads(operator: MembraneOperator, found: MeshPanels, frames, displacem
             for number in operator.connected:
                 others[number, column] = (*others.get((number, column), ()), "a load that reaches a side through a connection")
     return PanelLoads(*mean, slopes, reasons, others, operator.moved, frozenset(coarse), beyond, found.attributes, frozenset(linear),
-                      frozenset(one_row), None, frozenset(four_nodes), frozenset(estimated))
+                      frozenset(one_row), None, frozenset(four_nodes), frozenset(estimated), frozenset(three_nodes))
 
 
 def _pressures_of_loads(operator, mesh, frames, solver_cases, one_row, mean, slopes, beyond, estimated):
@@ -883,7 +891,8 @@ def combined(loads: PanelLoads, factors) -> PanelLoads:
                       {key: tuple(dict.fromkeys(why)) for key, why in reasons.items()}, loads.moved, loads.coarse,
                       None if loads.beyond is None else _sum(loads.beyond, np.abs(factors)), loads.attributes, loads.linear,
                       loads.one_row, None if loads.own is None else _combined_bending(loads.own, factors), loads.four_nodes,
-                      frozenset((number, column) for number, case in loads.estimated for column in np.flatnonzero(factors[case]).tolist()))
+                      frozenset((number, column) for number, case in loads.estimated for column in np.flatnonzero(factors[case]).tolist()),
+                      loads.three_nodes)
 
 
 def _combined_bending(own: OwnBending, factors) -> OwnBending:
@@ -964,13 +973,14 @@ def stress_breaks(found: MeshPanels, frames, loads: PanelLoads) -> np.ndarray:
         return np.where(breaks > 1e-6, breaks / own, 0.)         # MPa
 
 
-def _warnings(use, one_row, linear, broken) -> tuple:
-    """What to look at in a panel that passes; a panel that fails needs no warning."""
+def _warnings(use, one_row, linear, broken, three_nodes=False) -> tuple:
+    """What to look at in a panel that passes; a panel that fails needs no warning, except that its factor can be far too low."""
+    made = (UNCERTAIN,) if three_nodes else ()
     if not use <= 1:
-        return ()
-    made = ()
-    if (one_row or linear) and use >= NEAR_LIMIT["linear" if linear else "8-node"]:
-        made += (f"close to the limit with {'one element between stiffeners' if one_row else 'linear elements'}: check with a finer mesh",)
+        return made
+    if use >= NEAR_LIMIT["linear" if linear else "8-node" if one_row else "8-node, more rows"]:
+        with_these = "one element between stiffeners" if one_row else "linear elements" if linear else "this mesh"
+        made += (f"close to the limit with {with_these}: check with a finer mesh",)
     if use * (1 + broken) > 1:
         made += (f"stress concentration: at the edge to the next panel the stress changes at once by {broken:.0%} of the stress in this panel; "
                  "smaller elements are needed here",)
@@ -1213,7 +1223,7 @@ def check_panels(project, found: MeshPanels, frames, loads: PanelLoads, *, metho
             own.update((case, refused(number, case, f"ANYbuckling does not take these values: {refusal}")) for case in given)
         else:
             own.update((case, _result(number, case, result, names, number in loads.linear, number in loads.one_row, number in loads.four_nodes, variation and (number, case) in loads.estimated and _pressed(loads, number, case),
-                                      float(broken[number, case]), _own_bending(loads, *own_bending, number, case, names, variation), method))
+                                      float(broken[number, case]), _own_bending(loads, *own_bending, number, case, names, variation), method, number in loads.three_nodes))
                        for case, result in zip(given, checked))
         results.append(tuple(own[case] for case in cases))
     return tuple(results)
@@ -1280,7 +1290,8 @@ def _described(project, panel, frame, edges, strength):
     return Panel(*_extent(panel, frame), panel.thickness, ends, sides, E=material.elastic_modulus, nu=material.poisson_ratio, fy=strength), names
 
 
-def _result(number, case, made, names, linear=False, one_row=False, four_nodes=False, estimated=False, broken=0., own=(0., 0., 0., ()), method=RP_C201) -> PanelResult:
+def _result(number, case, made, names, linear=False, one_row=False, four_nodes=False, estimated=False, broken=0., own=(0., 0., 0., ()), method=RP_C201,
+            three_nodes=False) -> PanelResult:
     if made.status != "calculated":
         return PanelResult(number, case, None, reasons=tuple(item.text for item in made.refusals), edition=made.edition, method=method)
     inputs = {name: value / 1e6 if name in STRESSES else value for name, value in made.inputs.items()}
@@ -1293,7 +1304,7 @@ def _result(number, case, made, names, linear=False, one_row=False, four_nodes=F
                   "the panel the calculated stresses can be too low",)
     if estimated:
         notes += (ESTIMATED,)
-    warnings, more = _warnings(use, one_row, linear or four_nodes, broken), ()
+    warnings, more = _warnings(use, one_row, linear or four_nodes, broken, three_nodes), ()
     own, change, left, why = own
     if why:
         more = ("the stiffeners' own bending under the pressure is not all taken out of the stress and counts twice: " + "; ".join(why),)
@@ -1311,7 +1322,7 @@ def _result(number, case, made, names, linear=False, one_row=False, four_nodes=F
         notes += more
     return PanelResult(number, case, use, made.governing, made.checks, inputs, (), notes, made.edition,
                        made.readings.get("torsional buckling beta (7.5.2)", "no stiffener") if method == RP_C201 else "", made.clause, before,
-                       warnings, own, method)
+                       warnings, own, method, three_nodes)
 
 
 def _parts(section):

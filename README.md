@@ -1216,6 +1216,10 @@ as out of date and cannot be drawn or exported. In the picture, a panel that is 
 and refused in another has a colour of its own. The calculation runs in a process of its own and can
 be cancelled.
 
+A panel with one row of 3-node triangles is checked, but its usage factor can be far too low. The
+table, the picture and the file mark it as **NOT RELIABLE**, also when it passes: use a finer mesh
+there.
+
 A result that was opened from a file, an imported mesh and a mesh that was made anew in a part
 cannot be checked: make the mesh of the whole model and solve again. (An update that makes the whole
 plate anew is a mesh of the whole model.)
