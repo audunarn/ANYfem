@@ -1200,6 +1200,24 @@ Native archive sample maps read associations cooperatively on the loader without
 
 Open **File → Examples → Support B — plate drawings…** for the editable support example, or **Drawings** beside **Submodelling** for the current project. Generate plate profiles, cylindrical developments with attached stiffeners, bounded plane sections, assembly views, a plate index and weight takeoff. Export printable PDF and true-size DXF or DWG. A notice and **Locate…** button appear if OpenCAD Studio is missing. See [Plate drawings](docs/plate-drawings.md) for the workflow and supported geometry.
 
+### Panel buckling in Results
+
+Install the `buckling` extra, solve **Linear static** or **Batch linear static**, and choose
+**Results → Panel buckling…**. Choose the method and the loads, then **Calculate**:
+
+- **DNV-RP-C201** is selected at first. The usage factor is the value of the interaction formulas.
+- **Semi-analytical (ANYbuckling S3/U3)** finds how far the stresses can grow before the panel
+  fails, with the pressure as it is. It is much slower: one panel can take minutes.
+
+The choice is saved with the project. Only the chosen method is calculated, and every result, picture
+and exported file names it. A panel that the method does not cover is shown as refused; the other
+method is never used instead. When the method, the loads or the model change, the results are marked
+as out of date and cannot be drawn or exported. The calculation runs in a process of its own and can
+be cancelled.
+
+A result that was opened from a file, and an imported mesh, cannot be checked: make the mesh and
+solve again.
+
 ### Fatigue in Results
 
 Install the `fatigue` extra and choose **Results → Fatigue**. Pick the receiving

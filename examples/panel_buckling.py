@@ -1,11 +1,11 @@
-"""Buckling of the plate panels of an example model: mesh, solve, panel stresses, DNV-RP-C201 checks.  Prototype.
+"""Buckling of the plate panels of an example model: mesh, solve, panel stresses, checks with the chosen method.  Prototype.
 
-    python examples/panel_buckling.py large [--mean] [--out FOLDER]
+    python examples/panel_buckling.py large [--method semi-analytical] [--mean] [--out FOLDER]
 
 Models: ``small`` (5 m section), ``large`` (15 m barge with openings), ``60m``, ``tripod``.  Each barge has its own bending
 case; a second case has water outside to a draught and the same load on the deck, so that the pressure sides can be seen.
-The results are a demonstration of the chain, not a design check: loads are characteristic, the 2010 edition is used, and
-girders are not checked.
+The results are a demonstration of the chain, not a design check: loads are characteristic, the 2010 edition of DNV-RP-C201 is used, and
+girders are not checked.  The semi-analytical method can take hours for a whole barge.
 """
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ class Clock:
         print(f"  {name:44s}{self.times[name]:9.2f} s", flush=True)
 
 
-def run(name, *, variation=True, solve=True, for_buckling=False):
+def run(name, *, method="rp-c201", variation=True, solve=True, for_buckling=False):
     from anyfem.panel_buckling import MembraneOperator, check_panels, combined, panel_frames, solution_loads
     from anyfem.panel_own_bending import without_own_bending
     from anyfem.solve.run import solve_linear_static_many
@@ -81,12 +81,13 @@ def run(name, *, variation=True, solve=True, for_buckling=False):
     loads = without_own_bending(operator, found, frames, solution.shapes, loads, mesh)
     clock("the stiffeners' own bending taken out, one more solution")
     together = combined(loads, list(COMBINATIONS.values()))
-    results = check_panels(project, found, frames, together, variation=variation)
+    results = check_panels(project, found, frames, together, method=method, variation=variation)
     clock(f"checks, {len(COMBINATIONS)} combinations")
-    return made | dict(solution=solution, operator=operator, loads=loads, combined=together, results=results)
+    return made | dict(solution=solution, operator=operator, loads=loads, combined=together, results=results, method=method)
 
 
 def report(made, folder, name):
+    from anyfem.panel_check_methods import METHODS
     project, found, names = made["project"], made["found"], list(COMBINATIONS)
     rows = []
     for number, (panel, results) in enumerate(zip(found.panels, made["results"])):
@@ -96,19 +97,20 @@ def report(made, folder, name):
         plate = panel.cells[0]
         rows.append({"panel": number, "plate": plate[0], "cell": plate[1], "length m": panel.length, "width m": panel.width,
                      "thickness mm": None if panel.thickness is None else panel.thickness * 1e3, "elements": len(found.elements[number]),
-                     "usage factor": None if worst is None else worst.use, "governing check": "" if worst is None else worst.governs,
+                     "method": METHODS[made["method"]], "usage factor": None if worst is None else worst.use, "governing check": "" if worst is None else worst.governs,
                      "load": "" if worst is None else names[worst.case], **({} if worst is None else worst.inputs),
                      "refused": "" if refused is None else ("" if worst is None else f"{names[refused.case]}: ") + "; ".join(refused.reasons), "notes": "" if worst is None else "; ".join(worst.notes),
                      "warnings": "" if worst is None else "; ".join(worst.warnings), "warned in other loads": sum(bool(item.warnings) for item in checked if item is not worst),
                      "edition": (worst or refused).edition, "beta": worst.beta if worst else ""})
     keys = list(dict.fromkeys(key for row in rows for key in row))
+    named = name if made["method"] == "rp-c201" else f"{name}-{made['method']}"
     folder.mkdir(parents=True, exist_ok=True)
-    with open(folder / f"{name}-panels.csv", "w", newline="", encoding="utf-8") as file:
+    with open(folder / f"{named}-panels.csv", "w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, keys)
         writer.writeheader()
         writer.writerows(rows)
     checked = [row for row in rows if row["usage factor"] is not None]
-    print(rows[0]["edition"])
+    print(rows[0]["method"], "-", rows[0]["edition"])
     print("beta of the twisting of stiffeners:", ", ".join(f"{beta} ({count})" for beta, count in Counter(row["beta"] for row in rows if row["beta"]).most_common()))
     print(f"{len(rows)} panels: {len(checked)} checked ({sum(bool(row['refused']) for row in checked)} not in every combination), "
           f"{len(rows) - len(checked)} refused")
@@ -127,20 +129,21 @@ def report(made, folder, name):
         print(f"usage factor: highest {use.max():.3f}, median {np.median(use):.3f}, above 1: {(use > 1).sum()}")
         for row in sorted(checked, key=lambda row: -row["usage factor"])[:5]:
             print(f"  panel {row['panel']:4d} on plate {row['plate']}: {row['usage factor']:.3f}  {row['governing check']}  ({row['load']})")
-    (folder / f"{name}-times.json").write_text(json.dumps(made["clock"].times, indent=1), encoding="utf-8")
+    (folder / f"{named}-times.json").write_text(json.dumps(made["clock"].times, indent=1), encoding="utf-8")
     return rows
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("model", choices=("small", "large", "60m", "tripod"))
+    parser.add_argument("--method", choices=("rp-c201", "semi-analytical"), default="rp-c201")
     parser.add_argument("--mean", action="store_true", help="use only the mean stress of each panel, for comparison")
     parser.add_argument("--mesh-for-buckling", action="store_true", help="two rows of elements each way in every panel that can be checked")
     parser.add_argument("--out", type=Path, default=Path("panel-buckling-results"))
     options = parser.parse_args()
     warnings.simplefilter("ignore")
     print(f"{options.model} (processor time)")
-    made = run(options.model, variation=not options.mean, for_buckling=options.mesh_for_buckling)
+    made = run(options.model, method=options.method, variation=not options.mean, for_buckling=options.mesh_for_buckling)
     if "results" in made:
         report(made, options.out, options.model)
     else:
