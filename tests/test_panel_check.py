@@ -240,3 +240,33 @@ def test_the_panels_follow_new_element_numbers():
         return [sorted(tuple(sum(mesh.nodes[node][axis] for node in mesh.quads[element][:4]) for axis in range(3)) for element in own)
                 for own in mesh._anyfem_panels.elements]
     assert middles(numbered) == middles(mesh) and numbered._anyfem_panels.panels == mesh._anyfem_panels.panels
+
+
+@pytest.mark.parametrize("uses, text", [((1.2, .4), "above 1"), ((1.2, None), "above 1, and refused in another load"), ((.4, None), "refused"),
+                                        ((.4, .7), "0.5 to 0.8"), ((None, None), "refused")])
+def test_the_picture_never_hides_a_refused_load(uses, text):
+    from types import SimpleNamespace
+    from anyfem.presentation.panel_check import panel_check_scene
+    from anyfem.ui.scene import Scene
+    results = (tuple(SimpleNamespace(use=use, case=case) for case, use in enumerate(uses)),)
+    run = panel_check.PanelCheckRun(RP_C201, ("a", "b"), ((1., 0.), (0., 1.)), ({},), ((7,),), results, edition=panels.EDITION)
+    legend = panel_check_scene(Scene(), run).legend
+    assert [entry for entry, _colour in legend["entries"]] == [f"{text}: 1"] and legend["title"].endswith("DNV-RP-C201, October 2010")
+
+
+@pytest.mark.parametrize("method, title", [(RP_C201, "DNV-RP-C201, October 2010"), (SEMI_ANALYTICAL, "Semi-analytical (ANYbuckling S3/U3), ultimate capacity")])
+def test_a_run_names_its_method_with_the_edition(method, title):
+    _project, solution = solved()
+    assert calculate(payload=payload_of(solution), loads=load_choices(solution)[:1], method=method).title == title
+
+
+def test_the_panels_of_a_plate_that_was_meshed_anew_as_a_whole_have_its_new_elements():
+    """Such an update of a part is a new mesh of the whole model, so that its panels are right; other updates have none."""
+    from dataclasses import replace
+    from test_mesh_whole_plate_update import plate
+    session, settings, edges = plate()
+    old = session.mesh._anyfem_panels
+    new = session.update_mesh(replace(settings, overrides=((edges[0], 8),)))
+    found = new._anyfem_panels
+    assert len(old.panels) == len(found.panels) == 1 and not found.problem and not any(found.reasons)
+    assert sorted(found.elements[0]) == sorted(new.quads) and not set(found.elements[0]) & set(old.elements[0])

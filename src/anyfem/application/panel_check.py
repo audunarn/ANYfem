@@ -9,14 +9,15 @@ import csv
 import io
 import math
 import time
+import weakref
 from dataclasses import dataclass
 from importlib.util import find_spec
 
 from ..commands import Command
 from ..panel_check_methods import METHODS
 
-__all__ = ["METHODS", "MATERIAL_FACTOR", "PanelCheckError", "PanelCheckProgress", "PanelCheckRun", "SetPanelCheckMethod", "calculate", "load_choices", "panel_rows",
-           "payload_of", "require_panel_check", "rows_as_csv", "shown_use"]
+__all__ = ["METHODS", "MATERIAL_FACTOR", "KeptCheck", "PanelCheckError", "PanelCheckProgress", "PanelCheckRun", "SetPanelCheckMethod", "calculate", "load_choices", "panel_rows",
+           "payload_of", "require_panel_check", "rows_as_csv", "shown_use", "why_out_of_date"]
 
 MATERIAL_FACTOR = 1.15
 NO_PANELS = ("the mesh of this result does not know its plate panels: make a new mesh of the whole model and solve again (a saved or an "
@@ -70,10 +71,12 @@ class PanelCheckRun:
     elements: tuple[tuple[int, ...], ...]   # its elements in the mesh of the result
     results: tuple[tuple, ...]              # PanelResult per panel and load
     seconds: float = 0.
+    edition: str = ""                       # as ANYbuckling names it
 
     @property
     def title(self) -> str:
-        return METHODS[self.method]
+        """The method and its edition: ``DNV-RP-C201, October 2010``."""
+        return ", ".join(filter(None, (METHODS[self.method], self.edition.partition(", ")[2])))
 
     def worst(self, number):
         """The highest usage factor of a panel's calculated loads, or None."""
@@ -82,6 +85,39 @@ class PanelCheckRun:
     def refused(self, number):
         """The first load that is refused for the panel, or None."""
         return next((item for item in self.results[number] if item.use is None), None)
+
+
+@dataclass(frozen=True)
+class KeptCheck:
+    """A run and what it belongs to."""
+    run: PanelCheckRun
+    document: str
+    job: str
+    solution: object                        # weak reference
+
+    @classmethod
+    def of(cls, run, project, job, solution):
+        return cls(run, str(project.document_id), str(job), weakref.ref(solution))
+
+
+def why_out_of_date(app, kept) -> list[str]:
+    """Why a check is not one of what is active in the program at this moment; empty if it is.
+
+    Everything that shows, draws or exports a check asks this at the time that it does so.
+    """
+    project, run, why = app.project, kept.run, []
+    if run.method != project.panel_check_method:
+        why.append(f"calculated with {run.title}, and {METHODS[project.panel_check_method]} is chosen now")
+    job, solution = project.jobs.get(kept.job), app.solutions.get(kept.job)
+    if (str(project.document_id), str(app.active_job_id or "")) != (kept.document, kept.job):
+        why.append("another result is active now")
+    elif solution is None or solution is not kept.solution():
+        why.append("the result was replaced or closed after the check")
+    elif not set(zip(run.loads, run.factors)) <= set(load_choices(solution, project)):
+        why.append("other loads or factors are chosen now")
+    if job is None or app._job_is_stale(job):
+        why.append("the model or the mesh was changed after the solution")
+    return why
 
 
 def _shapes(solution):
@@ -120,7 +156,7 @@ def payload_of(solution) -> bytes:
 def calculate(*, payload, loads, method, project=None, progress=None, cancellation_token=None) -> PanelCheckRun:
     """Runs in the worker process.  ``loads`` are some of :func:`load_choices`; ``project`` is not used: the solution has the submitted one."""
     from ..job_process import _is_cancelled, loads as read
-    from ..panel_buckling import MembraneOperator, check_panels, combined, panel_frames, solution_loads
+    from ..panel_buckling import MembraneOperator, _of_anybuckling, check_panels, combined, panel_frames, solution_loads
     from ..panel_own_bending import without_own_bending
     from ..result_transport import decode_result
     require_panel_check()
@@ -158,7 +194,7 @@ def calculate(*, payload, loads, method, project=None, progress=None, cancellati
     panels = tuple({"plate": panel.cells[0][0], "cell": panel.cells[0][1], "length": panel.length, "width": panel.width,
                     "thickness": panel.thickness} for panel in found.panels)
     return PanelCheckRun(method, tuple(name for name, _factors in loads), tuple(tuple(factors) for _name, factors in loads), panels, tuple(tuple(own) for own in found.elements), results,
-                         time.perf_counter() - began)
+                         time.perf_counter() - began, _of_anybuckling(method)[1])
 
 
 def panel_rows(run) -> list[dict]:
@@ -170,7 +206,7 @@ def panel_rows(run) -> list[dict]:
         rows.append({
             "panel": number, "plate": panel["plate"], "cell": panel["cell"], "length m": panel["length"], "width m": panel["width"],
             "thickness mm": None if panel["thickness"] is None else panel["thickness"] * 1e3, "elements": len(run.elements[number]),
-            "method": run.title, "usage factor": None if worst is None else worst.use, "governing check": "" if worst is None else worst.governs,
+            "method": METHODS[run.method], "usage factor": None if worst is None else worst.use, "governing check": "" if worst is None else worst.governs,
             "load": "" if worst is None else run.loads[worst.case], **({} if worst is None else worst.inputs),
             "refused": "" if refused is None else ("" if worst is None else f"{run.loads[refused.case]}: ") + "; ".join(refused.reasons),
             "notes": "" if worst is None else "; ".join(worst.notes), "warnings": "" if worst is None else "; ".join(worst.warnings),

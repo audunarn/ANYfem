@@ -272,15 +272,28 @@ class WorkbenchWorkflow:
 
 
     def undo(self) -> None:
+        before = self._mesh_and_method()
         if self.session.undo():
-            self._restore_numbered_mesh()
+            if not self._only_the_method_changed(before):
+                self._restore_numbered_mesh()
             self.set_status("undone")
 
 
     def redo(self) -> None:
+        before = self._mesh_and_method()
         if self.session.redo():
-            self._restore_numbered_mesh()
+            if not self._only_the_method_changed(before):
+                self._restore_numbered_mesh()
             self.set_status("redone")
+
+    def _mesh_and_method(self):
+        numbering = self.project.mesh_numbering
+        return self.project.panel_check_method, (self.session.revision.model_hash, numbering.generation, numbering.active_mesh_id)
+
+    def _only_the_method_changed(self, before):
+        """The method of the panel buckling check belongs to no mesh and no result: both stay."""
+        now = self._mesh_and_method()
+        return now[0] != before[0] and now[1] == before[1]
 
     def _restore_numbered_mesh(self):
         numbering = self.project.mesh_numbering
@@ -2603,16 +2616,30 @@ class WorkbenchWorkflow:
             self.set_status(f"Mesh pressure preview closed: {error}", error=True)
 
 
-    def show_panel_check(self, run) -> None:
-        """Colour the mesh of the active result by the usage factors of a panel buckling check."""
+    def show_panel_check(self, kept) -> None:
+        """Colour the mesh of the active result by the usage factors of a panel buckling check (a ``KeptCheck``)."""
 
         from ..presentation.panel_check import panel_check_scene
+        from .panel_check import why_out_of_date
+        why = why_out_of_date(self, kept)
+        if why:
+            raise ValueError(f"the panel check is out of date: {'; '.join(why)}")
+        run = kept.run
         scene = panel_check_scene(build_mesh_scene(self.project, self.mesh, show_nodes=False), run)
-        self._panel_check_shown = run
+        self._panel_check_shown = kept
         self._view_mode = "panel-check"
         self.viewport.show(scene)
         self._update_view_label()
         self.set_status(f"Panel buckling shown: {run.title}")
+
+
+    def close_stale_panel_check(self) -> None:
+        """After every change: a picture of a panel check that is out of date gives way to the mesh."""
+
+        if self._view_mode == "panel-check":
+            from .panel_check import why_out_of_date
+            if self.mesh is None or why_out_of_date(self, self._panel_check_shown):
+                self.show_mesh()
 
 
     def refresh_views(self) -> None:
@@ -2621,12 +2648,8 @@ class WorkbenchWorkflow:
         if self._closing:
             return
         if self._view_mode == "panel-check":
-            # An edit can make the check out of date; its window then says so.
-            job = self.project.jobs.get(str(self.active_job_id or ""))
-            if (self.mesh is None or job is None or self._job_is_stale(job)
-                    or self._panel_check_shown.method != self.project.panel_check_method):
-                self.show_mesh()
-            else:
+            self.close_stale_panel_check()
+            if self._view_mode == "panel-check":
                 self.show_panel_check(self._panel_check_shown)
             return
         if self._view_mode == "mesh-pressure-preview":

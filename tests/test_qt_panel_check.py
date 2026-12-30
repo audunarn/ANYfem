@@ -61,7 +61,7 @@ def test_the_check_shows_the_chosen_method_only(dialog, window, qapp, tmp_path):
     run, why = calculate(dialog, qapp)
     assert run.method == RP_C201 and not why
     assert METHODS[RP_C201] in dialog.title.text() and "OUT OF DATE" not in dialog.title.text()
-    assert set(cells(dialog, 5)) == {METHODS[RP_C201]} and len(cells(dialog, 0)) == len(run.panels)
+    assert set(cells(dialog, 5)) == {f"{METHODS[RP_C201]}, October 2010"} and len(cells(dialog, 0)) == len(run.panels)
     dialog.write(tmp_path / "one.csv")
     assert {row["method"] for row in csv.DictReader(open(tmp_path / "one.csv", encoding="utf-8"))} == {METHODS[RP_C201]}
     dialog.draw()
@@ -80,7 +80,7 @@ def test_the_check_shows_the_chosen_method_only(dialog, window, qapp, tmp_path):
     assert not (tmp_path / "two.csv").exists()
 
     other, why = calculate(dialog, qapp)
-    assert other.method == SEMI_ANALYTICAL and not why and set(cells(dialog, 5)) == {METHODS[SEMI_ANALYTICAL]}
+    assert other.method == SEMI_ANALYTICAL and not why and set(cells(dialog, 5)) == {f"{METHODS[SEMI_ANALYTICAL]}, ultimate capacity"}
     dialog.write(tmp_path / "two.csv")
     assert {row["method"] for row in csv.DictReader(open(tmp_path / "two.csv", encoding="utf-8"))} == {METHODS[SEMI_ANALYTICAL]}
     window.session.undo(); dialog.sync()
@@ -106,6 +106,72 @@ def test_other_loads_factors_and_edits_make_it_out_of_date(dialog, window, qapp)
     assert not dialog.current_run()[1]
     window.run(cmd.AddPoint(9, 9, 9)); dialog.sync()
     assert "the model or the mesh was changed" in dialog.current_run()[1] and not dialog.export_button.isEnabled()
+
+
+def test_nothing_out_of_date_is_drawn_or_exported_before_the_window_has_followed(dialog, window, qapp, tmp_path):
+    """The window looks three times a second; a click can come before that."""
+    from copy import copy
+    dialog._watch.stop()
+    choose(dialog, RP_C201, ("both",))
+    calculate(dialog, qapp)
+    job, solution, path = window.active_job_id, window.solution, tmp_path / "no.csv"
+
+    def refused():
+        with pytest.raises(ValueError, match="out of date"):
+            dialog.write(path)
+        dialog.draw()
+        assert not path.exists() and window._view_mode != "panel-check"
+
+    with window.session.transaction("change a factor"):
+        window.project.combinations["both"].factors["default"] = 1.5
+    refused()
+    with window.session.transaction("change it back"):
+        window.project.combinations["both"].factors["default"] = 1.2
+    window.solutions[job] = window.solution = copy(solution)    # solved again
+    refused()
+    window.solutions[job] = window.solution = solution
+    window.solutions["other"], window.active_job_id = copy(solution), "other"
+    refused()
+    window.active_job_id = job
+    dialog.sync()
+    dialog.write(path)
+    assert path.exists()
+
+
+def test_the_picture_is_that_of_the_shown_method_and_job(dialog, window, qapp):
+    choose(dialog, SEMI_ANALYTICAL)
+    calculate(dialog, qapp)
+    choose(dialog, RP_C201)
+    calculate(dialog, qapp)
+    dialog.draw()
+    assert window._view_mode == "panel-check" and "October 2010" in window.viewport._scene.legend["title"]
+    choose(dialog, SEMI_ANALYTICAL)                     # its own check is still there, and is not what was drawn
+    assert not dialog.current_run()[1] and window._view_mode == "mesh"
+    dialog.draw()
+    assert METHODS[SEMI_ANALYTICAL] in window.viewport._scene.legend["title"]
+    dialog.close()
+    window.refresh_views()
+    assert window._view_mode == "panel-check"
+    job, window.active_job_id = window.active_job_id, "other"
+    window.refresh_views()
+    assert window._view_mode == "mesh"
+    window.active_job_id = job
+    dialog._closed = True                               # the picture follows undo without the window as well
+    window.show_panel_check(window._panel_check_shown)
+    window.undo()
+    wait_until(qapp, lambda: window._view_mode == "mesh")
+    assert window.project.panel_check_method == RP_C201
+    with pytest.raises(ValueError, match="out of date"):
+        window.show_panel_check(window._panel_check_shown)
+
+
+def test_undo_of_the_method_keeps_the_result(dialog, window, qapp):
+    solution = window.solution
+    choose(dialog, SEMI_ANALYTICAL)
+    window.undo()
+    assert window.project.panel_check_method == RP_C201 and window.solution is solution
+    window.redo()
+    assert window.project.panel_check_method == SEMI_ANALYTICAL and window.solution is solution
 
 
 def test_cancel_ends_the_process_and_leaves_no_result(dialog, window, qapp):

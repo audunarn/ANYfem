@@ -1085,6 +1085,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
             self._update_window_title()
             self._update_wordmark()
             self._last_refreshed_revision=revision
+            self.close_stale_panel_check()
         finally:self._refreshing=False
 
     def _refresh_committed_views(self):

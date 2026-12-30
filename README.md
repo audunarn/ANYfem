@@ -1212,7 +1212,8 @@ Install the `buckling` extra, solve **Linear static** or **Batch linear static**
 The choice is saved with the project. Only the chosen method is calculated, and every result, picture
 and exported file names it. A panel that the method does not cover is shown as refused; the other
 method is never used instead. When the method, the loads or the model change, the results are marked
-as out of date and cannot be drawn or exported. The calculation runs in a process of its own and can
+as out of date and cannot be drawn or exported. In the picture, a panel that is above 1 in one load
+and refused in another has a colour of its own. The calculation runs in a process of its own and can
 be cancelled.
 
 A result that was opened from a file, and an imported mesh, cannot be checked: make the mesh and

@@ -11,8 +11,9 @@ from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                QPlainTextEdit, QProgressBar, QPushButton, QVBoxLayout)
 
-from ...application.panel_check import (MATERIAL_FACTOR, METHODS, PanelCheckError, PanelCheckProgress, SetPanelCheckMethod, load_choices, panel_rows,
-                                        payload_of, rows_as_csv, shown_use)
+from ...application.panel_check import (MATERIAL_FACTOR, METHODS, KeptCheck, PanelCheckError, PanelCheckProgress,
+                                          SetPanelCheckMethod, load_choices, panel_rows, payload_of, rows_as_csv, shown_use,
+                                          why_out_of_date)
 from ...panel_check_methods import SEMI_ANALYTICAL
 from .geometry_cleaner import DiagnosisWorker, _retain_worker, connect_worker_shutdown
 from .table import ResultTable
@@ -121,17 +122,12 @@ class PanelCheckDialog(QDialog):
         kept = vars(self.app).setdefault("_panel_check_runs", {})
         return kept.setdefault((str(self.app.project.document_id), self._job), {})
 
-    def _stale(self) -> bool:
-        """Whether the model or its mesh are other ones now than those of the result."""
-        job = self.app.project.jobs.get(self._job)
-        return job is None or bool(self.app._job_is_stale(job))
-
     def sync(self):
         """Follow the active result, the setting of the project and edits of the model."""
         if self._closed:
             return
         job, solution = self.app.active_job_id, self.app.solutions.get(self.app.active_job_id)
-        if (job, solution) != (self._job, self._solution):
+        if job != self._job or solution is not self._solution:
             if self._running and self._running[0] != job:
                 self.cancel()
             self._job, self._solution, self._was = job, solution, None
@@ -186,10 +182,11 @@ class PanelCheckDialog(QDialog):
         method = self.app.project.panel_check_method
         worker = self.worker = PanelCheckWorker(self._solution, loads, method)
         self._running = (self._job, method, loads)
-        runs = self._runs()
+        runs, project, job, solution = self._runs(), self.app.project, self._job, self._solution
+        keep = lambda run: KeptCheck.of(run, project, job, solution)        # what it was started for, not what is active when it ends
         connect_worker_shutdown()
         worker.part_done.connect(lambda part, text, own=worker: self._progress(own, part, text))
-        worker.completed.connect(lambda run, own=worker: self._finished(own, runs, run))
+        worker.completed.connect(lambda run, own=worker: self._finished(own, runs, keep(run)))
         worker.failed.connect(lambda text, own=worker: self._finished(own, runs, None, text))
         _retain_worker(worker)
         worker.start()
@@ -200,16 +197,15 @@ class PanelCheckDialog(QDialog):
             self.bar.setValue(round(1000 * part))
             self.status.setText(text)
 
-    def _finished(self, worker, runs, run, problem=""):
+    def _finished(self, worker, runs, kept, problem=""):
         if worker is not self.worker:           # cancelled
             return
         self.worker, self._running = None, ()
-        if run is not None:
-            runs[run.method] = run
-            runs["last"] = run
+        if kept is not None:
+            runs[kept.run.method] = runs["last"] = kept
         if not self._closed:
             self.refresh()
-            self.status.setText(f"The check failed: {problem}" if problem else f"Calculated in {run.seconds:.0f} s")
+            self.status.setText(f"The check failed: {problem}" if problem else f"Calculated in {kept.run.seconds:.0f} s")
 
     def cancel(self):
         worker, self.worker, self._running = self.worker, None, ()
@@ -220,20 +216,29 @@ class PanelCheckDialog(QDialog):
                 self.status.setText("Cancelled")
 
     # ------------------------------------------------------------------ what is shown
-    def current_run(self):
-        """``(run, why it is out of date)``: the last run of the chosen method, else the last run at all."""
+    def _current(self):
+        """``(KeptCheck, why it is out of date)``: the last check of the chosen method, else the last one at all."""
         runs = {} if self._job is None else self._runs()
-        run = runs.get(self.app.project.panel_check_method) or runs.get("last")
-        if run is None:
+        kept = runs.get(self.app.project.panel_check_method) or runs.get("last")
+        if kept is None:
             return None, ""
-        why = []
-        if run.method != self.app.project.panel_check_method:
-            why.append(f"calculated with {run.title}, and {METHODS[self.app.project.panel_check_method]} is chosen now")
-        if tuple(zip(run.loads, run.factors)) != self._chosen_loads():
+        why = why_out_of_date(self.app, kept)
+        if tuple(zip(kept.run.loads, kept.run.factors)) != self._chosen_loads():
             why.append("other loads or factors are chosen now")
-        if self._stale():
-            why.append("the model or the mesh was changed after the solution")
-        return run, "; ".join(why)
+        return kept, "; ".join(dict.fromkeys(why))
+
+    def current_run(self):
+        """``(run, why it is out of date)``."""
+        kept, why = self._current()
+        return None if kept is None else kept.run, why
+
+    def _to_use(self, shown):
+        """The check that the user sees, to draw or export it now; an error if it is out of date or the window shows another one."""
+        self.sync()                             # there may have been no look since the last change
+        kept, why = self._current()
+        if kept is None or why or kept.run is not shown:
+            raise ValueError("the panel check is out of date: calculate it again")
+        return kept
 
     def refresh(self):
         method = self.app.project.panel_check_method
@@ -246,8 +251,8 @@ class PanelCheckDialog(QDialog):
         self.cancel_button.setEnabled(busy)
         self.loads.setEnabled(not busy)
         self.bar.setVisible(busy)
-        run, why = self.current_run()
-        self._shown_run = run
+        kept, why = self._current()
+        run = self._shown_run = None if kept is None else kept.run
         if run is None:
             self.title.setText("Not calculated")
         else:
@@ -260,7 +265,7 @@ class PanelCheckDialog(QDialog):
         current = run is not None and not why
         self.draw_button.setEnabled(current)
         self.export_button.setEnabled(current)
-        if not current and getattr(self.app, "_view_mode", "") == "panel-check":
+        if getattr(self.app, "_view_mode", "") == "panel-check" and not (current and self.app._panel_check_shown is kept):
             self.app.show_mesh()
         self._fill()
 
@@ -301,23 +306,21 @@ class PanelCheckDialog(QDialog):
 
     # ------------------------------------------------------------------ picture and export
     def draw(self):
-        run, why = self.current_run()
-        if run is not None and not why:
-            self.app.guarded(lambda: self.app.show_panel_check(run))()
+        shown = self._shown_run
+        if shown is not None:
+            self.app.guarded(lambda: self.app.show_panel_check(self._to_use(shown)))()
 
     def export(self):
-        run, why = self.current_run()
-        if run is None or why:
+        run = self._shown_run
+        if run is None:
             return
         path, _kind = QFileDialog.getSaveFileName(self, "Export the panel check", f"panels-{run.method}.csv", "CSV (*.csv)")
         if path:
-            self.app.guarded(lambda: self.write(path))()
+            self.app.guarded(lambda: self.write(path, run))()
 
-    def write(self, path):
+    def write(self, path, run=None):
         from ..result_export import write_client_export
-        run, why = self.current_run()
-        if run is None or why:
-            raise ValueError("the panel check is out of date: calculate it again")
+        run = self._to_use(run or self._shown_run).run
         write_client_export(Path(path), rows_as_csv(panel_rows(run)))
         self.app.set_status(f"Panel check ({run.title}) exported to {path}")
 
