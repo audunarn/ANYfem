@@ -104,6 +104,18 @@ def test_installed_optional_dependency_wrong_license_still_fails(monkeypatch):
         check_licenses._check_installed([{'name':'pypardiso','scope':'optional:fast'}])
 
 
+@pytest.mark.parametrize('name,license,accepted',[('anybuckling','GPL-3.0-or-later',True),('anybuckling','AGPL-3.0-or-later',False),
+    ('anybuckling','GPL-2.0-only',False),('anyfatigue','GPL-3.0-or-later',False),('pyside6','GPL-3.0-or-later',False)])
+def test_a_reviewed_copyleft_license_is_accepted_for_its_own_package_only(monkeypatch,name,license,accepted):
+    from tools import check_licenses
+    monkeypatch.setattr(check_licenses.importlib_metadata,'distribution',lambda _name:_Distribution({'License-Expression':license}))
+    if accepted:
+        check_licenses._check_installed([{'name':name,'scope':'optional:x'}])
+    else:
+        with pytest.raises(SystemExit,match='review-required'):
+            check_licenses._check_installed([{'name':name,'scope':'optional:x'}])
+
+
 def test_installed_optional_lookup_uses_normalized_name(monkeypatch):
     from tools import check_licenses
     def lookup(name):
