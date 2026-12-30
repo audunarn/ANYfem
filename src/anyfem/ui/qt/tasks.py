@@ -1,5 +1,6 @@
 """Mesh, analysis and results adapters for the shared application workflow."""
 import json
+from collections.abc import Mapping
 import inspect
 import math
 from bisect import bisect_left
@@ -1071,7 +1072,9 @@ class ResultsTask(QWidget):
         elif dataset is not None and not getattr(self,"_inspection_active",False):
             job=self.app.project.jobs.get(self.app.active_job_id)
             state="stale" if job is not None and self.app._job_is_stale(job) else "current"
-            summary=dict(dataset.metadata("summary"));warning=summary.pop("mesh_warning",None)
+            summary=dataset.metadata("summary");warning=None
+            if isinstance(summary,Mapping):  # an old result may have saved a plain text
+                summary=dict(summary);warning=summary.pop("mesh_warning",None)
             deformation="Deformation available" if "displacement" in dataset.field_keys else "Deformation unavailable (undeformed display)"
             self.report.setPlainText(f"Retained result ({state})\n{len(dataset.frames)} frame(s)\n{deformation}\nStored solver summary:\n"+json.dumps(summary,indent=2,sort_keys=True)+"\nSelect a quantity to inspect its saved fields, histories or tables."+(f"\nwarning: {warning}" if warning else ""))
         elif dataset is None and solution is None:
@@ -1120,6 +1123,7 @@ class ResultsTask(QWidget):
             self._submitted_text=submitted
         if solution is None or self.use_retained():
             summary=dataset.metadata("summary") if dataset is not None else {}
+            if not isinstance(summary,Mapping):summary={}
             status=summary.get("status")
             self.outcome.setText(f"Retained result · stored status: {status}" if status is not None else "Retained result · stored status unavailable" if dataset is not None else "Run an analysis to see its outcome.")
             self.outcome.setStyleSheet(f"color: {overlay('outcome')}")

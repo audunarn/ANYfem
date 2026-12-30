@@ -4,8 +4,9 @@
 
 - Linear static solves (single, batch, prepared and streamed) now warn when the mesh is too coarse for the local plate bending stress under
   pressure: fewer than 16 3-/4-node, 8 six-node or 6 eight-node elements between two supporting lines. One message per result, about the
-  worst place, naming the load case where there are several; streamed and prepared solves tell it per load case. It is shown in the progress log, the Results panel and automation, and
-  saved in the result. No result number changes, and nothing is blocked. The panel buckling check does not depend on it. A supporting line is
+  worst place, naming the load case where there are several; streamed and prepared solves give it per load case with each
+  block, and tell the first one in the progress log. It is shown in the progress log, the Results panel and automation, and saved in the
+  result. No result number changes, and nothing is blocked. The panel buckling check does not depend on it. A supporting line is
   a stiffener along the element sides, or a place where at least three plates meet. The check says nothing about plating between other lines,
   such as supports, free edges or a fold between two plates, nor about elements at supports, connections, welds between separate meshes or built-in imperfections, on
   curved faces, warped or strongly distorted ones, unpaired triangles, or near a beam that lies across the elements. Prescribed OrcaWave pressure, inertia relief, buckling and

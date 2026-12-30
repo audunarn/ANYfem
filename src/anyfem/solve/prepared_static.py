@@ -663,6 +663,7 @@ class PreparedStaticEvaluator:
                 if not told and any(block_warnings):
                     told = True
                     _report(progress, first_warning(block_labels, block_warnings))
+                    cancellation_safe_point(cancellation_token, "prepared_static.mesh_check")
                 yield PreparedStaticBlock(
                     block, self._connections, block_labels, self._node_dofs,
                     self._provenance, block_warnings,

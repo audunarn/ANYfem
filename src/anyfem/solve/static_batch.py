@@ -354,6 +354,7 @@ def iter_linear_static_batches(
                 finally:
                     _checked_cleanup(lambda: context.require_unchanged("progress callback"),
                                      "progress callback")
+                cancellation_safe_point(cancellation_token, "static_batch.mesh_check")
             yield LinearStaticBatchResult(
                 built, block, connections, block_labels, node_dofs, block_warnings)
             context.require_unchanged("result consumer")

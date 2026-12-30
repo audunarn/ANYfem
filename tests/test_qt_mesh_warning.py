@@ -40,6 +40,8 @@ def test_a_reopened_report_tells_the_warning_of_the_result(window,qapp,retained,
     assert summary["mesh_warning"]=="coarse here"
     summary.pop("mesh_warning");panel.refresh()
     assert "warning" not in panel.report.toPlainText()
+    summary="Solver complete";panel.refresh()  # what an old result may have saved
+    assert "Solver complete" in panel.report.toPlainText()
 
 
 def test_beam_end_stresses_are_listed_only_when_the_displayed_result_carries_them(window):

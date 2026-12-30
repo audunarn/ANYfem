@@ -697,10 +697,16 @@ def test_the_shorter_span_decides_although_the_other_is_nearly_as_long(long):
     assert counts(across_of(mesh)) == [(4, 16)]
 
 
-def test_repeated_cases_on_the_same_elements_are_answered_quickly():
+def test_repeated_cases_on_the_same_elements_are_answered_without_looking_again(monkeypatch):
     from types import SimpleNamespace
 
+    from anyfem.post import mesh_check
     from anyfem.post.mesh_check import CaseWarnings
+
+    walked, read = [], []
+    worst, pressed = MeshCheck.worst, mesh_check.loaded_shells
+    monkeypatch.setattr(MeshCheck, "worst", lambda self, some: walked.append(1) or worst(self, some))
+    monkeypatch.setattr(mesh_check, "loaded_shells", lambda case: read.append(1) or pressed(case))
 
     mesh = plate(200, 160, rows_at=(0, 8, 16, 24))
     check = CaseWarnings(mesh, ())
@@ -709,18 +715,16 @@ def test_repeated_cases_on_the_same_elements_are_answered_quickly():
     first = check.elements(loaded)
     assert "down to 8 elements" in first
     copies = [set(loaded) for _ in range(5)]
-    start = time.perf_counter()
-    for i in range(500):
+    for i in range(20):
         assert check.elements(copies[i % 5]) == first
-    assert time.perf_counter() - start < 0.5
+    assert len(walked) == 1
     assert check.elements(loaded - set(range(1, 200 * 24 + 1))) is None
     # A series of load cases: the same elements under other values.
     cases = [SimpleNamespace(pressure_loads={key: 1.0 + i for key in mesh.shells}) for i in range(5)]
-    assert check(cases[0]) == first
-    start = time.perf_counter()
-    for i in range(500):
+    walked.clear()
+    for i in range(20):
         assert check(cases[i % 5]) == first
-    assert time.perf_counter() - start < 1.0
+    assert len(walked) == len(read) == 1
     dry = SimpleNamespace(pressure_loads={key: 0.0 for key in mesh.shells})
     assert check(dry) is None and check(cases[0]) == first
 
@@ -1227,8 +1231,8 @@ def test_a_pillar_between_two_decks_silences_the_cells_it_stands_on():
     assert len(around) == 8 and set(before) - set(across_of(mesh)) == around
 
 
-def test_the_way_of_a_beam_is_not_taken_from_unweighted_ties():
-    """Round 13: a beam 0.1 m above the deck, tied unevenly, was looked for in the row beside its own."""
+def test_the_cell_under_an_unevenly_tied_beam_is_silent():
+    """A beam 0.1 m above the deck, tied nearer to one side of its end cells: all around it is silent."""
 
     mesh = plate(12, 8, beams_at=range(0, 13, 2))
     for point in mesh.nodes.values():
@@ -1302,6 +1306,30 @@ def test_a_solve_cancelled_during_the_check_returns_no_result(monkeypatch):
             patch.setattr(mesh_check.CaseWarnings, "__call__", lambda self, case: token.cancel())
             with pytest.raises(SolveCancelled):
                 solve(strip_project(), target_size=0.3, cancellation_token=token)
+
+
+def test_a_solve_cancelled_by_the_receiver_of_the_warning_returns_no_result():
+    from anyfesolver import CancellationToken, SolveCancelled
+
+    from anyfem import solve_linear_static, solve_linear_static_many
+    from anyfem.solve import (PatternLoadRequest, iter_linear_static_batches, prepare_linear_static_evaluator,
+                              prepare_linear_static_response_evaluator)
+
+    def cancelled(solve):
+        token = CancellationToken()
+        with pytest.raises(SolveCancelled):
+            solve(cancellation_token=token,
+                  progress=lambda text: token.cancel() if text.startswith("warning:") else None)
+
+    project = strip_project()
+    mesh = project.generate_mesh(target_size=0.3)
+    cancelled(lambda **options: solve_linear_static(project, mesh=mesh, **options))
+    cancelled(lambda **options: solve_linear_static_many(project, mesh=mesh, **options))
+    cancelled(lambda **options: list(iter_linear_static_batches(project, mesh=mesh, **options)))
+    with prepare_linear_static_evaluator(project, mesh=mesh) as evaluator:
+        cancelled(lambda **options: list(evaluator.iter_batches(["default"], **options)))
+    with prepare_linear_static_response_evaluator(project, mesh=mesh, patterns={"q": "default"}) as evaluator:
+        cancelled(lambda **options: list(evaluator.iter_batches([PatternLoadRequest("a", {"q": 1.0})], **options)))
 
 
 def test_a_request_changed_while_the_warning_is_told_was_already_solved():

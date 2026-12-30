@@ -508,6 +508,7 @@ def _coarse_mesh_info(progress: Progress, built: BuiltModel, cases: Sequence[Any
         return {}
     text = named + check.worst[1]
     _report(progress, "warning: " + text)
+    cancellation_safe_point(cancellation_token, "static.mesh_check")  # the callback may have cancelled
     return {"mesh_warning": text}
 
 
