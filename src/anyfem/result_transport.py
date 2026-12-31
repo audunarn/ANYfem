@@ -585,7 +585,7 @@ class _Decoder:
             _verify_fe_model(obj)
         if cls is BuiltModel:
             from .panel_pressure import notes_arrived
-            notes_arrived(obj.load_case, record.get("pressure_notes", ()))
+            notes_arrived(obj.load_case, record.get("pressure_notes"))
         return obj
 
 

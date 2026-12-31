@@ -176,9 +176,9 @@ def test_a_waterline_within_the_panel():
     assert check_panels(project, found, frames, loads)[number][0].use > check_panels(project, found, frames, make(LoadCase("none")))[number][0].use
 
 
-def strips():
-    """Four strips of plate side by side, each with one row of elements; the panel is the second one."""
-    made = Strips("simple", count=4)
+def strips(rows=1):
+    """Four strips of plate side by side, each with one row of elements (or more); the panel is the second one."""
+    made = Strips("simple", count=4, rows=rows)
     project, mesh = made.project, made.mesh
     project.ground = made.face
     project.load_cases = {"default": made.case("default", 1.)}
@@ -527,13 +527,14 @@ def test_an_edited_pressure_does_not_change_a_result():
     assert result.use is not None and result.inputs["pressure"] == pytest.approx(.2)
 
 
+@pytest.mark.parametrize("size", [1., .2])
 @pytest.mark.parametrize("broken", ["__copy__", "__deepcopy__", "note"])
-def test_a_note_that_cannot_be_made_does_not_stop_the_build(broken, monkeypatch):
+def test_a_note_that_cannot_be_made_does_not_stop_the_build(broken, size, monkeypatch):
     """The build of a model does not depend on the check of its panels; a pressure that was not noted refuses it."""
     def fail(*_given):
         raise RuntimeError("no copy")
 
-    project, mesh, found, frames, number, _make = floor()
+    project, mesh, found, frames, number, _make = floor(size=size)
     surface = type("Own", (WetSurface,), {broken: fail})(EntityRef("face", project.ground))
     project.wet_surfaces[:] = [surface]
     case = LoadCase("q", wet_pressures=[WetPressure(value=1000., surfaces=(surface.id,))])
@@ -953,6 +954,109 @@ def test_a_pressure_that_reaches_the_solver_as_forces_is_refused(module, name, k
     assert number in on and (results[number][0].use is not None) == known
     assert all((FORCES in results[at][0].reasons) != known for at in on)
     assert not any(FORCES in results[at][0].reasons for at in range(len(found.panels)) if at not in on)
+
+
+def cannot_be_made():
+    raise RuntimeError("cannot be made again")
+
+
+def lost_after_transport(case, *notes):
+    """The case as another process gets it, where none of its notes can be read."""
+    from anyfem import panel_pressure
+    for note in notes:
+        kind = type("Unreadable", (type(note),), {"__reduce__": lambda self: (cannot_be_made, ())})
+        panel_pressure._noted(case).append(kind(**{item.name: getattr(note, item.name) for item in fields(note)}))
+    sent = panel_pressure.notes_to_send(case)
+    panel_pressure._noted(case).clear()
+    panel_pressure.notes_arrived(case, sent)
+    assert len(sources(case)) == len(notes) and all(isinstance(item, panel_pressure._Lost) and "cannot be made again" in item.reason for item in sources(case))
+    return case
+
+
+def surface_of(*targets):
+    from anyfem.panel_pressure import _Surface
+    return _Surface(targets, "positive_normal", None, "some", "some")
+
+
+@pytest.mark.parametrize("size", [1., .2])
+@pytest.mark.parametrize("kind", ["quadratic", "linear", "triangles quadratic", "triangles linear"])
+@pytest.mark.parametrize("anywhere", [False, True])
+def test_a_note_that_cannot_be_read_refuses_every_panel_it_can_concern(kind, size, anywhere):
+    """Forces on the nodes can cancel, and then nothing but the note says that there is a pressure."""
+    from anyfem.panel_pressure import _Forces, _Seal
+    project, mesh, found, frames, number, _make = floor(size=size, order=kind.split()[-1])
+    if kind.startswith("triangles"):
+        project.shell_formulation_policy = ShellFormulationPolicy.qualified_q4_only()
+        found = cut(mesh, found, number)
+    built = build_fe_model(project, mesh)
+    lost = lost_after_transport(_build_load_case(project, mesh, LoadCase("lost")),
+                                _Seal("x") if anywhere else _Forces((surface_of(EntityRef("face", project.ground)),)))
+    loads = panel_loads(MembraneOperator(built, found, frames), found, frames, np.zeros((6 * len(mesh.nodes), 2)), [lost, _build_load_case(project, mesh, LoadCase("nothing"))], mesh)
+    results = check_panels(project, found, frames, loads)
+    on = {at for at in range(len(found.panels)) if anywhere or set(mesh.elements_of_face[project.ground]) & set(found.elements[at])}
+    why = lambda at: [reason for reason in results[at][0].reasons if "cannot be evaluated again" in reason]
+    assert number in on and all(results[at][0].use is None and len(why(at)) == (results[at][1].use is not None) for at in on)        # others have a free edge
+    assert not any(why(at) for at in range(len(found.panels)) if at not in on) and results[number][1].use is not None
+
+
+@pytest.mark.parametrize("kind", ["each", "field", "forces"])
+@pytest.mark.parametrize("rows", [1, 2])
+def test_a_note_that_cannot_be_read_beside_a_panel_counts_with_one_row(rows, kind):
+    """There the change of a pressure that is known for each element only comes from the elements beside the panel too."""
+    from anyfem.model.regions import MeshEntityRef as ElementRef
+    from anyfem.panel_pressure import _Each, _Forces, _Wet
+    project, mesh, found, frames, number, _make = strips(rows)
+    shared = lambda at: {node for name in found.elements[at] for node in mesh.quads[name]}
+    flat = [at for at, frame in enumerate(frames) if frame is not None and abs(frame.normal[2]) > .5]
+    beside = next(at for at in flat if at != number and shared(at) & shared(number))
+    away = next(at for at in flat if at != beside and not shared(at) & shared(beside))
+    on = surface_of(*(ElementRef(None, "element", name) for name in found.elements[beside])),
+    note = {"each": _Each(on, None), "field": _Wet(on, None, None, {}, 1.), "forces": _Forces(on)}[kind]
+    lost = lost_after_transport(_build_load_case(project, mesh, LoadCase("lost")), note)
+    loads = panel_loads(MembraneOperator(build_fe_model(project, mesh), found, frames), found, frames, np.zeros((6 * len(mesh.nodes), 1)), [lost], mesh)
+    results = check_panels(project, found, frames, loads)
+    assert results[beside][0].use is None and (results[number][0].use is None) == (rows == 1 and kind == "each") and results[away][0].use is not None
+
+
+def test_the_notes_of_a_load_case_are_complete_and_its_own():
+    from anyfem import panel_pressure
+    project, mesh, *_rest = floor()
+    one, other = (_build_load_case(project, mesh, LoadCase(name, wet_pressures=[WetPressure(expression=text) for text in texts]))
+                  for name, texts in (("one", ("1e4", "5e3*(y - .3)")), ("other", ("1e4",))))
+    sent = panel_pressure.notes_to_send(one)
+    complete = sources(one)
+
+    def arrived(case, notes):
+        panel_pressure._noted(case).clear()
+        panel_pressure.notes_arrived(case, notes)
+        return sources(case)
+
+    assert len(complete) == 2 and [type(note) for note in arrived(one, sent)] == [type(note) for note in complete]
+    seal, notes = sent
+    for case, wrong in ((one, (seal, notes[:1])), (one, (seal, ())), (one, (seal, notes[::-1])), (one, None), (other, sent)):
+        note, = arrived(case, wrong)
+        assert isinstance(note, panel_pressure._Lost) and note.surfaces is None and "not complete" in note.reason
+
+
+@pytest.mark.parametrize("module", ["dumps", "loads"])
+def test_a_note_that_is_lost_for_lack_of_memory_says_so(module, monkeypatch):
+    """The error itself has no text."""
+    from anyfem import job_process, panel_pressure
+    project, mesh, found, frames, number, _make = floor()
+    case, original, calls = _build_load_case(project, mesh, wet()), getattr(job_process, module), []
+
+    def once(value):
+        calls.append(1)
+        if len(calls) == 1:
+            raise MemoryError
+        return original(value)
+
+    monkeypatch.setattr(job_process, module, once)
+    sent = panel_pressure.notes_to_send(case)
+    panel_pressure._noted(case).clear()
+    panel_pressure.notes_arrived(case, sent)
+    note, = sources(case)
+    assert note.reason.endswith("MemoryError") and note.surfaces is not None
 
 
 def test_several_maps_on_elements_of_uneven_shape_are_refused():

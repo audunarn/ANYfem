@@ -372,10 +372,10 @@ def test_choices_that_differ_in_spaces_only_or_have_a_comma_are_told_apart(monke
     assert listed("A, B", "C") == "'A, B', C" and len({listed("A, B", "C"), listed("A", "B, C"), listed("A", "B", "C"), listed("'A", "B', C")}) == 4
 
 
-def one_row_solved(*cases):
-    """Four strips of plate side by side, each with one row of elements, solved in these load cases."""
+def one_row_solved(*cases, rows=1):
+    """Four strips of plate side by side, each with one row of elements (or more), solved in these load cases."""
     from test_panel_one_row import strips
-    project, mesh, _found, _frames, number, _make = strips()
+    project, mesh, _found, _frames, number, _make = strips(rows)
     project.load_cases = {case.name: case for case in cases}
     solution = solve_linear_static_many(project, mesh=mesh, load_cases=tuple(project.load_cases), load_tolerance=None)
     return project, mesh, mesh._anyfem_panels, number, solution
@@ -435,6 +435,30 @@ def test_a_note_that_does_not_arrive_never_stops_the_result(field, way):
     back = read(dumps(solution)) if way == "whole" else decode_result(read(payload_of(solution)))
     run = calculate(payload=payload_of(back), loads=load_choices(back), method=RP_C201)
     assert "cannot be evaluated again" in run.results[number][0].reasons[0] and run.results[number][1].use is not None
+
+
+@pytest.mark.parametrize("way", ["whole", "encoded"])
+@pytest.mark.parametrize("rows", [1, 2])
+def test_forces_on_the_nodes_whose_note_does_not_arrive_refuse_their_panels(rows, way):
+    """As the note itself does, also with more rows of elements: forces can cancel, and no element shows the pressure."""
+    from anyfem.job_process import dumps, loads as read
+    from anyfem.panel_pressure import _Forces, _noted, _Surface
+    from anyfem.result_transport import decode_result
+    from test_panel_one_row import cannot_be_made, strips
+    project, *_rest = strips()
+    beside = next(face for face in project.geometry.faces if face != project.ground)                # some load, on a wall below an edge
+    project, _mesh, _found, number, solution = one_row_solved(*(LoadCase(name, pressures=[Pressure(EntityRef("face", beside), 1.)]) for name in ("forces", "none")), rows=rows)
+    surfaces = _Surface((EntityRef("face", project.ground),), "positive_normal", None, "floor", "floor"),
+    refused, noted = [], _noted(solution.shapes[0].built.load_case)
+    given = list(noted)
+    for kind in (_Forces, type("Unreadable", (_Forces,), {"__reduce__": lambda self: (cannot_be_made, ())}),
+                 type("Unsendable", (_Forces,), {"__reduce__": lambda self: cannot_be_made()})):
+        noted[:] = [*given, kind(surfaces)]
+        back = read(dumps(solution)) if way == "whole" else decode_result(read(payload_of(solution)))
+        run = calculate(payload=payload_of(back), loads=load_choices(back), method=RP_C201)
+        refused.append([at for at, results in enumerate(run.results) if results[0].use is None])
+        assert run.results[number][1].use is not None
+    assert number in refused[0] and refused[1] == refused[2] == refused[0]
 
 
 def test_a_given_movement_without_a_load_is_checked():

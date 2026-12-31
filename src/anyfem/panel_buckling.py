@@ -29,7 +29,7 @@ import numpy as np
 
 from .panel_check_methods import METHODS, RP_C201, SEMI_ANALYTICAL
 from .panel_mesh import MeshPanels, attributes, element_corners, polygon_measures
-from .panel_pressure import FORCES, NOTHING, PER_ELEMENT, TRIANGLES, forces_on, known_for_each_element, pressure_over, several_for_each_element, sources, surfaces_for_each_element
+from .panel_pressure import FORCES, NOTHING, PER_ELEMENT, TRIANGLES, forces_on, known_for_each_element, lost_on, pressure_over, several_for_each_element, sources, surfaces_for_each_element
 
 __all__ = ["MembraneOperator", "PanelFrame", "PanelLoads", "PanelResult", "PanelStiffener", "check_panels", "combined", "panel_edges",
            "METHODS", "RP_C201", "SEMI_ANALYTICAL", "panel_frames", "solution_loads"]
@@ -659,6 +659,9 @@ def panel_loads(operator: MembraneOperator, found: MeshPanels, frames, displacem
         for number, names in enumerate(found.elements if forced else ()):
             if not forced.isdisjoint(names):
                 others[number, column] = (*others.get((number, column), ()), FORCES)
+    for number, column, why in _lost(found, frames, solver_cases, mesh, one_row):
+        if why not in others.get((number, column), ()):
+            others[number, column] = (*others.get((number, column), ()), why)
     attached = _attached(mesh) if operator.connected else ()
     for column, case in enumerate(solver_cases):
         if operator.connected and any(load.any() for node, load in _nodal(case, operator.model) if node not in attached):
@@ -666,6 +669,21 @@ def panel_loads(operator: MembraneOperator, found: MeshPanels, frames, displacem
                 others[number, column] = (*others.get((number, column), ()), "a load that reaches a side through a connection")
     return PanelLoads(*mean, slopes, reasons, others, operator.moved, frozenset(coarse), beyond, found.attributes, frozenset(linear),
                       frozenset(one_row), None, frozenset(four_nodes), frozenset(estimated), frozenset(three_nodes), frozenset(open_side))
+
+
+def _lost(found, frames, solver_cases, mesh, one_row):
+    """``(panel, case, why)`` for each panel that a pressure can concern of which nothing is known."""
+    beside = None
+    for case, item in enumerate(solver_cases):
+        lost, lost_beside = lost_on(mesh, item)
+        for number, names in enumerate(found.elements if lost else ()):
+            why = next((lost[name] for name in names if name in lost), None)
+            if not why and lost_beside and number in one_row:           # the elements beside it can show how the pressure changes over the panel
+                beside = _Beside(mesh) if beside is None else beside
+                near = (other for name in names for others in beside.sides(name, frames[number]) for other, _corners in others)
+                why = next((lost_beside[name] for name in near if name in lost_beside), None)
+            if why:
+                yield number, case, why
 
 
 def _pressures_of_loads(operator, mesh, frames, solver_cases, one_row, mean, slopes, beyond, estimated, open_side):

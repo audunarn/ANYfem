@@ -26,6 +26,7 @@ TRIANGLES = ("one row of elements with triangles, and a pressure that is known f
 PER_ELEMENT = ("one row of elements, a pressure that is known for each element only, and no plate beside it in the same plane that shows how "
                "the pressure varies: at least two rows each way are needed")
 CHANGED = "one row of elements and a pressure on them that is not what its loads give: solve again"
+NOT_COMPLETE = "the notes on where its pressures come from are not complete, or are of another load case: solve again"
 NOT_NOTED = "one row of elements and a load case that does not say where its pressure comes from: solve again"
 SAME = 1e-9                                 # relative difference between two evaluations of one pressure
 FORCES = "a wet pressure that reaches the model as forces on the nodes, so that its pressure on the panel is not known here"
@@ -81,9 +82,11 @@ class _Seal:
 
 @dataclass(frozen=True)
 class _Lost:
-    """Wet pressures that could not be noted, on these surfaces or on any."""
+    """Wet pressures that could not be noted, on these surfaces or on any.  It is not known what they are: they can also be forces on the
+    nodes, which no element shows, so :func:`lost_on` refuses the panels, whatever their mesh is."""
     reason: str
     surfaces: tuple | None = None
+    beside: bool = True                     # whether it can be known for each element only: then it also counts for panels beside it
 
 
 # The notes are not put on the solver's load case, because it assembles the loads of an untouched load case only by its fast route.
@@ -105,31 +108,50 @@ def sources(case) -> tuple:
     return tuple(noted) if kept is not None and kept() is case else ()
 
 
+def _why(error) -> str:
+    return f"a pressure that cannot be evaluated again: {str(error) or type(error).__name__}"            # a MemoryError has no text
+
+
 def notes_to_send(case) -> tuple:
-    """The notes of a case for another process, each as ``(bytes, its surfaces)``: one that cannot be sent or read there never stops
-    the result, and only its own panels are refused."""
+    """The notes of a case for another process, as ``(a mark of the case and all its notes, notes)``, or nothing without a note.
+
+    Each note is ``(bytes, its surfaces, whether it counts for panels beside it)``: one that cannot be sent or read there never stops the
+    result, and only the panels that it can concern are refused.
+    """
     from .job_process import dumps
     made = []
     for source in sources(case):
-        surfaces = getattr(source, "surfaces", None)
+        where = getattr(source, "surfaces", None), source.beside if isinstance(source, _Lost) else not isinstance(source, (_Plate, _Wet, _Forces))
         try:
-            made.append((dumps(source), surfaces))
+            made.append((dumps(source), *where))
         except Exception as error:          # as in note_wet_pressures: any record that ANYfem can solve with
-            made.append((dumps(_Lost(f"a pressure that cannot be evaluated again: {error}", surfaces)), surfaces))
-    return tuple(made)
+            made.append((dumps(_Lost(_why(error), *where)), *where))
+    return (_mark(case, made), tuple(made)) if made else ()
+
+
+def _mark(case, notes) -> str:
+    """Of these notes, in this order, and the case that they belong to."""
+    mark = sha256(repr((case.name, len(notes))).encode() + _sealed(case).encode())
+    for data, *where in notes:
+        mark.update(sha256(data).digest() + sha256(repr(where).encode()).digest())
+    return mark.hexdigest()
 
 
 def notes_arrived(case, notes) -> None:
-    """Put the notes back beside the case that came with them."""
+    """Put the notes back beside the case that came with them.  ``None``: there should have been an answer whether it has any."""
     from .job_process import loads
-    if not notes or case is None:
+    if case is None or notes == ():
+        return
+    mark, notes = notes or ("", ())
+    if mark != _mark(case, notes):
+        _noted(case)[:] = [_Lost(NOT_COMPLETE)]
         return
     made = []
-    for data, surfaces in notes:
+    for data, *where in notes:
         try:
             made.append(loads(data))
         except Exception as error:
-            made.append(_Lost(f"a pressure that cannot be evaluated again: {error}", surfaces))
+            made.append(_Lost(_why(error), *where))
     _noted(case)[:] = made
 
 
@@ -143,7 +165,7 @@ def note_wet_pressures(project, case, factor, target, envelope, resolve=None) ->
     try:
         made = _wet_notes(project, case, factor, envelope, resolve)
     except Exception as error:              # any record that ANYfem can solve with, also a class of its own
-        made = [_Lost(f"a pressure that cannot be evaluated again: {error}")]
+        made = [_Lost(_why(error))]
     if made:
         _noted(target).extend(made)
 
@@ -165,6 +187,24 @@ def _for_each_element(history) -> bool:
 def forces_on(mesh, case) -> set:
     """The elements under a pressure that the solver gets as forces on the nodes."""
     return {name for source in sources(case) if isinstance(source, _Forces) for name in _on_surfaces(mesh, source.surfaces)[0]}
+
+
+def lost_on(mesh, case) -> tuple[dict, dict]:
+    """``element -> reason`` where a pressure can be of which nothing is known, which concerns the panels on these elements with any mesh:
+    it can be forces on the nodes.  The second is of those that can be known for each element only: they also concern a panel beside
+    them where the change of the pressure comes from there."""
+    found, beside = {}, {}
+    for source in sources(case):
+        if isinstance(source, _Lost):
+            try:
+                names = (*mesh.quads, *mesh.tris) if source.surfaces is None else _on_surfaces(mesh, source.surfaces)[0]
+            except ValueError:              # it is not known where
+                names = (*mesh.quads, *mesh.tris)
+            for name in names:
+                found.setdefault(int(name), source.reason)
+                if source.beside:
+                    beside.setdefault(int(name), source.reason)
+    return found, beside
 
 
 def several_for_each_element(mesh, case, names) -> bool:
@@ -234,7 +274,7 @@ def _wet_notes(project, case, factor, envelope, resolve) -> list:
             by_face = None if load.mapping is None else {face: load.scale * value for face, value in load.mapping.items()}
             made.append(_Wet(surfaces, deepcopy(case.context()), deepcopy(load.field) if by_face is None else None, by_face, size))
         except Exception as error:          # as above, but known where it acts
-            made.append(_Lost(f"a pressure that cannot be evaluated again: {error}", surfaces))
+            made.append(_Lost(_why(error), surfaces, load.history is not None or (load.mapping is not None and load.mapping_key != "face")))
     return made
 
 
@@ -311,15 +351,15 @@ def pressure_over(mesh, case, corners: dict, middle: bool = False) -> dict:
                             try:
                                 parts.update(field(source, [name]))
                             except (LoadError, ValueError) as error:
-                                reasons[name] = f"a pressure that cannot be evaluated again: {error}"
+                                reasons[name] = _why(error)
                 for name, part in list(parts.items()):
                     if np.any(part):
                         try:
                             parts[name] = source.factor * fluid_sign(owner[name], *_element_centroid_normal(mesh, name)) * part
                         except (LoadError, ValueError) as error:
-                            reasons[name] = f"a pressure that cannot be evaluated again: {error}"
+                            reasons[name] = _why(error)
             except (LoadError, ValueError) as error:        # also code that is not trusted any more
-                return dict.fromkeys(names, f"a pressure that cannot be evaluated again: {error}")
+                return dict.fromkeys(names, _why(error))
         for name, part in parts.items():
             values[name] += part
             size[name] += float(np.abs(part).max())
