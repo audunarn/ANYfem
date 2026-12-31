@@ -16,8 +16,10 @@ GAP_LIMIT = 1.0e-3
 NEAR_END = 0.1
 #: Points with such beam ends that one message names; the other ends are counted.
 ENDS_NAMED = 10
-#: On other surfaces than those of ``_reach`` the nearest point is found by iteration: a smaller distance is none.
+#: On other surfaces than flat ones, cylinders and cones the nearest point is found by iteration: a smaller distance is none.
 _ITERATED = 1.0e-7
+#: Places looked at along a beam beside a plate that is not flat, before the lowest of them decides.
+_PLACES = 48
 #: Two lines go on straight where the cosine of their directions is below this (3 mrad, lines drawn to the millimetre).
 _STRAIGHT = -1.0 + 5.0e-6
 
@@ -230,43 +232,42 @@ def _touches(geometry: Any, edge: int, vertex: int, plate: _Plate, reach: float)
 
     from anygeometry import Straight
 
-    if plate.flat is not None and isinstance(geometry.edges[edge].curve, Straight):
+    if plate.flat is not None and plate.flat.exact and isinstance(geometry.edges[edge].curve, Straight):
         length = plate.flat.first_contact(*_along(geometry, edge, vertex, np.array([0.0, 1.0])))
         return length is not None and length <= reach
 
-    on_plate = plate.reach
-    # Another line or plate: close places by length, then the nearest point between them.
+    # Another line or plate. A distance changes by no more than the way along the line, which rules out most of it; where the
+    # plate changes sides the crossing is looked for. What is left after ``_PLACES`` runs close beside the plate: its lowest
+    # place decides.
     parameters = np.linspace(0.0, 1.0, 513)
     points = _along(geometry, edge, vertex, parameters)
     lengths = np.append(0.0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1)))
-    end = min(float(lengths[-1]), reach)
-    steps = np.unique(np.concatenate([np.linspace(0.0, end, 41), end * 1.5 ** -np.arange(24.0)]))
-    stations = np.interp(steps, lengths, parameters)
 
     def at(places):
-        return plate.distance(_along(geometry, edge, vertex, places))
+        distances, ways = plate.distance(_along(geometry, edge, vertex, np.interp(places, lengths, parameters)))
+        return [(float(place), float(distance), way) for place, distance, way in zip(places, distances, ways)]
 
-    distances, ways = at(stations)
-    if np.any(distances <= on_plate):
-        return True
-    around = np.concatenate([[np.inf], distances, [np.inf]])
-    for row in range(len(stations)):
-        before, after = around[row], around[row + 2]
-        other_side = row + 1 < len(stations) and float(ways[row] @ ways[row + 1]) < 0
-        dip = distances[row] <= min(before, after) and max(
-            value for value in (before, after) if value < np.inf) > distances[row] + on_plate
-        if not (other_side or dip):
-            continue
-        low, high = stations[max(row - 1, 0) if dip else row], stations[min(row + 1, len(stations) - 1)]
-        for _ in range(40):
-            places = np.linspace(low, high, 9)
-            found = at(places)[0]
-            if np.any(found <= on_plate):
-                return True
-            close = int(np.argmin(found))
-            low, high = places[max(close - 1, 0)], places[min(close + 1, 8)]
-            if (high - low) * lengths[-1] <= on_plate / 4:
-                break
-        if at(np.array([(low + high) / 2]))[0][0] <= 10 * on_plate:
+    left, right = seen = at([0.0, min(float(lengths[-1]), reach)])
+    open_parts = [(left, right)]
+    for step in range(_PLACES):
+        if left[1] <= plate.reach or right[1] <= plate.reach:
             return True
-    return False
+        open_parts = [(a, b) for a, b in open_parts if a[1] + b[1] - 2 * plate.reach <= b[0] - a[0]]
+        if not open_parts:
+            return False
+        left, right = min(open_parts, key=lambda part: (
+            float(part[0][2] @ part[1][2]) >= 0, part[0][1] + part[1][1] - part[1][0] + part[0][0]))
+        open_parts.remove((left, right))
+        across = float(left[2] @ right[2]) < 0 and step % 3 < 2
+        middle, = at([left[0] + (right[0] - left[0]) * left[1] / (left[1] + right[1]) if across
+                    else (left[0] + left[1] + right[0] - right[1]) / 2])
+        open_parts += [(left, middle), (middle, right)]
+        seen.append(middle)
+        left = right = middle
+    seen.sort(key=lambda item: item[0])
+    for _ in range(12):
+        lowest = min(range(len(seen)), key=lambda row: seen[row][1])
+        if seen[lowest][1] <= plate.reach:
+            return True
+        seen = at(np.linspace(seen[max(lowest - 1, 0)][0], seen[min(lowest + 1, len(seen) - 1)][0], 9))
+    return min(seen, key=lambda item: item[1])[1] <= 10 * plate.reach

@@ -9,6 +9,7 @@ import pytest
 
 from anygeometry import GeometryModel, OrientedEdge, Plane
 from anygeometry.nurbs import NurbsCurve
+from anygeometry.surfaces import Cylinder
 from anyfem import commands
 from anyfem.beam_end_gaps import ENDS_NAMED, beam_end_gaps, beam_end_warning, project_beam_end_gaps
 from anyfem.mesh_jobs import MeshSettings, MeshTaskManager
@@ -263,6 +264,41 @@ def test_round_sides_count_as_round():
     found = beam_end_gaps(model, posts)
     assert [item.edges for item in found] == [(post,) for post in posts[::3]]
     assert all(item.gap == pytest.approx(4e-4, abs=1e-9) for item in found)
+
+
+def test_spline_sides_count_as_they_are():
+    """A deck corner cut by a spline: 0.4 mm into the plate, 0.4 mm outside, and on the spline itself."""
+    model, bow = GeometryModel(), NurbsCurve(2, (0, 0, 0, 1, 1, 1), ((4, 3, 0), (4, 4, 0), (3, 4, 0)))
+    a, b, c, d, e = model.add_points([(0, 0, 0), (4, 0, 0), (4, 3, 0), (3, 4, 0), (0, 4, 0)])
+    model.add_face([model.add_line(a, b), model.add_line(b, c), model.add_curve(c, d, bow), model.add_line(d, e), model.add_line(e, a)])
+    posts = []
+    for t in np.linspace(.013, .987, 15):
+        place, way = np.array((4 - t * t, 3 + 2 * t - t * t)), np.array((1 - t, t)) / math.hypot(t, 1 - t)
+        for off in (4e-4, -4e-4, 0.0):
+            foot = place + off * way
+            posts.append(model.add_line(model.add_point(*foot, 0), model.add_point(*foot, 2)))
+    found = beam_end_gaps(model, posts)
+    assert [item.edges for item in found] == [(post,) for post in posts[::3]]
+    assert all(item.gap == pytest.approx(4e-4, abs=1e-9) for item in found)
+
+
+def test_braces_beside_a_shell_are_looked_at_in_few_places(monkeypatch):
+    """Two braces that start 0.4 mm off a cylinder and go away from it, one that goes back through it 60 mm further on."""
+    model = GeometryModel()
+
+    def place(turn, height, radius=5.0):
+        return model.add_point(radius * math.cos(turn), radius * math.sin(turn), height)
+
+    a, b, c, d = place(0, 0), place(1, 0), place(1, 3), place(0, 3)
+    face = model.add_face([model.add_arc(a, place(.5, 0), b), model.add_line(b, c), model.add_arc(c, place(.5, 3), d), model.add_line(d, a)],
+                          surface=Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 5.0, 3.0, 0.0, 1.0))
+    posts = [model.add_line(place(turn, 1.5, 5 + 4e-4), place(turn + .2, 2.5, 8)) for turn in (.3, .6)]
+    posts.append(model.add_line(place(.5, 1, 5 + 4e-4), place(.5, 1.6, 5 - 36e-4)))
+    asked, measure = [], GeometryModel.project_to_face_many
+    monkeypatch.setattr(GeometryModel, "project_to_face_many", lambda self, face, points: asked.append(len(points)) or measure(self, face, points))
+    found = beam_end_gaps(model, posts)
+    assert [(item.edges, item.face) for item in found] == [((posts[0],), face), ((posts[1],), face)]
+    assert all(item.gap == pytest.approx(4e-4, abs=1e-9) for item in found) and sum(asked) < 20 * len(posts)
 
 
 def test_a_triangle_drawn_from_its_lines_is_measured():
