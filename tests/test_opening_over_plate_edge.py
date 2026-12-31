@@ -884,3 +884,20 @@ def test_a_finer_zone_round_a_whole_plate_that_gets_a_notch_is_refused_with_a_re
     stack.run(commands.EditFeature(source.feature_id, parameters=SHAPES["across"][0].to_parameters() | PLANE))
     project.refinements[0] = Refinement(size=.25, ref=project.refinements[0].ref, name="finer")
     assert len(project.generate_mesh(.5).shells) > 500
+
+
+@pytest.mark.parametrize("undo", [False, True])
+def test_the_only_opening_is_deleted_and_one_over_the_edge_is_drawn(undo):
+    project, face, stack = plate_project()
+    root = EntityRef("face", face)
+    source, opening = cut(stack, face, rectangle(3, 2, 5, 4)[0])
+    stack.run(commands.DeleteFeature(opening.feature_id))
+    stack.run(commands.DeleteFeature(source.feature_id))
+    if undo:
+        for step in (stack.undo, stack.undo, stack.redo, stack.redo):
+            step()
+    definition, shape = CASES["rectangle-edge"][0]
+    cut(stack, now(project, root)[0].id, definition)
+    mesh = project.generate_mesh(.5)
+    assert sum(part.area for part in elements(mesh)) == pytest.approx(PLATE.difference(shape).area)
+    assert set(project.face_sections.values()) == {"Plate"}
