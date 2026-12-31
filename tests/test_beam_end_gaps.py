@@ -101,10 +101,14 @@ def test_a_plate_that_cannot_be_measured_is_named(monkeypatch):
     def refuse(self, face, points):
         raise GeometryError("no")
 
-    model, edges, (face,) = deck(((3, 5, 5e-4), (3, 5, 4)))
+    model, edges, (deck_face,) = deck(((3, 5, 5e-4), (3, 5, 4)), ((9, 20, 1), (9, 30, 1)))
+    a, b, c, d, low, high = model.add_points([(8, 20, 0), (10, 20, 0), (10, 21, 0), (8, 21, 0), (9, 20, 1), (9, 21, 1)])
+    face = model.add_face([model.add_arc(a, low, b), model.add_line(b, c), model.add_arc(c, high, d), model.add_line(d, a)])
     monkeypatch.setattr(GeometryModel, "project_to_face_many", refuse)
-    (item,) = beam_end_gaps(model, edges)
-    assert item.gap is None and f"distance not known from face {face}" in item.text
+    flat, item = beam_end_gaps(model, edges)
+    assert flat.face == deck_face and item.gap is None and f"distance not known from face {face}" in item.text
+    text = beam_end_warning([flat, item])
+    assert text.startswith("1 beam end(s) stop less than 1 mm") and ". 1 beam end(s) are near a plate whose distance" in text
 
 
 def test_two_beams_that_meet_at_an_angle_both_end_there():
@@ -211,7 +215,7 @@ def test_a_spline_that_is_on_the_plate_near_its_end_is_joined_there(points):
 
 
 @pytest.mark.parametrize("clip, opening", [(0, False), (.02, False), (0, True)])
-def test_long_strips_at_an_angle_are_measured_only_near_the_beams(monkeypatch, clip, opening):
+def test_flush_posts_on_long_strips_at_an_angle(monkeypatch, clip, opening):
     model, posts, c = GeometryModel(), [], math.sqrt(.5)
     for k in range(40):
         ring = [(c * (x - y), c * (x + y), 0) for x, y in (
@@ -227,7 +231,7 @@ def test_long_strips_at_an_angle_are_measured_only_near_the_beams(monkeypatch, c
             posts.append(model.add_line(model.add_point(*foot, 0), model.add_point(*foot, 2)))
     asked, measure = [], GeometryModel.project_to_face_many
     monkeypatch.setattr(GeometryModel, "project_to_face_many", lambda self, face, points: asked.append(len(points)) or measure(self, face, points))
-    assert beam_end_gaps(model, posts) == () and sum(asked) <= 2 * len(posts)
+    assert beam_end_gaps(model, posts) == () and not asked                         # flat plates are measured by their outline
 
 
 def test_every_beam_end_of_a_joint_is_counted():
@@ -243,6 +247,38 @@ def test_the_warning_near_a_rounded_corner():
                    surface=Plane((0, 0, 0), (4, 0, 0), (0, 4, 0)))
     posts = [model.add_line(model.add_point(x, y, 4e-4), model.add_point(x, y, 2)) for x, y in ((3.7, 3.7), (3.75, 3.75), (1, 1))]
     assert [item.edges for item in beam_end_gaps(model, posts)] == [(posts[0],), (posts[2],)]
+
+
+def test_round_sides_count_as_round():
+    """At a hatch of 800 mm and at a rounded corner: 0.4 mm into the opening, 0.4 mm into the plate, on the arc itself."""
+    model, _edges, faces = deck()
+    left, right, up, down = model.add_points([(4.6, 5, 0), (5.4, 5, 0), (5, 5.4, 0), (5, 4.6, 0)])
+    circle = tuple(OrientedEdge(model.add_arc(a, via, b), True) for a, b, via in ((left, right, up), (right, left, down)))
+    model._put_entity("face", replace(model.faces[faces[0]], holes=(circle,)))
+    posts = []
+    for turn in np.linspace(.01, 6.2, 23):
+        for radius in (.4 - 4e-4, .4 + 4e-4, .4):
+            foot = 5 + radius * math.cos(turn), 5 + radius * math.sin(turn)
+            posts.append(model.add_line(model.add_point(*foot, 0), model.add_point(*foot, 2)))
+    found = beam_end_gaps(model, posts)
+    assert [item.edges for item in found] == [(post,) for post in posts[::3]]
+    assert all(item.gap == pytest.approx(4e-4, abs=1e-9) for item in found)
+
+
+def test_a_triangle_drawn_from_its_lines_is_measured():
+    model = GeometryModel()
+    model.add_face(model.add_polyline(model.add_points([(0, 0, 0), (4, 0, 0), (1, 2, 0)]), close=True))
+    posts = [model.add_line(model.add_point(x, y, z), model.add_point(x, y, 2)) for x, y, z in ((1.25, .5, 0), (3, 1.8, 0), (1.25, .5, 4e-4))]
+    (item,) = beam_end_gaps(model, posts)
+    assert item.edges == (posts[2],) and item.gap == pytest.approx(4e-4)
+
+
+def test_the_message_names_ten_points_also_where_one_has_two_entries():
+    wall = [(1 - 6e-4, 0, -1), (1 - 6e-4, 10, -1), (1 - 6e-4, 10, 2), (1 - 6e-4, 0, 2)]
+    posts = [((2 + k / 2, 2, 4e-4), (2 + k / 2, 2, 3)) for k in range(ENDS_NAMED)]
+    model, edges, _faces = deck(((1, 5, 4e-4), (0, 5, 1)), ((1, 5, 4e-4), (3, 5, -1)), *posts, extra=[wall])
+    text = beam_end_warning(beam_end_gaps(model, edges))
+    assert text.startswith(f"{ENDS_NAMED + 2} beam end(s) ") and text.count("end at point") == ENDS_NAMED + 1 and text.endswith("; and 1 more")
 
 
 def test_the_message_names_a_few_and_counts_the_others():
@@ -320,8 +356,10 @@ def test_the_warning_is_in_the_mesh_record_the_message_and_the_panel(route):
                 task.refresh()
                 assert (warning or "No active mesh") in task.summary.text()
                 assert "\n".join(record.summary.get("beam_end_gaps", ())) in app.mesh_diagnostic_report()
-                del app.project.mesh_records["later"]
-                app._inspection_mesh = None
+                app._inspection_mesh, app.mesh = None, mesh                             # the active one again, after the cancelled job
+                task.refresh()
+                assert "\n".join(record.summary.get("beam_end_gaps", ())) in app.mesh_diagnostic_report()
+                app.mesh = None
                 task.refresh()
                 assert task.summary.toolTip() == ""
         finally:
