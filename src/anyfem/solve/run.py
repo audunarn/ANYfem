@@ -359,7 +359,8 @@ def solve_linear_static_many(
         solver_cases.append(solver_case)
         case_names.append(case.name)
     context.verify_unchanged()
-    _tell_lost_loads(progress, lost.warning())
+    for text in lost.news():
+        _tell_lost_loads(progress, text)
 
     if constraint_mode == "nullspace" or inertia_relief:
         _preflight_static_cases(built, solver_cases, "batch_linear_static", inertia_relief=inertia_relief)

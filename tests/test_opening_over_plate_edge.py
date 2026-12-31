@@ -761,12 +761,20 @@ def test_the_message_for_copies_of_a_load_and_for_streams_beside_each_other():
                                          Request("c", {"base": 1., "reversed": 1.})])
         np.testing.assert_allclose(block.displacements[:, 1], 2*block.displacements[:, 0], atol=1e-15)
         assert not np.any(block.displacements[:, 2:])
-        assert "400 N of 1600 N" in block.load_warnings[1] and block.load_warnings[2:] == (None, None)
+        # each load is told as it is defined; it is no sum of forces
+        assert [text.count("200 N of 800 N") for text in block.load_warnings] == [1, 2, 2, 2]
+        block, = evaluator.iter_batches([Request("a", {"base": 1., "reversed": 0.}), Request("b", {"base": 1., "pressure": 2.})])
+        assert all("in load case default lies" in text and text.count("200 N") == 1 for text in block.load_warnings)
         said = []                                                   # canonical loads with one name and other sizes
         list(evaluator.iter_batches([Request("a", {}, canonical_request=base),
                                      Request("b", {}, canonical_request=copied(base.name, force_per_length=(0., 0., -200.)))],
                                     progress=lambda text, *_rest: said.append(str(text))))
         assert ["200 N of 800 N" in told(said)[0], "400 N of 1600 N" in told(said)[1], len(told(said))] == [True, True, 2]
+        said = []                                                   # one run through time
+        list(evaluator.iter_batches([Request("a", {}, time=0., canonical_request=base),
+                                     Request("b", {}, time=1., canonical_request=copied(base.name, force_per_length=(0., 0., -200.)))],
+                                    progress=lambda text, *_rest: said.append(str(text))))
+        assert len(told(said)) == 1 and "200 N of 800 N" in told(said)[0]
         logs = [], []                                               # two streams, one step of each at a time
         first, second = (evaluator.iter_batches([Request("0", {"pressure": 1.}, time=0.), Request("1", {"base": size}, time=1.)],
                                                 batch_size=1, progress=lambda text, *_rest, log=log: log.append(str(text)))
@@ -779,6 +787,32 @@ def test_the_message_for_copies_of_a_load_and_for_streams_beside_each_other():
         blocks = list(evaluator.iter_batches(many, progress=lambda text, *_rest: said.append(str(text))))
         assert len(told(said)) == MOST_MESSAGES+1 and "more load cases" in told(said)[-1]
         assert all(text for block in blocks for text in block.load_warnings)
+
+
+def test_the_progress_log_of_many_load_cases():
+    """Two loads that say the same are both told, of a series the first step, and of many load cases twenty."""
+    from dataclasses import replace
+    from anyfem.opening_loads import MOST_MESSAGES
+    from anyfem.solve.run import solve_linear_static_many
+    project, mesh = notched.__wrapped__()
+    base = project.load_cases["default"]
+    line, = base.line_loads
+    two = replace(base, name="two", line_loads=[line, replace(line, id="other")])
+    solution, said = solved(solve_linear_static_many, project, mesh, load_cases=[two])
+    assert len(said) == 2 and solution.shapes[0].info["load_warning"].count("200 N of 800 N") == 2
+    series = project.load_cases["Pulse"]
+    old, = series.line_loads
+    series.line_loads.clear()
+    series.add_line_load(old.ref, old.force_per_length, region=old.region, envelope={"expression": "1+t"})
+    steps = [case.name for case in project.series_children("Pulse")]
+    solution, said = solved(solve_linear_static_many, project, mesh, load_cases=steps)
+    assert len(said) == 1 and "200 N of 800 N" in said[0]
+    assert "400 N of 1600 N" in solution.shapes[1].info["load_warning"]
+    many = [replace(base, name=f"case {i}", line_loads=[replace(line, id=f"load {i}")]) for i in range(MOST_MESSAGES+5)]
+    log = []
+    solution = solve_linear_static_many(project, mesh=mesh, load_cases=many, progress=lambda text, *_rest: log.append(str(text)))
+    assert sum("is not applied" in text for text in log) == MOST_MESSAGES and sum("more load cases" in text for text in log) == 1
+    assert all("200 N of 800 N" in shape.info["load_warning"] for shape in solution.shapes)
 
 
 @pytest.mark.parametrize("name", ["solve_linear_static", "solve_nonlinear_static", "solve_arc_length", "solve_buckling",

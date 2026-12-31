@@ -87,15 +87,15 @@ class LostWhenBuilt:
     """What the line loads of one load case or combination lose, with the factors that it is built with.
 
     It is kept apart from the solver's load case, which some solver routes accept only as it is defined.  A load that several
-    load cases of a combination share, as the steps of a series do, counts once, with the sum of what they put on the edge.
-    That is the same load when it has the same identity and acts on the same edges; the forces are added in global directions.
+    load cases of a combination share, as the steps of a series do, counts once, with the sum of its factors.  Every other load
+    is told by itself, also where one takes away what another puts on: this is no sum of forces.
     """
 
     def __init__(self, project: Any, known: dict[Any, LostLineLoad | None] | None = None):
         self._project = project
         self._known = {} if known is None else known
-        #: by the load and its edges: the lost part, and the force per length, its global directions, factor and case of each use
-        self._found: dict[Any, tuple[LostLineLoad, list[tuple[float, np.ndarray, float, str]]]] = {}
+        #: by the load as it is defined: the lost part, and the factor and load case of each use
+        self._found: dict[Any, tuple[LostLineLoad, list[tuple[float, str]]]] = {}
 
     def note(self, case: str, load: Any, factor: float) -> None:
         if "openings" not in self._known:
@@ -106,35 +106,25 @@ class LostWhenBuilt:
         if place not in self._known:
             from .load_assignment import attribute_targets
 
-            geometry = self._project.geometry
-            lost = lost_part(self._project, case, load, attribute_targets(self._project, load))
-            self._known[place] = lost and (lost, [geometry.sample_edge(edge, [.5])[0] for edge in lost.edges])
+            self._known[place] = lost_part(self._project, case, load, attribute_targets(self._project, load))
         if self._known[place] is None:
             return
-        lost, middles = self._known[place]
-        system = self._project.coordinate_systems[str(load.coordinate_system_id)]
-        directions = np.array([system.to_global(load.force_per_length, middle) for middle in middles])
-        key = load.id, frozenset(lost.edges), round(lost.whole, 9)
-        _found, uses = self._found.setdefault(key, (replace(lost, load_id=load.id), []))
-        uses.append((float(np.linalg.norm(load.force_per_length)), directions, float(factor), case))
+        force = tuple(map(float, load.force_per_length))
+        found = replace(self._known[place], load_id=load.id, per_length=float(np.linalg.norm(force)))
+        self._found.setdefault((load.id, place, str(load.coordinate_system_id), force), (found, []))[1].append((float(factor), case))
 
     def take(self, other: LostWhenBuilt, factor: float) -> None:
         """Add what ``other`` loses, times ``factor``."""
+        if factor == 0.:
+            return
         for key, (found, uses) in other._found.items():
-            self._found.setdefault(key, (found, []))[1].extend((size, directions, factor*each, case) for size, directions, each, case in uses)
+            self._found.setdefault(key, (found, []))[1].extend((factor*each, case) for each, case in uses)
 
     def items(self) -> tuple[LostLineLoad, ...]:
         made = []
         for found, uses in self._found.values():
-            sizes, directions, factors, cases = zip(*uses)
-            size, factor = sizes[0], sum(factors)
-            if not all(np.array_equal(each, directions[0]) for each in directions):
-                # copies of the load with another size or direction: together
-                net = sum(each*times for each, times in zip(directions, factors))
-                size, factor = float(np.linalg.norm(net, axis=1).mean()), 1.
-                if size <= 1e-12*sum(each*abs(times) for each, times in zip(sizes, factors)):
-                    continue
-            made.append(replace(found, case=_names(cases), several=len(set(cases)) > 1, factor=factor, per_length=size))
+            factors, cases = zip(*uses)
+            made.append(replace(found, case=_names(cases), several=len(set(cases)) > 1, factor=sum(factors)))
         return tuple(lost for lost in made if lost.force)
 
     def warning(self) -> str | None:
@@ -179,7 +169,7 @@ class LostInCases:
         for lost in made.items():
             if lost.load_id not in self._largest or lost.force > self._largest[lost.load_id].force:
                 self._largest[lost.load_id] = lost
-            told = str(lost) if series is None else (lost.load_id, series)
+            told = lost.load_id, str(lost) if series is None else series
             if told in self._told or len(self._told) > MOST_MESSAGES:
                 continue
             self._told.add(told)
