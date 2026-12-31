@@ -10,7 +10,7 @@
   also at a bend, a beam that is on the plate within 0.1 m of its end (it is connected there), and an end that a connection made by hand names. For
   each beam only the nearest such plate is named. An end beside a curved plate that ANYgeometry cannot measure is named as such.
   A curved beam with a dip onto the plate in a very short knot span can be listed although it is on the plate. A beam that runs less than 1 mm beside an opening
-  of a curved plate takes about 0.2 s per end to check.
+  of a curved plate, or beside one that is no cylinder or cone, takes up to 0.2 s per end to check.
   The check needs the ANYgeometry version that has `anygeometry.flat_plates`. That version also connects a beam that lies in the plane of a flat plate and ends
   exactly on its side or corner; before, such a beam was not connected and no message said so. Models with such beams get a common node there, and other results.
 - The pinned ANYgeometry is ee08f4c8. **Faster, same results:** after a small change of a model with curved plates cut from one cylinder, cone or
