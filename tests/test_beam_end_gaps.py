@@ -319,6 +319,37 @@ def test_stiffeners_beside_a_shell_are_looked_at_once(monkeypatch):
     assert len(beam_end_gaps(model, lines)) == 12 and sum(asked) == 12
 
 
+def test_ring_stiffeners_above_the_rim_of_a_shell_are_looked_at_once(monkeypatch):
+    """Six curved lines on the cylinder of a turned panel, 0.4 mm above its rim; and one that comes down onto it."""
+    turned, model = np.linalg.qr(np.random.default_rng(2).normal(size=(3, 3)))[0], GeometryModel()
+    turned = turned * np.sign(np.linalg.det(turned))
+
+    def place(turn, height, radius=5.0):
+        return model.add_point(*(turned @ (radius * math.cos(turn), radius * math.sin(turn), height)))
+
+    a, b, c, d = place(0, 0), place(1, 0), place(1, 3), place(0, 3)
+    face = model.add_face([model.add_arc(a, place(.5, 0), b), model.add_line(b, c), model.add_arc(c, place(.5, 3), d), model.add_line(d, a)],
+                          surface=Cylinder((0, 0, 0), turned[:, 2], turned[:, 0], 5.0, 3.0, 0.0, 1.0))
+    rings = [model.add_arc(place(turn, 3 + 4e-4), place(turn + .05, 3 + 4e-4), place(turn + .1, 3 + 4e-4)) for turn in np.linspace(.05, .85, 6)]
+    asked, measure = [], GeometryModel.project_to_face_many
+    monkeypatch.setattr(GeometryModel, "project_to_face_many", lambda self, face, points: asked.append(len(points)) or measure(self, face, points))
+    found = beam_end_gaps(model, rings)
+    assert len(found) == 12 and sum(asked) == 12 and all(item.gap == pytest.approx(4e-4, abs=1e-9) and item.face == face for item in found)
+    down = model.add_line(place(.5, 3 + 4e-4), place(.5, 2.9))
+    assert beam_end_gaps(model, [down]) == ()
+
+
+def test_the_mesh_session_keeps_the_warning_in_its_record():
+    made, edge = project(4e-4)
+    session = made.mesh_session()
+    try:
+        session.generate_mesh(MeshSettings(target_size=.5))
+        summary = made.mesh_records[session.mesh_record_id].summary
+    finally:
+        session.close()
+    assert f"edge {edge}" in summary["beam_end_warning"] and len(summary["beam_end_gaps"]) == 1
+
+
 def test_a_failed_check_keeps_the_mesh_and_says_so(monkeypatch):
     """Such as with an ANYgeometry without the module that measures; what stops the job still stops it."""
     made, _edge = project(4e-4)

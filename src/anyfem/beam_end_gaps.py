@@ -18,7 +18,8 @@ NEAR_END = 0.1
 ENDS_NAMED = 10
 #: On other surfaces than flat ones, cylinders and cones the nearest point is found by iteration: a smaller distance is none.
 _ITERATED = 1.0e-7
-#: Places looked at along a beam beside a plate that is not flat, before the lowest of them decides.
+#: Places looked at along a beam beside a plate that is not flat, before the lowest of them decides. A curved beam with a
+#: dip onto the plate between two places (a very short knot span) can be listed although it is on the plate.
 _PLACES = 48
 #: Two lines go on straight where the cosine of their directions is below this (3 mrad, lines drawn to the millimetre).
 _STRAIGHT = -1.0 + 5.0e-6
@@ -275,11 +276,12 @@ def _touches(geometry: Any, edge: int, vertex: int, plate: _Plate, reach: float)
     parameters = np.linspace(0.0, 1.0, 513)
     points = _along(geometry, edge, vertex, parameters)
     lengths = np.append(0.0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1)))
-    # A cylinder or cone, or a plane, is quickly measured by itself, and a plate on it is nowhere nearer.
+    # A cylinder or cone, or a plane, is quickly measured by itself, and a plate on it is nowhere nearer; nor is it higher
+    # or lower than its outline, as for a ring stiffener above the rim.
     from anygeometry.flat_plates import support_distance
 
     steps = np.linspace(0.0, min(float(lengths[-1]), reach), 1025)
-    support = support_distance(geometry.faces[plate.face].surface, _along(geometry, edge, vertex, np.interp(steps, lengths, parameters)))
+    support = support_distance(geometry, plate.face, _along(geometry, edge, vertex, np.interp(steps, lengths, parameters)))
     if support is not None and support.min() > steps[1] / 2 + _ITERATED:
         return False
 
