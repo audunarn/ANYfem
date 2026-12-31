@@ -238,6 +238,22 @@ def test_flush_posts_on_long_strips_at_an_angle(monkeypatch, clip, opening):
     assert beam_end_gaps(model, posts) == () and not asked                         # flat plates are measured by their outline
 
 
+def test_an_oval_opening_far_away_costs_nothing(monkeypatch):
+    """Stiffeners above the deck, and beams beside its straight side: its opening is not measured for all of their length."""
+    from anygeometry.exact_curves import EllipticArc
+    from anygeometry.flat_plates import FlatPlate
+    model = GeometryModel()
+    face = model.add_plate(model.add_points([(0, 0, 0), (6, 0, 0), (6, 8, 0), (0, 8, 0)]))
+    ring = model.add_points([(3 + .6 * math.cos(k * math.pi / 2), 4 + .35 * math.sin(k * math.pi / 2), 0) for k in range(4)])
+    model._put_entity("face", replace(model.faces[face], holes=(tuple(OrientedEdge(model.add_curve(ring[k], ring[(k + 1) % 4], EllipticArc(
+        (3.0, 4.0, 0.0), (.6, 0.0, 0.0), (0.0, .35, 0.0), k * math.pi / 2, math.pi / 2)), True) for k in range(4)),)))
+    lines = [model.add_line(*model.add_points([(x, y, 4e-4), (x, y + 2, 4e-4)])) for x in (.3, .9, 5.1) for y in (.2, 5.5)]
+    lines += [model.add_line(*model.add_points([(x, -4e-4, 0), (x + .5, -4e-4, 0)])) for x in (1, 2, 3)]
+    measured, real = [], FlatPlate.nearest
+    monkeypatch.setattr(FlatPlate, "nearest", lambda self, points: measured.append(len(points)) or real(self, points))
+    assert len(beam_end_gaps(model, lines)) == 18 and sum(measured) < 300
+
+
 def test_every_beam_end_of_a_joint_is_counted():
     model, edges, _faces = deck(((5, 5, 4e-4), (3, 5, 2)), ((5, 5, 4e-4), (7, 5, 2)))
     assert beam_end_warning(beam_end_gaps(model, edges)).startswith("2 beam end(s) ")
