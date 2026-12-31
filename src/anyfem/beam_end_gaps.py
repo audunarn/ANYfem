@@ -46,9 +46,9 @@ class BeamEndGap:
 def project_beam_end_gaps(project: Any, *, check: Callable[[], None] | None = None) -> tuple[BeamEndGap, ...]:
     """:func:`beam_end_gaps` of a project, without the points that a connection made by hand names, or a line of it."""
 
-    geometry, tied = project.geometry, set()
-    if not project.beam_edges:
+    if not getattr(project, "beam_edges", None):
         return ()
+    geometry, tied = project.geometry, set()
     for connection in project.connections:
         try:
             targets = project.connection_targets(connection)
