@@ -737,6 +737,50 @@ def test_the_message_for_load_patterns_is_about_the_load_that_is_solved(notched)
         assert [f"{200*(t+1)} N of" in text for block in blocks for t, text in enumerate(block.load_warnings)] == [True]*3
 
 
+def test_the_message_for_copies_of_a_load_and_for_streams_beside_each_other():
+    from dataclasses import replace
+    from anyfem.load_assignment import attribute_targets
+    from anyfem.model.coordinates import CoordinateSystem
+    from anyfem.opening_loads import MOST_MESSAGES
+    from anyfem.solve.prepared_static_response import PatternLoadRequest as Request, prepare_linear_static_response_evaluator
+    project, mesh = notched.__wrapped__()
+    base = project.load_cases["default"]
+    line, = base.line_loads
+    frame = project.add_coordinate_system(CoordinateSystem("Reversed", axis=(0., 0., -1.)))
+
+    def copied(name, **changes):
+        return replace(base, name=name, line_loads=[replace(line, **changes)])
+    part = next(ref for ref in attribute_targets(project, line) if ref != line.ref)
+    patterns = {"base": base, "reversed": copied("reversed", coordinate_system_id=frame.id), "same place": copied("same place", ref=part),
+                "pressure": "pressure"}
+
+    def told(said):
+        return [text for text in said if "is not applied" in text or "more load cases" in text]
+    with prepare_linear_static_response_evaluator(project, mesh=mesh, patterns=patterns) as evaluator:
+        block, = evaluator.iter_batches(["default", Request("a", {"base": 1., "reversed": -1.}), Request("b", {"base": 1., "same place": -1.}),
+                                         Request("c", {"base": 1., "reversed": 1.})])
+        np.testing.assert_allclose(block.displacements[:, 1], 2*block.displacements[:, 0], atol=1e-15)
+        assert not np.any(block.displacements[:, 2:])
+        assert "400 N of 1600 N" in block.load_warnings[1] and block.load_warnings[2:] == (None, None)
+        said = []                                                   # canonical loads with one name and other sizes
+        list(evaluator.iter_batches([Request("a", {}, canonical_request=base),
+                                     Request("b", {}, canonical_request=copied(base.name, force_per_length=(0., 0., -200.)))],
+                                    progress=lambda text, *_rest: said.append(str(text))))
+        assert ["200 N of 800 N" in told(said)[0], "400 N of 1600 N" in told(said)[1], len(told(said))] == [True, True, 2]
+        logs = [], []                                               # two streams, one step of each at a time
+        first, second = (evaluator.iter_batches([Request("0", {"pressure": 1.}, time=0.), Request("1", {"base": size}, time=1.)],
+                                                batch_size=1, progress=lambda text, *_rest, log=log: log.append(str(text)))
+                         for log, size in zip(logs, (2., 3.)))
+        for _step in range(2):
+            next(first), next(second)
+        assert ["400 N" in told(logs[0])[0], "600 N" in told(logs[1])[0], len(told(logs[0])), len(told(logs[1]))] == [True, True, 1, 1]
+        said = []                                                   # a long stream does not fill the log
+        many = [Request(str(i), {"base": 1.+i}) for i in range(MOST_MESSAGES+10)]
+        blocks = list(evaluator.iter_batches(many, progress=lambda text, *_rest: said.append(str(text))))
+        assert len(told(said)) == MOST_MESSAGES+1 and "more load cases" in told(said)[-1]
+        assert all(text for block in blocks for text in block.load_warnings)
+
+
 @pytest.mark.parametrize("name", ["solve_linear_static", "solve_nonlinear_static", "solve_arc_length", "solve_buckling",
                                   "solve_capacity", "solve_transient"])
 def test_every_analysis_saves_and_reports_the_message(name):

@@ -280,8 +280,7 @@ class PreparedStaticResponseEvaluator(PreparedStaticEvaluator):
             # the solver refuses other names and factors
             if type(name) in (str, type(None)) and name in losses and isinstance(factor, (int, float, np.number)):
                 one_case.take(losses[name], float(factor))
-        # each request has its own factors, and is told; of a run through time the first one that loses something
-        lost.add(one_case, object() if request.time is None else "patterns in time")
+        lost.add(one_case, None if request.time is None else ("patterns", "in time"))
 
     def _resolve_prepared_request(self, request):
         from anyfesolver import PatternCase, StaticCase

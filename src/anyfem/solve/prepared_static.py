@@ -599,7 +599,7 @@ class PreparedStaticEvaluator:
         def records():
             source = None
             index = 0
-            context.lost = context.lost.again()
+            lost = context.lost.again()                             # of this stream; there can be another one beside it
             try:
                 source = iter(requested)
                 while True:
@@ -611,7 +611,7 @@ class PreparedStaticEvaluator:
                     except StopIteration:
                         return
                     context.clear_case_caches()
-                    context.lost.latest = None
+                    context.lost, lost.latest = lost, None
                     try:
                         record = evaluator._resolve_prepared_request(request)
                     except BaseException:
@@ -621,8 +621,8 @@ class PreparedStaticEvaluator:
                         context.clear_case_caches()
                     native = getattr(record, "load_case", None)
                     labels[index] = record.case_id if native is None else native.name
-                    warnings[index] = None if context.lost.latest is None else context.lost.latest.warning()
-                    for text in context.lost.news():
+                    warnings[index] = None if lost.latest is None else lost.latest.warning()
+                    for text in lost.news():
                         _report(progress, "warning: " + text)
                     evaluator._prepared_cases += 1
                     index += 1
