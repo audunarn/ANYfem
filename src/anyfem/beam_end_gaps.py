@@ -127,6 +127,9 @@ def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GA
         near = np.flatnonzero(~on_plate & np.all((box[:3] - limit <= positions) & (positions <= box[3:] + limit), axis=1))
         if len(near):
             plates[face] = plate = _Plate(geometry, face)
+            tight = None if plate.curved is None else plate.curved.box()
+            if tight is not None:                               # the box above is that of the whole surface it is cut from
+                near = near[np.all((tight[0] - limit <= positions[near]) & (positions[near] <= tight[1] + limit), axis=1)]
             distances = plate.distance(positions[near])[0]
             on_plate[near[distances <= plate.reach]] = True
             for row, gap in zip(near, distances):

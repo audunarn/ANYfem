@@ -359,6 +359,34 @@ def test_ring_stiffeners_above_the_rim_of_a_shell_are_looked_at_once(monkeypatch
     assert beam_end_gaps(model, [down]) == ()
 
 
+def test_panels_cut_from_one_hull_are_measured_for_their_own_beams_only(monkeypatch):
+    """Every panel keeps the surface of the whole hull, whose box has the ends of all beams."""
+    from anygeometry.exact_curves import EllipticArc
+    from anyfem import beam_end_gaps as module
+
+    model, beams = GeometryModel(), []
+    hull = ExtrudedSurface(EllipseDirectrix((0, 0, 0), (8, 0, 0), (0, 5, 0), 0.0, 2 * math.pi), (0, 0, 8))
+    turn = 2 * math.pi / 12
+
+    def place(t, z, off=0.0):
+        way = np.array((5 * math.cos(t), 8 * math.sin(t))) / math.hypot(5 * math.cos(t), 8 * math.sin(t))
+        return model.add_point(8 * math.cos(t) + off * way[0], 5 * math.sin(t) + off * way[1], z)
+
+    points = {(i, j): place(i * turn, 4 * j) for i in range(8) for j in range(3)}
+    rims = {(i, j): model.add_curve(points[i, j], points[i + 1, j], EllipticArc(
+        (0.0, 0.0, 4.0 * j), (8.0, 0.0, 0.0), (0.0, 5.0, 0.0), i * turn, turn)) for i in range(7) for j in range(3)}
+    sides = {(i, j): model.add_line(points[i, j], points[i, j + 1]) for i in range(8) for j in range(2)}
+    for i in range(7):
+        for j in range(2):
+            model.add_face([rims[i, j], sides[i + 1, j], rims[i, j + 1], sides[i, j]], surface=hull)
+            beams.append(model.add_line(place((i + .5) * turn, 4 * j + .2, 4e-4), place((i + .5) * turn, 4 * j + 3.8, 4e-4)))
+    asked, real = [], module._Plate.distance
+    monkeypatch.setattr(module._Plate, "distance", lambda self, positions: asked.append(len(positions)) or real(self, positions))
+    found = beam_end_gaps(model, beams)
+    assert len(found) == 28 and all(item.gap == pytest.approx(4e-4, abs=1e-8) for item in found)
+    assert sum(asked) <= 2 * len(found)                                             # 14 panels x 28 ends without it
+
+
 def test_a_beam_beside_the_rim_of_a_slanted_extruded_wall():
     """Its end is 0.64 mm from the rim; the projection onto the wall says 1.3 mm."""
     model = GeometryModel()
