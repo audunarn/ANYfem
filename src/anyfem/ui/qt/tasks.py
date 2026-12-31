@@ -552,6 +552,9 @@ class MeshTask(QWidget):
             self.update_mesh.setToolTip("Preview the affected region and update the current mesh. "
                                         "Review any mesh references that need new targets before publication.")
         mesh=self.app.mesh
+        if getattr(self,"_beam_ends_shown",False):
+            self.summary.setToolTip("")
+            self._beam_ends_shown=False
         if mesh is None:
             self.summary.setText("No active mesh")
         else:
@@ -576,6 +579,8 @@ class MeshTask(QWidget):
                 summary+=f" · Warning: {warnings} triangles below {rule['minimum_angle']:g}° (uncertified)"
             if record is not None and record.summary.get("beam_end_warning"):
                 summary+=f" · Warning: {record.summary['beam_end_warning']}"
+                self.summary.setToolTip("\n".join(record.summary.get("beam_end_gaps",())))
+                self._beam_ends_shown=True
             self.summary.setText(summary)
 
 

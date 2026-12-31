@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from anygeometry import GeometryModel, Plane
+from anygeometry.nurbs import NurbsCurve
 from anyfem import commands
 from anyfem.beam_end_gaps import ENDS_NAMED, beam_end_gaps, beam_end_warning, project_beam_end_gaps
 from anyfem.mesh_jobs import MeshSettings, MeshTaskManager
@@ -96,13 +97,31 @@ def test_a_joint_inside_a_straight_beam_is_not_an_end():
 def test_a_plate_that_cannot_be_measured_is_named(monkeypatch):
     from anygeometry import GeometryError
 
-    def refuse(self, face, point):
+    def refuse(self, face, points):
         raise GeometryError("no")
 
     model, edges, (face,) = deck(((3, 5, 5e-4), (3, 5, 4)))
-    monkeypatch.setattr(GeometryModel, "project_to_face", refuse)
+    monkeypatch.setattr(GeometryModel, "project_to_face_many", refuse)
     (item,) = beam_end_gaps(model, edges)
     assert item.gap is None and f"distance not known from face {face}" in item.text
+
+
+def test_two_beams_that_meet_at_an_angle_both_end_there():
+    model, edges, _faces = deck(((1, 5, .02), (5, 5, 4e-4)), ((5, 5, 4e-4), (9, 5, .02)))         # 5 mm a metre each
+    assert [item.edges for item in beam_end_gaps(model, edges)] == [tuple(edges)]
+
+
+def test_a_beam_that_ends_on_a_straight_one_is_the_only_one_named():
+    model, edges, _faces = deck(((1, 5, 4e-4), (5, 5, 4e-4)), ((5, 5, 4e-4), (12, 5, 4e-4)), ((5, 5, 4e-4), (5, 5, 3)))
+    assert [item.edges for item in beam_end_gaps(model, edges)] == [(edges[0],), (edges[2],)]
+
+
+def test_a_curved_beam_that_touches_the_plate_further_on_is_connected_there():
+    model, _edges, faces = deck()
+    ends = model.add_point(1, 5, 1 / 2048), model.add_point(5, 5, 49 / 2048)
+    edge = model.add_curve(*ends, NurbsCurve(2, (0, 0, 0, 1, 1, 1), ((1, 5, 1 / 2048), (3, 5, -7 / 2048), (5, 5, 49 / 2048))))   # z = (8 t - 1)^2 / 2048
+    assert abs(model.project_to_face(faces[0], model.sample_edge(edge, np.array([.125]))[0])[2]) < 1e-9
+    assert beam_end_gaps(model, [edge]) == ()
 
 
 def test_the_message_names_a_few_and_counts_the_others():
@@ -159,7 +178,8 @@ def test_the_warning_is_in_the_mesh_record_the_message_and_the_panel(route):
                 app.generate_mesh(.5)
             record = app.project.mesh_records[app.mesh_record_id]
             assert record.status == "completed", record.diagnostics
-            warning = record.summary["beam_end_warning"]
+            warning = record.summary.get("beam_end_warning")
+            assert ("beam_end_warning" in record.summary) == ("beam_end_gaps" in record.summary) == bool(gap)
             assert "'Post'" in warning and "0.4 mm from face 1" in warning if gap else warning is None
             assert ("; warning: 1 beam end(s) stop" in app.status) == bool(gap)
             if route == "Qt":
@@ -167,6 +187,10 @@ def test_the_warning_is_in_the_mesh_record_the_message_and_the_panel(route):
                 task = MeshTask(app)
                 task.refresh()
                 assert (warning in task.summary.text()) if gap else "beam end" not in task.summary.text()
+                assert task.summary.toolTip() == "\n".join(record.summary.get("beam_end_gaps", ()))
+                app.mesh = None
+                task.refresh()
+                assert task.summary.toolTip() == ""
         finally:
             app.mesh_task_manager.shutdown()
 
@@ -187,7 +211,7 @@ def test_automation_gives_the_warning():
 
 
 @pytest.mark.parametrize("executor", ["thread", "process"])
-def test_a_mesh_job_brings_the_list_and_changes_nothing(executor):
+def test_a_mesh_job_brings_the_list(executor):
     from anyfem.document import DocumentSession
 
     for gap in (0., 4e-4):
@@ -210,3 +234,46 @@ def test_a_mesh_job_brings_the_list_and_changes_nothing(executor):
         (item,) = result.beam_end_gaps
         assert (item.edges, item.names, item.face) == ((edge,), ("Post",), 1) and item.gap == pytest.approx(gap)
         assert "beam 'Post' on edge" in beam_end_warning(result.beam_end_gaps)
+        nodes = np.array(list(result.mesh.nodes.values()))
+        assert np.sum(np.all(np.abs(nodes - (1, 1, gap)) < 1e-12, axis=1)) == 1       # the post still ends there
+
+
+def test_the_mesh_is_the_same_without_the_check(monkeypatch):
+    from anyfem import mesh_jobs
+    from anyfem.document import DocumentSession
+
+    snapshot, results = DocumentSession(project(4e-4)[0]).snapshot(), []
+    for _ in range(2):
+        manager = MeshTaskManager(executor="thread")
+        try:
+            manager.submit("job", snapshot, MeshSettings.create(.5, element_order="linear"))
+            stop, events = time.monotonic() + 100, []
+            while time.monotonic() < stop and not any(item.kind in ("completed", "failed") for item in events):
+                events.extend(manager.poll())
+                time.sleep(.02)
+        finally:
+            manager.shutdown()
+        results.append(events[-1].payload)
+        monkeypatch.setattr(mesh_jobs, "project_beam_end_gaps", lambda *_args, **_options: ())
+    first, second = results
+    assert len(first.beam_end_gaps) == 1 and second.beam_end_gaps == ()
+    assert first.mesh_hash == second.mesh_hash and first.mesh_input_hash == second.mesh_input_hash
+    assert {key: tuple(value) for key, value in first.mesh.nodes.items()} == {key: tuple(value) for key, value in second.mesh.nodes.items()}
+
+
+def test_every_end_is_in_the_summary_also_those_that_the_message_only_counts():
+    from anyfem.beam_end_gaps import beam_end_summary
+    model, edges, _faces = deck(*(((.5 + .5 * k, 5, 2.5e-4), (.5 + .5 * k, 5, 3)) for k in range(ENDS_NAMED + 1)))
+    summary = beam_end_summary(beam_end_gaps(model, edges))
+    assert summary["beam_end_warning"].endswith("; and 1 more") and len(summary["beam_end_gaps"]) == ENDS_NAMED + 1
+    assert f"beam on edge {edges[-1]}, " in summary["beam_end_gaps"][-1] and beam_end_summary(()) == {}
+
+
+def test_a_connection_that_cannot_be_read_does_not_stop_the_check(monkeypatch):
+    made, edge = project(4e-4)
+    commands.CommandStack(made).run(commands.AddConnection(refs=(made.edge(edge),), name="post"))
+
+    def broken(self, connection):
+        raise TypeError("a text and a number")
+    monkeypatch.setattr(Project, "connection_targets", broken)
+    assert len(project_beam_end_gaps(made)) == 1
