@@ -1,0 +1,212 @@
+"""Beam ends that stop a small gap off a plate are listed as a warning; the model and the mesh stay as they are."""
+import math
+import os
+import time
+
+import numpy as np
+import pytest
+
+from anygeometry import GeometryModel, Plane
+from anyfem import commands
+from anyfem.beam_end_gaps import ENDS_NAMED, beam_end_gaps, beam_end_warning, project_beam_end_gaps
+from anyfem.mesh_jobs import MeshSettings, MeshTaskManager
+from anyfem.model import Project, steel
+from anyfem.model.sections import BeamSection
+
+
+def deck(*beams, turned=False, extra=(), stored=True):
+    """A 10 x 10 plate with beams given by points; equal points are one. The model, the beam edges and the plate."""
+    model, points = GeometryModel(), {}
+    axes = np.linalg.qr(np.random.default_rng(5).normal(size=(3, 3)))[0] if turned else np.eye(3)
+
+    def point(place):
+        if place not in points:
+            points[place] = model.add_point(*(axes @ np.array(place, float) + (7 * turned, -3 * turned, 2 * turned)))
+        return points[place]
+
+    def plate(corners):
+        lines = [model.add_line(point(a), point(b)) for a, b in zip(corners, corners[1:] + corners[:1])]
+        o, u, v = (np.array(model.vertex_position(point(corners[k]))) for k in (0, 1, 3))
+        return model.add_face(lines, surface=Plane(tuple(o), tuple(u - o), tuple(v - o)) if stored else None)
+
+    faces = [plate(corners) for corners in ([(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)], *extra)]
+    edges = [model.add_line(point(a), point(b)) for path in beams for a, b in zip(path, path[1:])]
+    return model, edges, faces
+
+
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("stored", [False, True])
+@pytest.mark.parametrize("gap", [5e-9, 1e-6, 4e-4, 9.9e-4])
+@pytest.mark.parametrize("end, away", [((3, 5, 1), (3, 5, 3)), ((10, 5, 1), (12, 5, 4)), ((3, 5, 1), (6, 5, 1)), ((3, 5, 1), (13, 5, 2))])
+def test_an_end_above_the_plate(end, away, gap, stored, turned):
+    """A column, a brace at the side, and a beam that runs beside the plate (both of its ends are off by the gap)."""
+    low = (*end[:2], gap)
+    far = (*away[:2], gap if away[2] == end[2] else away[2])
+    model, (edge,), (face,) = deck((far, low), turned=turned, stored=stored)
+    found = beam_end_gaps(model, [edge])
+    assert len(found) == (2 if far[2] == gap else 1)
+    assert all(item.edges == (edge,) and item.face == face and math.isclose(item.gap, gap, rel_tol=1e-4) for item in found)
+    assert model.edges[edge].end in {item.point for item in found}
+
+
+@pytest.mark.parametrize("start", [(10 + 5e-4, 5, 0), (10 + 3e-4, 10 + 4e-4, 0)])
+def test_an_end_beside_the_plate_in_its_plane(start):
+    model, (edge,), (face,) = deck((start, (15, 12, 0)))
+    (item,) = beam_end_gaps(model, [edge])
+    assert item.gap == pytest.approx(5e-4) and item.face == face and item.position == start
+
+
+def test_what_is_connected_or_clearly_apart_is_not_listed():
+    apart = ((2, 2, 1e-3), (2, 2, 3))                       # not less than the limit
+    on = ((3, 3, 0), (3, 3, 3)), ((10, 5, 0), (15, 5, 0)), ((10, 10, 0), (12, 12, 0)), ((0, 4, 0), (0, 4, 2))
+    through = ((5, 5, -5e-4), (5, 5, 3)), ((6, 5, -5e-4), (9, 5, .02)), ((10 + 5e-4, 7, 0), (4, 7, 0))    # sticks out
+    stiffener, one_beam = ((0, 8, 0), (10, 8, 0)), ((1, 1, 2), (1, 1, 1), (1, 1, 0))
+    model, edges, _faces = deck(apart, *on, *through, stiffener, one_beam)
+    assert beam_end_gaps(model, edges) == ()
+    assert beam_end_warning(()) is None
+
+
+def test_a_beam_that_only_passes_the_corner_is_listed():
+    """It turns around the corner within the limit without touching the plate."""
+    model, (edge,), _faces = deck(((10 + 6e-4, 10 - 2e-4, 0), (10 - 2e-4 - 3, 10 + 6e-4 + 3, 0)))
+    (item,) = beam_end_gaps(model, [edge])
+    assert item.gap == pytest.approx(6e-4) and item.point == model.edges[edge].start
+
+
+def test_an_end_that_stands_on_another_plate_is_not_listed():
+    """The upright plate stands on the deck; the column stands on the deck half a millimetre from it."""
+    wall = [(5, 0, 0), (5, 10, 0), (5, 10, 4), (5, 0, 4)]
+    model, edges, _faces = deck(((5 + 5e-4, 5, 0), (6, 5, 3)), extra=[wall])
+    assert beam_end_gaps(model, edges) == ()
+
+
+def test_the_nearest_plate_and_all_beams_of_one_point():
+    wall = [(5, 0, -4), (5, 10, -4), (5, 10, 4), (5, 0, 4)]
+    end = (5 + 2e-4, 5, 6e-4)
+    model, edges, faces = deck((end, (8, 5, 3)), (end, (8, 7, 3)), extra=[wall])
+    (item,) = beam_end_gaps(model, edges)
+    assert item.face == faces[1] and item.edges == tuple(edges) and item.gap == pytest.approx(2e-4)
+
+
+def test_a_joint_inside_a_straight_beam_is_not_an_end():
+    model, edges, _faces = deck(((3, 5, 5e-4), (5, 5, 5e-4), (7, 5, 5e-4)))
+    assert [item.edges for item in beam_end_gaps(model, edges)] == [(edges[0],), (edges[1],)]
+
+
+def test_a_plate_that_cannot_be_measured_is_named(monkeypatch):
+    from anygeometry import GeometryError
+
+    def refuse(self, face, point):
+        raise GeometryError("no")
+
+    model, edges, (face,) = deck(((3, 5, 5e-4), (3, 5, 4)))
+    monkeypatch.setattr(GeometryModel, "project_to_face", refuse)
+    (item,) = beam_end_gaps(model, edges)
+    assert item.gap is None and f"distance not known from face {face}" in item.text
+
+
+def test_the_message_names_a_few_and_counts_the_others():
+    count = ENDS_NAMED + 3
+    model, edges, _faces = deck(*(((.5 + .5 * k, 5, 2.5e-4), (.5 + .5 * k, 5, 3)) for k in range(count)))
+    text = beam_end_warning(beam_end_gaps(model, edges))
+    assert text.startswith(f"{count} beam end(s) stop less than 1 mm from a plate") and text.endswith("; and 3 more")
+    assert text.count("0.25 mm from face 1") == ENDS_NAMED and f"beam on edge {edges[0]}, end at point " in text
+
+
+def project(gap):
+    made = Project()
+    made.add_material(steel("S355", .01))
+    made.add_plate_section("plate", .01, "S355")
+    made.add_beam_section(BeamSection("beam", "T-bar", "S355", web_height=.2, web_thickness=.008, flange_width=.1,
+                                      flange_thickness=.01))
+    g = made.geometry
+    made.assign_plate(g.add_plate(g.add_points([(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0)])), "plate")
+    edge = g.add_line(g.add_point(1, 1, gap), g.add_point(1, 1, 2))
+    commands.CommandStack(made).run(commands.AddBeamMember([edge], "beam", "Post"))
+    return made, edge
+
+
+def test_an_end_that_a_connection_names_is_tied_already():
+    made, edge = project(4e-4)
+    assert len(project_beam_end_gaps(made)) == 1
+    side = next(iter(made.geometry.faces[1].loop)).edge
+    stack = commands.CommandStack(made)
+    stack.run(commands.AddConnection(refs=(made.edge(side),), name="other"))
+    assert len(project_beam_end_gaps(made)) == 1
+    stack.run(commands.AddConnection(refs=(made.edge(edge), ), name="post"))
+    assert project_beam_end_gaps(made) == ()
+
+
+@pytest.mark.parametrize("route", ["at once", "job", "Qt"])
+def test_the_warning_is_in_the_mesh_record_the_message_and_the_panel(route):
+    from test_mesh_publication_lifecycle import FileWorkbench
+    if route == "Qt":
+        if os.environ.get("ANYFEM_RUN_QT_TESTS") != "1":
+            pytest.skip("enable real Qt widget tests with ANYFEM_RUN_QT_TESTS=1")
+        pytest.importorskip("PySide6")
+        from PySide6.QtWidgets import QApplication
+        _gui = QApplication.instance() or QApplication([])
+    for gap in (0., 4e-4):
+        app = FileWorkbench(project(gap)[0], mesh_task_manager_factory=lambda: MeshTaskManager(executor="thread"))
+        try:
+            if route == "job":
+                app.generate_mesh_async(.5)
+                stop = time.monotonic() + 90
+                while app.mesh_task_manager.busy and time.monotonic() < stop:
+                    app._poll_mesh_jobs()
+                    time.sleep(.02)
+            else:
+                app.generate_mesh(.5)
+            record = app.project.mesh_records[app.mesh_record_id]
+            assert record.status == "completed", record.diagnostics
+            warning = record.summary["beam_end_warning"]
+            assert "'Post'" in warning and "0.4 mm from face 1" in warning if gap else warning is None
+            assert ("; warning: 1 beam end(s) stop" in app.status) == bool(gap)
+            if route == "Qt":
+                from anyfem.ui.qt.tasks import MeshTask
+                task = MeshTask(app)
+                task.refresh()
+                assert (warning in task.summary.text()) if gap else "beam end" not in task.summary.text()
+        finally:
+            app.mesh_task_manager.shutdown()
+
+
+def test_automation_gives_the_warning():
+    from anyfem.automation.session import FemSession
+    from anyfem.document import DocumentSession
+
+    for gap in (0., 4e-4):
+        session = FemSession({"resolve_read": str, "resolve_write": str}, executor="thread")
+        try:
+            session.document = DocumentSession(project(gap)[0])
+            answer = session.call("mesh", {"target_size": .5, "wait_s": 60})
+            assert answer["status"] == "completed", answer
+            assert ("0.4 mm from face 1" in str(answer)) == bool(gap)
+        finally:
+            session.close()
+
+
+@pytest.mark.parametrize("executor", ["thread", "process"])
+def test_a_mesh_job_brings_the_list_and_changes_nothing(executor):
+    from anyfem.document import DocumentSession
+
+    for gap in (0., 4e-4):
+        made, edge = project(gap)
+        manager = MeshTaskManager(executor=executor)
+        try:
+            manager.submit("job", DocumentSession(made).snapshot(), MeshSettings.create(.5, element_order="linear"))
+            stop, event = time.monotonic() + 100, None
+            while time.monotonic() < stop and (event is None or event.kind not in ("completed", "failed")):
+                event = next(iter([item for item in manager.poll() if item.kind in ("completed", "failed")]), event)
+                time.sleep(.02)
+        finally:
+            manager.shutdown()
+        assert event.kind == "completed", event.message
+        result = event.payload
+        assert tuple(made.geometry.vertex_position(made.geometry.edges[edge].start)) == (1, 1, gap)
+        if not gap:
+            assert result.beam_end_gaps == ()
+            continue
+        (item,) = result.beam_end_gaps
+        assert (item.edges, item.names, item.face) == ((edge,), ("Post",), 1) and item.gap == pytest.approx(gap)
+        assert "beam 'Post' on edge" in beam_end_warning(result.beam_end_gaps)

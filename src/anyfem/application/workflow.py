@@ -35,6 +35,7 @@ from ..io.sesam import import_sesam
 from ..solve.build import build_fe_model
 from ..model.project import Project, ProjectError
 from ..plan_handover import plan_shelf
+from ..beam_end_gaps import beam_end_warning, project_beam_end_gaps
 from ..structural_preparation import seam_policy_of
 from ..model.records import AnalysisDefinition, MeshRecord
 from ..selection import MeshEntityRef
@@ -856,6 +857,7 @@ class WorkbenchWorkflow:
                     )
                     else None
                 ),
+                "beam_end_warning": beam_end_warning(project_beam_end_gaps(self.project)),
                 "solver_admission": "BLOCKED" if inspection_only else "ADMITTED",
             },
         )
@@ -892,6 +894,7 @@ class WorkbenchWorkflow:
                 "T-junction tie(s) created; "
                 f"max aspect {quality['max_aspect_ratio']:.3g}, "
                 f"warp {quality['max_warp']:.3g}"
+                + (f"; warning: {record.summary['beam_end_warning']}" if record.summary["beam_end_warning"] else "")
             )
             self.show_mesh()
         self.refresh_panels()
@@ -1350,6 +1353,7 @@ class WorkbenchWorkflow:
                                 )
                                 else None
                             ),
+                            "beam_end_warning": beam_end_warning(result.beam_end_gaps),
                             "mesh_validity": "VALID",
                             "solver_admission": (
                                 "BLOCKED" if inspection_only else "ADMITTED"
@@ -1388,6 +1392,8 @@ class WorkbenchWorkflow:
                             "shell T-junction tie(s) created; "
                             f"max aspect {float(quality['max_aspect_ratio']):.3g}, "
                             f"warp {float(quality['max_warp']):.3g}"
+                            + (f"; warning: {record.summary['beam_end_warning']}"
+                               if record.summary.get("beam_end_warning") else "")
                         )
                 else:
                     self.set_status(

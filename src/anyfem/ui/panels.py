@@ -2630,6 +2630,8 @@ class MeshPanel(StagePanel):
                 lines.append(
                     f"{connections} automatic shell T-junction tie(s) created"
                 )
+            if record.summary.get("beam_end_warning"):
+                lines.append(f"warning: {record.summary['beam_end_warning']}")
             requested_backend = record.summary.get("native_backend_requested")
             if requested_backend is not None:
                 lines.append(f"native triangulator requested: {requested_backend}")

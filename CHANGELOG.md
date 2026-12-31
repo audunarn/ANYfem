@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- New warning after meshing: beam ends that stop less than 1 mm from a plate without being on it. They look connected on the screen, but are not connected
+  in the calculation. The message names the beam, its line, the end point, the plate and the gap, for the first ten such ends, and counts the others. It
+  is shown in the status line and the Mesh panel, saved with the mesh record, and given by automation as `beam_end_warning`. Nothing is moved or connected, and no mesh
+  or result changes. Not listed: an end that is on another plate, a point inside a straight beam, a beam that meets the plate and only sticks out by the gap, and
+  an end that a connection made by hand names. Only the nearest plate is named.
 - The pinned ANYgeometry is ee08f4c8. **Faster, same results:** after a small change of a model with curved plates cut from one cylinder, cone or
   extruded wall, the intersections of neighbouring plates are no longer calculated again, except of rectangular plates of one cylinder that meet
   along a side and are on no common sheet. The panels along a curved girder are found without measuring every arc of it. On the leg example, with 240 plates, the background calculation after a new beam takes 3 s instead of 63 s.

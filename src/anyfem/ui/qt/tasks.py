@@ -574,6 +574,8 @@ class MeshTask(QWidget):
             warnings=int(rule.get("warning_count",0)) if isinstance(rule,dict) else 0
             if warnings:
                 summary+=f" · Warning: {warnings} triangles below {rule['minimum_angle']:g}° (uncertified)"
+            if record is not None and record.summary.get("beam_end_warning"):
+                summary+=f" · Warning: {record.summary['beam_end_warning']}"
             self.summary.setText(summary)
 
 
