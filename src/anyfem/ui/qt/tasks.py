@@ -579,7 +579,9 @@ class MeshTask(QWidget):
                 summary+=f" · Warning: {warnings} triangles below {rule['minimum_angle']:g}° (uncertified)"
             if record is not None and record.summary.get("beam_end_warning"):
                 summary+=f" · Warning: {record.summary['beam_end_warning']}"
-                self.summary.setToolTip("\n".join(record.summary.get("beam_end_gaps",())))
+                ends=record.summary.get("beam_end_gaps",())
+                more=[f"and {len(ends)-20} more: Copy mesh diagnosis has all"] if len(ends)>20 else []
+                self.summary.setToolTip("\n".join([*ends[:20],*more]))
                 self._beam_ends_shown=True
             self.summary.setText(summary)
 

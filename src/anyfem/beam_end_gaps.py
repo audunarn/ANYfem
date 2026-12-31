@@ -64,7 +64,7 @@ def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GA
                   check: Callable[[], None] | None = None) -> tuple[BeamEndGap, ...]:
     """The beam ends that are off every plate, but less than ``limit`` from one; each with its nearest plate.
 
-    Not an end: a line that goes on straight in the next one, also where other beams end at that point. Not listed: an end on some plate, and an end
+    Not an end: a line that goes on straight in the next one of the same beam, also where other beams end at that point. Not listed: an end on some plate, and an end
     whose beam meets that plate within the last piece in which it stays closer to it than ``limit``."""
 
     beams: dict[int, list[int]] = {}
@@ -144,10 +144,11 @@ def _distance(geometry: Any, face: int, positions: np.ndarray) -> tuple[np.ndarr
 
 
 def _loose(geometry: Any, vertex: int, edges: Sequence[int]) -> tuple[int, ...]:
-    """The lines that end at the point: without each two that go on straight there, as one beam drawn in two lines."""
+    """The lines that end at the point: without each two that go on straight there as one beam drawn in two lines."""
 
     if len(edges) < 2:
         return tuple(edges)
+    owners = {edge: frozenset(geometry.members_using_edge(edge)) for edge in edges}
     here = np.asarray(geometry.vertex_position(vertex), dtype=float)
     ways = {}
     for edge in edges:
@@ -156,7 +157,8 @@ def _loose(geometry: Any, vertex: int, edges: Sequence[int]) -> tuple[int, ...]:
     left = list(edges)
     for first in edges:
         for second in left:
-            if first in left and first < second and float(ways[first] @ ways[second]) < _STRAIGHT:
+            if (first in left and first < second and owners[first] == owners[second]
+                    and float(ways[first] @ ways[second]) < _STRAIGHT):
                 left = [edge for edge in left if edge not in (first, second)]
                 break
     return tuple(left)
@@ -172,11 +174,15 @@ def _along(geometry: Any, edge: int, vertex: int, parameters: np.ndarray) -> np.
 def _meets(geometry: Any, edge: int, vertex: int, face: int, limit: float) -> bool:
     """Whether a beam reaches a plate before it leaves it: its end only sticks out by the gap."""
 
+    from anygeometry import Straight
+
     length = float(geometry.edge_length(edge))
+    # The distance along a straight line has one dip for each part of the plate; few places are enough to see it.
+    growth = 3.0 if isinstance(geometry.edges[edge].curve, Straight) else 1.5
     steps, step = [0.0], min(limit / 8, length / 8)
     while step < length:
         steps.append(step / length)
-        step *= 1.5
+        step *= growth
     stations, reach = np.array([*steps, 1.0]), _reach(geometry, face)
 
     def at(places):

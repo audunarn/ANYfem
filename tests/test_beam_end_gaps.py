@@ -113,10 +113,20 @@ def test_two_beams_that_meet_at_an_angle_both_end_there():
 
 def test_a_beam_that_ends_on_a_straight_one_is_the_only_one_named():
     model, edges, _faces = deck(((1, 5, 4e-4), (5, 5, 4e-4)), ((5, 5, 4e-4), (12, 5, 4e-4)), ((5, 5, 4e-4), (5, 5, 3)))
+    model.add_member(edges[:2], name="girder")
+    model.add_member(edges[2:], name="post")
     assert [item.edges for item in beam_end_gaps(model, edges)] == [(edges[0],), (edges[2],)]
 
 
-def test_a_curved_beam_that_touches_the_plate_further_on_is_connected_there():
+def test_two_beams_in_one_line_both_end_where_they_meet():
+    model, edges, _faces = deck(((1, 5, .0044), (5, 5, 4e-4)), ((5, 5, 4e-4), (9, 5, .0044)))      # 1 mm a metre each
+    for edge, name in zip(edges, ("left", "right")):
+        model.add_member([edge], name=name)
+    (item,) = beam_end_gaps(model, edges)
+    assert (item.edges, item.names) == (tuple(edges), ("left", "right"))
+
+
+def test_a_curved_beam_that_touches_the_plate_further_on_is_not_listed():
     model, _edges, faces = deck()
     ends = model.add_point(1, 5, 1 / 2048), model.add_point(5, 5, 49 / 2048)
     edge = model.add_curve(*ends, NurbsCurve(2, (0, 0, 0, 1, 1, 1), ((1, 5, 1 / 2048), (3, 5, -7 / 2048), (5, 5, 49 / 2048))))   # z = (8 t - 1)^2 / 2048
