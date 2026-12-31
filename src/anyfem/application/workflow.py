@@ -4549,6 +4549,7 @@ class WorkbenchWorkflow:
             },
         }
         evidence = _bounded_mesh_diagnosis(evidence)
+        ends = () if record is None else tuple(record.summary.get("beam_end_gaps", ()))
         return ("ANYfem mesh diagnosis\n\n"
                 "Target size is nominal. Local controls, seeding pins, structural "
                 "bay conformity and quality rules can limit size changes.\n"
@@ -4558,6 +4559,7 @@ class WorkbenchWorkflow:
                 "seeding; its absence does not mean the native backend is unavailable.\n"
                 "This is a bounded summary. Omission paths/counts are listed; "
                 "full detail remains in mesh diagnostics, project settings and job records.\n\n"
+                + "".join(f"Close to a plate: {end}\n" for end in ends) + "\n" * bool(ends)
                 + json.dumps(evidence, indent=2, sort_keys=True,
                              ensure_ascii=False, default=str) + "\n")
 

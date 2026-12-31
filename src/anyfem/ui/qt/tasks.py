@@ -210,6 +210,16 @@ class MeshRepairDialog(QDialog):
             self.actions.button(QDialogButtonBox.Ok).setEnabled(bool(self.repairs))
 
 
+def _beam_end_text(task,record):
+    """The warning about beam ends close to a plate; the tooltip has more of them."""
+    if record is None or not record.summary.get("beam_end_warning"):return ""
+    ends=record.summary.get("beam_end_gaps",())
+    more=[f"and {len(ends)-20} more: Copy mesh diagnosis has all"] if len(ends)>20 else []
+    task.summary.setToolTip("\n".join([*ends[:20],*more]))
+    task._beam_ends_shown=True
+    return f" · Warning: {record.summary['beam_end_warning']}"
+
+
 class MeshTask(QWidget):
     def __init__(self,app):
         super().__init__();self.app=app
@@ -556,7 +566,9 @@ class MeshTask(QWidget):
             self.summary.setToolTip("")
             self._beam_ends_shown=False
         if mesh is None:
-            self.summary.setText("No active mesh")
+            # A mesh kept for inspection is not the active one, but its warning says what may be wrong.
+            self.summary.setText("No active mesh"+_beam_end_text(self,
+                self.app.project.mesh_records.get(getattr(self.app,"_mesh_details_record_id",None))))
         else:
             summary=f"{mesh.num_nodes} nodes · {mesh.num_elements} elements"
             record=self.app.project.mesh_records.get(getattr(self.app,"mesh_record_id",None))
@@ -577,13 +589,7 @@ class MeshTask(QWidget):
             warnings=int(rule.get("warning_count",0)) if isinstance(rule,dict) else 0
             if warnings:
                 summary+=f" · Warning: {warnings} triangles below {rule['minimum_angle']:g}° (uncertified)"
-            if record is not None and record.summary.get("beam_end_warning"):
-                summary+=f" · Warning: {record.summary['beam_end_warning']}"
-                ends=record.summary.get("beam_end_gaps",())
-                more=[f"and {len(ends)-20} more: Copy mesh diagnosis has all"] if len(ends)>20 else []
-                self.summary.setToolTip("\n".join([*ends[:20],*more]))
-                self._beam_ends_shown=True
-            self.summary.setText(summary)
+            self.summary.setText(summary+_beam_end_text(self,record))
 
 
 class SolveTask(QWidget):

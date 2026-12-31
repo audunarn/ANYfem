@@ -126,12 +126,28 @@ def test_two_beams_in_one_line_both_end_where_they_meet():
     assert (item.edges, item.names) == (tuple(edges), ("left", "right"))
 
 
-def test_a_curved_beam_that_touches_the_plate_further_on_is_not_listed():
+@pytest.mark.parametrize("length, listed", [(.4, False), (4., True)])
+def test_a_curved_beam_that_touches_the_plate_near_its_end_is_not_listed(length, listed):
+    """z = (8 t - 1)^2 / 2048 touches the plate at an eighth of the length: 50 mm from the end, and 0.5 m."""
     model, _edges, faces = deck()
-    ends = model.add_point(1, 5, 1 / 2048), model.add_point(5, 5, 49 / 2048)
-    edge = model.add_curve(*ends, NurbsCurve(2, (0, 0, 0, 1, 1, 1), ((1, 5, 1 / 2048), (3, 5, -7 / 2048), (5, 5, 49 / 2048))))   # z = (8 t - 1)^2 / 2048
+    middle, end = (1 + length / 2, 5, -7 / 2048), (1 + length, 5, 49 / 2048)
+    edge = model.add_curve(model.add_point(1, 5, 1 / 2048), model.add_point(*end),
+                           NurbsCurve(2, (0, 0, 0, 1, 1, 1), ((1, 5, 1 / 2048), middle, end)))
     assert abs(model.project_to_face(faces[0], model.sample_edge(edge, np.array([.125]))[0])[2]) < 1e-9
-    assert beam_end_gaps(model, [edge]) == ()
+    assert len(beam_end_gaps(model, [edge])) == listed
+
+
+def test_a_shallow_beam_that_meets_the_plate_far_from_its_end_is_listed():
+    model, edges, _faces = deck(((1, 5, 4e-4), (5, 5, -1.2e-3)))                                 # through the plate 1 m on
+    assert len(beam_end_gaps(model, edges)) == 1
+
+
+def test_a_beam_that_meets_another_plate_does_not_hide_the_gap():
+    """A post 0.4 mm above the deck and 0.6 mm from a wall, and a brace from the same point through the wall."""
+    model, edges, faces = deck(((1, 5, 4e-4), (1, 5, 3)), ((1, 5, 4e-4), (0, 5, 1)),
+                               extra=[[(1 - 6e-4, 0, -1), (1 - 6e-4, 10, -1), (1 - 6e-4, 10, 2), (1 - 6e-4, 0, 2)]])
+    (item,) = beam_end_gaps(model, edges)
+    assert (item.face, item.edges) == (faces[0], tuple(edges)) and item.gap == pytest.approx(4e-4)
 
 
 def test_the_message_names_a_few_and_counts_the_others():
@@ -198,7 +214,11 @@ def test_the_warning_is_in_the_mesh_record_the_message_and_the_panel(route):
                 task.refresh()
                 assert (warning in task.summary.text()) if gap else "beam end" not in task.summary.text()
                 assert task.summary.toolTip() == "\n".join(record.summary.get("beam_end_gaps", ()))
-                app.mesh = None
+                assert "\n".join(record.summary.get("beam_end_gaps", ())) in app.mesh_diagnostic_report()
+                app.mesh, app._mesh_details_record_id = None, record.id                   # as for a mesh kept for inspection
+                task.refresh()
+                assert (warning or "No active mesh") in task.summary.text()
+                app._mesh_details_record_id = None
                 task.refresh()
                 assert task.summary.toolTip() == ""
         finally:

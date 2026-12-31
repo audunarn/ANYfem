@@ -12,6 +12,8 @@ import numpy as np
 
 #: A larger gap than this (metres) is taken as meant.
 GAP_LIMIT = 1.0e-3
+#: How far from its end (metres) a beam may meet the plate, for an end that only sticks out by the gap.
+NEAR_END = 0.1
 #: Beam ends named in one message; the others are counted.
 ENDS_NAMED = 10
 #: On other surfaces than those of ``_reach`` the nearest point is found by iteration: a smaller distance is none.
@@ -64,8 +66,9 @@ def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GA
                   check: Callable[[], None] | None = None) -> tuple[BeamEndGap, ...]:
     """The beam ends that are off every plate, but less than ``limit`` from one; each with its nearest plate.
 
-    Not an end: a line that goes on straight in the next one of the same beam, also where other beams end at that point. Not listed: an end on some plate, and an end
-    whose beam meets that plate within the last piece in which it stays closer to it than ``limit``."""
+    Not an end: a line that goes on straight in the next one of the same beam, also where other beams end at that point.
+    Not listed: an end on some plate, and one of a beam that meets that plate within ``NEAR_END`` of the end. A joint of
+    several beams is off a plate only if none of them meets it there."""
 
     beams: dict[int, list[int]] = {}
     for edge_id in sorted(set(map(int, beam_edges))):
@@ -80,20 +83,29 @@ def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GA
     if not ends or not boxes:
         return ()
     faces, bounds = list(boxes), np.array(list(boxes.values()), dtype=float)
-    found = []
-    for vertex in ends:
+    positions = np.array([geometry.vertex_position(vertex) for vertex in ends], dtype=float)
+    measured: dict[int, list[tuple[float, int]]] = {}
+    on_plate = np.zeros(len(ends), dtype=bool)
+    for face, box in zip(faces, bounds):
         if check is not None:
             check()
-        position = np.asarray(geometry.vertex_position(vertex), dtype=float)
-        near = np.flatnonzero(np.all((bounds[:, :3] - limit <= position) & (position <= bounds[:, 3:] + limit), axis=1))
-        if not len(near) or not (loose := _loose(geometry, vertex, beams[vertex])):
-            continue
-        distances = [(float(_distance(geometry, faces[row], position[None])[0][0]), faces[row]) for row in near]
-        if any(gap <= _reach(geometry, face) for gap, face in distances):
+        near = np.flatnonzero(~on_plate & np.all((box[:3] - limit <= positions) & (positions <= box[3:] + limit), axis=1))
+        if len(near):
+            distances = _distance(geometry, face, positions[near])[0]
+            on_plate[near[distances <= _reach(geometry, face)]] = True
+            for row, gap in zip(near, distances):
+                if not gap >= limit:                        # also where it is not known
+                    measured.setdefault(int(row), []).append((float(gap), face))
+    found = []
+    for row, distances in sorted(measured.items()):
+        if check is not None:
+            check()
+        vertex, position = ends[row], positions[row]
+        if on_plate[row] or not (loose := _loose(geometry, vertex, beams[vertex])):
             continue
         close = sorted((gap, face) for gap, face in distances if gap < limit)
-        if any(_meets(geometry, edge, vertex, face, limit) for edge in beams[vertex] for _gap, face in close):
-            continue
+        close = [(gap, face) for gap, face in close
+                 if not any(_meets(geometry, edge, vertex, face, limit) for edge in beams[vertex])]
         close = close or [(None, face) for gap, face in distances if gap != gap]
         if close:
             gap, face = close[0]
@@ -110,7 +122,7 @@ def beam_end_warning(gaps: Sequence[BeamEndGap], *, limit: float = GAP_LIMIT) ->
         return None
     named = "; ".join(item.text for item in gaps[:ENDS_NAMED])
     more = len(gaps) - ENDS_NAMED
-    return (f"{len(gaps)} beam end(s) stop less than {limit * 1000:g} mm from a plate and are not connected to it: "
+    return (f"{len(gaps)} beam end(s) stop less than {limit * 1000:g} mm from a plate without touching it there: "
             + named + (f"; and {more} more" if more > 0 else ""))
 
 
@@ -172,18 +184,14 @@ def _along(geometry: Any, edge: int, vertex: int, parameters: np.ndarray) -> np.
 
 
 def _meets(geometry: Any, edge: int, vertex: int, face: int, limit: float) -> bool:
-    """Whether a beam reaches a plate before it leaves it: its end only sticks out by the gap."""
-
-    from anygeometry import Straight
+    """Whether a beam reaches a plate close to its end, before it leaves it: the end only sticks out by the gap."""
 
     length = float(geometry.edge_length(edge))
-    # The distance along a straight line has one dip for each part of the plate; few places are enough to see it.
-    growth = 3.0 if isinstance(geometry.edges[edge].curve, Straight) else 1.5
-    steps, step = [0.0], min(limit / 8, length / 8)
-    while step < length:
+    steps, step, end = [0.0], min(limit / 8, length / 8), min(length, NEAR_END)
+    while step < end:
         steps.append(step / length)
-        step *= growth
-    stations, reach = np.array([*steps, 1.0]), _reach(geometry, face)
+        step *= 1.5
+    stations, reach = np.array([*steps, end / length]), _reach(geometry, face)
 
     def at(places):
         return _distance(geometry, face, _along(geometry, edge, vertex, places))
