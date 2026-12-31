@@ -710,6 +710,33 @@ def test_the_message_for_load_patterns_has_the_factors_of_the_request(notched, d
         assert [text.removeprefix("warning: ") for text in lost()] == [text for text in warnings if text]
 
 
+def test_the_message_for_load_patterns_is_about_the_load_that_is_solved(notched):
+    """A canonical request goes before the factors, a copy of a load with another size counts with that size, and each run tells."""
+    from dataclasses import replace
+    from anyfem.solve.prepared_static_response import PatternLoadRequest as Request, prepare_linear_static_response_evaluator
+    project, mesh = notched
+    original = project.load_cases["default"]
+    double = replace(original, name="double", line_loads=[replace(original.line_loads[0], force_per_length=(0., 0., -200.))])
+    said = []
+    tell = lambda text, *_rest: said.append(str(text))
+    with prepare_linear_static_response_evaluator(
+            project, mesh=mesh, patterns={"one": original, "two": double, "pressure": "pressure"}) as evaluator:
+        block, = evaluator.iter_batches(["default", "pressure", Request("a", {"pressure": 1.}, canonical_request="default"),
+                                         Request("b", {"one": 1.}, canonical_request="pressure"), Request("c", {"one": -1., "two": 1.})])
+        for solved_as, load in ((2, 0), (3, 1), (4, 0)):
+            np.testing.assert_allclose(block.displacements[:, solved_as], block.displacements[:, load], atol=1e-15)
+        assert [text and "200 N of 800 N" in text for text in block.load_warnings] == [True, None, True, None, True]
+        for _run in range(2):
+            said.clear()
+            list(evaluator.iter_batches([Request("same", {"one": 1.}), Request("same", {"one": 2.})], progress=tell))
+            told = [text for text in said if "is not applied" in text]
+            assert len(told) == 2 and "200 N of 800 N" in told[0] and "400 N of 1600 N" in told[1]
+        said.clear()
+        blocks = list(evaluator.iter_batches([Request(f"t{t}", {"one": 1.+t}, time=float(t)) for t in range(3)], progress=tell))
+        assert len([text for text in said if "is not applied" in text]) == 1
+        assert [f"{200*(t+1)} N of" in text for block in blocks for t, text in enumerate(block.load_warnings)] == [True]*3
+
+
 @pytest.mark.parametrize("name", ["solve_linear_static", "solve_nonlinear_static", "solve_arc_length", "solve_buckling",
                                   "solve_capacity", "solve_transient"])
 def test_every_analysis_saves_and_reports_the_message(name):

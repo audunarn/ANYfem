@@ -87,41 +87,45 @@ class LostWhenBuilt:
     """What the line loads of one load case or combination lose, with the factors that it is built with.
 
     It is kept apart from the solver's load case, which some solver routes accept only as it is defined.  A load that several
-    load cases of a combination share, as the steps of a series do, counts once, with the sum of its factors.
+    load cases of a combination share, as the steps of a series do, counts once, with the sum of what they put on the edge.
     """
 
     def __init__(self, project: Any, known: dict[Any, LostLineLoad | None] | None = None):
         self._project = project
         self._known = {} if known is None else known
-        self._found: dict[str, tuple[LostLineLoad, list[float], list[str]]] = {}
+        #: by the load and its place: the lost part, and the force per length, factor and load case of each use
+        self._found: dict[Any, tuple[LostLineLoad, list[tuple[np.ndarray, float, str]]]] = {}
 
     def note(self, case: str, load: Any, factor: float) -> None:
         if "openings" not in self._known:
             self._known["openings"] = _openings(self._project)
         if not self._known["openings"]:
             return
-        key = load.region, load.ref                              # the geometry is looked at once for each place of a load
-        if key not in self._known:
+        place = load.region, load.ref                            # the geometry is looked at once for each place of a load
+        if place not in self._known:
             from .load_assignment import attribute_targets
 
-            self._known[key] = lost_part(self._project, case, load, attribute_targets(self._project, load))
-        if self._known[key] is None:
+            self._known[place] = lost_part(self._project, case, load, attribute_targets(self._project, load))
+        if self._known[place] is None:
             return
-        found = replace(self._known[key], load_id=load.id, per_length=float(np.linalg.norm(load.force_per_length)))
-        _found, factors, cases = self._found.setdefault(load.id, (found, [], []))
-        factors.append(float(factor))
-        cases.append(case)
+        _found, uses = self._found.setdefault((load.id, place), (replace(self._known[place], load_id=load.id), []))
+        uses.append((np.asarray(load.force_per_length, dtype=float), float(factor), case))
 
     def take(self, other: LostWhenBuilt, factor: float) -> None:
         """Add what ``other`` loses, times ``factor``."""
-        for load_id, (found, factors, cases) in other._found.items():
-            _found, mine, names = self._found.setdefault(load_id, (found, [], []))
-            mine.extend(factor*each for each in factors)
-            names.extend(cases)
+        for key, (found, uses) in other._found.items():
+            self._found.setdefault(key, (found, []))[1].extend((force, factor*each, case) for force, each, case in uses)
 
     def items(self) -> tuple[LostLineLoad, ...]:
-        made = (replace(found, case=_names(cases), several=len(cases) > 1, factor=sum(factors))
-                for found, factors, cases in self._found.values())
+        made = []
+        for found, uses in self._found.values():
+            forces, factors, cases = zip(*uses)
+            if all(np.array_equal(force, forces[0]) for force in forces):
+                force, factor = forces[0], sum(factors)
+            else:                                                # a copy of the load with another size: together
+                force, factor = sum(force*each for force, each in zip(forces, factors)), 1.
+            made.append(replace(found, case=_names(cases), several=len(set(cases)) > 1, factor=factor,
+                                per_length=float(np.linalg.norm(force))))
         return tuple(lost for lost in made if lost.force)
 
     def warning(self) -> str | None:
@@ -129,7 +133,7 @@ class LostWhenBuilt:
         return "; ".join(map(str, self.items())) or None
 
 
-def _names(cases: list[str]) -> str:
+def _names(cases: Iterable[str]) -> str:
     names = list(dict.fromkeys(cases))
     if len(names) > 4:
         names = [*names[:3], f"{len(names)-3} more"]
@@ -146,6 +150,12 @@ class LostInCases:
         self._told: set[tuple[str, Any]] = set()
         self._news: list[str] = []
         self.latest: LostWhenBuilt | None = None                 # what the case that was added last loses
+
+    def again(self) -> LostInCases:
+        """For another run over the same project: everything is told again."""
+        made = LostInCases(self._project)
+        made._known = self._known
+        return made
 
     def one_case(self) -> LostWhenBuilt:
         return LostWhenBuilt(self._project, self._known)

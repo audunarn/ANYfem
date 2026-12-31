@@ -599,6 +599,7 @@ class PreparedStaticEvaluator:
         def records():
             source = None
             index = 0
+            context.lost = context.lost.again()
             try:
                 source = iter(requested)
                 while True:
