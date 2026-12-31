@@ -14,6 +14,7 @@ from ..model.attributes import LoadCase
 from ..model.expressions import (BUILTIN_CONSTANTS, COORDINATE_NAMES,
     check_expression, evaluate_expression, expression_names)
 from ..model.project import ProjectError
+from ..opening_loads import LostInCases
 from . import build as builder
 from .prepared_static import (PreparedStaticEvaluator, _CAPTURED_LOAD_LISTS,
     _capture_external_case, _capture_request, _input_storage_bytes, _prepare_linear_static_evaluator)
@@ -142,14 +143,17 @@ def _phase(time, origin, step, count):
 def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory_limit=None):
     from anyfesolver.control import cancellation_safe_point
     native = {}
+    # what each source loses in openings: told when a request uses it, with its factor
+    lost, losses = LostInCases(owned.project), {}
     retained = _input_storage_bytes((owned.project, owned.mesh, owned.connections))
 
-    def build(request):
+    def build(request, name=None):
         nonlocal retained
         cancellation_safe_point(token, "prepared_response.pattern_load")
         context.clear_case_caches()
         try:
-            result = _resolve_record(owned.project, owned, context, _capture_request(request), context.lost).load_case
+            result = _resolve_record(owned.project, owned, context, _capture_request(request), lost).load_case
+            losses[name] = lost.latest
             retained += _input_storage_bytes(result)
             if memory_limit is not None and retained > memory_limit:
                 raise ProjectError("prepared response input library exceeds memory_limit_bytes")
@@ -160,9 +164,9 @@ def _prepare_sources(owned, context, token, patterns, baseline, periodic, memory
     for name, request in patterns.items():
         if type(name) is not str or not name or name.startswith("__periodic__"):
             raise ValueError("pattern names must be nonempty strings outside reserved __periodic__ prefix")
-        native[name] = build(request)
+        native[name] = build(request, name)
     native_baseline = None if baseline is None else build(baseline)
-    state = {"periodic": None, "pattern_names": tuple(native), "pattern_build_count": len(native)}
+    state = {"periodic": None, "losses": losses, "pattern_names": tuple(native), "pattern_build_count": len(native)}
     if periodic is not None:
         period, step, origin = float(periodic.period), float(periodic.time_step), float(periodic.origin)
         if not all(math.isfinite(value) for value in (period, step, origin)) or period <= 0 or step <= 0:
@@ -266,12 +270,30 @@ class PreparedStaticResponseEvaluator(PreparedStaticEvaluator):
                           for time in periodic["times"])
         return super().iter_batches(load_cases, **kwargs)
 
+    def _note_lost_load(self, request):
+        """What openings take from the line loads of the baseline and of the patterns of ``request``, with their factors."""
+        losses, values = self._response_state["losses"], request.coefficients
+        pairs = values.items() if isinstance(values, Mapping) else zip(self._response_state["pattern_names"], values)
+        lost = self._context.lost
+        one_case = lost.one_case()
+        for name, factor in ((None, 1.), *pairs):
+            # the solver refuses other names and factors
+            if type(name) in (str, type(None)) and name in losses and isinstance(factor, (int, float, np.number)):
+                one_case.take(losses[name], float(factor))
+        lost.add(one_case, ("patterns", request.case_id))
+
     def _resolve_prepared_request(self, request):
         from anyfesolver import PatternCase, StaticCase
-        if type(request) in (PatternCase, StaticCase):
+        if type(request) is StaticCase:
+            return request
+        if type(request) is PatternCase:
+            self._note_lost_load(request)
             return request
         if isinstance(request, PatternLoadRequest):
-            canonical = None if request.canonical_request is None else super()._resolve_prepared_request(request.canonical_request).load_case
+            canonical = None if request.canonical_request is None else _resolve_record(     # only the patterns are told about
+                self._owned.project, self._owned, self._context, _capture_request(request.canonical_request),
+                LostInCases(self._owned.project)).load_case
+            self._note_lost_load(request)
             return PatternCase(request.case_id, request.coefficients, request.time, canonical_load_case=canonical)
         if not isinstance(request, PeriodicSample):
             return super()._resolve_prepared_request(request)

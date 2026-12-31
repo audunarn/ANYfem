@@ -1,7 +1,7 @@
 """What a line load loses where an opening takes the plate away from its edge.
 
-ANYgeometry tags the parts of a cut plate edge that lie in the opening (``cut_opening_edge``).  Without a beam there is nothing
-there for a load to act on: the solver build leaves these parts out, and the total load is less than before the cut.  That is
+ANYgeometry tags the parts of a cut plate edge that lie in the opening (``cut_opening_edge``).  Without a beam or another plate
+there is nothing there for a load to act on: the solver build leaves these parts out, and the total load is less than before the cut.  That is
 told to the user wherever the load or the cut is shown.
 """
 from __future__ import annotations
@@ -46,10 +46,10 @@ class LostLineLoad:
         plural = "s" if self.several else ""
         times = "" if self.factor == 1.0 else f", times {self.factor:g},"
         if self.length >= self.whole:
-            return (f"the line load of {self.per_length:g} N/m{times} in load case{plural} {self.case} acts on nothing: all of its {self.whole:.4g} m "
-                    f"lies in an opening ({which})")
-        return (f"{self.length:.4g} m of the {self.whole:.4g} m of the line load of {self.per_length:g} N/m{times} in load case{plural} {self.case} lies "
-                f"in an opening ({which}): {self.force:.4g} N of {self.whole*self.per_length*abs(self.factor):.4g} N is not applied")
+            return (f"the line load of {self.per_length:g} N/m{times} in load case{plural} {self.case} acts on nothing: "
+                    f"all of its {self.whole:.4g} m lies in an opening ({which})")
+        return (f"{self.length:.4g} m of the {self.whole:.4g} m of the line load of {self.per_length:g} N/m{times} "
+                f"in load case{plural} {self.case} lies in an opening ({which}): {self.force:.4g} N of {self.whole*self.per_length*abs(self.factor):.4g} N is not applied")
 
 
 def _openings(project: Any) -> bool:
@@ -112,6 +112,13 @@ class LostWhenBuilt:
         factors.append(float(factor))
         cases.append(case)
 
+    def take(self, other: LostWhenBuilt, factor: float) -> None:
+        """Add what ``other`` loses, times ``factor``."""
+        for load_id, (found, factors, cases) in other._found.items():
+            _found, mine, names = self._found.setdefault(load_id, (found, [], []))
+            mine.extend(factor*each for each in factors)
+            names.extend(cases)
+
     def items(self) -> tuple[LostLineLoad, ...]:
         made = (replace(found, case=_names(cases), several=len(cases) > 1, factor=sum(factors))
                 for found, factors, cases in self._found.values())
@@ -136,14 +143,16 @@ class LostInCases:
         self._project = project
         self._known: dict[Any, LostLineLoad | None] = {}
         self._largest: dict[str, LostLineLoad] = {}
-        self._told: set[tuple[str, str]] = set()
+        self._told: set[tuple[str, Any]] = set()
         self._news: list[str] = []
+        self.latest: LostWhenBuilt | None = None                 # what the case that was added last loses
 
     def one_case(self) -> LostWhenBuilt:
         return LostWhenBuilt(self._project, self._known)
 
-    def add(self, made: LostWhenBuilt, source: str) -> str | None:
-        """Take over what one case lost, and return it as a text.  ``source``: the steps of one series have one name."""
+    def add(self, made: LostWhenBuilt, source: Any) -> str | None:
+        """Take over what one case lost, and return it as a text.  ``source``: the steps of one series have the same."""
+        self.latest = made
         for lost in made.items():
             if lost.load_id not in self._largest or lost.force > self._largest[lost.load_id].force:
                 self._largest[lost.load_id] = lost

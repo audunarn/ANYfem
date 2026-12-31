@@ -5,7 +5,7 @@
 - **Changed result:** Cut plate with sketch now takes an opening that crosses an edge of the plate, or of a hole in it, and cuts only the part on the
   plate, for outlines of lines and circular arcs. It was refused before. An opening right across gives two or more plates, all kept, with the same thickness,
   material, loads, supports, mesh sizes, named regions and result selections. A beam on the cut edge spans the notch; a line load or support on the edge stays where plate
-  or beam is left. The line load that is lost in the opening is told in length and force: at the cut, in the model tree, and for the load cases, factors and series steps that are solved, in every analysis, its saved result and its report.
+  or beam is left. The line load that is lost in the opening is told in length and force: at the cut, in the model tree, and for the load cases, combinations, series and load patterns that are solved, with their factors, in every analysis, its saved result and its report.
   Refused by name: an opening that cuts nothing, covers the whole plate or touches an edge only in a point. A plate with a wet surface, mass or
   imperfection cannot be cut right across. A finer mesh zone round a whole plate that has got a notch is refused with the reason;
   a size for the plate itself works. `NeutralTrimHole` refuses a hole that reaches over a slanted edge. Openings inside the plate are as before. Needs an ANYgeometry that has it; the pinned one still refuses.

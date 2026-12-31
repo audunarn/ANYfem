@@ -5,6 +5,7 @@ from dataclasses import replace
 from typing import Any, Dict, TYPE_CHECKING
 from anygeometry import EntityRef, GeometryError
 from ..mesh.refinement import Refinement
+from ..opening_loads import OPENING_TAG
 from .attributes import LineLoad, Pressure, Support, SurfaceTraction
 from .regions import Region, RegionDomain
 if TYPE_CHECKING:
@@ -161,16 +162,15 @@ def _cut_pieces(geometry):
 
 
 def _cut_edges(geometry):
-    """The parts of each edge that an opening has divided: some are beside what is left of the plate, others in the opening.
+    """The parts of each edge that an opening has divided.  ANYgeometry marks the parts in the opening.
 
     A part in the opening can still bound the plate on the other side of the edge.
     """
-    beside = {EntityRef("edge", use.edge) for piece in _cut_pieces(geometry) for loop in (
-        geometry.faces[piece.id].loop, *geometry.faces[piece.id].holes) for use in loop}
-    if not beside:
+    marked = {reference for reference, tags in geometry.tags.items() if OPENING_TAG in tags and reference.kind == "edge"}
+    if not marked:
         return []
     made = {frozenset(geometry.resolve_ref(old)) for old in geometry.replacement_history() if old.kind == "edge"}
-    return [parts for parts in made if parts & beside and parts - beside]
+    return [parts for parts in made if len(parts) > 1 and parts & marked]
 
 
 def left_by_opening(geometry, kind, identifiers):
@@ -202,7 +202,7 @@ def _divided_by_opening(geometry, reference, targets):
 
 
 def _join_equal_sections(project):
-    """Parts of a plate that had the same section by an assignment each, and are one plate again, keep one of the assignments."""
+    """Parts of a plate or edge that had the same section by an assignment each, and are one again, keep one of the assignments."""
     kept = {}
     for item in sorted(project.section_assignments.values(), key=lambda item: item.id):
         scope = _region_scope(project, project.geometry, item.region.id) if item.legacy_singleton else set()
@@ -327,7 +327,7 @@ def _rebind_feature_attachments(project: Project, log, *, previous_geometry=None
             getattr(case, name)[:] = [rebind(item) for item in getattr(case, name)]
     # Preserve inactive/unresolved section intent (e.g. feature suppression).
     # Its diagnostic continues to block mesh/solve through the project gate.
-    if previous_geometry is not None and len(_cut_pieces(previous_geometry)) > 1:
+    if previous_geometry is not None and (len(_cut_pieces(previous_geometry)) > 1 or _cut_edges(previous_geometry)):
         _join_equal_sections(project)
     project.resolve_section_assignments()
 

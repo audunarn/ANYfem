@@ -620,7 +620,7 @@ class PreparedStaticEvaluator:
                         context.clear_case_caches()
                     native = getattr(record, "load_case", None)
                     labels[index] = record.case_id if native is None else native.name
-                    warnings[index] = context.lost.latest
+                    warnings[index] = None if context.lost.latest is None else context.lost.latest.warning()
                     for text in context.lost.news():
                         _report(progress, "warning: " + text)
                     evaluator._prepared_cases += 1
@@ -742,8 +742,6 @@ def _prepare_linear_static_evaluator(
     }
     extra_options, application_state = ({}, None) if _prepare_application is None else (
         _prepare_application(owned, context, cancellation_token))
-    for text in context.lost.news():
-        _report(progress, "warning: " + text)
     cancellation_safe_point(cancellation_token, "prepared_static.application_patterns")
     application_input_bytes = _input_storage_bytes(
         (owned_project, owned_mesh, owned_connections, node_dofs, output_dofs,

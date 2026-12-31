@@ -481,11 +481,14 @@ def plate_on(project, low):
     project.assign_plate(geometry.add_face([low.id, *lines]), "Plate")
 
 
-@pytest.mark.parametrize("neighbour", [False, True])
+@pytest.mark.parametrize("neighbour", ["none", "plain", "with an opening"])
 def test_a_beam_section_on_one_part_of_a_cut_edge_stays_there(neighbour):
     project, face, stack, low = loaded_plate(False, True)
-    if neighbour:
+    if neighbour != "none":
         plate_on(project, low)
+    if neighbour == "with an opening":
+        cut(stack, next(other for other in project.geometry.faces if other != face), rectangle(1, -2, 2, -1)[0])
+    project.seeding_overrides[low.id] = 24
     cut(stack, face, SHAPES["across"][0])
     parts = [part.id for part in now(project, low)]
     old = {project.edge_sections[part] for part in parts}
@@ -494,6 +497,23 @@ def test_a_beam_section_on_one_part_of_a_cut_edge_stays_there(neighbour):
                                          web_direction=(0., 0., 1.)))
     stack.run(commands.AssignBeam(parts[0], "big"))
     assert project.edge_sections[parts[0]] == "big" and {project.edge_sections[part] for part in parts[1:]} == old
+    mesh = project.generate_mesh(.5)
+    assert [len(mesh.nodes_of_edge[part])-1 for part in parts] == [9, 3, 12]                  # 24 on the 3, 1 and 4 m
+
+
+def test_the_same_beam_section_on_all_parts_again_is_one_section_when_the_opening_moves_away():
+    """The notch leaves one plate, but it divides the edge with the beam."""
+    project, face, stack, low = loaded_plate(False, True)
+    source, _feature = cut(stack, face, SHAPES["over"][0])
+    material = next(iter(project.materials))
+    project.add_beam_section(BeamSection(name="big", profile="Flatbar", material=material, flange_width=.2, flange_thickness=.03,
+                                         web_direction=(0., 0., 1.)))
+    part = now(project, low)[0].id
+    stack.run(commands.AssignBeam(part, "big"))
+    stack.run(commands.AssignBeam(part, "bar"))
+    stack.run(commands.EditFeature(source.feature_id, parameters=SHAPES["inside"][0].to_parameters() | PLANE))
+    assert {project.edge_sections[ref.id] for ref in now(project, low)} == {"bar"}
+    assert len(project.generate_mesh(.5).shells) > 100
 
 
 @pytest.mark.parametrize("what", ["Refinement", "region", "LineLoad", "Support", "fixed number of divisions"])
@@ -542,11 +562,14 @@ def test_a_part_with_its_own_fixed_divisions_keeps_them():
     assert [len(mesh.nodes_of_edge[part])-1 for part in (first, last)] == [8, 10]             # 3.5 of 8 m at 24 on 8 m
 
 
-def test_a_fixed_division_of_an_edge_that_was_split_by_hand_is_refused_as_before():
-    project, _face, _stack = plate_project()
+@pytest.mark.parametrize("opening", [False, True])
+def test_a_fixed_division_of_an_edge_that_was_split_by_hand_is_refused_as_before(opening):
+    project, face, stack = plate_project()
     low, = edge_at(project, (0, 0), (8, 0))
     project.seeding_overrides[low] = 24
     _vertex, parts = project.geometry.split_edge(low)
+    if opening:                                                     # it is inside the plate, and has nothing to do with the edge
+        cut(stack, face, SHAPES["inside"][0])
     project.seeding_overrides[parts[0]] = 11
     with pytest.raises(ValueError, match=f"no edge {low}"):
         project.generate_mesh(.5)
@@ -648,6 +671,43 @@ def test_the_message_for_streamed_and_prepared_cases(notched):
     for blocks in (streamed, prepared):
         first, none, double = (text for block in blocks for text in block.load_warnings)
         assert "200 N of 800 N" in first and none is None and "400 N of 1600 N" in double
+
+
+def test_a_case_and_a_combination_with_the_same_name_are_both_told():
+    from anyfem import iter_linear_static_batches
+    from anyfem.solve.static_batch import StaticLoadRequest
+    project, face, stack, _low = loaded_plate(False, False)
+    cut(stack, face, CASES["rectangle-edge"][0][0])
+    project.add_combination("default", {"default": 2.})
+    said = []
+    blocks = list(iter_linear_static_batches(
+        project, mesh=project.generate_mesh(.75), load_cases=["default", StaticLoadRequest("double", combination="default")],
+        progress=lambda text, *_rest: said.append(str(text))))
+    told = [text for text in said if "is not applied" in text]
+    assert len(told) == 2 and "200 N of 800 N" in told[0] and "400 N of 1600 N" in told[1]
+    assert "400 N of 1600 N" in blocks[0].load_warnings[1]
+
+
+@pytest.mark.parametrize("dense", [False, True])
+def test_the_message_for_load_patterns_has_the_factors_of_the_request(notched, dense):
+    from anyfem.solve.prepared_static_response import PatternLoadRequest, prepare_linear_static_response_evaluator
+    project, mesh = notched
+    said = []
+    tell = lambda text, *_rest: said.append(str(text))
+    lost = lambda: [text for text in said if text.startswith("warning: ") and "is not applied" in text]
+    given = lambda line, pressure: (line, pressure) if dense else {"line": line, "pressure": pressure}
+    requests = [PatternLoadRequest("a", given(0., 1.)), PatternLoadRequest("b", given(2., 0.)), PatternLoadRequest("c", given(-1., 3.))]
+    for baseline, forces in ((None, [None, 400, 200]), ("default", [200, 600, None])):
+        said.clear()
+        with prepare_linear_static_response_evaluator(project, mesh=mesh, patterns={"line": "default", "pressure": "pressure"},
+                                                      baseline_load_case=baseline, progress=tell) as evaluator:
+            assert not lost()                                       # no pattern is in use yet
+            blocks = list(evaluator.iter_batches(requests, progress=tell))
+        warnings = [text for block in blocks for text in block.load_warnings]
+        assert [text and f"{force} N of {4*force} N" in text for text, force in zip(warnings, forces) if force] == [
+            True]*sum(force is not None for force in forces)
+        assert [text is None for text in warnings] == [force is None for force in forces]
+        assert [text.removeprefix("warning: ") for text in lost()] == [text for text in warnings if text]
 
 
 @pytest.mark.parametrize("name", ["solve_linear_static", "solve_nonlinear_static", "solve_arc_length", "solve_buckling",
