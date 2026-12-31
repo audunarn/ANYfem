@@ -32,7 +32,7 @@ _REFS = {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems"
 
 ANALYSES = ("linear_static", "modal", "buckling", "nonlinear_static")
 RECORDS = ("materials", "plate_sections", "beam_sections", "supports", "masses", "wet_surfaces", "connections", "load_cases", "loads",
-           "combinations", "coordinate_systems", "refinements", "features", "groups", "assignments")
+           "combinations", "coordinate_systems", "refinements", "features", "groups", "assignments", "geometry_sets", "wind_turbine_loads", "mesh_size_properties", "imperfections")
 
 GUIDE = """Shell and beam finite elements. SI units: m, N, Pa, kg, s, rad.
 Order: new_project or open_project; run_commands (points, plates, material, sections, assignments, supports, loads); check_model; mesh; solve; result_*.
@@ -52,9 +52,10 @@ OPERATIONS = (
      "input_schema": _schema({"name": _text("Model name", minLength=1), "discard_changes": _DISCARD}, "name")},
     {"name": "open_project", "summary": "Open an .anyfem project file", "effect": "edit",
      "input_schema": _schema({"path": _text("Project file"), "discard_changes": _DISCARD}, "path")},
-    {"name": "describe_commands", "summary": "List the model commands, or give the arguments of named ones", "effect": "read",
+    {"name": "describe_commands", "summary": "Search model commands by name or purpose, or give the arguments of named ones", "effect": "read",
      "input_schema": _schema({"names": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 20,
-                                        "description": "Command names; leave out to list all"}})},
+                                        "description": "Command names for details; omit for summaries"},
+                                "query": _text("Filter by words in the command name or summary", minLength=1, maxLength=160)})},
     {"name": "run_commands", "summary": "Run model commands as one all-or-nothing, undoable step", "effect": "edit",
      "input_schema": _schema({
          "commands": {"type": "array", "minItems": 1, "maxItems": 500, "description": "Commands in order",

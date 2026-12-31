@@ -30,6 +30,21 @@ def _bytes(project: Project) -> bytes:
     ).encode("utf-8")
 
 
+def test_script_discovery_uses_live_python_signatures_without_editing():
+    import inspect
+
+    session = DocumentSession(Project("lookup"))
+    with ScriptRunner(session) as runner:
+        lookup = runner.run("result = commands.describe('POINT add')")
+        assert lookup.return_value["AddPoint"] == f"commands.AddPoint{inspect.signature(cmd.AddPoint)}"
+        assert "AddMaterial" not in lookup.return_value
+        available = runner.run("result = commands.describe()").return_value
+        assert "AddOutputRequest" in available
+        assert {"AssignMeshSize", "SetMeshSizeProperty", "DeleteMeshSizeProperty"} <= available.keys()
+        assert "AddSteel" not in available
+        assert session.commands.history() == []
+
+
 def test_script_executes_on_a_clone_then_commits_as_one_undo_item():
     project = Project("script")
     project.load_case("LC")
