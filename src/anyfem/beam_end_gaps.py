@@ -6,13 +6,13 @@ on the screen and hangs free in the calculation. The model is read only; the dis
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 import numpy as np
 
 #: A larger gap than this (metres) is taken as meant.
 GAP_LIMIT = 1.0e-3
-#: How far from its end (metres) a beam may meet the plate, for an end that only sticks out by the gap.
+#: A beam that is on the plate this close to its end (metres) is joined there: its end only sticks out.
 NEAR_END = 0.1
 #: Beam ends named in one message; the others are counted.
 ENDS_NAMED = 10
@@ -67,8 +67,8 @@ def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GA
     """The beam ends that are off every plate, but less than ``limit`` from one; each with its nearest plate.
 
     Not an end: a line that goes on straight in the next one of the same beam, also where other beams end at that point.
-    Not listed: an end on some plate, and one of a beam that meets that plate within ``NEAR_END`` of the end. A joint of
-    several beams is off a plate only if none of them meets it there."""
+    Not listed: an end on some plate, and one of a beam that is on that plate within ``NEAR_END`` of the end. Each beam
+    of a joint counts by itself."""
 
     beams: dict[int, list[int]] = {}
     for edge_id in sorted(set(map(int, beam_edges))):
@@ -90,6 +90,8 @@ def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GA
         if check is not None:
             check()
         near = np.flatnonzero(~on_plate & np.all((box[:3] - limit <= positions) & (positions <= box[3:] + limit), axis=1))
+        if len(near) and (sides := _flat(geometry, face)) is not None:
+            near = near[_over(sides, positions[near], limit)]
         if len(near):
             distances = _distance(geometry, face, positions[near])[0]
             on_plate[near[distances <= _reach(geometry, face)]] = True
@@ -101,14 +103,17 @@ def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GA
         if check is not None:
             check()
         vertex, position = ends[row], positions[row]
-        if on_plate[row] or not (loose := _loose(geometry, vertex, beams[vertex])):
+        if on_plate[row]:
             continue
+        ending = [edge for edge in beams[vertex] if _goes_on(geometry, vertex, edge, beams[vertex]) is None]
         close = sorted((gap, face) for gap, face in distances if gap < limit)
-        close = [(gap, face) for gap, face in close
-                 if not any(_meets(geometry, edge, vertex, face, limit) for edge in beams[vertex])]
-        close = close or [(None, face) for gap, face in distances if gap != gap]
-        if close:
-            gap, face = close[0]
+        apart = ((tuple(edge for edge in ending if not _meets(geometry, edge, vertex, face, beams)), gap, face)
+                 for gap, face in close)
+        first = next((item for item in apart if item[0]), None)
+        if first is None and ending:
+            first = next(((tuple(ending), None, face) for gap, face in distances if gap != gap), None)
+        if first is not None:
+            loose, gap, face = first
             names = {geometry.members[member].name for edge in loose for member in geometry.members_using_edge(edge)}
             found.append(BeamEndGap(loose, vertex, tuple(map(float, position)), face, gap,
                                     tuple(sorted(filter(None, names)))))
@@ -155,25 +160,21 @@ def _distance(geometry: Any, face: int, positions: np.ndarray) -> tuple[np.ndarr
     return np.asarray(distances, dtype=float), np.asarray(nearest, dtype=float) - positions
 
 
-def _loose(geometry: Any, vertex: int, edges: Sequence[int]) -> tuple[int, ...]:
-    """The lines that end at the point: without each two that go on straight there as one beam drawn in two lines."""
+def _goes_on(geometry: Any, vertex: int, edge: int, edges: Iterable[int]) -> int | None:
+    """The line in which a beam goes on straight at a point, if it is drawn in several lines."""
 
-    if len(edges) < 2:
-        return tuple(edges)
-    owners = {edge: frozenset(geometry.members_using_edge(edge)) for edge in edges}
     here = np.asarray(geometry.vertex_position(vertex), dtype=float)
-    ways = {}
-    for edge in edges:
-        step = _along(geometry, edge, vertex, np.array([1.0e-3]))[0] - here
-        ways[edge] = step / np.linalg.norm(step)
-    left = list(edges)
-    for first in edges:
-        for second in left:
-            if (first in left and first < second and owners[first] == owners[second]
-                    and float(ways[first] @ ways[second]) < _STRAIGHT):
-                left = [edge for edge in left if edge not in (first, second)]
-                break
-    return tuple(left)
+
+    def way(line):
+        step = _along(geometry, line, vertex, np.array([1.0e-3]))[0] - here
+        return step / np.linalg.norm(step)
+
+    owners = set(geometry.members_using_edge(edge))
+    others = [line for line in edges if line != edge and set(geometry.members_using_edge(line)) == owners]
+    if not others:
+        return None
+    straight, best = min((float(way(edge) @ way(line)), line) for line in others)
+    return best if straight < _STRAIGHT else None
 
 
 def _along(geometry: Any, edge: int, vertex: int, parameters: np.ndarray) -> np.ndarray:
@@ -183,37 +184,99 @@ def _along(geometry: Any, edge: int, vertex: int, parameters: np.ndarray) -> np.
     return np.asarray(geometry.sample_edge(edge, parameters if from_start else 1.0 - parameters), dtype=float)
 
 
-def _meets(geometry: Any, edge: int, vertex: int, face: int, limit: float) -> bool:
-    """Whether a beam reaches a plate close to its end, before it leaves it: the end only sticks out by the gap."""
+def _flat(geometry: Any, face: int) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """The starts and ends of the sides of a flat plate with straight sides, and its normal; else None."""
 
-    length = float(geometry.edge_length(edge))
-    steps, step, end = [0.0], min(limit / 8, length / 8), min(length, NEAR_END)
-    while step < end:
-        steps.append(step / length)
-        step *= 1.5
-    stations, reach = np.array([*steps, end / length]), _reach(geometry, face)
+    from anygeometry import Straight
+
+    plate = geometry.faces[face]
+    lines = [geometry.edges[use.edge] for loop in (plate.loop, *plate.holes) for use in loop]
+    if not all(isinstance(line.curve, Straight) for line in lines):
+        return None
+    starts, ends = (np.array([geometry.vertex_position(getattr(line, end)) for line in lines], dtype=float)
+                    for end in ("start", "end"))
+    middle = starts.mean(axis=0)
+    normal = np.linalg.svd(starts - middle, full_matrices=True)[2][2]
+    off = np.abs((np.concatenate([starts, ends]) - middle) @ normal).max()
+    return (starts, ends, normal) if off <= geometry.tolerance.length else None
+
+
+def _over(sides: tuple[np.ndarray, np.ndarray, np.ndarray], positions: np.ndarray, limit: float) -> np.ndarray:
+    """Which points are close to the rectangle around a flat plate, drawn along its first side."""
+
+    starts, ends, normal = sides
+    along = (ends[0] - starts[0]) / np.linalg.norm(ends[0] - starts[0])
+    axes = np.array([along, np.cross(normal, along), normal])
+    corners, places = starts @ axes.T, positions @ axes.T
+    return np.all((corners.min(axis=0) - limit <= places) & (places <= corners.max(axis=0) + limit), axis=1)
+
+
+def _meets(geometry: Any, edge: int, vertex: int, face: int, beams: Mapping[int, Sequence[int]]) -> bool:
+    """Whether a beam is on a plate somewhere within ``NEAR_END`` of its end at the point ``vertex``."""
+
+    left, passed = NEAR_END, set()
+    while edge is not None and left > 0 and edge not in passed:
+        passed.add(edge)
+        if _touches(geometry, edge, vertex, face, left):
+            return True
+        left -= float(geometry.edge_length(edge))
+        vertex = geometry.edges[edge].end if geometry.edges[edge].start == vertex else geometry.edges[edge].start
+        edge = _goes_on(geometry, vertex, edge, beams.get(vertex, ()))
+    return False
+
+
+def _touches(geometry: Any, edge: int, vertex: int, face: int, reach: float) -> bool:
+    """Whether a line is on a plate within a length ``reach`` from its end at ``vertex``."""
+
+    from anygeometry import Straight
+
+    on_plate, flat = _reach(geometry, face), _flat(geometry, face)
+    if flat is not None and isinstance(geometry.edges[edge].curve, Straight):
+        # It comes onto the plate where it goes through the plane, or in the plane where it crosses a side.
+        first, last = _along(geometry, edge, vertex, np.array([0.0, 1.0]))
+        length = float(np.linalg.norm(last - first))
+        way, (starts, ends, normal) = (last - first) / length, flat
+        sides = ends - starts
+        across = np.cross(way, sides)
+        size = np.einsum("ij,ij->i", across, across)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            places = np.append(np.einsum("ij,ij->i", np.cross(starts - first, sides), across) / size,
+                               (starts[0] - first) @ normal / (way @ normal))
+        places = places[(places >= 0) & (places <= min(length, reach))]
+        return bool(len(places)) and bool(np.any(_distance(geometry, face, first + places[:, None] * way)[0] <= on_plate))
+
+    # Another line or plate: close places by length, then the nearest point between them.
+    parameters = np.linspace(0.0, 1.0, 513)
+    points = _along(geometry, edge, vertex, parameters)
+    lengths = np.append(0.0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1)))
+    end = min(float(lengths[-1]), reach)
+    steps = np.unique(np.concatenate([np.linspace(0.0, end, 41), end * 1.5 ** -np.arange(24.0)]))
+    stations = np.interp(steps, lengths, parameters)
 
     def at(places):
         return _distance(geometry, face, _along(geometry, edge, vertex, places))
 
     distances, ways = at(stations)
-    leaves = np.flatnonzero(~(distances < limit))
-    last = int(leaves[0]) if len(leaves) else len(stations) - 1
-    if np.any(distances[:last + 1] <= reach):
+    if np.any(distances <= on_plate):
         return True
-    for row in range(last):
-        other_side = float(ways[row] @ ways[row + 1]) < 0
-        nearest = row and distances[row] <= min(distances[row - 1], distances[row + 1]) < max(
-            distances[row - 1], distances[row + 1]) - reach
-        if not (other_side or nearest):
+    around = np.concatenate([[np.inf], distances, [np.inf]])
+    for row in range(len(stations)):
+        before, after = around[row], around[row + 2]
+        other_side = row + 1 < len(stations) and float(ways[row] @ ways[row + 1]) < 0
+        dip = distances[row] <= min(before, after) and max(
+            value for value in (before, after) if value < np.inf) > distances[row] + on_plate
+        if not (other_side or dip):
             continue
-        low, high = stations[row - 1 if nearest else row], stations[row + 1]
-        while (high - low) * length > reach / 4:
+        low, high = stations[max(row - 1, 0) if dip else row], stations[min(row + 1, len(stations) - 1)]
+        for _ in range(40):
             places = np.linspace(low, high, 9)
-            close = int(np.argmin(at(places)[0]))
-            step, (low, high) = high - low, (places[max(close - 1, 0)], places[min(close + 1, 8)])
-            if not high - low < step:
+            found = at(places)[0]
+            if np.any(found <= on_plate):
+                return True
+            close = int(np.argmin(found))
+            low, high = places[max(close - 1, 0)], places[min(close + 1, 8)]
+            if (high - low) * lengths[-1] <= on_plate / 4:
                 break
-        if at(np.array([(low + high) / 2]))[0][0] <= 10 * reach:
+        if at(np.array([(low + high) / 2]))[0][0] <= 10 * on_plate:
             return True
     return False

@@ -150,6 +150,52 @@ def test_a_beam_that_meets_another_plate_does_not_hide_the_gap():
     assert (item.face, item.edges) == (faces[0], tuple(edges)) and item.gap == pytest.approx(4e-4)
 
 
+def test_a_brace_through_the_deck_does_not_hide_the_post_beside_it():
+    model, edges, faces = deck(((1, 5, 4e-4), (1, 5, 3)), ((1, 5, 4e-4), (3, 5, -4e-2)))         # the brace is on the deck 20 mm away
+    (item,) = beam_end_gaps(model, edges)
+    assert (item.face, item.edges) == (faces[0], (edges[0],))
+
+
+@pytest.mark.parametrize("meets, listed", [(.095, False), (.105, True)])
+@pytest.mark.parametrize("member, cuts", [(False, ()), (True, (.02,)), (True, (.02, .05, .0943)), (False, (.02,))])
+def test_a_beam_that_is_on_the_plate_near_its_end_is_joined_there(meets, listed, member, cuts):
+    """0.4 mm above the deck, down through it; also over a notch of 16 mm, and drawn in several lines."""
+    model = GeometryModel()
+    corners = [(0, 0), (4, 0), (4, 4), (0, 4), (0, 1.076), (.03, 1.076), (.03, 1.06), (0, 1.06)]
+    ring = model.add_points([(*corner, 0) for corner in corners])
+    model.add_face([model.add_line(a, b) for a, b in zip(ring, ring[1:] + ring[:1])], surface=Plane((0, 0, 0), (4, 0, 0), (0, 4, 0)))
+    ids = model.add_points([(.02, 1 + y, 4e-4 * (1 - y / meets)) for y in (0, *cuts, 3)])
+    edges = [model.add_line(a, b) for a, b in zip(ids, ids[1:])]
+    if member:
+        model.add_member(edges)
+    assert len(beam_end_gaps(model, edges)) == listed
+
+
+@pytest.mark.parametrize("points", [((0, 4e-4), (.01, 4e-4), (1, -9.6e-3)), ((0, 3.84e-4), (.2, -3.997e-4), (.4, 3.6983e-3))])
+def test_a_spline_that_is_on_the_plate_near_its_end_is_joined_there(points):
+    """Uneven control points (on the deck after 43 mm), and one that touches it 98 mm from the end."""
+    model, _edges, _faces = deck()
+    if points[0][1] == 3.84e-4:                                             # z = 3.84e-4 (1 - t / .245)^2
+        a = 3.84e-4
+        points = ((0, a), (.2, a - a / .245), (.4, a * (1 - 1 / .245) ** 2))
+    places = [(1 + x, 5, z) for x, z in points]
+    edge = model.add_curve(model.add_point(*places[0]), model.add_point(*places[2]), NurbsCurve(2, (0, 0, 0, 1, 1, 1), places))
+    assert beam_end_gaps(model, [edge]) == ()
+
+
+def test_long_strips_at_an_angle_are_measured_only_near_the_beams(monkeypatch):
+    model, posts, c = GeometryModel(), [], math.sqrt(.5)
+    for k in range(40):
+        ring = [(c * (x - y), c * (x + y), 0) for x, y in ((0, .3 * k), (30, .3 * k), (30, .3 * k + .3), (0, .3 * k + .3))]
+        model.add_plate(model.add_points(ring))
+        for x in (3, 20):
+            foot = c * (x - .3 * k - .1), c * (x + .3 * k + .1)
+            posts.append(model.add_line(model.add_point(*foot, 0), model.add_point(*foot, 2)))
+    asked, measure = [], GeometryModel.project_to_face_many
+    monkeypatch.setattr(GeometryModel, "project_to_face_many", lambda self, face, points: asked.append(len(points)) or measure(self, face, points))
+    assert beam_end_gaps(model, posts) == () and sum(asked) <= 2 * len(posts)
+
+
 def test_the_message_names_a_few_and_counts_the_others():
     count = ENDS_NAMED + 3
     model, edges, _faces = deck(*(((.5 + .5 * k, 5, 2.5e-4), (.5 + .5 * k, 5, 3)) for k in range(count)))
@@ -215,10 +261,14 @@ def test_the_warning_is_in_the_mesh_record_the_message_and_the_panel(route):
                 assert (warning in task.summary.text()) if gap else "beam end" not in task.summary.text()
                 assert task.summary.toolTip() == "\n".join(record.summary.get("beam_end_gaps", ()))
                 assert "\n".join(record.summary.get("beam_end_gaps", ())) in app.mesh_diagnostic_report()
-                app.mesh, app._mesh_details_record_id = None, record.id                   # as for a mesh kept for inspection
+                mesh, app.mesh = app.mesh, None
+                app._mesh_details_record_id = record.id                                  # the model was changed: nothing to show
+                task.refresh()
+                assert task.summary.text() == "No active mesh"
+                app._inspection_mesh = mesh                                              # a mesh kept for inspection
                 task.refresh()
                 assert (warning or "No active mesh") in task.summary.text()
-                app._mesh_details_record_id = None
+                app._inspection_mesh = None
                 task.refresh()
                 assert task.summary.toolTip() == ""
         finally:
