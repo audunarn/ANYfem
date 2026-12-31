@@ -355,15 +355,19 @@ def test_a_beam_beside_the_rim_of_a_slanted_extruded_wall():
     assert (found.face, found.edges) == (face, (beam,)) and found.gap == pytest.approx(math.hypot(5e-4, 4e-4), abs=1e-9)
 
 
-def test_the_mesh_session_keeps_the_warning_in_its_record():
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_mesh_session_keeps_the_warning_in_its_record(fails, monkeypatch):
+    """Also where the check itself fails: the mesh is there, and the record says why."""
     made, edge = project(4e-4)
+    if fails:
+        monkeypatch.setitem(sys.modules, "anygeometry.flat_plates", None)
     session = made.mesh_session()
     try:
-        session.generate_mesh(MeshSettings(target_size=.5))
+        assert session.generate_mesh(MeshSettings(target_size=.5)).num_elements
         summary = made.mesh_records[session.mesh_record_id].summary
     finally:
         session.close()
-    assert f"edge {edge}" in summary["beam_end_warning"] and len(summary["beam_end_gaps"]) == 1
+    assert ("were not checked" if fails else f"edge {edge}") in summary["beam_end_warning"] and len(summary["beam_end_gaps"]) == 1
 
 
 def test_a_failed_check_keeps_the_mesh_and_says_so(monkeypatch):

@@ -277,8 +277,8 @@ def _touches(geometry: Any, edge: int, vertex: int, plate: _Plate, reach: float)
     points = _along(geometry, edge, vertex, parameters)
     lengths = np.append(0.0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1)))
     # How far places on a cylinder or cone have at least to go is known at once, as for stiffeners beside it or its rim.
-    steps = np.linspace(0.0, min(float(lengths[-1]), reach), 1025)
-    if plate.curved is not None:
+    for count in (257, 1025) if plate.curved is not None else ():
+        steps = np.linspace(0.0, min(float(lengths[-1]), reach), count)
         least = plate.curved.at_least(_along(geometry, edge, vertex, np.interp(steps, lengths, parameters)))
         if least.min() > steps[1] / 2 + _ITERATED:
             return False
