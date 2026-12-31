@@ -2,6 +2,7 @@
 from dataclasses import replace
 import math
 import os
+import sys
 import time
 
 import numpy as np
@@ -11,7 +12,8 @@ from anygeometry import GeometryModel, OrientedEdge, Plane
 from anygeometry.nurbs import NurbsCurve
 from anygeometry.surfaces import Cylinder
 from anyfem import commands
-from anyfem.beam_end_gaps import ENDS_NAMED, beam_end_gaps, beam_end_warning, project_beam_end_gaps
+from anyfem.beam_end_gaps import (ENDS_NAMED, beam_end_gaps, beam_end_summary, beam_end_warning, checked_beam_end_gaps,
+                                  project_beam_end_gaps)
 from anyfem.mesh_jobs import MeshSettings, MeshTaskManager
 from anyfem.model import Project, steel
 from anyfem.model.sections import BeamSection
@@ -301,6 +303,41 @@ def test_braces_beside_a_shell_are_looked_at_in_few_places(monkeypatch):
     assert all(item.gap == pytest.approx(4e-4, abs=1e-9) for item in found) and sum(asked) < 20 * len(posts)
 
 
+def test_stiffeners_beside_a_shell_are_looked_at_once(monkeypatch):
+    """Six lines along a cylinder, each 0.4 mm off it over their whole length."""
+    model = GeometryModel()
+
+    def place(turn, height, radius=5.0):
+        return model.add_point(radius * math.cos(turn), radius * math.sin(turn), height)
+
+    a, b, c, d = place(0, 0), place(1, 0), place(1, 3), place(0, 3)
+    model.add_face([model.add_arc(a, place(.5, 0), b), model.add_line(b, c), model.add_arc(c, place(.5, 3), d), model.add_line(d, a)],
+                   surface=Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 5.0, 3.0, 0.0, 1.0))
+    lines = [model.add_line(place(turn, .5, 5 + 4e-4), place(turn, 2.5, 5 + 4e-4)) for turn in np.linspace(.2, .8, 6)]
+    asked, measure = [], GeometryModel.project_to_face_many
+    monkeypatch.setattr(GeometryModel, "project_to_face_many", lambda self, face, points: asked.append(len(points)) or measure(self, face, points))
+    assert len(beam_end_gaps(model, lines)) == 12 and sum(asked) == 12
+
+
+def test_a_failed_check_keeps_the_mesh_and_says_so(monkeypatch):
+    """Such as with an ANYgeometry without the module that measures; what stops the job still stops it."""
+    made, _edge = project(4e-4)
+    monkeypatch.setitem(sys.modules, "anygeometry.flat_plates", None)
+    found = checked_beam_end_gaps(made)
+    text = beam_end_warning(found)
+    assert text.startswith("Beam ends near plates were not checked: ") and "flat_plates" in text
+    assert beam_end_summary(found) == {"beam_end_warning": text, "beam_end_gaps": [found[0].text]}
+
+    class Stopped(Exception):
+        pass
+
+    def stop():
+        raise Stopped
+
+    with pytest.raises(Stopped):
+        checked_beam_end_gaps(made, check=stop)
+
+
 def test_a_triangle_drawn_from_its_lines_is_measured():
     model = GeometryModel()
     model.add_face(model.add_polyline(model.add_points([(0, 0, 0), (4, 0, 0), (1, 2, 0)]), close=True))
@@ -461,7 +498,7 @@ def test_the_mesh_is_the_same_without_the_check(monkeypatch):
         finally:
             manager.shutdown()
         results.append(events[-1].payload)
-        monkeypatch.setattr(mesh_jobs, "project_beam_end_gaps", lambda *_args, **_options: ())
+        monkeypatch.setattr(mesh_jobs, "checked_beam_end_gaps", lambda *_args, **_options: ())
     first, second = results
     assert len(first.beam_end_gaps) == 1 and second.beam_end_gaps == ()
     assert first.mesh_hash == second.mesh_hash and first.mesh_input_hash == second.mesh_input_hash

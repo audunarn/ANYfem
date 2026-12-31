@@ -35,7 +35,7 @@ from ..io.sesam import import_sesam
 from ..solve.build import build_fe_model
 from ..model.project import Project, ProjectError
 from ..plan_handover import plan_shelf
-from ..beam_end_gaps import beam_end_record, beam_end_summary, project_beam_end_gaps
+from ..beam_end_gaps import beam_end_record, beam_end_summary, checked_beam_end_gaps
 from ..structural_preparation import seam_policy_of
 from ..model.records import AnalysisDefinition, MeshRecord
 from ..selection import MeshEntityRef
@@ -862,7 +862,7 @@ class WorkbenchWorkflow:
                     )
                     else None
                 ),
-                **beam_end_summary(project_beam_end_gaps(self.project)),
+                **beam_end_summary(checked_beam_end_gaps(self.project)),
                 "solver_admission": "BLOCKED" if inspection_only else "ADMITTED",
             },
         )

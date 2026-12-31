@@ -6,9 +6,11 @@
   connected there in the calculation. The message names the beam, its line, the end point, the plate and the gap, for the first ten such points, and
   counts the other ends. It is shown in the status line and the Mesh panel, saved with the mesh record, and given by automation as `beam_end_warning`;
   `beam_end_gaps` beside it, and Copy mesh diagnosis, have every end; the tooltip in the Mesh panel has the first 20. A mesh without such ends has
-  neither entry. Nothing is moved or connected, and no mesh or result changes. Not listed: an end that is on another plate, a point inside a beam,
+  neither entry. The check moves and connects nothing and changes no mesh or result. If it fails, the mesh is kept and the message says why. Not listed: an end that is on another plate, a point inside a beam,
   also at a bend, a beam that is on the plate within 0.1 m of its end (it is connected there), and an end that a connection made by hand names. For
   each beam only the nearest such plate is named. An end beside a curved plate that ANYgeometry cannot measure is named as such.
+  The check needs the ANYgeometry version that has `anygeometry.flat_plates`. That version also connects a beam that lies in the plane of a flat plate and ends
+  exactly on its side or corner; before, such a beam was not connected and no message said so. Models with such beams get a common node there, and other results.
 - The pinned ANYgeometry is ee08f4c8. **Faster, same results:** after a small change of a model with curved plates cut from one cylinder, cone or
   extruded wall, the intersections of neighbouring plates are no longer calculated again, except of rectangular plates of one cylinder that meet
   along a side and are on no common sheet. The panels along a curved girder are found without measuring every arc of it. On the leg example, with 240 plates, the background calculation after a new beam takes 3 s instead of 63 s.

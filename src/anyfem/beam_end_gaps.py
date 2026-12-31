@@ -45,6 +45,37 @@ class BeamEndGap:
         return f"{beams}, end at point {self.point} ({place}): {gap} from face {self.face}"
 
 
+@dataclass(frozen=True)
+class BeamEndsNotChecked:
+    """In place of the ends: the check did not work, and why. A warning must not cost the mesh that it is about."""
+
+    reason: str
+
+    @property
+    def text(self) -> str:
+        return f"beam ends near plates were not checked: {self.reason}"
+
+
+def checked_beam_end_gaps(project: Any, *, check: Callable[[], None] | None = None) -> tuple[BeamEndGap | BeamEndsNotChecked, ...]:
+    """:func:`project_beam_end_gaps` for a finished mesh: an error of it is an entry, but what ``check`` raises is raised."""
+
+    stopped = []
+
+    def ask() -> None:
+        try:
+            check()
+        except BaseException:
+            stopped.append(True)
+            raise
+
+    try:
+        return project_beam_end_gaps(project, check=None if check is None else ask)
+    except Exception as error:
+        if stopped:
+            raise
+        return (BeamEndsNotChecked(f"{type(error).__name__}: {error}"),)
+
+
 def project_beam_end_gaps(project: Any, *, check: Callable[[], None] | None = None) -> tuple[BeamEndGap, ...]:
     """:func:`beam_end_gaps` of a project, without the points that a connection made by hand names, or a line of it."""
 
@@ -127,6 +158,8 @@ def beam_end_warning(gaps: Sequence[BeamEndGap], *, limit: float = GAP_LIMIT) ->
 
     if not gaps:
         return None
+    if isinstance(gaps[0], BeamEndsNotChecked):
+        return gaps[0].text[0].upper() + gaps[0].text[1:]
     points = set(list(dict.fromkeys(item.point for item in gaps))[:ENDS_NAMED])
     parts = []
     for known, what in ((True, f"stop less than {limit * 1000:g} mm from a plate without touching it there"),
@@ -242,6 +275,13 @@ def _touches(geometry: Any, edge: int, vertex: int, plate: _Plate, reach: float)
     parameters = np.linspace(0.0, 1.0, 513)
     points = _along(geometry, edge, vertex, parameters)
     lengths = np.append(0.0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1)))
+    # A cylinder or cone, or a plane, is quickly measured by itself, and a plate on it is nowhere nearer.
+    from anygeometry.flat_plates import support_distance
+
+    steps = np.linspace(0.0, min(float(lengths[-1]), reach), 1025)
+    support = support_distance(geometry.faces[plate.face].surface, _along(geometry, edge, vertex, np.interp(steps, lengths, parameters)))
+    if support is not None and support.min() > steps[1] / 2 + _ITERATED:
+        return False
 
     def at(places):
         distances, ways = plate.distance(_along(geometry, edge, vertex, np.interp(places, lengths, parameters)))
@@ -269,5 +309,7 @@ def _touches(geometry: Any, edge: int, vertex: int, plate: _Plate, reach: float)
         lowest = min(range(len(seen)), key=lambda row: seen[row][1])
         if seen[lowest][1] <= plate.reach:
             return True
+        if seen[lowest][1] > max(b[0] - a[0] for a, b in zip(seen, seen[1:])) / 2 + plate.reach:
+            return False
         seen = at(np.linspace(seen[max(lowest - 1, 0)][0], seen[min(lowest + 1, len(seen) - 1)][0], 9))
     return min(seen, key=lambda item: item[1])[1] <= 10 * plate.reach

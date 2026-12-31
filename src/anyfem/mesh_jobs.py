@@ -20,7 +20,7 @@ import threading
 import traceback
 from typing import Any, Mapping
 
-from .beam_end_gaps import BeamEndGap, project_beam_end_gaps
+from .beam_end_gaps import BeamEndGap, BeamEndsNotChecked, checked_beam_end_gaps
 from .document import ProjectSnapshot, canonical_hash
 from .job_process import WorkerProcessError, run_in_worker_process
 from .jobs import _resolve_executor
@@ -385,7 +385,7 @@ class MeshJobResult:
     # The plan this job had to make itself, for later jobs on the same model; never saved or hashed.
     intersection_plan: PlanPacket | None = dataclass_field(default=None, repr=False, compare=False)
     # Beam ends just off a plate (:mod:`anyfem.beam_end_gaps`): a warning, never part of any hash.
-    beam_end_gaps: tuple[BeamEndGap, ...] = ()
+    beam_end_gaps: tuple[BeamEndGap | BeamEndsNotChecked, ...] = ()
 
 
 # Execution-route diagnostics the owner parallel block records beside the
@@ -1209,7 +1209,7 @@ def run_mesh_job(
     elif settings.publication_allocation is not None and mesh.hybrid_diagnostics.get("automation", {}).get("status") != "inspection_only":
         from .regional_dispatch import capture_regional_baseline
         regional_baseline = capture_regional_baseline(project, settings, mesh)
-    loose_ends = project_beam_end_gaps(project, check=lambda: cancellation.raise_if_cancelled("beam end check"))
+    loose_ends = checked_beam_end_gaps(project, check=lambda: cancellation.raise_if_cancelled("beam end check"))
     cancellation.raise_if_cancelled("mesh completion")
     progress("complete", "mesh and quality checks complete", 1.0)
     return MeshJobResult(
@@ -1246,7 +1246,7 @@ class _MeshTransport:
     retained_element_ids: tuple[int, ...] = ()
     mesh_input_hash: str = ""
     intersection_plan: PlanPacket | None = None
-    beam_end_gaps: tuple[BeamEndGap, ...] = ()
+    beam_end_gaps: tuple[BeamEndGap | BeamEndsNotChecked, ...] = ()
     panels: Any = None              # the plate panels and their elements (``anyfem.panel_mesh.MeshPanels``), not part of the mesh
 
     def without_cache(self):
