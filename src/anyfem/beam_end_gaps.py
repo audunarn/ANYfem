@@ -274,6 +274,10 @@ def _touches(geometry: Any, edge: int, vertex: int, plate: _Plate, reach: float)
         if plate.flat.decides(*ends):
             length = plate.flat.first_contact(*ends)
             return length is not None and length <= reach
+    if plate.curved is not None and isinstance(geometry.edges[edge].curve, Straight):
+        share = min(1.0, reach / max(float(geometry.edge_length(edge)), 1.0e-12))
+        if plate.curved.off_line(*_along(geometry, edge, vertex, np.array([0.0, share]))):
+            return False
 
     # Another line or plate. A distance changes by no more than the way along the line, which rules out most of it; where the
     # plate changes sides the crossing is looked for. What is left after ``_PLACES`` runs close beside the plate: its lowest

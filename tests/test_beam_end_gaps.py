@@ -359,6 +359,24 @@ def test_ring_stiffeners_above_the_rim_of_a_shell_are_looked_at_once(monkeypatch
     assert beam_end_gaps(model, [down]) == ()
 
 
+@pytest.mark.parametrize("gap", [4e-4, 2e-5, -2e-5])
+def test_a_stiffener_along_a_cylinder_is_not_measured_all_along(gap, monkeypatch):
+    """However close: a straight line that stays on one side of the cylinder does not come onto it."""
+    from anygeometry.flat_plates import CurvedPlate
+    model = GeometryModel()
+    place = lambda t, z, r=5.0: model.add_point(r * math.cos(t), r * math.sin(t), z)
+    a, b, c, d = place(0, 0), place(.4, 0), place(.4, 3), place(0, 3)
+    face = model.add_face([model.add_arc(a, place(.2, 0), b), model.add_line(b, c), model.add_arc(c, place(.2, 3), d), model.add_line(d, a)],
+                          surface=Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 5.0, 3.0))
+    beams = [model.add_line(place(t, .5, 5 + gap), place(t, 2.5, 5 + gap)) for t in (.1, .2, .3)]
+    through = model.add_line(place(.15, .3, 5 + gap), place(.15, .4, 5 - 2 * gap))
+    asked, real = [], CurvedPlate.at_least
+    monkeypatch.setattr(CurvedPlate, "at_least", lambda self, points: asked.append(len(points)) or real(self, points))
+    found = beam_end_gaps(model, beams)
+    assert len(found) == 6 and not asked and all(item.gap == pytest.approx(abs(gap), abs=1e-9) and item.face == face for item in found)
+    assert beam_end_gaps(model, [through]) == () and asked
+
+
 def test_panels_cut_from_one_hull_are_measured_for_their_own_beams_only(monkeypatch):
     """Every panel keeps the surface of the whole hull, whose box has the ends of all beams."""
     from anygeometry.exact_curves import EllipticArc
