@@ -153,6 +153,7 @@ class LostInCases:
         self._told: set[Any] = set()
         self._news: list[str] = []
         self.latest: LostWhenBuilt | None = None                 # what the case that was added last loses
+        self.series: Any = None                                  # and the series that it is a step of
 
     def again(self) -> LostInCases:
         """For another run over the same project, also one beside this: it tells everything itself."""
@@ -165,15 +166,19 @@ class LostInCases:
 
     def add(self, made: LostWhenBuilt, series: Any = None) -> str | None:
         """Take over what one case lost, and return it as a text.  Of a ``series`` only the first step that loses is told."""
-        self.latest = made
+        self.latest, self.series = made, series
+        here: dict[Any, int] = {}
         for lost in made.items():
             if lost.load_id not in self._largest or lost.force > self._largest[lost.load_id].force:
                 self._largest[lost.load_id] = lost
-            told = lost.load_id, str(lost) if series is None else series
+            text = str(lost)
+            what = lost.load_id, text if series is None else series
+            here[what] = here.get(what, 0)+1                     # one load can be there several times, in other directions
+            told = *what, here[what]
             if told in self._told or len(self._told) > MOST_MESSAGES:
                 continue
             self._told.add(told)
-            self._news.append(str(lost) if len(self._told) <= MOST_MESSAGES else
+            self._news.append(text if len(self._told) <= MOST_MESSAGES else
                               "more load cases lose a part of a line load in an opening; the result of each has its own amount")
         return made.warning()
 

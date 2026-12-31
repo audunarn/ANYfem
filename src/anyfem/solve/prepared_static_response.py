@@ -303,7 +303,7 @@ class PreparedStaticResponseEvaluator(PreparedStaticEvaluator):
                 own = self._context.lost.again()
                 canonical = _resolve_record(self._owned.project, self._owned, self._context,
                                             _capture_request(request.canonical_request), own).load_case
-                self._context.lost.add(own.latest, self._in_time(request))
+                self._context.lost.add(own.latest, own.series or self._in_time(request))
             return PatternCase(request.case_id, request.coefficients, request.time, canonical_load_case=canonical)
         if not isinstance(request, PeriodicSample):
             return super()._resolve_prepared_request(request)

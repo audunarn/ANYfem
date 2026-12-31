@@ -752,7 +752,11 @@ def test_the_message_for_copies_of_a_load_and_for_streams_beside_each_other():
         return replace(base, name=name, line_loads=[replace(line, **changes)])
     part = next(ref for ref in attribute_targets(project, line) if ref != line.ref)
     patterns = {"base": base, "reversed": copied("reversed", coordinate_system_id=frame.id), "same place": copied("same place", ref=part),
-                "pressure": "pressure"}
+                "pressure": "pressure", "again": replace(base, name="again"),
+                "opposite": copied(base.name, force_per_length=-np.asarray(line.force_per_length))}
+    history = project.add_load_series("Long", [float(i) for i in range(MOST_MESSAGES+2)])
+    history.add_line_load(line.ref, line.force_per_length, region=line.region)
+    steps = [case.name for case in project.series_children("Long")]
 
     def told(said):
         return [text for text in said if "is not applied" in text or "more load cases" in text]
@@ -765,6 +769,19 @@ def test_the_message_for_copies_of_a_load_and_for_streams_beside_each_other():
         assert [text.count("200 N of 800 N") for text in block.load_warnings] == [1, 2, 2, 2]
         block, = evaluator.iter_batches([Request("a", {"base": 1., "reversed": 0.}), Request("b", {"base": 1., "pressure": 2.})])
         assert all("in load case default lies" in text and text.count("200 N") == 1 for text in block.load_warnings)
+        # the same load under another name, that is not used here
+        block, = evaluator.iter_batches([Request("a", {"base": 1., "again": 0.}), Request("b", {"base": 1., "again": 1.})])
+        assert "in load case default lies" in block.load_warnings[0]
+        assert "times 2, in load cases default and again lies" in block.load_warnings[1]
+        for time in (None, 0.):                                     # two loads of one case with the same text
+            said = []
+            block, = evaluator.iter_batches([Request("a", {"base": 1., "opposite": 1.}, time=time)],
+                                            progress=lambda text, *_rest: said.append(str(text)))
+            assert not np.any(block.displacements) and block.load_warnings[0].count("200 N of 800 N") == len(told(said)) == 2
+        said = []                                                   # the steps of a series are one run, also as canonical loads
+        list(evaluator.iter_batches([Request(name, {}, canonical_request=name) for name in [*steps, "default"]],
+                                    progress=lambda text, *_rest: said.append(str(text))))
+        assert len(told(said)) == 2 and "load case default lies" in told(said)[1]
         said = []                                                   # canonical loads with one name and other sizes
         list(evaluator.iter_batches([Request("a", {}, canonical_request=base),
                                      Request("b", {}, canonical_request=copied(base.name, force_per_length=(0., 0., -200.)))],
