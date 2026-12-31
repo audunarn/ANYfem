@@ -10,7 +10,8 @@ import pytest
 
 from anygeometry import GeometryModel, OrientedEdge, Plane
 from anygeometry.nurbs import NurbsCurve
-from anygeometry.surfaces import Cylinder
+from anygeometry.extrusions import EllipseDirectrix
+from anygeometry.surfaces import Cylinder, ExtrudedSurface
 from anyfem import commands
 from anyfem.beam_end_gaps import (ENDS_NAMED, beam_end_gaps, beam_end_summary, beam_end_warning, checked_beam_end_gaps,
                                   project_beam_end_gaps)
@@ -104,7 +105,7 @@ def test_a_plate_that_cannot_be_measured_is_named(monkeypatch):
     def refuse(self, face, points):
         raise GeometryError("no")
 
-    model, edges, (deck_face,) = deck(((3, 5, 5e-4), (3, 5, 4)), ((9, 20, 1), (9, 30, 1)))
+    model, edges, (deck_face,) = deck(((3, 5, 5e-4), (3, 5, 4)), ((9, 20.5, 1), (9, 30, 1)))
     a, b, c, d, low, high = model.add_points([(8, 20, 0), (10, 20, 0), (10, 21, 0), (8, 21, 0), (9, 20, 1), (9, 21, 1)])
     face = model.add_face([model.add_arc(a, low, b), model.add_line(b, c), model.add_arc(c, high, d), model.add_line(d, a)])
     monkeypatch.setattr(GeometryModel, "project_to_face_many", refuse)
@@ -316,7 +317,7 @@ def test_stiffeners_beside_a_shell_are_looked_at_once(monkeypatch):
     lines = [model.add_line(place(turn, .5, 5 + 4e-4), place(turn, 2.5, 5 + 4e-4)) for turn in np.linspace(.2, .8, 6)]
     asked, measure = [], GeometryModel.project_to_face_many
     monkeypatch.setattr(GeometryModel, "project_to_face_many", lambda self, face, points: asked.append(len(points)) or measure(self, face, points))
-    assert len(beam_end_gaps(model, lines)) == 12 and sum(asked) == 12
+    assert len(beam_end_gaps(model, lines)) == 12 and not asked
 
 
 def test_ring_stiffeners_above_the_rim_of_a_shell_are_looked_at_once(monkeypatch):
@@ -334,9 +335,24 @@ def test_ring_stiffeners_above_the_rim_of_a_shell_are_looked_at_once(monkeypatch
     asked, measure = [], GeometryModel.project_to_face_many
     monkeypatch.setattr(GeometryModel, "project_to_face_many", lambda self, face, points: asked.append(len(points)) or measure(self, face, points))
     found = beam_end_gaps(model, rings)
-    assert len(found) == 12 and sum(asked) == 12 and all(item.gap == pytest.approx(4e-4, abs=1e-9) and item.face == face for item in found)
+    assert len(found) == 12 and not asked and all(item.gap == pytest.approx(4e-4, abs=1e-9) and item.face == face for item in found)
     down = model.add_line(place(.5, 3 + 4e-4), place(.5, 2.9))
     assert beam_end_gaps(model, [down]) == ()
+
+
+def test_a_beam_beside_the_rim_of_a_slanted_extruded_wall():
+    """Its end is 0.64 mm from the rim; the projection onto the wall says 1.3 mm."""
+    model = GeometryModel()
+
+    def place(turn, up):
+        return model.add_point(5 * math.cos(turn) + 6 * up, 5 * math.sin(turn), 3 * up)
+
+    a, b, c, d = place(0, 0), place(1, 0), place(1, 1), place(0, 1)
+    face = model.add_face([model.add_arc(a, place(.5, 0), b), model.add_line(b, c), model.add_arc(c, place(.5, 1), d), model.add_line(d, a)],
+                          surface=ExtrudedSurface(EllipseDirectrix((0, 0, 0), (5, 0, 0), (0, 5, 0), 0.0, 1.0), (6, 0, 3)))
+    beam = model.add_line(model.add_point(11.0005, 0, 2.9996), model.add_point(13, 0, 2.9996))
+    found, = beam_end_gaps(model, [beam])
+    assert (found.face, found.edges) == (face, (beam,)) and found.gap == pytest.approx(math.hypot(5e-4, 4e-4), abs=1e-9)
 
 
 def test_the_mesh_session_keeps_the_warning_in_its_record():

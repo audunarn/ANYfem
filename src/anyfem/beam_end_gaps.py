@@ -198,13 +198,13 @@ class _Plate:
 
     def __init__(self, geometry: Any, face: int) -> None:
         from anygeometry import Cone, Cylinder, GeometryError, Plane
-        from anygeometry.flat_plates import flat_plate
+        from anygeometry.flat_plates import CurvedPlate, flat_plate
 
-        self.geometry, self.face = geometry, face
         try:
             self.flat = flat_plate(geometry, face)
+            self.curved = CurvedPlate(geometry, face) if self.flat is None else None
         except GeometryError:
-            self.flat = None
+            self.flat = self.curved = None
         exact = self.flat is not None or isinstance(geometry.faces[face].surface, (Plane, Cylinder, Cone))
         self.reach = geometry.tolerance.length if exact else max(geometry.tolerance.length, _ITERATED)
 
@@ -213,13 +213,13 @@ class _Plate:
 
         from anygeometry import GeometryError
 
+        unknown = np.full(len(positions), np.nan), np.zeros((len(positions), 3))
+        if self.flat is None and self.curved is None:
+            return unknown
         try:
-            if self.flat is not None:
-                nearest, distances = self.flat.nearest(positions)
-            else:
-                nearest, _uv, distances = self.geometry.project_to_face_many(self.face, positions)
+            nearest, distances = (self.flat or self.curved).nearest(positions)
         except GeometryError:
-            return np.full(len(positions), np.nan), np.zeros((len(positions), 3))
+            return unknown
         return np.asarray(distances, dtype=float), np.asarray(nearest, dtype=float) - positions
 
 
@@ -276,14 +276,12 @@ def _touches(geometry: Any, edge: int, vertex: int, plate: _Plate, reach: float)
     parameters = np.linspace(0.0, 1.0, 513)
     points = _along(geometry, edge, vertex, parameters)
     lengths = np.append(0.0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1)))
-    # A cylinder or cone, or a plane, is quickly measured by itself, and a plate on it is nowhere nearer; nor is it higher
-    # or lower than its outline, as for a ring stiffener above the rim.
-    from anygeometry.flat_plates import support_distance
-
+    # How far places on a cylinder or cone have at least to go is known at once, as for stiffeners beside it or its rim.
     steps = np.linspace(0.0, min(float(lengths[-1]), reach), 1025)
-    support = support_distance(geometry, plate.face, _along(geometry, edge, vertex, np.interp(steps, lengths, parameters)))
-    if support is not None and support.min() > steps[1] / 2 + _ITERATED:
-        return False
+    if plate.curved is not None:
+        least = plate.curved.at_least(_along(geometry, edge, vertex, np.interp(steps, lengths, parameters)))
+        if least.min() > steps[1] / 2 + _ITERATED:
+            return False
 
     def at(places):
         distances, ways = plate.distance(_along(geometry, edge, vertex, np.interp(places, lengths, parameters)))
