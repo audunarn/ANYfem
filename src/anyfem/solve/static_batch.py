@@ -180,7 +180,7 @@ def _resolve_record(project, built, context, request, lost=None):
                 project, built.mesh, built.fe_model, request.combination,
                 _load_context=context, _register=False, _time_override=time_override, _lost=one_case,
             )
-            lost.add(one_case, None if time_override is None else ("combination", request.combination))
+            lost.add(one_case)
             return StaticCase(identifier, solver_case, time_override)
         requested_case = request.load_case
     else:
@@ -195,8 +195,7 @@ def _resolve_record(project, built, context, request, lost=None):
     if time_override is not None:
         case.time = float(time_override)
     solver_case = builder._build_load_case(project, built.mesh, case, _load_context=context, _lost=one_case)
-    lost.add(one_case, getattr(case, "parent", None) or getattr(case, "series", None) or (
-        None if time_override is None else ("case", case.name)))
+    lost.add(one_case)
     return StaticCase(case.id if identifier is None else identifier, solver_case, case.time)
 
 

@@ -280,12 +280,7 @@ class PreparedStaticResponseEvaluator(PreparedStaticEvaluator):
             # the solver refuses other names and factors
             if type(name) in (str, type(None)) and name in losses and isinstance(factor, (int, float, np.number)):
                 one_case.take(losses[name], float(factor))
-        lost.add(one_case, self._in_time(request))
-
-    @staticmethod
-    def _in_time(request):
-        """Requests with a time are the steps of one run."""
-        return None if request.time is None else ("patterns", "in time")
+        lost.add(one_case)
 
     def _resolve_prepared_request(self, request):
         from anyfesolver import PatternCase, StaticCase
@@ -300,10 +295,7 @@ class PreparedStaticResponseEvaluator(PreparedStaticEvaluator):
                 canonical = None
                 self._note_lost_load(request)
             else:                                                   # this is the load that is solved, and told about
-                own = self._context.lost.again()
-                canonical = _resolve_record(self._owned.project, self._owned, self._context,
-                                            _capture_request(request.canonical_request), own).load_case
-                self._context.lost.add(own.latest, own.series or self._in_time(request))
+                canonical = super()._resolve_prepared_request(request.canonical_request).load_case
             return PatternCase(request.case_id, request.coefficients, request.time, canonical_load_case=canonical)
         if not isinstance(request, PeriodicSample):
             return super()._resolve_prepared_request(request)

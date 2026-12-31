@@ -353,7 +353,7 @@ def solve_linear_static_many(
         solver_case = _build_load_case(
             resolved_project, built.mesh, case, _load_context=context, _lost=(case_lost := lost.one_case())
         )
-        case_warnings.append(lost.add(case_lost, case.parent or case.series))
+        case_warnings.append(lost.add(case_lost))
         _require_floating_relief(solver_case, inertia_relief, built.fe_model, built.project)
         built.fe_model.add_load_case(solver_case)
         solver_cases.append(solver_case)

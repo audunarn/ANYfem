@@ -660,20 +660,20 @@ def test_the_message_for_streamed_and_prepared_cases(notched):
     requests = ["default", "pressure", StaticLoadRequest("double", combination="Double")]
     said.clear()
     streamed = list(iter_linear_static_batches(project, mesh=mesh, load_cases=requests, batch_size=2, progress=tell))
-    assert ["200 N of 800 N" in lost()[0], "400 N of 1600 N" in lost()[1], len(lost())] == [True, True, 2]
+    assert len(lost()) == 1 and "200 N of 800 N" in lost()[0]      # each line load once in a run
     said.clear()
     with prepare_linear_static_evaluator(project, mesh=mesh, progress=tell) as evaluator:
         assert not lost()
         prepared = list(evaluator.iter_batches(["pressure"], progress=tell))
         assert not lost() and prepared[0].load_warnings == (None,)
         prepared = list(evaluator.iter_batches(requests, batch_size=2, progress=tell))
-        assert ["200 N of 800 N" in lost()[0], "400 N of 1600 N" in lost()[1], len(lost())] == [True, True, 2]
+        assert len(lost()) == 1 and "200 N of 800 N" in lost()[0]      # each line load once in a run
     for blocks in (streamed, prepared):
         first, none, double = (text for block in blocks for text in block.load_warnings)
         assert "200 N of 800 N" in first and none is None and "400 N of 1600 N" in double
 
 
-def test_a_case_and_a_combination_with_the_same_name_are_both_told():
+def test_a_case_and_a_combination_with_the_same_name_have_their_own_message():
     from anyfem import iter_linear_static_batches
     from anyfem.solve.static_batch import StaticLoadRequest
     project, face, stack, _low = loaded_plate(False, False)
@@ -684,8 +684,8 @@ def test_a_case_and_a_combination_with_the_same_name_are_both_told():
         project, mesh=project.generate_mesh(.75), load_cases=["default", StaticLoadRequest("double", combination="default")],
         progress=lambda text, *_rest: said.append(str(text))))
     told = [text for text in said if "is not applied" in text]
-    assert len(told) == 2 and "200 N of 800 N" in told[0] and "400 N of 1600 N" in told[1]
-    assert "400 N of 1600 N" in blocks[0].load_warnings[1]
+    assert len(told) == 1 and "200 N of 800 N" in told[0]
+    assert ["200 N of 800 N" in blocks[0].load_warnings[0], "400 N of 1600 N" in blocks[0].load_warnings[1]] == [True, True]
 
 
 @pytest.mark.parametrize("dense", [False, True])
@@ -707,7 +707,7 @@ def test_the_message_for_load_patterns_has_the_factors_of_the_request(notched, d
         assert [text and f"{force} N of {4*force} N" in text for text, force in zip(warnings, forces) if force] == [
             True]*sum(force is not None for force in forces)
         assert [text is None for text in warnings] == [force is None for force in forces]
-        assert [text.removeprefix("warning: ") for text in lost()] == [text for text in warnings if text]
+        assert [text.removeprefix("warning: ") for text in lost()] == [text for text in warnings if text][:1]
 
 
 def test_the_message_for_load_patterns_is_about_the_load_that_is_solved(notched):
@@ -728,9 +728,10 @@ def test_the_message_for_load_patterns_is_about_the_load_that_is_solved(notched)
         assert [text and "200 N of 800 N" in text for text in block.load_warnings] == [True, None, True, None, True]
         for _run in range(2):
             said.clear()
-            list(evaluator.iter_batches([Request("same", {"one": 1.}), Request("same", {"one": 2.})], progress=tell))
+            block, = evaluator.iter_batches([Request("same", {"one": 1.}), Request("same", {"one": 2.})], progress=tell)
             told = [text for text in said if "is not applied" in text]
-            assert len(told) == 2 and "200 N of 800 N" in told[0] and "400 N of 1600 N" in told[1]
+            assert len(told) == 1 and "200 N of 800 N" in told[0]
+            assert ["200 N of 800 N" in block.load_warnings[0], "400 N of 1600 N" in block.load_warnings[1]] == [True, True]
         said.clear()
         blocks = list(evaluator.iter_batches([Request(f"t{t}", {"one": 1.+t}, time=float(t)) for t in range(3)], progress=tell))
         assert len([text for text in said if "is not applied" in text]) == 1
@@ -759,7 +760,7 @@ def test_the_message_for_copies_of_a_load_and_for_streams_beside_each_other():
     steps = [case.name for case in project.series_children("Long")]
 
     def told(said):
-        return [text for text in said if "is not applied" in text or "more load cases" in text]
+        return [text for text in said if "is not applied" in text or "more line loads" in text]
     with prepare_linear_static_response_evaluator(project, mesh=mesh, patterns=patterns) as evaluator:
         block, = evaluator.iter_batches(["default", Request("a", {"base": 1., "reversed": -1.}), Request("b", {"base": 1., "same place": -1.}),
                                          Request("c", {"base": 1., "reversed": 1.})])
@@ -778,20 +779,24 @@ def test_the_message_for_copies_of_a_load_and_for_streams_beside_each_other():
             block, = evaluator.iter_batches([Request("a", {"base": 1., "opposite": 1.}, time=time)],
                                             progress=lambda text, *_rest: said.append(str(text)))
             assert not np.any(block.displacements) and block.load_warnings[0].count("200 N of 800 N") == len(told(said)) == 2
-        said = []                                                   # the steps of a series are one run, also as canonical loads
-        list(evaluator.iter_batches([Request(name, {}, canonical_request=name) for name in [*steps, "default"]],
-                                    progress=lambda text, *_rest: said.append(str(text))))
-        assert len(told(said)) == 2 and "load case default lies" in told(said)[1]
+        timed = [replace(base, name="timed", time=float(i), line_loads=[replace(line, id="timed", envelope={"expression": "1+t"})])
+                 for i in range(MOST_MESSAGES+2)]
+        for canonical in (steps, timed):                            # the steps of one load do not take the place of another one
+            said = []
+            blocks = list(evaluator.iter_batches([Request(str(i), {}, canonical_request=item) for i, item in enumerate([*canonical, base])],
+                                                 progress=lambda text, *_rest: said.append(str(text))))
+            assert len(told(said)) == 2 and "load case default lies" in told(said)[1]
+            assert all(text for block in blocks for text in block.load_warnings)
+        said = []                                                   # a load that begins later in time, and the same loads again
+        list(evaluator.iter_batches([Request("a", {"base": 1.}, time=0.), Request("b", {"opposite": 1.}, time=1.), Request("c", {"base": 1.}),
+                                     Request("d", {"reversed": 1.})], progress=lambda text, *_rest: said.append(str(text))))
+        assert ["load case default" in told(said)[0], "load case default" in told(said)[1], "load case reversed" in told(said)[2],
+                len(told(said))] == [True, True, True, 3]
         said = []                                                   # canonical loads with one name and other sizes
         list(evaluator.iter_batches([Request("a", {}, canonical_request=base),
                                      Request("b", {}, canonical_request=copied(base.name, force_per_length=(0., 0., -200.)))],
                                     progress=lambda text, *_rest: said.append(str(text))))
         assert ["200 N of 800 N" in told(said)[0], "400 N of 1600 N" in told(said)[1], len(told(said))] == [True, True, 2]
-        said = []                                                   # one run through time
-        list(evaluator.iter_batches([Request("a", {}, time=0., canonical_request=base),
-                                     Request("b", {}, time=1., canonical_request=copied(base.name, force_per_length=(0., 0., -200.)))],
-                                    progress=lambda text, *_rest: said.append(str(text))))
-        assert len(told(said)) == 1 and "200 N of 800 N" in told(said)[0]
         logs = [], []                                               # two streams, one step of each at a time
         first, second = (evaluator.iter_batches([Request("0", {"pressure": 1.}, time=0.), Request("1", {"base": size}, time=1.)],
                                                 batch_size=1, progress=lambda text, *_rest, log=log: log.append(str(text)))
@@ -799,15 +804,16 @@ def test_the_message_for_copies_of_a_load_and_for_streams_beside_each_other():
         for _step in range(2):
             next(first), next(second)
         assert ["400 N" in told(logs[0])[0], "600 N" in told(logs[1])[0], len(told(logs[0])), len(told(logs[1]))] == [True, True, 1, 1]
-        said = []                                                   # a long stream does not fill the log
+        said = []                                                   # one load with many sizes
         many = [Request(str(i), {"base": 1.+i}) for i in range(MOST_MESSAGES+10)]
         blocks = list(evaluator.iter_batches(many, progress=lambda text, *_rest: said.append(str(text))))
-        assert len(told(said)) == MOST_MESSAGES+1 and "more load cases" in told(said)[-1]
-        assert all(text for block in blocks for text in block.load_warnings)
+        assert len(told(said)) == 1
+        assert [f"{200*(i+1)} N of" in text for i, text in enumerate(text for block in blocks for text in block.load_warnings)] == [
+            True]*len(many)
 
 
 def test_the_progress_log_of_many_load_cases():
-    """Two loads that say the same are both told, of a series the first step, and of many load cases twenty."""
+    """Two loads that say the same are both told, of a series the first step, and of many line loads twenty."""
     from dataclasses import replace
     from anyfem.opening_loads import MOST_MESSAGES
     from anyfem.solve.run import solve_linear_static_many
@@ -828,7 +834,7 @@ def test_the_progress_log_of_many_load_cases():
     many = [replace(base, name=f"case {i}", line_loads=[replace(line, id=f"load {i}")]) for i in range(MOST_MESSAGES+5)]
     log = []
     solution = solve_linear_static_many(project, mesh=mesh, load_cases=many, progress=lambda text, *_rest: log.append(str(text)))
-    assert sum("is not applied" in text for text in log) == MOST_MESSAGES and sum("more load cases" in text for text in log) == 1
+    assert sum("is not applied" in text for text in log) == MOST_MESSAGES and sum("more line loads" in text for text in log) == 1
     assert all("200 N of 800 N" in shape.info["load_warning"] for shape in solution.shapes)
 
 

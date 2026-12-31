@@ -120,16 +120,17 @@ class LostWhenBuilt:
         for key, (found, uses) in other._found.items():
             self._found.setdefault(key, (found, []))[1].extend((factor*each, case) for each, case in uses)
 
-    def items(self) -> tuple[LostLineLoad, ...]:
-        made = []
-        for found, uses in self._found.values():
+    def by_load(self) -> dict[Any, LostLineLoad]:
+        """What each line load loses, by the load as it is defined."""
+        made = {}
+        for key, (found, uses) in self._found.items():
             factors, cases = zip(*uses)
-            made.append(replace(found, case=_names(cases), several=len(set(cases)) > 1, factor=sum(factors)))
-        return tuple(lost for lost in made if lost.force)
+            made[key] = replace(found, case=_names(cases), several=len(set(cases)) > 1, factor=sum(factors))
+        return {key: lost for key, lost in made.items() if lost.force}
 
     def warning(self) -> str | None:
         """The same as one text, or None."""
-        return "; ".join(map(str, self.items())) or None
+        return "; ".join(map(str, self.by_load().values())) or None
 
 
 def _names(cases: Iterable[str]) -> str:
@@ -139,21 +140,23 @@ def _names(cases: Iterable[str]) -> str:
     return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
 
 
-#: So many different messages a run of load cases gives; after that one that there are more.
+#: So many line loads a run of load cases tells of; after that one message that there are more.
 MOST_MESSAGES = 20
 
 
 class LostInCases:
-    """The same for one run of a batch or stream of load cases."""
+    """The same for one run of a batch or stream of load cases.
+
+    Each line load, as it is defined, is told once in a run: the first time that it loses something.  Other cases, steps and
+    factors of it are in the warnings of the results, which are complete.
+    """
 
     def __init__(self, project: Any):
         self._project = project
         self._known: dict[Any, Any] = {}
-        self._largest: dict[str, LostLineLoad] = {}
-        self._told: set[Any] = set()
+        self._largest: dict[Any, LostLineLoad] = {}
         self._news: list[str] = []
         self.latest: LostWhenBuilt | None = None                 # what the case that was added last loses
-        self.series: Any = None                                  # and the series that it is a step of
 
     def again(self) -> LostInCases:
         """For another run over the same project, also one beside this: it tells everything itself."""
@@ -164,22 +167,17 @@ class LostInCases:
     def one_case(self) -> LostWhenBuilt:
         return LostWhenBuilt(self._project, self._known)
 
-    def add(self, made: LostWhenBuilt, series: Any = None) -> str | None:
-        """Take over what one case lost, and return it as a text.  Of a ``series`` only the first step that loses is told."""
-        self.latest, self.series = made, series
-        here: dict[Any, int] = {}
-        for lost in made.items():
-            if lost.load_id not in self._largest or lost.force > self._largest[lost.load_id].force:
-                self._largest[lost.load_id] = lost
-            text = str(lost)
-            what = lost.load_id, text if series is None else series
-            here[what] = here.get(what, 0)+1                     # one load can be there several times, in other directions
-            told = *what, here[what]
-            if told in self._told or len(self._told) > MOST_MESSAGES:
-                continue
-            self._told.add(told)
-            self._news.append(text if len(self._told) <= MOST_MESSAGES else
-                              "more load cases lose a part of a line load in an opening; the result of each has its own amount")
+    def add(self, made: LostWhenBuilt) -> str | None:
+        """Take over what one case lost, and return it as a text."""
+        self.latest = made
+        for load, lost in made.by_load().items():
+            if load not in self._largest:
+                if len(self._largest) < MOST_MESSAGES:
+                    self._news.append(str(lost))
+                elif len(self._largest) == MOST_MESSAGES:
+                    self._news.append("more line loads lose a part in an opening; the result of each load case has its own warning")
+            if load not in self._largest or lost.force > self._largest[load].force:
+                self._largest[load] = lost
         return made.warning()
 
     def news(self) -> tuple[str, ...]:
