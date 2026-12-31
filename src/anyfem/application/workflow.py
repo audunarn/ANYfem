@@ -35,7 +35,7 @@ from ..io.sesam import import_sesam
 from ..solve.build import build_fe_model
 from ..model.project import Project, ProjectError
 from ..plan_handover import plan_shelf
-from ..beam_end_gaps import beam_end_summary, project_beam_end_gaps
+from ..beam_end_gaps import beam_end_record, beam_end_summary, project_beam_end_gaps
 from ..structural_preparation import seam_policy_of
 from ..model.records import AnalysisDefinition, MeshRecord
 from ..selection import MeshEntityRef
@@ -882,7 +882,7 @@ class WorkbenchWorkflow:
         if inspection_only:
             self._inspection_mesh = created_mesh
             self.show_inspection_mesh()
-            self.set_status("Mesh created â€” inspection only; solver admission is blocked")
+            self.set_status("Mesh created â€” inspection only; solver admission is blocked" + _beam_end_note(record))
         else:
             self.mesh = created_mesh
             self._inspection_mesh = None
@@ -4549,7 +4549,8 @@ class WorkbenchWorkflow:
             },
         }
         evidence = _bounded_mesh_diagnosis(evidence)
-        ends = () if record is None else tuple(record.summary.get("beam_end_gaps", ()))
+        shown = beam_end_record(self, record)
+        ends = () if shown is None else tuple(shown.summary.get("beam_end_gaps", ()))
         return ("ANYfem mesh diagnosis\n\n"
                 "Target size is nominal. Local controls, seeding pins, structural "
                 "bay conformity and quality rules can limit size changes.\n"

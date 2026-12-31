@@ -21,7 +21,7 @@ from anygeometry.entities import EntityRef
 from anygeometry import SketchDefinition, face_sketch_plane
 
 from .. import commands as cmd
-from ..beam_end_gaps import ENDS_NAMED
+from ..beam_end_gaps import ENDS_NAMED, beam_end_record
 from ..application.ports import StatusMessage, send_status
 from ..application.presenters import required_items
 from ..geometry.construction import ConstructionMode, ConstructionTask
@@ -2631,9 +2631,10 @@ class MeshPanel(StagePanel):
                 lines.append(
                     f"{connections} automatic shell T-junction tie(s) created"
                 )
-            if record.summary.get("beam_end_warning"):
-                lines.append(f"warning: {record.summary['beam_end_warning']}")
-                lines.extend(f"  {end}" for end in record.summary.get("beam_end_gaps", ())[ENDS_NAMED:])
+            shown = beam_end_record(self.app, record)
+            if shown.summary.get("beam_end_warning"):
+                lines.append(f"warning: {shown.summary['beam_end_warning']}")
+                lines.extend(f"  {end}" for end in shown.summary.get("beam_end_gaps", ())[ENDS_NAMED:])
             requested_backend = record.summary.get("native_backend_requested")
             if requested_backend is not None:
                 lines.append(f"native triangulator requested: {requested_backend}")

@@ -14,7 +14,7 @@ import numpy as np
 GAP_LIMIT = 1.0e-3
 #: A beam that is on the plate this close to its end (metres) is joined there: its end only sticks out.
 NEAR_END = 0.1
-#: Beam ends named in one message; the others are counted.
+#: Points with such beam ends that one message names; the other ends are counted.
 ENDS_NAMED = 10
 #: On other surfaces than those of ``_reach`` the nearest point is found by iteration: a smaller distance is none.
 _ITERATED = 1.0e-7
@@ -90,8 +90,8 @@ def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GA
         if check is not None:
             check()
         near = np.flatnonzero(~on_plate & np.all((box[:3] - limit <= positions) & (positions <= box[3:] + limit), axis=1))
-        if len(near) and (sides := _flat(geometry, face)) is not None:
-            near = near[_over(sides, positions[near], limit)]
+        if len(near):
+            near = near[_over(geometry, face, positions[near], limit)]
         if len(near):
             distances = _distance(geometry, face, positions[near])[0]
             on_plate[near[distances <= _reach(geometry, face)]] = True
@@ -126,8 +126,8 @@ def beam_end_warning(gaps: Sequence[BeamEndGap], *, limit: float = GAP_LIMIT) ->
     if not gaps:
         return None
     named = "; ".join(item.text for item in gaps[:ENDS_NAMED])
-    more = len(gaps) - ENDS_NAMED
-    return (f"{len(gaps)} beam end(s) stop less than {limit * 1000:g} mm from a plate without touching it there: "
+    more = sum(len(item.edges) for item in gaps[ENDS_NAMED:])
+    return (f"{sum(len(item.edges) for item in gaps)} beam end(s) stop less than {limit * 1000:g} mm from a plate without touching it there: "
             + named + (f"; and {more} more" if more > 0 else ""))
 
 
@@ -135,6 +135,15 @@ def beam_end_summary(gaps: Sequence[BeamEndGap]) -> dict[str, Any]:
     """The entries of a mesh summary: the message, and every end. Empty without such an end."""
 
     return {"beam_end_warning": beam_end_warning(gaps), "beam_end_gaps": [item.text for item in gaps]} if gaps else {}
+
+
+def beam_end_record(app: Any, record: Any = None) -> Any:
+    """The mesh record whose warning is shown: of a mesh kept for inspection, also after a later job; else ``record``."""
+
+    kept = getattr(app, "_inspection_mesh", None)
+    if kept is None:
+        return record
+    return app.project.mesh_records.get(next((key for key, mesh in app._meshes.items() if mesh is kept), None), record)
 
 
 def _reach(geometry: Any, face: int) -> float:
@@ -201,16 +210,34 @@ def _flat(geometry: Any, face: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]
     return (starts, ends, normal) if off <= geometry.tolerance.length else None
 
 
-def _over(sides: tuple[np.ndarray, np.ndarray, np.ndarray], positions: np.ndarray, limit: float) -> np.ndarray:
-    """Which points are close to the rectangle around a flat plate, drawn along its longest side."""
+def _over(geometry: Any, face: int, positions: np.ndarray, limit: float) -> np.ndarray:
+    """Which points can be close to a plate: for a flat one those near the rectangle around it, along its longest side.
 
-    starts, ends, normal = sides
-    lengths = np.linalg.norm(ends - starts, axis=1)
-    longest = int(np.argmax(lengths))
-    along = (ends[longest] - starts[longest]) / lengths[longest]
+    An opening does not matter. An arc lies within the distance of two of its points from them."""
+
+    from anygeometry import Arc, Straight
+
+    everything = np.ones(len(positions), dtype=bool)
+    places, spread, longest = [], 0.0, np.zeros(3)
+    for use in geometry.faces[face].loop:
+        curve = geometry.edges[use.edge].curve
+        if not isinstance(curve, (Straight, Arc)):
+            return everything
+        points = np.asarray(geometry.sample_edge(use.edge, np.linspace(0.0, 1.0, 2 if isinstance(curve, Straight) else 17)), dtype=float)
+        steps = np.diff(points, axis=0)
+        if isinstance(curve, Arc):
+            spread = max(spread, float(np.linalg.norm(steps, axis=1).max()))
+        longest = max(longest, steps[0], key=np.linalg.norm)
+        places.append(points)
+    corners = np.concatenate(places)
+    middle = corners.mean(axis=0)
+    normal = np.linalg.svd(corners - middle, full_matrices=True)[2][2]
+    if np.abs((corners - middle) @ normal).max() > geometry.tolerance.length:
+        return everything
+    along = longest / np.linalg.norm(longest)
     axes = np.array([along, np.cross(normal, along), normal])
-    corners, places = np.concatenate([starts, ends]) @ axes.T, positions @ axes.T
-    return np.all((corners.min(axis=0) - limit <= places) & (places <= corners.max(axis=0) + limit), axis=1)
+    corners, places, room = corners @ axes.T, positions @ axes.T, limit + np.array([spread, spread, 0.0])
+    return np.all((corners.min(axis=0) - room <= places) & (places <= corners.max(axis=0) + room), axis=1)
 
 
 def _meets(geometry: Any, edge: int, vertex: int, face: int, beams: Mapping[int, Sequence[int]]) -> bool:

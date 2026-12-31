@@ -1,4 +1,5 @@
 """Beam ends that stop a small gap off a plate are listed as a warning; the model and the mesh stay as they are."""
+from dataclasses import replace
 import math
 import os
 import time
@@ -6,7 +7,7 @@ import time
 import numpy as np
 import pytest
 
-from anygeometry import GeometryModel, Plane
+from anygeometry import GeometryModel, OrientedEdge, Plane
 from anygeometry.nurbs import NurbsCurve
 from anyfem import commands
 from anyfem.beam_end_gaps import ENDS_NAMED, beam_end_gaps, beam_end_warning, project_beam_end_gaps
@@ -209,19 +210,39 @@ def test_a_spline_that_is_on_the_plate_near_its_end_is_joined_there(points):
     assert beam_end_gaps(model, [edge]) == ()
 
 
-@pytest.mark.parametrize("clip", [0, .02])
-def test_long_strips_at_an_angle_are_measured_only_near_the_beams(monkeypatch, clip):
+@pytest.mark.parametrize("clip, opening", [(0, False), (.02, False), (0, True)])
+def test_long_strips_at_an_angle_are_measured_only_near_the_beams(monkeypatch, clip, opening):
     model, posts, c = GeometryModel(), [], math.sqrt(.5)
     for k in range(40):
         ring = [(c * (x - y), c * (x + y), 0) for x, y in (
             *([(0, .3 * k + clip), (clip, .3 * k)] if clip else [(0, .3 * k)]), (30, .3 * k), (30, .3 * k + .3), (0, .3 * k + .3))]
-        model.add_plate(model.add_points(ring))
+        plate = model.add_plate(model.add_points(ring))
+        if opening:
+            middle = np.array((c * (10 - .3 * k - .15), c * (10 + .3 * k + .15), 0))
+            left, right, up, down = model.add_points([tuple(middle + way) for way in ((-.05, 0, 0), (.05, 0, 0), (0, .05, 0), (0, -.05, 0))])
+            circle = tuple(OrientedEdge(model.add_arc(a, via, b), True) for a, b, via in ((left, right, up), (right, left, down)))
+            model._put_entity("face", replace(model.faces[plate], holes=(circle,)))
         for x in (3, 20):
             foot = c * (x - .3 * k - .1), c * (x + .3 * k + .1)
             posts.append(model.add_line(model.add_point(*foot, 0), model.add_point(*foot, 2)))
     asked, measure = [], GeometryModel.project_to_face_many
     monkeypatch.setattr(GeometryModel, "project_to_face_many", lambda self, face, points: asked.append(len(points)) or measure(self, face, points))
     assert beam_end_gaps(model, posts) == () and sum(asked) <= 2 * len(posts)
+
+
+def test_every_beam_end_of_a_joint_is_counted():
+    model, edges, _faces = deck(((5, 5, 4e-4), (3, 5, 2)), ((5, 5, 4e-4), (7, 5, 2)))
+    assert beam_end_warning(beam_end_gaps(model, edges)).startswith("2 beam end(s) ")
+
+
+def test_the_warning_near_a_rounded_corner():
+    """A plate with a corner of 1 m radius: a post beside the arc, outside the rectangle of the arc's ends, is found."""
+    model, h = GeometryModel(), math.sqrt(.5)
+    a, b, c, d, e, via = model.add_points([(0, 0, 0), (4, 0, 0), (4, 3, 0), (3, 4, 0), (0, 4, 0), (3 + h, 3 + h, 0)])
+    model.add_face([model.add_line(a, b), model.add_line(b, c), model.add_arc(c, via, d), model.add_line(d, e), model.add_line(e, a)],
+                   surface=Plane((0, 0, 0), (4, 0, 0), (0, 4, 0)))
+    posts = [model.add_line(model.add_point(x, y, 4e-4), model.add_point(x, y, 2)) for x, y in ((3.7, 3.7), (3.75, 3.75), (1, 1))]
+    assert [item.edges for item in beam_end_gaps(model, posts)] == [(posts[0],), (posts[2],)]
 
 
 def test_the_message_names_a_few_and_counts_the_others():
@@ -290,12 +311,16 @@ def test_the_warning_is_in_the_mesh_record_the_message_and_the_panel(route):
                 assert task.summary.toolTip() == "\n".join(record.summary.get("beam_end_gaps", ()))
                 assert "\n".join(record.summary.get("beam_end_gaps", ())) in app.mesh_diagnostic_report()
                 mesh, app.mesh = app.mesh, None
-                app._mesh_details_record_id = "a later job"                              # and the model was changed: nothing to show
+                later = replace(record, id="later", summary={"status": "cancelled"})
+                app.project.mesh_records["later"] = later
+                app._mesh_details_record_id = "later"                                   # and the model was changed: nothing to show
                 task.refresh()
                 assert task.summary.text() == "No active mesh"
                 app._inspection_mesh = mesh                                              # a mesh kept for inspection
                 task.refresh()
                 assert (warning or "No active mesh") in task.summary.text()
+                assert "\n".join(record.summary.get("beam_end_gaps", ())) in app.mesh_diagnostic_report()
+                del app.project.mesh_records["later"]
                 app._inspection_mesh = None
                 task.refresh()
                 assert task.summary.toolTip() == ""

@@ -212,10 +212,9 @@ class MeshRepairDialog(QDialog):
 
 def _beam_end_text(task,record):
     """The warning about beam ends close to a plate, first of a mesh kept for inspection; the tooltip has more."""
+    from ...beam_end_gaps import beam_end_record
     kept=getattr(task.app,"_inspection_mesh",None)
-    if kept is not None:
-        # The details can belong to a later job; the mesh knows its record.
-        record=task.app.project.mesh_records.get(next((key for key,mesh in task.app._meshes.items() if mesh is kept),None))
+    record=beam_end_record(task.app,record)
     if record is None or not record.summary.get("beam_end_warning"):return ""
     ends=record.summary.get("beam_end_gaps",())
     more=[f"and {len(ends)-20} more: Copy mesh diagnosis has all"] if len(ends)>20 else []
