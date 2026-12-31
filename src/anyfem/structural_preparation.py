@@ -130,6 +130,8 @@ class StructuralPreparationReport:
     diagnostics: list[str] = field(default_factory=list)
     source_to_working: dict[str, tuple[str, ...]] = field(default_factory=dict)
     source_edge_paths: dict[int, tuple[tuple[int, bool], ...]] = field(default_factory=dict)
+    #: The plate panels of the applied plan (:class:`anyfem.panel_mesh.PreparedPanels`); not part of the mesh or its hash.
+    panels: Any = None
 
     @property
     def created_count(self) -> int:
@@ -338,9 +340,9 @@ class _NotAdopted(Exception):
     """The owner refused the handed-over plan; nothing has been applied."""
 
 
-def _adopted_state(geometry, operands, handover, cancellation_check, seam_policy):
+def _adopted_state(geometry, operands, handover, cancellation_check, seam_policy, record_plan):
     """Apply the plan handed over by an earlier calculation, or None (geometry untouched) without a usable one."""
-    from ._preparation_context import _preparation_evidence, _record_preparation_plan
+    from ._preparation_context import _preparation_evidence
     if handover is None or handover.request.packet is None or _preparation_evidence.get():
         return None                             # an evidence run looks at the plan of its own process
     from . import thread_route
@@ -355,7 +357,7 @@ def _adopted_state(geometry, operands, handover, cancellation_check, seam_policy
 
     try:
         state = plan_apply_phase(geometry, operands, cancellation_check=cancellation_check,
-                                 record_plan=_record_preparation_plan, plan_source=source, seam_policy=seam_policy)
+                                 record_plan=record_plan, plan_source=source, seam_policy=seam_policy)
     except _NotAdopted:
         return None
     try:
@@ -377,6 +379,7 @@ def prepare_structural_connectivity(
     cancellation_check: Callable[[str], None] | None = None,
     seam_policy: str | None = None,
     handover=None,
+    plan_listener=None,
 ) -> StructuralPreparationReport:
     """Declare every qualified plate/beam connection on ``geometry``.
 
@@ -398,6 +401,7 @@ def prepare_structural_connectivity(
     available in the editable model without entering this mesh job.
     ``handover`` (a :class:`~anyfem.plan_handover.PlanHandover`) may supply the plan of an earlier
     calculation of this model, and keeps the plan made here for a later one.
+    ``plan_listener(geometry, plan)`` sees the plan before it is applied; a route without a plan does not call it.
     """
 
     # Keep headless project imports available with published owner versions.
@@ -522,19 +526,24 @@ def prepare_structural_connectivity(
     from . import thread_route
     from ._batch_prepare import plan_apply_phase, report_rows_phase
     from ._preparation_context import _preparation_evidence, _record_preparation_plan
-    record, planner = _record_preparation_plan, None
+    def seen(plan):
+        _record_preparation_plan(plan)
+        if plan_listener is not None:
+            plan_listener(geometry, plan)
+
+    record, planner = seen, None
     if handover is not None:
         if not _preparation_evidence.get():     # an evidence run calculates every step itself
             planner = handover.plan             # the ordinary planner, which keeps the steps an edit did not touch
 
         def record(plan):
-            _record_preparation_plan(plan)
+            seen(plan)
             handover.record(plan)
     try:
         # Child-process planning: from the start when switched on, by default only beside an ordinary planner that takes
         # long.  This process adopts the plan through the owner's verified adoption API and applies it; None means: run the
         # ordinary in-process path below.
-        state = _adopted_state(geometry, operands, handover, cancellation_check, seam_policy)
+        state = _adopted_state(geometry, operands, handover, cancellation_check, seam_policy, seen)
         if state is None:
             state = thread_route.try_prepare(geometry, operands, cancellation_check=cancellation_check,
                                              seam_policy=seam_policy)

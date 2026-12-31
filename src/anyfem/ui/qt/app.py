@@ -384,6 +384,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
                         viewport.clear()
                     else:
                         viewport.show(previous_scene, interaction_scene=interaction)
+                        self.close_stale_panel_check()
                 finally:
                     viewport.set_collection_highlight(previous_refs)
             elif viewport._visibility_scene is parent_scene:
@@ -1085,6 +1086,9 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
             self._update_window_title()
             self._update_wordmark()
             self._last_refreshed_revision=revision
+            self.close_stale_panel_check()
+            dialog=self.panels["Results"].panel_check_dialog
+            if dialog is not None:dialog.sync()
         finally:self._refreshing=False
 
     def _refresh_committed_views(self):
@@ -1296,6 +1300,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         self.viewport.cancel_plate()
         self.panels["Scripts"].reset()
         self.panels["Results"].reset()
+        self.panels["Results"].close_panel_check()
         self._cancel_intersections()
         super()._set_project(*args,**kwargs)
         self.panels["Solve"].reset()  # only after a successful replacement: a failed switch keeps the Solve controls
@@ -1376,6 +1381,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         self.panels["Solve"].graph_timer.stop()
         self.panels["Scripts"].reset()
         self.panels["Results"].reset()
+        self.panels["Results"].close_panel_check()
         self.panels["Visualization"].presentation_controls.close()
         self.close_result_access()
         from .barge_fatigue_example import release_example_copy

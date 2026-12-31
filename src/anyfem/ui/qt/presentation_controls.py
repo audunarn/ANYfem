@@ -528,8 +528,11 @@ class PresentationControls(QWidget):
         return json.dumps(signature,sort_keys=True,allow_nan=False)
 
     def capture(self):
+        before=self.app.panel_check_legend()
         path=self.app.dialogs.save_file(filetypes=[('PNG image','*.png')],defaultextension='.png')
         if not path:return
+        now=self.app.panel_check_legend()
+        if (before or {}).get('check') is not (now or {}).get('check'):raise ValueError('the view was changed while the file was chosen: nothing is saved')
         result=self.capture_composite()
         destination=Path(path);destination.parent.mkdir(parents=True,exist_ok=True)
         fd,temp=tempfile.mkstemp(prefix='.'+destination.name,suffix='.png',dir=destination.parent);os.close(fd)
@@ -538,6 +541,7 @@ class PresentationControls(QWidget):
         self.capture_status.setText(f'Saved {result.width} × {result.height} PNG')
     def capture_composite(self):
         from PIL import Image
+        legend=self.app.panel_check_legend()
         panes=[self.app.viewport]
         if self.compare.isChecked() and self.reference is not None:panes.append(self.reference)
         size=self.capture_size.currentText();target=None if size=='Current' else (3840,2160) if size=='4K' else (self.width.value(),self.height.value())
@@ -555,6 +559,9 @@ class PresentationControls(QWidget):
         result=Image.new('RGB',(sum(image.width for image in images),max(image.height for image in images)))
         x=0
         for image in images:result.paste(image,(x,0));x+=image.width
+        if legend is not None:
+            from ...presentation.panel_check import with_legend
+            result=with_legend(result,legend)
         return result
     def encoder_record(self):
         import json

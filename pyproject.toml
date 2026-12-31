@@ -51,6 +51,8 @@ orcawave = [
 # Sparse direct solver for the inertia-relief mechanism check on large models (pulls in the Intel MKL runtime).
 pardiso = ["pypardiso>=0.4"]
 fatigue = ["ANYfatigue>=0.1,<0.2"]
+# The buckling check of plate panels needs anybuckling.panels with its choice of the method, which no release has yet.
+buckling = ["ANYbuckling @ git+https://github.com/audunarn/ANYbuckling.git@47d76bd40b01f8b2fe43a2cb5eb8ce2392afcc12"]
 drawings = ["ezdxf>=1.4,<2", "shapely>=2,<3"]
 solid = ["ANYsolid[skfem]>=0.1,<0.2"]
 post = ["ANYpostFE[results]>=0.1.3,<0.2"]

@@ -267,7 +267,7 @@ def test_project_file_with_a_seam_policy_needs_the_new_format_and_unset_files_do
     plain.set_native_mesh_settings(settings())
     chosen.set_native_mesh_settings(settings(seam_policy="ring_split"))
     assert project_to_dict(plain)["anyfem"]["format"] < project_file.SEAM_POLICY_FORMAT
-    assert project_to_dict(chosen)["anyfem"]["format"] == project_file.SEAM_POLICY_FORMAT == project_file.MAX_READ_FORMAT
+    assert project_to_dict(chosen)["anyfem"]["format"] == project_file.SEAM_POLICY_FORMAT <= project_file.MAX_READ_FORMAT
     assert seam_policy_of(project_from_dict(project_to_dict(chosen)).native_mesh_settings) == "ring_split"
 
 

@@ -1200,6 +1200,34 @@ Native archive sample maps read associations cooperatively on the loader without
 
 Open **File → Examples → Support B — plate drawings…** for the editable support example, or **Drawings** beside **Submodelling** for the current project. Generate plate profiles, cylindrical developments with attached stiffeners, bounded plane sections, assembly views, a plate index and weight takeoff. Export printable PDF and true-size DXF or DWG. A notice and **Locate…** button appear if OpenCAD Studio is missing. See [Plate drawings](docs/plate-drawings.md) for the workflow and supported geometry.
 
+### Panel buckling in Results
+
+Install the `buckling` extra, solve **Linear static** or **Batch linear static**, and choose
+**Results → Panel buckling…**. Choose the method and the loads, then **Calculate**:
+
+- **DNV-RP-C201** is selected at first. The usage factor is the value of the interaction formulas.
+- **Semi-analytical (ANYbuckling S3/U3)** finds how far the stresses can grow before the panel
+  fails, with the pressure as it is. It is much slower: one panel can take minutes.
+
+The choice is saved with the project. Only the chosen method is calculated, and every result, picture
+and exported file names it. A panel that the method does not cover is shown as refused; the other
+method is never used instead. When the method, the loads or the model change, the results are marked
+as out of date and cannot be drawn or exported. In the picture, a panel that is above 1 in one load
+and refused in another has a colour of its own. The calculation runs in a process of its own and can
+be cancelled.
+
+A panel with one row of 3-node triangles is checked, but its usage factor can be far too low. The
+table, the picture and the file mark it as **NOT RELIABLE**, also when it passes: use a finer mesh
+there.
+
+A pressure that is given as one value for each element does not show how high it is at the free edge
+of a plate. A panel there with one row of elements has a warning that its usage factor can be too low:
+give the pressure as an equation, or use a finer mesh. With triangles it is refused.
+
+A result that was opened from a file, an imported mesh and a mesh that was made anew in a part
+cannot be checked: make the mesh of the whole model and solve again. (An update that makes the whole
+plate anew is a mesh of the whole model.)
+
 ### Fatigue in Results
 
 Install the `fatigue` extra and choose **Results → Fatigue**. Pick the receiving
