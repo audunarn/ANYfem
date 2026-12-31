@@ -287,6 +287,7 @@ def _touches(geometry: Any, edge: int, vertex: int, plate: _Plate, reach: float)
     lengths = np.append(0.0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1)))
     # Many places are measured at once first, and finer where the plate can still be reached between two of them.
     measure = plate.curved.at_least if plate.flat is None else lambda points: plate.flat.nearest(points)[1]
+    most = 32768 if plate.curved is not None and plate.curved.by_formula else 4096
     steps = np.linspace(0.0, min(float(lengths[-1]), reach), 257)
     least, measured = measure(_along(geometry, edge, vertex, np.interp(steps, lengths, parameters))), 0
     while least.any():
@@ -298,7 +299,7 @@ def _touches(geometry: Any, edge: int, vertex: int, plate: _Plate, reach: float)
         wanted = np.max((steps[near + 1] - steps[near]) / (least[near] + least[near + 1]))      # so many parts are short enough
         parts = min(8, max(2, int(wanted * 1.1) + 1))
         measured += len(near) * parts
-        if measured > 4096:
+        if measured > most:
             break
         between = steps[near, None] + np.diff(steps)[near, None] * np.arange(1, parts) / parts
         found = measure(_along(geometry, edge, vertex, np.interp(between.ravel(), lengths, parameters)))

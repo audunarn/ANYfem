@@ -375,6 +375,11 @@ def test_a_stiffener_along_a_cylinder_is_not_measured_all_along(gap, monkeypatch
     found = beam_end_gaps(model, beams)
     assert len(found) == 6 and not asked and all(item.gap == pytest.approx(abs(gap), abs=1e-9) and item.face == face for item in found)
     assert beam_end_gaps(model, [through]) == () and asked
+    beside = [model.add_line(place(.4 + abs(gap) / 5, .5), place(.4 + abs(gap) / 5, 2.5))]                            # past its straight side
+    one, single = [], CurvedPlate.nearest
+    monkeypatch.setattr(CurvedPlate, "nearest", lambda self, points: one.append(len(points)) or single(self, points))
+    found = beam_end_gaps(model, beside)
+    assert len(found) == 2 and len(one) <= 4 and all(item.gap == pytest.approx(abs(gap), abs=1e-9) for item in found)
 
 
 def test_panels_cut_from_one_hull_are_measured_for_their_own_beams_only(monkeypatch):
