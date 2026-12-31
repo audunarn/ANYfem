@@ -278,12 +278,25 @@ def _touches(geometry: Any, edge: int, vertex: int, plate: _Plate, reach: float)
     parameters = np.linspace(0.0, 1.0, 513)
     points = _along(geometry, edge, vertex, parameters)
     lengths = np.append(0.0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1)))
-    # How far places on a cylinder or cone have at least to go is known at once, as for stiffeners beside it or its rim.
-    for count in (257, 1025) if plate.curved is not None else ():
-        steps = np.linspace(0.0, min(float(lengths[-1]), reach), count)
-        least = plate.curved.at_least(_along(geometry, edge, vertex, np.interp(steps, lengths, parameters)))
-        if least.min() > steps[1] / 2 + _ITERATED:
+    # Many places are measured at once first, and finer where the plate can still be reached between two of them.
+    measure = plate.curved.at_least if plate.flat is None else lambda points: plate.flat.nearest(points)[1]
+    steps = np.linspace(0.0, min(float(lengths[-1]), reach), 257)
+    least, measured = measure(_along(geometry, edge, vertex, np.interp(steps, lengths, parameters))), 0
+    while least.any():
+        near = np.flatnonzero(least[:-1] + least[1:] <= np.diff(steps) + 2 * _ITERATED)
+        if not len(near):
             return False
+        if least.min() <= _ITERATED:
+            break
+        wanted = np.max((steps[near + 1] - steps[near]) / (least[near] + least[near + 1]))      # so many parts are short enough
+        parts = min(8, max(2, int(wanted * 1.1) + 1))
+        measured += len(near) * parts
+        if measured > 4096:
+            break
+        between = steps[near, None] + np.diff(steps)[near, None] * np.arange(1, parts) / parts
+        found = measure(_along(geometry, edge, vertex, np.interp(between.ravel(), lengths, parameters)))
+        order = np.argsort(np.append(steps, between.ravel()), kind="stable")
+        steps, least = np.append(steps, between.ravel())[order], np.append(least, found)[order]
 
     def at(places):
         distances, ways = plate.distance(_along(geometry, edge, vertex, np.interp(places, lengths, parameters)))

@@ -252,6 +252,9 @@ def test_an_oval_opening_far_away_costs_nothing(monkeypatch):
     measured, real = [], FlatPlate.nearest
     monkeypatch.setattr(FlatPlate, "nearest", lambda self, points: measured.append(len(points)) or real(self, points))
     assert len(beam_end_gaps(model, lines)) == 18 and sum(measured) < 300
+    measured.clear()
+    inside = [model.add_line(*model.add_points([(3, 4 + .35 - 4e-4, 0), (3.5, 4 + .35 - 4e-4 - .055, .002)]))]             # close to its rim
+    assert len(beam_end_gaps(model, inside)) == 1 and len(measured) < 8
 
 
 def test_every_beam_end_of_a_joint_is_counted():
