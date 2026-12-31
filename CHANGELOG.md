@@ -10,9 +10,9 @@
   also at a bend, a beam that is on the plate within 0.1 m of its end (the check does not say whether the mesh connects it there), and an end that a connection made by hand names. For
   each beam end only the nearest such plate is named. An end beside a curved plate that ANYgeometry cannot measure is named as such.
   A curved beam with a dip onto the plate in a very short knot span can be listed although it is on the plate. A beam that runs less than 1 mm beside
-  a curved plate that is no cylinder, cone or extruded wall takes up to 0.2 s per end to check.
-  The check needs the ANYgeometry version that has `anygeometry.flat_plates`. That version also connects a beam that lies in the plane of a flat plate and ends
-  exactly on its side or corner; before, such a beam was not connected and no message said so, unless it was drawn from a point of the plate. Models where such a beam and plate had no common node get one there, and other results.
+  a curved plate that is no cylinder, cone or extruded wall, or less than 0.05 mm beside a rim that is neither straight nor an arc, takes up to 0.2 s per end to check.
+  The check needs the ANYgeometry version that has `anygeometry.flat_plates`. That version also connects a beam that lies in the plane of a flat plate and only
+  touches it: it ends exactly on a side or corner, does not run over the plate, and has no point in common with it. Before, such a beam was not connected and no message said so. These models get a common node there, and other results.
 - The pinned ANYgeometry is ee08f4c8. **Faster, same results:** after a small change of a model with curved plates cut from one cylinder, cone or
   extruded wall, the intersections of neighbouring plates are no longer calculated again, except of rectangular plates of one cylinder that meet
   along a side and are on no common sheet. The panels along a curved girder are found without measuring every arc of it. On the leg example, with 240 plates, the background calculation after a new beam takes 3 s instead of 63 s.
