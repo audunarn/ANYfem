@@ -107,15 +107,15 @@ def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GA
             continue
         ending = [edge for edge in beams[vertex] if _goes_on(geometry, vertex, edge, beams[vertex]) is None]
         close = sorted((gap, face) for gap, face in distances if gap < limit)
-        apart = ((tuple(edge for edge in ending if not _meets(geometry, edge, vertex, face, beams)), gap, face)
-                 for gap, face in close)
-        first = next((item for item in apart if item[0]), None)
-        if first is None and ending:
-            first = next(((tuple(ending), None, face) for gap, face in distances if gap != gap), None)
-        if first is not None:
-            loose, gap, face = first
+        unknown = next(((None, face) for gap, face in distances if gap != gap), None)
+        nearest: dict[tuple[float | None, int], list[int]] = {}
+        for edge in ending:
+            first = next((item for item in close if not _meets(geometry, edge, vertex, item[1], beams)), unknown)
+            if first is not None:
+                nearest.setdefault(first, []).append(edge)
+        for (gap, face), loose in nearest.items():
             names = {geometry.members[member].name for edge in loose for member in geometry.members_using_edge(edge)}
-            found.append(BeamEndGap(loose, vertex, tuple(map(float, position)), face, gap,
+            found.append(BeamEndGap(tuple(loose), vertex, tuple(map(float, position)), face, gap,
                                     tuple(sorted(filter(None, names)))))
     return tuple(found)
 
@@ -161,18 +161,18 @@ def _distance(geometry: Any, face: int, positions: np.ndarray) -> tuple[np.ndarr
 
 
 def _goes_on(geometry: Any, vertex: int, edge: int, edges: Iterable[int]) -> int | None:
-    """The line in which a beam goes on straight at a point, if it is drawn in several lines."""
+    """The line in which a beam goes on at a point: another of its member, or without one a line that goes on straight."""
 
+    owners = set(geometry.members_using_edge(edge))
+    others = [line for line in edges if line != edge and set(geometry.members_using_edge(line)) == owners]
+    if owners or not others:
+        return min(others, default=None)
     here = np.asarray(geometry.vertex_position(vertex), dtype=float)
 
     def way(line):
         step = _along(geometry, line, vertex, np.array([1.0e-3]))[0] - here
         return step / np.linalg.norm(step)
 
-    owners = set(geometry.members_using_edge(edge))
-    others = [line for line in edges if line != edge and set(geometry.members_using_edge(line)) == owners]
-    if not others:
-        return None
     straight, best = min((float(way(edge) @ way(line)), line) for line in others)
     return best if straight < _STRAIGHT else None
 
@@ -202,12 +202,14 @@ def _flat(geometry: Any, face: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]
 
 
 def _over(sides: tuple[np.ndarray, np.ndarray, np.ndarray], positions: np.ndarray, limit: float) -> np.ndarray:
-    """Which points are close to the rectangle around a flat plate, drawn along its first side."""
+    """Which points are close to the rectangle around a flat plate, drawn along its longest side."""
 
     starts, ends, normal = sides
-    along = (ends[0] - starts[0]) / np.linalg.norm(ends[0] - starts[0])
+    lengths = np.linalg.norm(ends - starts, axis=1)
+    longest = int(np.argmax(lengths))
+    along = (ends[longest] - starts[longest]) / lengths[longest]
     axes = np.array([along, np.cross(normal, along), normal])
-    corners, places = starts @ axes.T, positions @ axes.T
+    corners, places = np.concatenate([starts, ends]) @ axes.T, positions @ axes.T
     return np.all((corners.min(axis=0) - limit <= places) & (places <= corners.max(axis=0) + limit), axis=1)
 
 

@@ -150,6 +150,32 @@ def test_a_beam_that_meets_another_plate_does_not_hide_the_gap():
     assert (item.face, item.edges) == (faces[0], tuple(edges)) and item.gap == pytest.approx(4e-4)
 
 
+def test_two_beams_that_each_miss_another_plate_are_both_listed():
+    """A joint 0.4 mm above the deck and 0.6 mm from a wall: one beam goes through the wall, the other through the deck."""
+    wall = [(1 - 6e-4, 0, -1), (1 - 6e-4, 10, -1), (1 - 6e-4, 10, 2), (1 - 6e-4, 0, 2)]
+    model, edges, faces = deck(((1, 5, 4e-4), (0, 5, 1)), ((1, 5, 4e-4), (3, 5, -1)), extra=[wall])
+    assert [(item.edges, item.face) for item in beam_end_gaps(model, edges)] == [((edges[0],), faces[0]), ((edges[1],), faces[1])]
+
+
+@pytest.mark.parametrize("member", [False, True])
+def test_a_bend_is_inside_a_beam(member):
+    """A stiffener with its tip 0.4 mm above the deck, a bend after 20 mm, and on the deck 40 mm farther on."""
+    model, edges, _faces = deck(((1, 5, 4e-4), (1.02, 5, 4e-4), (1.02, 7, -.0196)))
+    if member:
+        model.add_member(edges)
+    assert len(beam_end_gaps(model, edges)) == (0 if member else 2)
+
+
+@pytest.mark.parametrize("turn_last", [False, True])
+def test_every_corner_counts_whichever_way_the_sides_are_drawn(turn_last):
+    model = GeometryModel()
+    a, b, c, d = model.add_points([(0, 0, 0), (2, 0, 0), (2, 1, 0), (0, 2, 0)])
+    model.add_face([model.add_line(a, b), model.add_line(b, c), model.add_line(c, d), model.add_line(*((a, d) if turn_last else (d, a)))],
+                   surface=Plane((0, 0, 0), (2, 0, 0), (0, 2, 0)))
+    post = model.add_line(model.add_point(.3, 1.5, 4e-4), model.add_point(.3, 1.5, 2))
+    assert len(beam_end_gaps(model, [post])) == 1
+
+
 def test_a_brace_through_the_deck_does_not_hide_the_post_beside_it():
     model, edges, faces = deck(((1, 5, 4e-4), (1, 5, 3)), ((1, 5, 4e-4), (3, 5, -4e-2)))         # the brace is on the deck 20 mm away
     (item,) = beam_end_gaps(model, edges)
@@ -183,10 +209,12 @@ def test_a_spline_that_is_on_the_plate_near_its_end_is_joined_there(points):
     assert beam_end_gaps(model, [edge]) == ()
 
 
-def test_long_strips_at_an_angle_are_measured_only_near_the_beams(monkeypatch):
+@pytest.mark.parametrize("clip", [0, .02])
+def test_long_strips_at_an_angle_are_measured_only_near_the_beams(monkeypatch, clip):
     model, posts, c = GeometryModel(), [], math.sqrt(.5)
     for k in range(40):
-        ring = [(c * (x - y), c * (x + y), 0) for x, y in ((0, .3 * k), (30, .3 * k), (30, .3 * k + .3), (0, .3 * k + .3))]
+        ring = [(c * (x - y), c * (x + y), 0) for x, y in (
+            *([(0, .3 * k + clip), (clip, .3 * k)] if clip else [(0, .3 * k)]), (30, .3 * k), (30, .3 * k + .3), (0, .3 * k + .3))]
         model.add_plate(model.add_points(ring))
         for x in (3, 20):
             foot = c * (x - .3 * k - .1), c * (x + .3 * k + .1)
@@ -262,7 +290,7 @@ def test_the_warning_is_in_the_mesh_record_the_message_and_the_panel(route):
                 assert task.summary.toolTip() == "\n".join(record.summary.get("beam_end_gaps", ()))
                 assert "\n".join(record.summary.get("beam_end_gaps", ())) in app.mesh_diagnostic_report()
                 mesh, app.mesh = app.mesh, None
-                app._mesh_details_record_id = record.id                                  # the model was changed: nothing to show
+                app._mesh_details_record_id = "a later job"                              # and the model was changed: nothing to show
                 task.refresh()
                 assert task.summary.text() == "No active mesh"
                 app._inspection_mesh = mesh                                              # a mesh kept for inspection
