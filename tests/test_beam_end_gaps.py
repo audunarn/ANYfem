@@ -719,6 +719,34 @@ def test_the_warning_is_wrapped_to_the_width_of_the_tk_panel():
         root.destroy()
 
 
+@pytest.mark.parametrize("curved", [False, True])
+def test_a_post_on_a_line_that_a_connection_holds_is_tied(curved):
+    """The mesh has a node of the line there, and the connection holds all of them."""
+    made, _edge = project(1.0)
+    g, stack = made.geometry, commands.CommandStack(made)
+    a, b = g.add_points([(.25, 1, 4e-4), (1.75, 1, 4e-4)])
+    girder = g.add_arc(a, g.add_point(1, 1.3, 4e-4), b) if curved else g.add_line(a, b)
+    foot = g.add_point(1, 1.3 if curved else 1, 4e-4) if not curved else g.add_point(*g.sample_edge(girder, np.array([.4]))[0])
+    post = g.add_line(foot, g.add_point(1, 1, 1))
+    for line in (girder, post):
+        made.assign_beam(line, "beam")
+    assert {item.point for item in project_beam_end_gaps(made)} == {a, b, foot}
+    stack.run(commands.AddConnection(refs=(made.edge(next(iter(g.faces[1].loop)).edge),), name="side"))
+    assert {item.point for item in project_beam_end_gaps(made)} == {a, b, foot}
+    stack.run(commands.AddConnection(refs=(made.edge(girder),), name="girder"))
+    assert project_beam_end_gaps(made) == ()
+
+
+def test_a_beam_without_a_name_has_the_one_of_the_tree():
+    made, _edge = project(1.0)
+    g = made.geometry
+    line = g.add_line(g.add_point(1, 1.5, 4e-4), g.add_point(1, 1.5, 1))
+    commands.CommandStack(made).run(commands.AddBeamMember([line], "beam"))
+    member, = g.members_using_edge(line)
+    assert not g.members[member].name
+    assert f"beam 'Beam {member}' on edge {line}, " in beam_end_warning(project_beam_end_gaps(made))
+
+
 def test_an_end_that_a_connection_names_is_tied_already():
     made, edge = project(4e-4)
     assert len(project_beam_end_gaps(made)) == 1

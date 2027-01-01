@@ -91,9 +91,9 @@ def project_beam_end_gaps(project: Any, *, check: Callable[[], None] | None = No
         return found
     one = _in_one_place(geometry, geometry.vertices)
     points = {one[item.point] for item in found}
-    ends = {edge: {one[item.start], one[item.end]} & points for edge, item in geometry.edges.items()}
+    lines = _lines_through(geometry, sorted(points), one)
     among = [EntityRef("vertex", vertex) for vertex, first in one.items() if first in points]
-    among += [EntityRef("edge", edge) for edge, at in ends.items() if at]
+    among += [EntityRef("edge", edge) for edge in lines]
     for connection in project.connections:
         if check is not None:
             check()
@@ -105,8 +105,37 @@ def project_beam_end_gaps(project: Any, *, check: Callable[[], None] | None = No
             if target.kind == "vertex":
                 tied.add(one.get(target.id))
             elif target.kind == "edge":
-                tied |= ends.get(target.id, set())
+                tied |= lines.get(target.id, set())
     return tuple(item for item in found if one[item.point] not in tied)
+
+
+def _lines_through(geometry: Any, points: Sequence[int], one: Mapping[int, int]) -> dict[int, set[int]]:
+    """The lines that end at some of these points or go through them, with those points: the mesh has a node of the line there."""
+
+    from anygeometry import Straight
+
+    places = np.array([geometry.vertex_position(point) for point in points], dtype=float)
+    through = {edge: {one[item.start], one[item.end]} & set(points) for edge, item in geometry.edges.items()}
+
+    def away(known):
+        start, way = known[:, 0, None], (known[:, 1] - known[:, 0])[:, None]
+        share = np.clip(((places - start) * way).sum(axis=2) / np.maximum((way * way).sum(axis=2), 1.0e-300), 0.0, 1.0)
+        return np.linalg.norm(start + share[..., None] * way - places, axis=2)
+
+    straight = [edge for edge, item in geometry.edges.items() if isinstance(item.curve, Straight)]
+    if straight:
+        known = np.array([[geometry.vertex_position(geometry.edges[edge].start), geometry.vertex_position(geometry.edges[edge].end)]
+                          for edge in straight], dtype=float)
+        for row, column in zip(*np.nonzero(away(known) <= geometry.tolerance.length)):
+            through[straight[row]].add(points[column])
+    for edge in geometry.edges.keys() - set(straight):
+        known = np.asarray(geometry.sample_edge(edge, np.linspace(0.0, 1.0, 17)), dtype=float)
+        # A curve is nowhere farther from its chords than it is long.
+        near = away(np.stack([known[:-1], known[1:]], axis=1)).min(axis=0) <= float(geometry.edge_length(edge))
+        for column in np.flatnonzero(near):
+            if geometry.closest_edge_point(edge, places[column])[2] <= _ITERATED:
+                through[edge].add(points[column])
+    return {edge: at for edge, at in through.items() if at}
 
 
 def _in_one_place(geometry: Any, vertices: Iterable[int]) -> dict[int, int]:
@@ -183,7 +212,7 @@ def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GA
                 line = geometry.edges[edge]                     # with its own point, where several are in one place
                 nearest.setdefault((*first, line.start if _starts(geometry, edge, vertex) else line.end), []).append(edge)
         for (gap, face, point), loose in nearest.items():
-            names = tuple("', '".join(sorted({name for member in geometry.members_using_edge(edge) if (name := geometry.members[member].name)}))
+            names = tuple("', '".join(sorted({geometry.members[member].name or f"Beam {member}" for member in geometry.members_using_edge(edge)}))
                           for edge in loose)
             found.append(BeamEndGap(tuple(loose), point, tuple(map(float, position)), face, gap,
                                     names if any(names) else ()))
