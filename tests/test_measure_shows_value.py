@@ -75,6 +75,35 @@ def test_the_window_says_that_a_value_is_approximate_and_why():
 
 
 @qt
+def test_a_reference_that_cannot_be_read_leaves_no_earlier_value():
+    project, plate, _corners, _off, _curved = model()
+    _main, panel = window(project)
+    assert "12 m^2" in measure(panel, f"face:{plate}")
+    panel.fields["references"][0].setText("invalid-reference")
+    panel.apply.click()
+    assert "12 m^2" not in panel.feedback.text()
+
+
+@qt
+@pytest.mark.parametrize("change", ["selection", "model", "units", "operation"])
+def test_a_measurement_does_not_stay_when_something_changes(change):
+    project, plate, corners, off, curved = model()
+    main, panel = window(project)
+    assert "2 m" in measure(panel, f"vertex:{off}, face:{curved}")
+    assert "(approximate) (vertex" in main.statusBar().currentMessage()
+    if change == "selection":
+        main.selection.set_mode("vertex")
+        main.selection.select(EntityRef("vertex", corners[0]))
+    elif change == "model":
+        main.run(commands.MovePoint(off, 14, 0, 1))
+    elif change == "units":
+        main.run(commands.SetUnitProfile(unit_profile("SI-mm-N-MPa")))
+    else:
+        panel.choice.setCurrentIndex(panel.choice.findData("AddPoint"))
+    assert "approximate" not in panel.feedback.text() and not panel.feedback.toolTip()
+
+
+@qt
 def test_a_failed_measurement_leaves_no_earlier_value():
     project, plate, _corners, _off, _curved = model()
     _main, panel = window(project)
@@ -84,7 +113,7 @@ def test_a_failed_measurement_leaves_no_earlier_value():
     assert "12 m^2" not in panel.feedback.text()
 
 
-def tk_status(project, references):
+def tk_status(project, references, quantity="Auto"):
     from anyfem.ui.panels import StagePanel
 
     owner = next(cls for cls in __import__("anyfem.ui.panels", fromlist=["x"]).__dict__.values()
@@ -92,7 +121,7 @@ def tk_status(project, references):
     said = []
     panel = SimpleNamespace(
         _geometry_selection=lambda: references,
-        _measurement=SimpleNamespace(get=lambda: "Auto"),
+        _measurement=SimpleNamespace(get=lambda: quantity),
         app=SimpleNamespace(commands=commands.CommandStack(project), set_status=said.append, project=project))
     owner._measure(panel)
     return said[-1]
@@ -100,6 +129,9 @@ def tk_status(project, references):
 
 def test_the_tk_window_marks_an_approximate_value():
     project, plate, corners, off, curved = model()
+    loop = project.geometry.faces[plate].loop
+    assert tk_status(project, (EntityRef("edge", loop[0].edge), EntityRef("edge", loop[1].edge)), "Angle") == (
+        "angle: 1.570796 (90 deg) rad")
     assert tk_status(project, (EntityRef("face", plate),)) == "area: 12 m^2"
     assert tk_status(project, (EntityRef("vertex", corners[0]), EntityRef("vertex", corners[2]))) == "distance: 5 m"
     text = tk_status(project, (EntityRef("vertex", off), EntityRef("face", curved)))

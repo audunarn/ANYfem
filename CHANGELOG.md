@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Fixed: Measure in the Qt window only said "Applied Measure geometry". It shows the value with its unit (the project's display units), what was measured, and, where ANYgeometry says the number is approximate, "about ... (approximate)" with the reason; the line is also in the status bar. A failed measurement leaves no earlier value.
+- Fixed: Measure in the Qt window only said "Applied Measure geometry". It shows the value with its unit (the project's display units), what was measured, and, where ANYgeometry says the number is approximate, "about ... (approximate)" with the reason; the line is also in the status bar. A shown value is taken away when a measurement fails and when the selection, the model, the units or the project changes; the status line says what was measured.
   The Tk window marks an approximate value the same way and shows the reason in its status line; its units and other lines are as before. A value without a mark is not thereby stated to be exact: areas and lengths say nothing about their accuracy.
 
 - New warning after meshing: beam ends that stop less than 1 mm from a plate without being on it. They look connected on the screen, but are not

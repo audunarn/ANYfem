@@ -25,10 +25,10 @@ def measurement_text(result, units=None) -> tuple[str, str]:
     rendered = ", ".join(f"{value:.7g}" for value in values)
     if isinstance(result.value, tuple):
         rendered = f"({rendered})"
-    if unit:
-        rendered += f" {unit}"
     if result.kind == "angle" and units is None:
         rendered += f" ({np.rad2deg(values[0]):.7g} deg)"
+    if unit:
+        rendered += f" {unit}"
     # Read with a default: an older ANYgeometry has neither of the two.
     if getattr(result, "accuracy", None) != "approximate":
         return f"{result.kind}: {rendered}", ""

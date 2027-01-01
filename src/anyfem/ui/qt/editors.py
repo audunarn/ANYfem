@@ -182,6 +182,7 @@ class CommandEditor(QWidget):
 
     def rebuild(self):
         self.loaded_ids={};self.optional_records={}
+        self.clear_measurement()
         self.dimensions={}
         self.fields = {}
         self.record_fields = {}
@@ -434,7 +435,19 @@ class CommandEditor(QWidget):
             options[name]=record(**values)
         return options
 
+    def clear_measurement(self):
+        """Take away a shown measurement: it says nothing about what is there now."""
+        if getattr(self,"_measured",None) is None:return
+        self._measured=None
+        self.feedback.clear();self.feedback.setToolTip("")
+
+    def measured_state(self):
+        return (self.app.session,self.app.session.revision.id,self.app.project.units.name)
+
     def execute(self):
+        # Also before the fields are read: a reference that cannot be read leaves no earlier value.
+        self.clear_measurement()
+        if self.operation is commands.MeasureGeometry:self.feedback.clear()
         options=self.command_options()
         command=self.operation(**options)
         if self.operation is commands.MeasureGeometry:
@@ -444,15 +457,16 @@ class CommandEditor(QWidget):
         return result
 
     def show_measurement(self,command):
-        # Nothing of an earlier measurement stays beside one that fails.
-        self.feedback.clear();self.feedback.setToolTip("")
         result=self.app.commands.query(command)
         line,note=measurement_text(result,self.app.project.units)
         line=line[0].upper()+line[1:]
         measured=(command.references,) if hasattr(command.references,"kind") else command.references
-        text=f"{line}\nMeasured: {', '.join(self.encoded(item) for item in measured)}"+(f"\n{note}" if note else "")
-        self.feedback.setText(text);self.feedback.setToolTip(note)
-        self.app.set_status(line)
+        measured=", ".join(self.encoded(item) for item in measured)
+        self.feedback.setText(f"{line}\nMeasured: {measured}"+(f"\n{note}" if note else ""))
+        self.feedback.setToolTip(note)
+        self._measured=self.measured_state()
+        # The status line stays when the selection moves on, so it says what was measured.
+        self.app.set_status(f"{line} ({measured})")
         return result
 
     @staticmethod
@@ -489,6 +503,8 @@ class CommandEditor(QWidget):
 
     def refresh(self):
         self.apply.setEnabled(not self.app.session.read_only and not self.app._closing)
+        if getattr(self,"_measured",None) is not None and self._measured!=self.measured_state():
+            self.clear_measurement()
         from .widgets import ChoiceEdit
         for name,(field,_,_) in self.fields.items():
             if name.endswith("coordinate_system_id") and isinstance(field,ChoiceEdit):
@@ -700,6 +716,7 @@ class GeometryTask(CommandEditor):
         signature = tuple((ref.kind, ref.id) for ref in refs)
         if signature == getattr(self, "_selection_signature", None):return
         self._selection_signature = signature
+        self.clear_measurement()
         from anygeometry.entities import EntityRef
         for name, (field, _, _) in self.fields.items():
             kind = {"vertex_ids":"vertex", "edge_ids":"edge", "face_ids":"face"}.get(name)
