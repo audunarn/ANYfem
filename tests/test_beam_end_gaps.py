@@ -660,7 +660,10 @@ def test_a_beam_well_inside_a_cone_with_one_rim_is_not_near_it():
     assert beam_end_gaps(model, [inside]) == ()
     close = model.add_line(*model.add_points([(.5 + 4e-4, 0, 1.0), (.2, 0, 1.0)]))
     found = beam_end_gaps(model, [close])
-    assert len(found) == 1 and (found[0].gap is None or found[0].gap < 1e-3)
+    assert len(found) == 1 and found[0].gap is None
+    bracket = model.add_plate(model.add_points([(.5002, -.2, 1.0007), (.9, -.2, 1.0007), (.9, .2, 1.0007), (.5002, .2, 1.0007)]))
+    both = beam_end_gaps(model, [model.add_line(*model.add_points([(.5 + 4e-4, 0, 1.0), (1.2, 0, 1.0)]))])
+    assert {(item.face, None if item.gap is None else round(item.gap, 7)) for item in both} == {(found[0].face, None), (bracket, 7e-4)}
 
 
 def test_each_beam_of_a_joint_is_named_with_its_line():

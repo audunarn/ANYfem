@@ -216,8 +216,8 @@ def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GA
         unknown = next(((None, face) for gap, face in distances if gap != gap), None)
         nearest: dict[tuple[float | None, int, int], list[int]] = {}
         for edge in ending:
-            first = next((item for item in close if not _meets(geometry, edge, vertex, plates[item[1]], joints)), unknown)
-            if first is not None:
+            first = next((item for item in close if not _meets(geometry, edge, vertex, plates[item[1]], joints)), None)
+            for first in filter(None, (first, unknown)):        # one whose distance is not known can be nearer
                 line = geometry.edges[edge]                     # with its own point, where several are in one place
                 nearest.setdefault((*first, line.start if _starts(geometry, edge, vertex) else line.end), []).append(edge)
         for (gap, face, point), loose in nearest.items():
