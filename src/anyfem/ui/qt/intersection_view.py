@@ -334,6 +334,9 @@ class InternalIntersections(QObject):
         if self.will_stop:
             self._asked = False
             self._stop()
+            self._report()
+            if not self._shown():
+                return  # Only the current Intersections or Panels view needs its status redrawn.
         else:
             self.lines()                        # first the present model, which drops an earlier request
             if self._done and self._failed:

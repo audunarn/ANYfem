@@ -1020,10 +1020,10 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         return view
 
     def calculate_intersections(self):
-        if self._view_mode!="geometry":self.show_geometry()
         controller=self._intersection_controller()
         # Calculate now chooses Geometry even if already visible. Stop leaves navigation alone.
         if not controller.will_stop:
+            if self._view_mode!="geometry":self.show_geometry()
             self._retire_results_display()
         controller.calculate()
 

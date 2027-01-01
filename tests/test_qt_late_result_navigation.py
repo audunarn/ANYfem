@@ -274,7 +274,6 @@ def test_calculate_stop_keeps_pending_results_and_stops_once(window, qapp, retai
     stops = []
     # A running, non-live calculation without a scan: the real controller.calculate() takes its Stop branch.
     monkeypatch.setattr(controller, "worker", SimpleNamespace(cancel=lambda: stops.append("cancel")))
-    monkeypatch.setattr(window, "set_model_colour_mode", lambda *a, **k: None)  # no colour-mode scan
     assert controller.running and not controller.live
     request_results(window)
     window.calculate_intersections()
@@ -284,6 +283,84 @@ def test_calculate_stop_keeps_pending_results_and_stops_once(window, qapp, retai
     assert not display_records(window)
     flush_view_label(window, qapp)
     assert window._view_mode == "results"
+
+
+def spy_on_navigation(window, monkeypatch):
+    """Record, without replacing, every real colour-mode and Geometry display call."""
+    calls = []
+    for name in ("set_model_colour_mode", "show_geometry"):
+        original = getattr(window, name)
+
+        def record(*args, _name=name, _original=original, **kwargs):
+            calls.append((_name, args))
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(window, name, record)
+    return calls
+
+
+def running_manual_calculation(window, monkeypatch):
+    """The real controller with a running, non-live calculation: a worker double, no geometry worker."""
+    controller = window._intersection_controller()
+    stops = []
+    monkeypatch.setattr(controller, "worker", SimpleNamespace(cancel=lambda: stops.append("cancel")))
+    controller._report()
+    button = window.panels["Visualization"].calculate_intersections
+    assert controller.running and not controller.live and button.text() == "Stop" and button.isEnabled()
+    return controller, button, stops
+
+
+@pytest.mark.parametrize("pending", [False, True])
+@pytest.mark.parametrize("start", ["mesh", "geometry", "results"])
+def test_stop_from_another_view_leaves_view_colours_and_pending_display_alone(window, qapp, retained, monkeypatch,
+                                                                              start, pending):
+    window.panels["Visualization"].live_intersections.setChecked(False)
+    panel = to_results(window, qapp)
+    model(window, qapp, "geometry" if start == "results" else start)
+    window._model_colour_actions["thickness"].trigger()
+    if start == "results":
+        back_to_results(window, qapp)
+    controller, button, stops = running_manual_calculation(window, monkeypatch)
+    if pending and start == "results":
+        panel.frame.setValue(1)
+        panel.show_results()
+        assert display_records(window)
+    elif pending:
+        request_results(window)
+    selected, scene = tuple(window.selection.items), window.viewport._scene
+    calls = spy_on_navigation(window, monkeypatch)
+    button.click()  # the real button's own signal
+    assert stops == ["cancel"] and controller.worker is None and not controller.running
+    assert button.text() == "Calculate now" and button.isEnabled()
+    assert calls == [], "Stop from another view must not switch view or colours"
+    assert window._view_mode == start and window._model_colour_mode == "thickness"
+    assert window._model_colour_actions["thickness"].isChecked()
+    assert window.viewport._scene is scene and tuple(window.selection.items) == selected
+    assert bool(display_records(window)) == pending
+    settle_result_requests(window, qapp)
+    assert not display_records(window)
+    flush_view_label(window, qapp)
+    assert window._view_mode == ("results" if pending or start == "results" else start)
+    assert len(stops) == 1
+
+
+@pytest.mark.parametrize("key", ["intersections", "panels"])
+def test_stop_while_the_calculation_is_shown_redraws_it_once_with_the_waiting_note(window, qapp, retained,
+                                                                                  monkeypatch, key):
+    window.panels["Visualization"].live_intersections.setChecked(False)
+    to_results(window, qapp)
+    model(window, qapp, "geometry")
+    window._model_colour_actions[key].trigger()
+    qapp.processEvents()
+    assert window._view_mode == "geometry" and window._model_colour_mode == key
+    controller, button, stops = running_manual_calculation(window, monkeypatch)
+    calls = spy_on_navigation(window, monkeypatch)
+    button.click()
+    assert stops == ["cancel"] and controller.worker is None and button.text() == "Calculate now"
+    assert calls == [("set_model_colour_mode", (key,)), ("show_geometry", ())]
+    assert window._view_mode == "geometry" and window._model_colour_mode == key
+    assert "Press Calculate now" in window.viewport._scene.legend["note"]
+    settle_result_requests(window, qapp)
 
 
 def test_visible_change_to_plate_source_outranks_pending_results_but_other_sources_do_not(window, qapp, retained):
@@ -336,15 +413,17 @@ def cleaner_with_finding(window, *, current=True, refs=None):
     return dialog
 
 
-def test_selecting_a_current_cleaner_finding_outranks_pending_results(window, qapp, retained):
+def test_selecting_a_current_cleaner_finding_outranks_pending_results(window, qapp, retained, monkeypatch):
     to_results(window, qapp)
     model(window, qapp, "mesh")
     dialog = cleaner_with_finding(window)
     try:
         request_results(window)
-        dialog.highlight()  # nothing selected yet: passive, so no cancellation
-        assert display_records(window)
+        calls = spy_on_navigation(window, monkeypatch)
+        dialog.highlight()  # nothing selected yet: passive, so no cancellation and no forced switch
+        assert display_records(window) and calls == [] and window._view_mode == "mesh"
         dialog.findings.selectRow(0)  # the real selection signal
+        assert window._view_mode == "geometry" and ("show_geometry", ()) in calls  # a valid highlight switches at once
         settle(window, qapp, "geometry")
         assert tuple(window.selection.items) == tuple(dialog.findings.item(0, 0).data(Qt.UserRole).refs)
         back_to_results(window, qapp)
@@ -352,14 +431,16 @@ def test_selecting_a_current_cleaner_finding_outranks_pending_results(window, qa
         dialog.close()
 
 
-def test_cleaner_finding_without_displayable_references_keeps_pending_results(window, qapp, retained):
+def test_cleaner_finding_without_displayable_references_keeps_pending_results(window, qapp, retained, monkeypatch):
     from anygeometry.entities import EntityRef
     to_results(window, qapp)
     model(window, qapp, "mesh")
     dialog = cleaner_with_finding(window, refs=(EntityRef("face", 10**6),))  # no such face
     try:
         request_results(window)
+        calls = spy_on_navigation(window, monkeypatch)
         dialog.findings.selectRow(0)
+        assert calls == [] and window._view_mode == "mesh", "nothing displayable: no switch or redraw"
         assert display_records(window), "nothing displayable: no cancellation"
         assert "missing geometry" in dialog.feedback.text() and not tuple(window.selection.items)
     finally:
@@ -367,16 +448,18 @@ def test_cleaner_finding_without_displayable_references_keeps_pending_results(wi
     settle_result_requests(window, qapp)
 
 
-def test_stale_cleaner_finding_and_passive_clearing_do_not_cancel_pending_results(window, qapp, retained):
+def test_stale_cleaner_finding_and_passive_clearing_do_not_cancel_pending_results(window, qapp, retained, monkeypatch):
     to_results(window, qapp)
     model(window, qapp, "mesh")
     dialog = cleaner_with_finding(window, current=False)
     try:
         request_results(window)
+        calls = spy_on_navigation(window, monkeypatch)
         dialog.findings.selectRow(0)  # refused as stale
         assert display_records(window) and "changed" in dialog.feedback.text()
+        assert calls == [] and window._view_mode == "mesh"
         dialog.findings.clearSelection()
-        assert display_records(window)
+        assert display_records(window) and calls == [] and window._view_mode == "mesh"
     finally:
         dialog.close()
     settle_result_requests(window, qapp)

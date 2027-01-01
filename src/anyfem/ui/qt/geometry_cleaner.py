@@ -580,8 +580,6 @@ class GeometryCleanerDialog(QDialog):
             if display_refs:
                 # Only a highlight that can be shown supersedes a pending result.
                 self.app._choose_model_view(self.app.show_geometry)
-            else:
-                self.app.show_geometry()
             self.app.selection.restore(display_refs)
             self._did_highlight = True
             if refs and not display_refs:
