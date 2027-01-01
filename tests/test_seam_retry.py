@@ -343,6 +343,10 @@ def test_an_answer_of_the_caller_that_the_mesher_drops_still_ends_the_second_pas
     def check(stage):
         passes.extend([stage] if stage == "mesh element generation" else [])
         return len(passes) == 2
+    project = column()
+    names = ("_mesh_preparation_cache", "_mesh_preparation_qualification", "_last_mesh_preparation")
+    before = [getattr(project, name) for name in names]
     with pytest.raises(MeshError, match="cancelled"):
-        column().generate_mesh(cancellation_check=check, automation=MeshAutomationOptions(strict_method=True))
+        project.generate_mesh(cancellation_check=check, automation=MeshAutomationOptions(strict_method=True))
     assert len(passes) == 2
+    assert [getattr(project, name) for name in names] == before         # nothing is left of a mesh that is discarded

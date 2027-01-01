@@ -137,6 +137,8 @@ def with_seam_retry(project, once, target_size, options):
             handover.other_policy()
         record = {"policy": RETRY_POLICY, "stored_policy": stored, "reason": str(refusal), "refusal": type(refusal).__name__}
         second = Attempt(refused, record, deadline)
+        kept = {name: getattr(project, name) for name in (
+            "_mesh_preparation_cache", "_mesh_preparation_qualification", "_last_mesh_preparation")}
         try:
             mesh = once(target_size, **options, _seam_attempt=second)
         except NothingGained:
@@ -152,6 +154,8 @@ def with_seam_retry(project, once, target_size, options):
             if not ended():                     # the mesher's recovery drops an answer of the callback
                 project._last_mesh_execution["seam_retry"] = dict(record, refusal_seconds=perf_counter() - started)
                 return mesh
+            for name, value in kept.items():
+                setattr(project, name, value)
         if check is not None and not ended():
             check("mesh generation")
         if ended():
