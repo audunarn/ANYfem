@@ -14,8 +14,11 @@
   The same warning names beam ends that are on a plate while the mesh does not join them to it: the end has a node of its own that no plate element uses, nor a
   coupling to one, and the beam has none within 0.1 m of its end. It names the first ten points of this kind too. Not named: an end a
   small gap off such a plate whose beam touches the plate within 0.1 m of its end where the mesh could not join it either. That happens where ANYgeometry could not make the joint, as on a plate from a file with about nine digits, whose corners are some nanometres off its stored plane.
-  The check needs the ANYgeometry version that has `anygeometry.flat_plates`. That version also connects a beam that lies in the plane of a flat plate and
+  The check needs the pinned ANYgeometry. **Changed result:** that version also connects a beam that lies in the plane of a flat plate and
   starts or ends exactly on its side or corner. Before, such a beam could stay unconnected without a message. Where that was so, the model gets a common node there, and other results.
+- A flat plate that goes through a curved free-form (NURBS) plate away from its edges, such as a deck through a dome, is now refused right after
+  the connections are planned, with the numbers of the plates. Such a model cannot be meshed yet, with any strategy. With the pinned ANYgeometry its connections can be
+  planned also when beams and other plates are in the model; the mesher then refused it after up to 39 minutes, without naming a plate. A dome and a deck alone did that before too.
 - **Changed result:** Cut plate with sketch now takes an opening that crosses an edge of the plate, or of a hole in it, and cuts only the part on the
   plate, for outlines of lines and circular arcs. It was refused before. An opening right across gives two or more plates, all kept, with the same thickness,
   material, loads, supports, mesh sizes, named regions and result selections. A beam on the cut edge spans the notch; a line load or support on the edge stays where plate
@@ -23,7 +26,7 @@
   Refused by name: an opening that cuts nothing, covers the whole plate or touches an edge only in a point. A plate with a wet surface, mass or
   imperfection cannot be cut right across. A finer mesh zone round a whole plate that has got a notch is refused with the reason;
   a size for the plate itself works. `NeutralTrimHole` refuses a hole that reaches over a slanted edge. Openings inside the plate are as before.
-- Pins: ANYgeometry 6ccc89b6 (#185 to #189) and ANYmesher 993cd4a5 (#67 to #69). Besides the openings over an edge they bring **changed results**:
+- Pins: ANYgeometry 7bfd86ce (#185 to #192; the changed results below are from #185 to #189) and ANYmesher 993cd4a5 (#67 to #69). Besides the openings over an edge they bring **changed results**:
   - A cone that ends in a point, stored from its rim to its point, could lose its tips without a message when a plate cut it, or was refused. It is now cut right;
     cuts less than about 1 cm below the point may be refused. A plate that passes a few nanometres from the point now cuts it or is refused.
     The plate area that the intersections use for such a cone with one face was 0 and is now right.

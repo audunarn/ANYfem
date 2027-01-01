@@ -30,7 +30,7 @@ from anygeometry.surfaces import Cone, CoonsSurface, RuledSurface
 from ..mesh.mapped import ELEMENT_ORDERS, Mesh, generate_mesh as generate_mapped_mesh
 from ..mesh_numbering import MeshNumbering
 from anymesher.hybrid import generate_hybrid_mesh
-from ..mesh_refusal_names import call_naming_source_faces, call_parallel_naming_source_faces, source_stage
+from ..mesh_refusal_names import call_naming_source_faces, call_parallel_naming_source_faces, closed_cut_refusal, source_stage
 from anymesher import check_mappable
 if TYPE_CHECKING:
     from anymesher import MeshAutomationOptions
@@ -3126,6 +3126,9 @@ class Project:
                 deepcopy(preparation),
             )
         preparation.source_to_working = source_work_mapping(closure, edge_paths=preparation.source_edge_paths)
+        held = closed_cut_refusal(working, preparation.source_to_working, source_geometry, closure.source_revision)
+        if held is not None:
+            raise ProjectError(held)
 
         def descendants(kind: str, identifier: int) -> tuple[EntityRef, ...]:
             source = source_geometry.handle(kind, identifier)

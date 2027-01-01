@@ -24,7 +24,7 @@ from .native_meshing import (
     NativeMeshSettings,
     NativeMeshingRuntime,
 )
-from .mesh_refusal_names import call_naming_source_faces as _call_naming_source_faces, source_stage
+from .mesh_refusal_names import call_naming_source_faces as _call_naming_source_faces, closed_cut_refusal, source_stage
 from .structural_preparation import (
     prepare_structural_connectivity,
     seam_policy_of,
@@ -399,6 +399,9 @@ class NativeProjectMeshingSession:
         )
         preparation.source_edge_paths = source_edge_paths(snapshot.closure)
         preparation.source_to_working = source_work_mapping(snapshot.closure, edge_paths=preparation.source_edge_paths)
+        held = closed_cut_refusal(geometry, preparation.source_to_working, snapshot.source_geometry, snapshot.revision)
+        if held is not None:
+            raise ProjectError(held)
         view = GeometryMeshingView(geometry)
         component = snapshot.component
         face_ids: tuple[int, ...] = ()
