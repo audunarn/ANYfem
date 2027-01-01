@@ -149,8 +149,9 @@ def with_seam_retry(project, once, target_size, options):
             # The user gets the refusal of the ordinary model.
             refusal.add_note(f"ANYfem also tried without seams at shared points: {type(error).__name__}: {error}")
         else:
-            project._last_mesh_execution["seam_retry"] = dict(record, refusal_seconds=perf_counter() - started)
-            return mesh
+            if not ended():                     # the mesher's recovery drops an answer of the callback
+                project._last_mesh_execution["seam_retry"] = dict(record, refusal_seconds=perf_counter() - started)
+                return mesh
         if check is not None and not ended():
             check("mesh generation")
         if ended():

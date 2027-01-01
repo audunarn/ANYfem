@@ -334,3 +334,15 @@ def test_a_model_that_was_changed_during_the_first_pass_is_not_meshed_again(mesh
     with pytest.raises(MeshError) as caught:
         project.generate_mesh(cancellation_check=check)
     assert caught.value is mesher.error and len(mesher.seen) == 1
+
+
+def test_an_answer_of_the_caller_that_the_mesher_drops_still_ends_the_second_pass():
+    from anymesher import MeshAutomationOptions
+    passes = []
+
+    def check(stage):
+        passes.extend([stage] if stage == "mesh element generation" else [])
+        return len(passes) == 2
+    with pytest.raises(MeshError, match="cancelled"):
+        column().generate_mesh(cancellation_check=check, automation=MeshAutomationOptions(strict_method=True))
+    assert len(passes) == 2
