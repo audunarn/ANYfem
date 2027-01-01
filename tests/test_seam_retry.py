@@ -151,16 +151,48 @@ def test_an_anygeometry_without_the_policy_leaves_the_first_refusal(mesher, monk
     assert caught.value is mesher.error and len(mesher.seen) == 1
 
 
-def test_cancelling_between_the_passes_is_not_reported_as_a_refusal(mesher):
+@pytest.mark.parametrize("answer", (True, False))
+def test_cancelling_in_the_second_preparation_is_not_reported_as_a_refusal(mesher, answer):
     class Stopped(RuntimeError):
         pass
 
     def check(stage):
-        if "the mesh was refused" in stage:
+        if mesher.seen:
+            if answer:
+                return True
             raise Stopped
-    with pytest.raises(Stopped):
+    with pytest.raises(Exception) as caught:
         column().generate_mesh(cancellation_check=check)
-    assert len(mesher.seen) == 1
+    assert caught.value is not mesher.error and len(mesher.seen) == 1
+
+
+def test_a_cancellation_signal_stays_one():
+    from anygeometry import CancellationSignal
+    from anymesher import MeshAutomationOptions
+    signal = CancellationSignal()
+    signal.cancel()
+    with pytest.raises(Exception, match="(?i)cancel"):
+        plate_with_a_post().generate_mesh(cancellation_check=signal, automation=MeshAutomationOptions())
+
+
+def test_both_passes_get_the_same_refinements(mesher):
+    from anymesher import Refinement
+    zone = [Refinement(name="zone", center=(0., 0., 0.), radius=1., size=.5)]
+    meshes = []
+    for given in (zone, iter(zone)):
+        mesher.seen.clear()
+        meshes.append(column().generate_mesh(refinements=given))
+        assert len(mesher.seen) == 2
+    assert meshes[0].num_elements == meshes[1].num_elements
+
+
+def test_an_error_of_the_callers_refinements_is_no_refusal(mesher):
+    def given():
+        raise MeshError("the caller's own")
+        yield
+    with pytest.raises(MeshError, match="the caller's own"):
+        column().generate_mesh(refinements=given())
+    assert not mesher.seen
 
 
 def job(project, **options):
@@ -241,12 +273,32 @@ def test_the_second_preparation_counts_against_the_time_budget(mesher, monkeypat
     assert any("time budget is spent" in note for note in caught.value.__notes__)
 
 
-def test_a_model_that_was_changed_between_the_passes_is_not_meshed(mesher):
+@pytest.mark.parametrize("calls, seconds", ((0, 20.), (1, 6.)))
+def test_time_that_is_spent_in_the_callback_counts_too(mesher, monkeypatch, calls, seconds):
+    from anymesher import MeshAutomationOptions
+    now = [0.]
+    monkeypatch.setattr(seam_retry, "perf_counter", lambda: now[0])
+
+    def check(stage):
+        if stage == "mesh element generation" and len(mesher.seen) >= calls:
+            now[0] += seconds if len(mesher.seen) == calls else 0.
+            now[0] += 0. if calls == 0 else 6.
+    with pytest.raises(MeshError) as caught:
+        column().generate_mesh(cancellation_check=check, automation=MeshAutomationOptions(max_seconds=10.))
+    assert caught.value is mesher.error and len(mesher.seen) == 1
+    assert any("time budget is spent" in note for note in caught.value.__notes__)
+
+
+@pytest.mark.parametrize("what", ("geometry", "settings"))
+def test_a_model_that_was_changed_during_the_first_pass_is_not_meshed_again(mesher, what):
     project = column()
 
     def check(stage):
-        if "the mesh was refused" in stage:
-            project.geometry.add_point(9., 9., 9.)
+        if stage == "mesh element generation":
+            if what == "geometry":
+                project.geometry.add_point(9., 9., 9.)
+            else:
+                project.set_native_mesh_settings(NativeMeshSettings.create(.75, element_order="linear", backend="quad_first"))
     with pytest.raises(MeshError) as caught:
         project.generate_mesh(cancellation_check=check)
     assert caught.value is mesher.error and len(mesher.seen) == 1

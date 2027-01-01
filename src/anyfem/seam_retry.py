@@ -16,6 +16,7 @@ from anygeometry import EntityRef
 
 RETRY_POLICY = "shared_vertex"
 SEAM_TAG = "intersection_decomposition_seam"
+NO_TIME = "ANYfem did not try again without seams at shared points: the time budget is spent"
 
 
 class NothingGained(Exception):
@@ -42,10 +43,12 @@ class Attempt:
         self.refused, self.record, self._deadline = refused, record, deadline
         self._working = None
 
-    def generating(self, working, automation):
-        """The mesher starts on ``working``; returns its ``automation`` with the time that is left."""
+    def prepared(self, working) -> None:
         if self.refused is not None and seams(working) == self.refused:
             raise NothingGained
+
+    def generating(self, working, automation):
+        """The mesher starts on ``working``; returns its ``automation`` with the time that is left."""
         if self._deadline is not None:
             remaining = self._deadline - perf_counter()
             if remaining <= 0.:
@@ -66,14 +69,18 @@ class _Callback:
     """The caller's cancellation check, and whether it has ended the request: by an error or by its answer."""
 
     def __init__(self, check):
-        self._check, self.ended = check, False
+        self._check, self._ended = check, False
+
+    @property
+    def ended(self) -> bool:
+        return self._ended
 
     def __call__(self, stage):
         try:
             answer = self._check(stage)
-            self.ended = self.ended or bool(answer)
+            self._ended = self._ended or bool(answer)
         except BaseException:
-            self.ended = True
+            self._ended = True
             raise
         return answer
 
@@ -82,45 +89,61 @@ def with_seam_retry(project, once, target_size, options):
     """``once`` (one meshing pass), and once more without the seams at shared points if the mesher refuses it."""
     import anymesher.errors
 
+    from anygeometry import is_cancellation_signal
+
     from .structural_preparation import seam_policy_of
 
     limit = getattr(anymesher.errors, "StructuredElementLimitExceeded", ())     # an older ANYmesher has none
     stored = seam_policy_of(project.native_mesh_settings)
     if stored == RETRY_POLICY or not project.beam_edges:
         return once(target_size, **options)
+    options = dict(options)
+    if options.get("refinements") is not None:  # an iterator gives them once, and both passes need them
+        options["refinements"] = list(options["refinements"])
     check = options.get("cancellation_check")
-    if check is not None:
-        check = _Callback(check)
-        options = dict(options, cancellation_check=check)
-    geometry, revision = project.geometry, project.geometry.revision
+    if is_cancellation_signal(check):           # the owner's own type, which must stay what it is
+        def ended():
+            return check.cancelled
+    elif check is not None:
+        options["cancellation_check"] = check = _Callback(check)
+
+        def ended():
+            return check.ended
+    else:
+        def ended():
+            return False
+
+    def state():
+        return project.geometry, project.geometry.revision, project.native_mesh_settings
+    before = state()
     started, first = perf_counter(), Attempt()
     try:
         return once(target_size, **options, _seam_attempt=first)
     except limit:                               # about the number of elements; Automatic has its own answer
         raise
     except anymesher.errors.MeshError as refusal:
-        refused = () if check is not None and check.ended else first.seams()
+        refused = () if ended() else first.seams()
         first.generated()                       # do not hold that model during the second pass
-        if not refused:
+        if not refused or state() != before:    # or a callback has changed the model that was refused
             raise
-        if check is not None and check("structural preparation again, without seams at shared points (the mesh was refused)"):
-            raise
-        if project.geometry is not geometry or geometry.revision != revision:
-            raise                               # the callback has changed the model that was refused
         budget = getattr(options.get("automation"), "max_seconds", None)
+        deadline = None if budget is None else started + budget
+        if deadline is not None and perf_counter() >= deadline:
+            refusal.add_note(NO_TIME)
+            raise
         handover = options.get("_plan_handover")
         if handover is not None:
             handover.other_policy()
         record = {"policy": RETRY_POLICY, "stored_policy": stored, "reason": str(refusal), "refusal": type(refusal).__name__}
-        second = Attempt(refused, record, None if budget is None else started + budget)
+        second = Attempt(refused, record, deadline)
         try:
             mesh = once(target_size, **options, _seam_attempt=second)
         except NothingGained:
             pass
         except OutOfTime:
-            refusal.add_note("ANYfem did not try again without seams at shared points: the time budget is spent")
+            refusal.add_note(NO_TIME)
         except ValueError as error:
-            if check is not None and check.ended:
+            if ended():
                 raise
             # The user gets the refusal of the ordinary model.
             refusal.add_note(f"ANYfem also tried without seams at shared points: {type(error).__name__}: {error}")

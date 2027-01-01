@@ -3139,7 +3139,7 @@ class Project:
             )
         preparation.source_to_working = source_work_mapping(closure, edge_paths=preparation.source_edge_paths)
         if _seam_attempt is not None:
-            automation = _seam_attempt.generating(working, automation)
+            _seam_attempt.prepared(working)
 
         def descendants(kind: str, identifier: int) -> tuple[EntityRef, ...]:
             source = source_geometry.handle(kind, identifier)
@@ -3262,6 +3262,8 @@ class Project:
 
         if cancellation_check is not None:
             cancellation_check("mesh element generation")
+        if _seam_attempt is not None:
+            automation = _seam_attempt.generating(working, automation)
         generation_check = source_check
         if (_source_cancellation is not None and qualification is not None
                 and has_curved_free_form_face(working)):
