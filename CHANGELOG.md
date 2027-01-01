@@ -12,7 +12,7 @@
 - Pins: ANYgeometry 6ccc89b6 (#185 to #189) and ANYmesher 993cd4a5 (#67 to #69). Besides the openings over an edge they bring **changed results**:
   - A cone that ends in a point, stored from its rim to its point, could lose its tips without a message when a plate cut it, or was refused. It is now cut right;
     cuts less than about 1 cm below the point may be refused. A plate that passes a few nanometres from the point now cuts it or is refused.
-    The area of such a cone with one face was 0 and is now right.
+    The plate area that the intersections use for such a cone with one face was 0 and is now right.
   - A cone with one face, or a wall of a pipe or closed extrusion with only one rim, was **meshed as a flat disc** without a message. It is now refused by name: divide
     it into panels. A four-sided plate that bulges by more than 0.5 % of its size between its sides, such as a round piece cut out of a pipe wall, was filled too flat.
     Automatic now meshes it on its surface; the strategy Mapped refuses it.
