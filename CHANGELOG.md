@@ -12,7 +12,7 @@
   A curved beam with a dip onto the plate in a very short knot span can be listed although it is on the plate. A beam that runs less than 1 mm beside
   a curved plate that is no cylinder, cone or extruded wall, or beside a rim that is neither straight nor an arc, takes up to 0.2 s per end to check.
   The same warning names beam ends that are on a plate while the mesh does not join them to it: the end has a node of its own that no plate element uses, nor a
-  coupling to one. That happens where ANYgeometry could not make the joint, as on a plate from a file with about nine digits, whose corners are some nanometres off its stored plane.
+  coupling to one, and the beam has none within 0.1 m of its end. It names the first ten points of this kind too. That happens where ANYgeometry could not make the joint, as on a plate from a file with about nine digits, whose corners are some nanometres off its stored plane.
   The check needs the ANYgeometry version that has `anygeometry.flat_plates`. That version also connects a beam that lies in the plane of a flat plate and
   starts or ends exactly on its side or corner. Before, such a beam could stay unconnected without a message. Where that was so, the model gets a common node there, and other results.
 - The pinned ANYgeometry is ee08f4c8. **Faster, same results:** after a small change of a model with curved plates cut from one cylinder, cone or

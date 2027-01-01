@@ -93,7 +93,7 @@ def project_beam_end_gaps(project: Any, *, mesh: Any = None, check: Callable[[],
 
     if not getattr(project, "beam_edges", None):
         return ()
-    geometry, tied = project.geometry, set()
+    geometry, tied, held = project.geometry, set(), set()
     found = beam_end_gaps(geometry, project.beam_edges, check=check)
     if mesh is not None:
         found += unjoined_beam_ends(geometry, project.beam_edges, mesh, check=check)
@@ -114,13 +114,17 @@ def project_beam_end_gaps(project: Any, *, mesh: Any = None, check: Callable[[],
         for target in targets:
             if target.kind == "vertex":
                 tied.add(one.get(target.id))
+                held.add(None if mesh is None else mesh.node_of_vertex.get(target.id))
             elif target.kind == "edge":
+                held.update(() if mesh is None else mesh.nodes_of_edge.get(target.id, ()))
                 tied |= lines.get(target.id, set())
                 for point in curves.pop(target.id, ()):         # measured only for a curve that a connection holds
                     if point not in tied and geometry.closest_edge_point(target.id, geometry.vertex_position(point))[2] <= _ITERATED:
                         tied.add(point)
                         lines.setdefault(target.id, set()).add(point)
-    return tuple(item for item in found if one[item.point] not in tied)
+    # An end that the mesh does not join has a node of its own beside one of the plate: the connection must hold that node.
+    return tuple(item for item in found if (one[item.point] not in tied if item.joined is not False
+                                            else mesh.node_of_vertex[item.point] not in held))
 
 
 def _lines_through(geometry: Any, points: Sequence[int], one: Mapping[int, int]) -> tuple[dict[int, set[int]], dict[int, list[int]]]:
@@ -243,13 +247,17 @@ def _names(geometry: Any, edges: Sequence[int]) -> tuple[str, ...]:
 
 def unjoined_beam_ends(geometry: Any, beam_edges: Iterable[int], mesh: Any, *,
                        check: Callable[[], None] | None = None) -> tuple[BeamEndGap, ...]:
-    """The beam ends on a plate with elements whose own node is in no plate element there, nor coupled to one.
+    """The beam ends on a plate with elements whose own node is in no plate element, nor coupled to one.
 
-    Not listed: an end whose beam has such a node within ``NEAR_END`` of it."""
+    Not listed: an end whose beam has a node of that plate within ``NEAR_END`` of it."""
 
     lines = [edge for edge in sorted(set(map(int, beam_edges))) if mesh.elements_of_edge.get(edge)]
-    plated = {int(node) for nodes in mesh.shells.values() for node in nodes}
-    plated |= {int(item.beam_node) for item in mesh.couplings.values() if plated.issuperset(map(int, item.plate_nodes))}
+    shells = mesh.shells
+
+    def with_coupled(nodes: set[int]) -> set[int]:
+        return nodes | {int(item.beam_node) for item in mesh.couplings.values() if nodes.issuperset(map(int, item.plate_nodes))}
+
+    plated = with_coupled({int(node) for nodes in shells.values() for node in nodes})
     one = _in_one_place(geometry, {vertex for line in lines for vertex in (geometry.edges[line].start, geometry.edges[line].end)})
     beams: dict[int, list[int]] = {}
     for edge in lines:
@@ -263,14 +271,13 @@ def unjoined_beam_ends(geometry: Any, beam_edges: Iterable[int], mesh: Any, *,
             node = mesh.node_of_vertex.get(vertex)
             if node is None or node in plated or joints.goes_on(vertex, edge) is not None:
                 continue
-            place = geometry.vertex_position(vertex)
-            if not any(other in plated and math.dist(mesh.nodes[other], place) <= NEAR_END for other in mesh.nodes_of_edge.get(edge, ())):
-                loose.setdefault(vertex, []).append(edge)
+            loose.setdefault(vertex, []).append(edge)
     if not loose:
         return ()
     ends = sorted(loose)
     positions = np.array([geometry.vertex_position(vertex) for vertex in ends], dtype=float)
-    nearest: dict[int, tuple[float, int]] = {}
+    close = {(vertex, edge): _nodes_near(geometry, mesh, vertex, edge, joints) for vertex in ends for edge in loose[vertex]}
+    nearest: dict[tuple[int, int], tuple[float, int]] = {}
     for face in sorted(geometry.faces):
         if check is not None:
             check()
@@ -281,12 +288,33 @@ def unjoined_beam_ends(geometry: Any, beam_edges: Iterable[int], mesh: Any, *,
         near = np.flatnonzero(np.all((box[:3] - _ITERATED <= positions) & (positions <= box[3:] + _ITERATED), axis=1))
         if not len(near):
             continue
-        plate = _Plate(geometry, face)
+        plate, own = _Plate(geometry, face), None
         for row, gap in zip(near, plate.distance(positions[near])[0]):
-            if gap <= plate.reach:
-                nearest[int(row)] = min(nearest.get(int(row), (math.inf, 0)), (float(gap), face))
-    return tuple(BeamEndGap(tuple(loose[ends[row]]), ends[row], tuple(map(float, positions[row])), face, gap,
-                            _names(geometry, loose[ends[row]]), joined=False) for row, (gap, face) in sorted(nearest.items()))
+            if not gap <= plate.reach:
+                continue
+            if own is None:
+                own = with_coupled({int(node) for element in mesh.elements_of_face[face] for node in shells.get(element, ())})
+            for edge in loose[ends[row]]:
+                if own.isdisjoint(close[ends[row], edge]):
+                    nearest[int(row), edge] = min(nearest.get((int(row), edge), (math.inf, 0)), (float(gap), face))
+    found: dict[tuple[int, int, float], list[int]] = {}
+    for (row, edge), (gap, face) in sorted(nearest.items()):
+        found.setdefault((row, face, gap), []).append(edge)
+    return tuple(BeamEndGap(tuple(edges), ends[row], tuple(map(float, positions[row])), face, gap, _names(geometry, edges), joined=False)
+                 for (row, face, gap), edges in found.items())
+
+
+def _nodes_near(geometry: Any, mesh: Any, vertex: int, edge: int | None, beams: _Joints) -> set[int]:
+    """The nodes of a beam within ``NEAR_END`` of its end at the point ``vertex``, also of the lines in which it goes on."""
+
+    place, left, passed, near = geometry.vertex_position(vertex), NEAR_END, set(), set()
+    while edge is not None and left > 0 and edge not in passed:
+        passed.add(edge)
+        near |= {int(node) for node in mesh.nodes_of_edge.get(edge, ()) if math.dist(mesh.nodes[node], place) <= NEAR_END}
+        left -= float(geometry.edge_length(edge))
+        vertex = geometry.edges[edge].end if _starts(geometry, edge, vertex) else geometry.edges[edge].start
+        edge = beams.goes_on(vertex, edge)
+    return near
 
 
 def beam_end_lines(summary: Mapping[str, Any]) -> list[str]:
@@ -305,12 +333,13 @@ def beam_end_warning(gaps: Sequence[BeamEndGap], *, limit: float = GAP_LIMIT) ->
         return None
     if isinstance(gaps[0], BeamEndsNotChecked):
         return gaps[0].text[0].upper() + gaps[0].text[1:]
-    points = set(list(dict.fromkeys(item.point for item in gaps))[:ENDS_NAMED])
+    first = [set(list(dict.fromkeys(item.point for item in gaps if (item.joined is False) == loose))[:ENDS_NAMED]) for loose in (False, True)]
     parts = []
     for kind, what in (("gap", f"stop less than {limit * 1000:g} mm from a plate without touching it there"),
                        ("unknown", "are near a plate whose distance ANYgeometry cannot measure"),
                        ("unjoined", "are on a plate but not joined to it in the mesh")):
         items = [item for item in gaps if kind == ("unjoined" if item.joined is False else "unknown" if item.gap is None else "gap")]
+        points = first[kind == "unjoined"]
         named = [item.text for item in items if item.point in points]
         ends = {(item.point, edge) for item in items for edge in item.edges}        # one can be near several such plates
         more = sum(point not in points for point, _edge in ends)

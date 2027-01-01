@@ -14,7 +14,7 @@ from anygeometry.nurbs import NurbsCurve
 from anygeometry.extrusions import EllipseDirectrix
 from anygeometry.surfaces import Cylinder, ExtrudedSurface
 from anyfem import commands
-from anyfem.beam_end_gaps import (ENDS_NAMED, beam_end_gaps, beam_end_summary, beam_end_warning, checked_beam_end_gaps,
+from anyfem.beam_end_gaps import (BeamEndGap, ENDS_NAMED, beam_end_gaps, beam_end_summary, beam_end_warning, checked_beam_end_gaps,
                                   project_beam_end_gaps, unjoined_beam_ends)
 from anyfem.mesh_jobs import MeshSettings, MeshTaskManager
 from anyfem.model import Project, steel
@@ -1064,8 +1064,11 @@ def test_an_end_on_a_plate_that_the_mesh_does_not_join_is_listed(start, stored):
 
 @pytest.mark.parametrize("start, far", [((1., 0., 0.), None), ((1., .5, 0.), None), ((.4, .5, 0.), (.4, .5, 2.)), ((0., .5, 0.), (1., .5, 0.))])
 def test_an_end_that_the_mesh_joins_is_not_listed(start, far):
-    made, _edge, _face = plate_from_a_file(start, off=0., far=far)
-    assert meshed(made).beam_end_gaps == ()
+    made, edge, _face = plate_from_a_file(start, off=0., far=far)
+    result = meshed(made)
+    node = result.mesh.node_of_vertex[made.geometry.edges[edge].start]
+    assert any(node in nodes for nodes in result.mesh.shells.values()) and node in result.mesh.nodes_of_edge[edge]
+    assert result.mesh.elements_of_edge[edge] and result.beam_end_gaps == ()
 
 
 def test_an_unjoined_end_that_a_connection_names_is_not_listed():
@@ -1074,8 +1077,28 @@ def test_an_unjoined_end_that_a_connection_names_is_not_listed():
     assert len(project_beam_end_gaps(made, mesh=mesh)) == 1
     point = made.geometry.edges[edge].start
     made.connection_targets = lambda _connection, among: [EntityRef("vertex", point)]
-    made.connections["tie"] = object()
+    made.connections.append(object())
     assert project_beam_end_gaps(made, mesh=mesh) == ()
+
+
+@pytest.mark.parametrize("held, listed", [("plate", 1), ("side", 1), ("beam", 0), ("line", 0)])
+def test_a_connection_counts_for_the_node_that_it_holds(held, listed):
+    """The corner of the plate and the end of the beam are two nodes at one place; a load on the corner does not join the beam."""
+    made, edge, face = plate_from_a_file((1., 0., 0.), off=8e-9)
+    g = made.geometry
+    side = g.faces[face].loop[0].edge
+    ref = {"plate": EntityRef("vertex", g.edges[side].end), "side": EntityRef("edge", side),
+           "beam": EntityRef("vertex", g.edges[edge].start), "line": EntityRef("edge", edge)}[held]
+    mesh = meshed(made).mesh
+    commands.CommandStack(made).run(commands.AddConnection(refs=(ref,), name="held"))
+    assert len(project_beam_end_gaps(made, mesh=mesh)) == listed
+
+
+def test_each_kind_of_warning_names_its_ends():
+    gaps = [BeamEndGap((k,), k, (0., 0., 0.), 1, 1e-4) for k in range(ENDS_NAMED + 2)]
+    loose = [BeamEndGap((99,), 99, (0., 0., 0.), 1, 0., joined=False)]
+    warning = beam_end_warning([*gaps, *loose])
+    assert "and 2 more. 1 beam end(s) are on a plate but not joined to it in the mesh: beam on edge 99, " in warning
 
 
 def test_what_counts_as_joined_in_a_mesh():
@@ -1097,4 +1120,24 @@ def test_what_counts_as_joined_in_a_mesh():
     assert ends(couplings={9: SimpleNamespace(beam_node=2, plate_nodes=(1, 3))}) == []
     assert ends(couplings={9: SimpleNamespace(beam_node=2, plate_nodes=(4,))}) == [(edge,)]
     assert ends(shells={1: (1, 3, 4)}) == []                    # the beam is joined 50 mm from its end
+    assert ends(shells={1: (1, 3), 2: (4, 3)}) == [(edge,)]     # to another plate there
+    assert ends(couplings={9: SimpleNamespace(beam_node=4, plate_nodes=(1,))}) == []
     assert ends(elements_of_face={}) == [] == ends(elements_of_edge={leg: [8]})
+
+
+def test_a_split_near_the_end_changes_nothing():
+    """The beam is joined to the plate 60 mm from its end, and split 25 mm from it."""
+    made, edge, face = plate_from_a_file((1., 0., 0.), off=8e-9)
+    g = made.geometry
+    first, second, third = g.add_point(1., 0., -1.), g.add_point(1.025, 0., -1.), g.add_point(3., 0., -1.)
+    low = g.add_face([g.add_line(a, b) for points in [g.add_points([(0., 0., -1.), (1., 0., -1. + 4e-10), (1., 1., -1.), (0., 1., -1.)])]
+                      for a, b in zip(points, points[1:] + points[:1])], surface=Plane((0., 0., -1.), (1., 0., 0.), (0., 1., 0.)))
+    lines = [g.add_line(first, second), g.add_line(second, third)]
+    g.add_member(lines, name="Split")
+    mesh = SimpleNamespace(
+        nodes={1: np.array([1., 0., -1.]), 2: np.array([1.025, 0., -1.]), 3: np.array([1.06, 0., -1.]), 4: np.array([3., 0., -1.])},
+        shells={1: (3,)}, couplings={}, elements_of_edge={line: [7] for line in lines}, elements_of_face={low: [1]},
+        node_of_vertex={first: 1, second: 2, third: 4}, nodes_of_edge={lines[0]: [1, 2], lines[1]: [2, 3, 4]})
+    assert unjoined_beam_ends(g, lines, mesh) == ()
+    mesh.shells = {1: (4,)}                                     # joined only far from that end
+    assert [(item.edges, item.point) for item in unjoined_beam_ends(g, lines, mesh)] == [((lines[0],), first)]
