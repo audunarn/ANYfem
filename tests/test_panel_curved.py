@@ -335,7 +335,7 @@ def test_the_sides_of_a_stiffened_panel():
         leg = Leg(order="linear", size=.6, down=inside, stiffener=HEAVY, bays=2, girder=("T-bar", dict(web_height=.4, web_thickness=.01, flange_width=.1, flange_thickness=.01)),
                   per_turn=40, sector=5)
         edges, reasons = panel_edges(leg.project, leg.found, leg.frames)
-        assert not any(reasons[number] for number in curved(leg)[2:8]) and (leg.found.panels[0].cells[0][0] != leg.found.panels[1].cells[0][0])
+        assert len(curved(leg)) == 10 and not any(reasons[number] for number in curved(leg)[2:8]) and (leg.found.panels[0].cells[0][0] != leg.found.panels[1].cells[0][0])
         for number in curved(leg)[2:8]:         # not the outer ones, with a side that is free
             ends, sides = edges[number]
             assert set(ends) == {"girder"} and all(type(item) is PanelStiffener and item.front is inside for item in sides)
