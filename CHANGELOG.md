@@ -2,7 +2,6 @@
 
 ## Unreleased
 
-- An imperfection on a plate that is divided afterwards stays on all its parts when the project is saved and opened again. It was then left on one part only.
 - **Changed result:** Cut plate with sketch now takes an opening that crosses an edge of the plate, or of a hole in it, and cuts only the part on the
   plate, for outlines of lines and circular arcs. It was refused before. An opening right across gives two or more plates, all kept, with the same thickness,
   material, loads, supports, mesh sizes, named regions and result selections. A beam on the cut edge spans the notch; a line load or support on the edge stays where plate

@@ -407,7 +407,7 @@ def solve_linear_static_many(
     if case_results and not inertia_relief:
         _report_nullspace_diagnostics(progress, [case["solver_info"] for case in case_results])
     for index, (name, solver_case) in enumerate(zip(case_names, solver_cases)):
-        case_built = replace(built, load_case=solver_case, load_warning=case_warnings[index])
+        case_built = replace(built, load_case=solver_case, **({"load_warning": case_warnings[index]} if hasattr(built, "load_warning") else {}))
         shapes.append(
             LinearSolution(
                 displacements=np.asarray(matrix[:, index], dtype=float),

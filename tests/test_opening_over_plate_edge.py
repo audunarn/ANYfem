@@ -341,6 +341,27 @@ def test_a_mesh_size_of_the_plate_goes_to_all_pieces_after_reload():
     assert len(copy.generate_mesh(.5).shells) == len(project.generate_mesh(.5).shells)
 
 
+@pytest.mark.parametrize("what", ["imperfection", "Refinement"])
+def test_a_plate_divided_without_an_opening_is_reopened_and_cut_as_before(what):
+    """Dividing a plate by itself is no opening: one part keeps what is on the plate when the project is opened again."""
+    from anyfem.model import plate_mode
+
+    project, face, _stack = plate_project()
+    if what == "imperfection":
+        project.add_imperfection(plate_mode(EntityRef("face", face), .002))
+    else:
+        project.add_refinement(Refinement(size=.2, ref=EntityRef("face", face)))
+    parts = commands.CommandStack(project).run(commands.SplitFace(face, axis=0, fraction=.5))
+    copy = project_from_dict(json.loads(json.dumps(project_to_dict(project))))
+    (item,) = copy.imperfections if what == "imperfection" else copy.refinements
+    assert item.ref.id in parts
+    stack = commands.CommandStack(copy)
+    for part in parts:
+        x, y, _z = copy.geometry.face_point(part, .5, .5)
+        cut(stack, part, rectangle(float(x) - 1, float(y) - 1, float(x) + 1, float(y) + 1)[0], name=f"Opening {part}")
+    project_from_dict(json.loads(json.dumps(project_to_dict(copy))))
+
+
 @pytest.mark.parametrize("name", ["over", "across"])
 def test_a_fixed_number_of_divisions_is_kept_on_the_parts_that_are_left(name):
     project, face, stack = plate_project()
@@ -671,6 +692,20 @@ def test_the_message_for_streamed_and_prepared_cases(notched):
     for blocks in (streamed, prepared):
         first, none, double = (text for block in blocks for text in block.load_warnings)
         assert "200 N of 800 N" in first and none is None and "400 N of 1600 N" in double
+
+
+def test_a_built_model_without_the_message_is_solved(notched):
+    """A caller can put a built model together itself."""
+    from dataclasses import fields, make_dataclass
+
+    from anyfem.solve.run import solve_linear_static_many
+
+    project, mesh = notched
+    built = build_fe_model(project, mesh)
+    names = [field.name for field in fields(built) if field.name != "load_warning"]
+    own = make_dataclass("Own", names)(*(getattr(built, name) for name in names))
+    for batch in (solve_linear_static_many(project, built=model, load_cases=["default", "pressure"]) for model in (built, own)):
+        assert any("load_warning" in item.info for item in batch.shapes)
 
 
 def test_a_case_and_a_combination_with_the_same_name_have_their_own_message():

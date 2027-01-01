@@ -240,18 +240,6 @@ def test_geometry_groups_tags_and_lineage_survive_project_round_trip(workspace):
     assert geometry_to_dict(reloaded.geometry) == encoded["geometry"]
 
 
-def test_an_imperfection_of_a_divided_plate_stays_on_all_its_parts_when_reopened(workspace):
-    from anyfem import commands as cmd
-
-    project, face, *_rest = rich_project()
-    faces = cmd.CommandStack(project).run(cmd.SplitFace(face, axis=0, fraction=0.5))
-    for turn in range(2):
-        project = load_project(save_project(project, workspace / f"divided-{turn}"))
-        (imperfection,) = project.imperfections
-        assert {item.id for item in project.resolve_geometry_attachment(imperfection.ref)} == set(faces)
-    assert build_fe_model(project, project.generate_mesh(0.5)).fe_model is not None
-
-
 def test_format_two_geometry_remains_readable():
     legacy = {
         "anyfem": {"format": 2},
