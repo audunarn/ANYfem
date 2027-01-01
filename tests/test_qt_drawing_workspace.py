@@ -37,7 +37,8 @@ def test_example_toolbar_real_pick_plane_export_and_missing_studio(tmp_path,monk
         names = list(window.workspace_actions)
         assert names[names.index("Submodelling")+1]=="Drawings"
         window._actions["Support B — plate drawings…"].trigger()
-        _until(app,lambda:len(pane.views)==4,pane)
+        # The preview and Studio discovery finish independently.
+        _until(app,lambda:len(pane.views)==4 and "was not found" in pane.studio_message.text(),pane)
         assert pane.quantity.value()==4 and pane.density.value()==7850
         assert pane.studio_message.isVisible() and "was not found" in pane.studio_message.text()
         assert pane.locate_btn.isVisible() and not pane.open_btn.isEnabled()

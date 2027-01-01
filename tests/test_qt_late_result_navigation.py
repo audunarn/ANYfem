@@ -14,6 +14,7 @@ if os.environ.get("ANYFEM_RUN_QT_TESTS") != "1":
     pytest.skip("set ANYFEM_RUN_QT_TESTS=1 for real Qt widgets", allow_module_level=True)
 pytest.importorskip("PySide6")
 
+from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
 from anymesher.mesh import Mesh
@@ -237,6 +238,171 @@ def test_leaving_results_drops_a_waiting_activation_and_keeps_its_cold_header(wi
     waiting[0][0]()  # the queued cold header callback arrives late and must be a no-op
     settle(window, qapp, "mesh")
     assert not shown and panel._activation_request is None
+
+
+@pytest.mark.parametrize("button", ["pick", "pick_plane"])
+def test_drawings_pick_click_outranks_pending_results(window, qapp, retained, button):
+    to_results(window, qapp)
+    model(window, qapp, "mesh")
+    request_results(window)
+    getattr(window.panels["Drawings"], button).clicked.emit()
+    settle(window, qapp, "geometry")
+    assert window.selection.mode == "face"
+    back_to_results(window, qapp)
+
+
+@pytest.mark.parametrize("mode", ["geometry", "mesh"])
+def test_calculate_now_outranks_pending_results_and_keeps_calculation(window, qapp, retained, monkeypatch, mode):
+    to_results(window, qapp)
+    model(window, qapp, mode)
+    calls = []
+    monkeypatch.setattr(window._intersection_controller(), "calculate", lambda *a, **k: calls.append(a))
+    request_results(window)
+    window.calculate_intersections()  # the gated boundary: no real intersection scan
+    assert calls == [()]
+    settle(window, qapp, "geometry")
+    back_to_results(window, qapp)
+
+
+def test_calculate_stop_keeps_pending_results_and_stops_once(window, qapp, retained, monkeypatch):
+    """The button's Stop (running, not live) is not a start/retry: the pending display finishes."""
+    to_results(window, qapp)
+    model(window, qapp, "geometry")
+    window.panels["Visualization"].live_intersections.setChecked(False)
+    controller = window._intersection_controller()
+    assert not controller.running
+    stops = []
+    # A running, non-live calculation without a scan: the real controller.calculate() takes its Stop branch.
+    monkeypatch.setattr(controller, "worker", SimpleNamespace(cancel=lambda: stops.append("cancel")))
+    monkeypatch.setattr(window, "set_model_colour_mode", lambda *a, **k: None)  # no colour-mode scan
+    assert controller.running and not controller.live
+    request_results(window)
+    window.calculate_intersections()
+    assert stops == ["cancel"] and controller.worker is None and not controller.running
+    assert display_records(window), "Stop must not retire the pending display"
+    settle_result_requests(window, qapp)
+    assert not display_records(window)
+    flush_view_label(window, qapp)
+    assert window._view_mode == "results"
+
+
+def test_visible_change_to_plate_source_outranks_pending_results_but_other_sources_do_not(window, qapp, retained):
+    to_results(window, qapp)
+    model(window, qapp, "mesh")
+    window.workspace_actions["Drawings"].trigger()
+    panel = window.panels["Drawings"]
+    assert panel.isVisible()
+    panel.mode.setCurrentIndex(0)
+    request_results(window)
+    panel.mode.setCurrentIndex(2)  # another source: passive
+    assert display_records(window)
+    panel.mode.setCurrentIndex(1)  # the visible change to Plate: an explicit return to Model
+    settle(window, qapp, "geometry")
+    assert window.selection.mode == "face"
+    back_to_results(window, qapp)
+
+
+@pytest.mark.parametrize("workspace", ["Geometry", "Construction", "Generators"])
+def test_modelling_workspace_with_an_active_mesh_outranks_pending_results(window, qapp, retained, workspace):
+    to_results(window, qapp)
+    model(window, qapp, "mesh")
+    assert window.imported is None and window.mesh is not None
+    window.workspace_actions["Sections"].trigger()
+    request_results(window)
+    window.workspace_actions[workspace].trigger()
+    settle(window, qapp, "geometry")
+    back_to_results(window, qapp)
+
+
+def cleaner_with_finding(window, *, current=True, refs=None):
+    """A real dialog and table row: current binding, a report, and a finding at Qt.UserRole (no review worker).
+
+    The finding points at the plate the model already has unless ``refs`` says otherwise."""
+    from PySide6.QtWidgets import QTableWidgetItem
+    from anygeometry.entities import EntityRef
+    from anyfem.ui.qt.geometry_cleaner import GeometryCleanerDialog
+    if refs is None:
+        refs = (EntityRef("face", next(iter(window.project.geometry.faces))),)
+    dialog = GeometryCleanerDialog(window)
+    dialog.report = SimpleNamespace(findings=())
+    dialog._binding = (window.session, window.project, window.session.revision.id,
+                       window.project.geometry.revision + (0 if current else 1))
+    dialog.findings.setRowCount(1)
+    for column in range(5):
+        item = QTableWidgetItem("finding")
+        if column == 0:
+            item.setData(Qt.UserRole, SimpleNamespace(refs=tuple(refs)))
+        dialog.findings.setItem(0, column, item)
+    return dialog
+
+
+def test_selecting_a_current_cleaner_finding_outranks_pending_results(window, qapp, retained):
+    to_results(window, qapp)
+    model(window, qapp, "mesh")
+    dialog = cleaner_with_finding(window)
+    try:
+        request_results(window)
+        dialog.highlight()  # nothing selected yet: passive, so no cancellation
+        assert display_records(window)
+        dialog.findings.selectRow(0)  # the real selection signal
+        settle(window, qapp, "geometry")
+        assert tuple(window.selection.items) == tuple(dialog.findings.item(0, 0).data(Qt.UserRole).refs)
+        back_to_results(window, qapp)
+    finally:
+        dialog.close()
+
+
+def test_cleaner_finding_without_displayable_references_keeps_pending_results(window, qapp, retained):
+    from anygeometry.entities import EntityRef
+    to_results(window, qapp)
+    model(window, qapp, "mesh")
+    dialog = cleaner_with_finding(window, refs=(EntityRef("face", 10**6),))  # no such face
+    try:
+        request_results(window)
+        dialog.findings.selectRow(0)
+        assert display_records(window), "nothing displayable: no cancellation"
+        assert "missing geometry" in dialog.feedback.text() and not tuple(window.selection.items)
+    finally:
+        dialog.close()
+    settle_result_requests(window, qapp)
+
+
+def test_stale_cleaner_finding_and_passive_clearing_do_not_cancel_pending_results(window, qapp, retained):
+    to_results(window, qapp)
+    model(window, qapp, "mesh")
+    dialog = cleaner_with_finding(window, current=False)
+    try:
+        request_results(window)
+        dialog.findings.selectRow(0)  # refused as stale
+        assert display_records(window) and "changed" in dialog.feedback.text()
+        dialog.findings.clearSelection()
+        assert display_records(window)
+    finally:
+        dialog.close()
+    settle_result_requests(window, qapp)
+
+
+@pytest.mark.parametrize("workspace", ["Geometry", "Construction", "Generators"])
+def test_modelling_workspace_outranks_pending_results_without_active_mesh(window, qapp, retained, workspace):
+    to_results(window, qapp)
+    model(window, qapp, "geometry")
+    window.mesh = None  # current geometry, no active mesh, a valid stored result
+    assert window.imported is None and window._inspection_mesh is None
+    window.workspace_actions["Sections"].trigger()
+    request_results(window)
+    window.workspace_actions[workspace].trigger()
+    settle(window, qapp, "geometry")
+    back_to_results(window, qapp)
+
+
+def test_switching_to_a_non_modelling_workspace_keeps_pending_results(window, qapp, retained):
+    to_results(window, qapp)
+    model(window, qapp, "geometry")
+    window.mesh = None
+    request_results(window)
+    window.workspace_actions["Sections"].trigger()
+    assert display_records(window)
+    back_to_results(window, qapp)
 
 
 def test_typing_mesh_size_keeps_results_view_and_model_choice(window, qapp, retained):

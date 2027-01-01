@@ -828,6 +828,9 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         if self.details.tabText(index)=="Drawings":
             self.panels["Drawings"].activate()
         if self.details.tabText(index) in {"Geometry", "Construction", "Generators"}:
+            # A workspace choice can precede a result even when no mesh needs invalidating.
+            if self.imported is None:
+                self._retire_results_display()
             self._begin_modelling()
 
     def _begin_modelling(self, *_):
@@ -949,9 +952,12 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
 
     def _choose_model_view(self, show, *args):
         """Only an explicit view or colour choice supersedes a pending result."""
+        self._retire_results_display()
+        show(*args)
+
+    def _retire_results_display(self):
         self.cancel_result_display()
         self.panels["Results"].leave_results()
-        show(*args)
 
     def _request_colour_mode(self, key):
         self.guarded(lambda: self._choose_model_view(self.set_model_colour_mode, key))()
@@ -1015,7 +1021,11 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
 
     def calculate_intersections(self):
         if self._view_mode!="geometry":self.show_geometry()
-        self._intersection_controller().calculate()
+        controller=self._intersection_controller()
+        # Calculate now chooses Geometry even if already visible. Stop leaves navigation alone.
+        if not controller.will_stop:
+            self._retire_results_display()
+        controller.calculate()
 
     def _cancel_intersections(self):
         view=getattr(self,"_intersection_view",None)

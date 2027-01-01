@@ -443,8 +443,9 @@ class DrawingWorkspace(QWidget):
             if not ok:
                 self.feedback.setText("OpenCAD Studio could not launch. Check its installation.")
 
-    def _enable_pick(self):
-        self.app.show_geometry()
+    def _enable_pick(self, *_):
+        # The Pick buttons and the visible Plate tab both request the model.
+        self.app._choose_model_view(self.app.show_geometry)
         self.app._quick_select("face")
         self.feedback.setText("Click a plate face in the model.")
 

@@ -324,9 +324,14 @@ class InternalIntersections(QObject):
             self._stop()
         self._report()
 
+    @property
+    def will_stop(self):
+        """Whether the next button press stops an existing calculation."""
+        return self.running and not self.live
+
     def calculate(self):
         """The button: start for the present model, or stop what the button started."""
-        if self.running and not self.live:
+        if self.will_stop:
             self._asked = False
             self._stop()
         else:

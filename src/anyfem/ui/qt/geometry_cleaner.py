@@ -577,7 +577,11 @@ class GeometryCleanerDialog(QDialog):
             geometry = self.app.project.geometry
             stores = {"vertex": geometry.vertices, "edge": geometry.edges, "face": geometry.faces}
             display_refs = tuple(ref for ref in refs if ref.kind in stores and ref.id in stores[ref.kind])
-            self.app.show_geometry()
+            if display_refs:
+                # Only a highlight that can be shown supersedes a pending result.
+                self.app._choose_model_view(self.app.show_geometry)
+            else:
+                self.app.show_geometry()
             self.app.selection.restore(display_refs)
             self._did_highlight = True
             if refs and not display_refs:
