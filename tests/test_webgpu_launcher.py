@@ -13,6 +13,18 @@ def launcher():
     return runpy.run_path(str(ROOT / "run_gui.py"), run_name="renderer_test")
 
 
+def test_standard_gui_install_includes_the_automatic_renderer():
+    import tomllib
+    from packaging.requirements import Requirement
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    options = project["optional-dependencies"]
+    for extra in ("gui", "qt"):
+        viewer, = [req for req in map(Requirement, options[extra]) if req.name.lower() == "any3dview"]
+        assert {"gpu", "qt", "webgpu"} <= viewer.extras
+    core = {Requirement(req).name.lower() for req in project["dependencies"]}
+    assert core.isdisjoint({"wgpu", "any3dview"})
+
+
 @pytest.mark.parametrize("renderer", ["gpu", "webgpu", "software"])
 def test_explicit_renderer_reaches_qt(monkeypatch, renderer):
     main = launcher()["main"]

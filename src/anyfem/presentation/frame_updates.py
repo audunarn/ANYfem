@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import hashlib
 import os
 import numpy as np
-from .retained_results import prepare,element_id,_digest_value,scalar_values
+from .retained_results import prepare, _collect_primitives, _digest_value, scalar_values
 
 
 @dataclass
@@ -32,40 +32,18 @@ def snapshot(viewport):
     return view
 
 
-def _collect(view,scene):
-    remaining=scene.copy();remaining.result_field=remaining.result_mesh=None
-    remaining.faces=[];remaining.lines=[];groups={}
-    for patch in scene.faces:
-        if not patch.polygons or any(element_id(patch.owners_for_polygon(i)) is None for i in range(len(patch.polygons))):
-            remaining.faces.append(patch);continue
-        key=('face',)+view._face_style(patch)
-        items=groups.setdefault(key,[])
-        for index,points in enumerate(patch.polygons):
-            owners=patch.owners_for_polygon(index)
-            items.append((np.asarray(points),element_id(owners),owners,None if patch.polygon_node_ids is None else patch.polygon_node_ids[index]))
-    for line in scene.lines:
-        owners=line.pick_owners;eid=element_id(owners)
-        if eid is None or line.annotation:remaining.lines.append(line);continue
-        key=('line',int(line.width),bool(line.draw_overlay));items=groups.setdefault(key,[])
-        points=np.asarray(line.points)
-        for index,(first,last) in enumerate(zip(points,points[1:])):items.append((np.asarray([first,last]),eid,owners,None if line.point_node_ids is None else line.point_node_ids[index:index+2]))
-    saved=remaining.legend;remaining.legend=None
-    digest=hashlib.sha256();_digest_value(digest,remaining);remaining.legend=saved
-    schema=(id(scene.result_mesh),view.visualization,view._commercial_selection,
-            tuple((key,tuple((eid,tuple(owners),points.shape,nodes) for points,eid,owners,nodes in items)) for key,items in groups.items()),digest.digest())
-    return groups,remaining,schema
-
-
-def _members(view,scene):
-    """Which scene faces/lines each batch of ``_collect`` is made of, in order."""
-    groups={}
-    for index,patch in enumerate(scene.faces):
-        if not patch.polygons or any(element_id(patch.owners_for_polygon(i)) is None for i in range(len(patch.polygons))):continue
-        groups.setdefault(('face',)+view._face_style(patch),[]).append(index)
-    for index,line in enumerate(scene.lines):
-        if element_id(line.pick_owners) is None or line.annotation:continue
-        groups.setdefault(('line',int(line.width),bool(line.draw_overlay)),[]).append(index)
-    return [(key[0],members) for key,members in groups.items()]
+def _schema(view, scene, groups, remaining):
+    saved = remaining.legend
+    remaining.legend = None
+    try:
+        digest = hashlib.sha256()
+        _digest_value(digest, remaining)
+    finally:
+        remaining.legend = saved
+    rows = tuple((key, tuple((eid, tuple(owners), points.shape, nodes)
+                             for points, eid, owners, nodes, _ in items))
+                 for key, items in groups.items())
+    return id(scene.result_mesh), view.visualization, view._commercial_selection, rows, digest.digest()
 
 
 def _structure(batches):
@@ -73,31 +51,57 @@ def _structure(batches):
     return [(replace(mesh,element_scalars=None,node_scalars=None),options) for mesh,options in batches]
 
 
+def _only_opacity_changed(before, after):
+    """A new drawing may reuse the CPU layout, never the old display token."""
+    source, style, selection, groups, overlay = before
+    new_source, new_style, new_selection, new_groups, new_overlay = after
+    if (source != new_source or selection != new_selection or overlay != new_overlay
+            or len(groups) != len(new_groups) or style.surface_opacity == new_style.surface_opacity
+            or replace(style, surface_opacity=new_style.surface_opacity) != new_style):
+        return False
+    for (key, members), (new_key, new_members) in zip(groups, new_groups):
+        if members != new_members:
+            return False
+        if key != new_key and not (key[0] == new_key[0] == 'face'
+                                   and key[1] == new_key[1] and key[3] == new_key[3]):
+            return False
+    return True
+
+
 def prepare_frame(view,scene,previous=None):
     if scene.result_field is None or scene.result_mesh is None:return None
-    groups,remaining,schema=_collect(view,scene)
-    if previous is None or schema!=previous.schema or len(groups)!=len(previous.batches):
-        prepared=prepare(view,scene)
+    collected = _collect_primitives(view, scene)
+    groups, remaining, members = collected
+    schema = _schema(view, scene, groups, remaining)
+    same = previous is not None and schema == previous.schema
+    if (previous is None or len(groups) != len(previous.batches)
+            or not (same or _only_opacity_changed(previous.schema, schema))):
+        prepared=prepare(view,scene,_collected=collected)
         if prepared is None:return None
         # Later frames recognise this layout by comparing ``schema``; the key
         # only has to differ from that of every other layout.
         layout=FrameLayout(schema,os.urandom(32),_structure(prepared[1]),prepared[3],scene.result_mesh,prepared[4] if len(prepared)>4 else None,
-                           _members(view,scene),prepared[2])
+                           members,prepared[2])
     else:
+        topology = previous.topology if same else os.urandom(32)
         batches=[];edges=[];edge_index=0
         for batch_index,((key,items),(old,options)) in enumerate(zip(groups.items(),previous.batches)):
-            positions=np.asarray(np.concatenate([points for points,eid,owners,nodes in items],axis=0),dtype=np.float64)
-            values=scalar_values(scene.result_field,scene.result_mesh,old.element_ids)
+            # One-point polylines have a style and owner but no segments.
+            positions = (np.asarray(np.concatenate([item[0] for item in items]), dtype=np.float64)
+                         if items else np.empty((0, 3), dtype=np.float64))
             node_ids=None if previous.node_maps is None else previous.node_maps[batch_index]
             node_values=None if scene.result_field.per_element or node_ids is None else np.asarray([scene.result_field.node_values.get(node,np.nan) for node in node_ids],dtype=np.float32)
-            mesh=replace(old,positions=positions,element_scalars=values if node_values is None else None,node_scalars=node_values)
-            batches.append((mesh,dict(options,scalar_range=scene.result_scalar_range,colormap=scene.result_colormap)))
+            values=scalar_values(scene.result_field,scene.result_mesh,old.element_ids) if node_values is None else None
+            mesh=replace(old,positions=positions,element_scalars=values,node_scalars=node_values)
+            appearance=dict(options,scalar_range=scene.result_scalar_range,colormap=scene.result_colormap)
+            batches.append((mesh,appearance))
             if key[0]=='face':
+                appearance["opacity"]=key[2]
                 edges.append(replace(previous.edges[edge_index],positions=positions));edge_index+=1
-        digest=hashlib.sha256(previous.topology)
+        digest=hashlib.sha256(topology)
         for mesh,options in batches:_digest_value(digest,mesh.positions)
         prepared=(digest.digest(),batches,remaining,edges,previous.node_maps)
-        layout=FrameLayout(schema,previous.topology,_structure(batches),edges,scene.result_mesh,previous.node_maps,_members(view,scene),remaining)
+        layout=FrameLayout(schema,topology,_structure(batches),edges,scene.result_mesh,previous.node_maps,members,remaining)
     scene._prepared_result_batches=prepared
     scene._retained_topology_key=layout.topology
     scene._retained_frame_layout=layout
