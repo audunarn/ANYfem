@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Panel buckling of curved plates:** a panel on a cylinder with two sides along the axis and two arcs across it is now checked, with either
+  method, as a flat panel of the same length and arc width. All 240 panels of the leg example get a result. The stresses follow the
+  surface, and the pressure is that towards the axis minus what the ring force carries. The usage factor of DNV-RP-C202 is shown for
+  information only. Curved plates without stiffeners have a warning where the method can be too optimistic or the plate ends at the edge of
+  the panel. Other curved plates stay refused, and results of flat panels do not change. This needs the ANYgeometry and ANYbuckling with
+  curved panels; with older ones these panels are refused as before.
 - The pinned ANYgeometry is ee08f4c8. **Faster, same results:** after a small change of a model with curved plates cut from one cylinder, cone or
   extruded wall, the intersections of neighbouring plates are no longer calculated again, except of rectangular plates of one cylinder that meet
   along a side and are on no common sheet. The panels along a curved girder are found without measuring every arc of it. On the leg example, with 240 plates, the background calculation after a new beam takes 3 s instead of 63 s.

@@ -122,7 +122,7 @@ def _single_edges(geometry, faces, frame):
     for edge, count in uses.items():
         if count > 1:                       # between two parts of the panel
             continue
-        ends = geometry.sample_edge(edge, np.array([0., 1.])) - frame.origin
+        ends = frame.unrolled(geometry.sample_edge(edge, np.array([0., 1.]))) - frame.origin
         for name, direction, size in (("across", frame.across, frame.width), ("along", frame.along, frame.length)):
             for place in (0., size):
                 if np.abs(ends @ direction - place).max() <= ON_SIDE * max(frame.length, frame.width):

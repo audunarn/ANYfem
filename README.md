@@ -1264,6 +1264,20 @@ A pressure that is given as one value for each element does not show how high it
 of a plate. A panel there with one row of elements has a warning that its usage factor can be too low:
 give the pressure as an equation, or use a finer mesh. With triangles it is refused.
 
+**Panels on a cylinder** are checked when they have two sides along the axis and two arcs across it. Cones,
+slanted ends and any other curved plate are refused. The panel is checked as a flat one of the length along
+the axis and the width along the arc, with the stress along the axis, round the cylinder and the shear.
+
+- The pressure that counts is the pressure towards the axis minus what the ring force carries. ANYbuckling
+  refuses a plate that bulges more than its thickness between its long sides.
+- With stiffeners the semi-analytical method is recommended, without them DNV-RP-C201.
+- Bending of the stiffeners between ring girders stays in the stress if it gives compression, and does not
+  count if it gives tension. The result says how much it is.
+- Without stiffeners there is a warning where DNV-RP-C201 can be too optimistic, and where the plate does
+  not go on past the edges of the panel.
+- The usage factor of DNV-RP-C202 is shown for information only and never counts. The shell as a whole, its
+  ring girders and columns are not checked.
+
 A result that was opened from a file, an imported mesh and a mesh that was made anew in a part
 cannot be checked: make the mesh of the whole model and solve again. (An update that makes the whole
 plate anew is a mesh of the whole model.)

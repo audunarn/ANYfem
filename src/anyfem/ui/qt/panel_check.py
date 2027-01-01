@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialo
                                QPlainTextEdit, QProgressBar, QPushButton, QVBoxLayout)
 
 from ...application.panel_check import (MATERIAL_FACTOR, METHODS, KeptCheck, PanelCheckError, PanelCheckProgress,
-                                          SetPanelCheckMethod, load_choices, panel_rows, payload_of, rows_as_csv, shown_use,
+                                          SetPanelCheckMethod, information_lines, load_choices, panel_rows, payload_of, rows_as_csv, shown_use,
                                           why_out_of_date)
 from ...panel_check_methods import SEMI_ANALYTICAL
 from .geometry_cleaner import DiagnosisWorker, _retain_worker, connect_worker_shutdown
@@ -289,7 +289,7 @@ class PanelCheckDialog(QDialog):
                 if not wanted(worst, refused, warnings):
                     continue
                 remarks = [*(() if refused is None else (f"refused in {run.loads[refused.case]}: {'; '.join(refused.reasons)}",)),
-                           *warnings]
+                           *warnings, *(() if worst is None else (f"for information only, does not count: {text}" for text in information_lines(worst)))]
                 numbers.append(number)
                 rows.append((number, run.panels[number]["plate"], shown_use(None if worst is None else worst.use, worst is not None and worst.uncertain), "" if worst is None else worst.governs,
                              "" if worst is None else run.loads[worst.case], run.title, "; ".join(remarks)))
@@ -316,6 +316,7 @@ class PanelCheckDialog(QDialog):
         for result in run.results[number]:
             lines += ["", f"{run.loads[result.case]}: {shown_use(result.use, result.uncertain)}   {result.governs}   {result.clause}   [{result.edition}]"]
             lines += [f"  {name}: {shown_use(value)}" for name, value in result.checks.items()]
+            lines += [f"  for information only, does not count: {text}" for text in information_lines(result)]
             lines += [f"  refused: {text}" for text in result.reasons] + [f"  warning: {text}" for text in result.warnings]
             lines += [f"  note: {text}" for text in result.notes]
         self.details.setPlainText("\n".join(lines))
