@@ -167,7 +167,7 @@ _DRAWN_LATER = object()
 
 def _beam_end_note(record: Any) -> str:
     warning = record.summary.get("beam_end_warning")
-    return f"; warning: {warning}" if warning else ""
+    return f"Warning: {warning}; " if warning else ""          # first, as a narrow status line cuts off the end
 
 
 class WorkbenchWorkflow:
@@ -882,13 +882,14 @@ class WorkbenchWorkflow:
         if inspection_only:
             self._inspection_mesh = created_mesh
             self.show_inspection_mesh()
-            self.set_status("Mesh created â€” inspection only; solver admission is blocked" + _beam_end_note(record))
+            self.set_status(_beam_end_note(record) + "Mesh created â€” inspection only; solver admission is blocked")
         else:
             self.mesh = created_mesh
             self._inspection_mesh = None
             self.solution = None
             self.mesh_record_id = record.id
             self.set_status(
+                _beam_end_note(record) +
                 f"Mesh created â€” ready to solve: {created_mesh.num_nodes} nodes, "
                 f"{created_mesh.num_elements} elements; "
                 f"{getattr(created_mesh, 'automatic_intersections', 0)} plate "
@@ -899,7 +900,6 @@ class WorkbenchWorkflow:
                 "T-junction tie(s) created; "
                 f"max aspect {quality['max_aspect_ratio']:.3g}, "
                 f"warp {quality['max_warp']:.3g}"
-                + _beam_end_note(record)
             )
             self.show_mesh()
         self.refresh_panels()
@@ -1372,8 +1372,8 @@ class WorkbenchWorkflow:
                         self._inspection_mesh = result.mesh
                         self.show_inspection_mesh()
                         self.set_status(
+                            _beam_end_note(record) +
                             "Mesh created â€” inspection only; solver admission is blocked"
-                            + _beam_end_note(record)
                         )
                     else:
                         self._inspection_mesh = None
@@ -1388,6 +1388,7 @@ class WorkbenchWorkflow:
                             if used_method is not None else ""
                         )
                         self.set_status(
+                            _beam_end_note(record) +
                             f"Mesh created â€” ready to solve: {result.mesh.num_nodes} nodes, "
                             f"{result.mesh.num_elements} elements{method_note}; "
                             f"{getattr(result.mesh, 'automatic_intersections', 0)} "
@@ -1398,7 +1399,6 @@ class WorkbenchWorkflow:
                             "shell T-junction tie(s) created; "
                             f"max aspect {float(quality['max_aspect_ratio']):.3g}, "
                             f"warp {float(quality['max_warp']):.3g}"
-                            + _beam_end_note(record)
                         )
                 else:
                     self.set_status(

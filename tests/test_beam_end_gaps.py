@@ -496,6 +496,35 @@ def project(gap):
     return made, edge
 
 
+def test_a_beam_that_is_split_before_it_gets_its_section_goes_on():
+    """Each half then has a member of its own, but no end at the split; a member made by hand ends where it ends."""
+    made, _edge = project(1.0)
+    g = made.geometry
+    a, b, c, d, e, f = g.add_points([(x, y, 4e-4) for y in (.5, 1.5) for x in (.25, 1, 1.75)])
+    halves = [g.add_line(a, b), g.add_line(b, c)]
+    for half in halves:
+        made.assign_beam(half, "beam")
+    assert len({member for half in halves for member in g.members_using_edge(half)}) == 2
+    assert {item.point for item in project_beam_end_gaps(made)} == {a, c}
+    for name, ends in (("One", (d, e)), ("Two", (e, f))):
+        commands.CommandStack(made).run(commands.AddBeamMember([g.add_line(*ends)], "beam", name))
+    assert {item.point for item in project_beam_end_gaps(made)} == {a, c, d, e, f}
+
+
+def test_a_beam_well_inside_a_cone_with_one_rim_is_not_near_it():
+    """Its distance is not known there, but that of the whole cone is."""
+    from anygeometry.surfaces import Cone
+    model = GeometryModel()
+    ring = model.add_points([(math.cos(k * math.pi / 2), math.sin(k * math.pi / 2), 0) for k in range(4)])
+    model.add_face([model.add_arc(ring[k], model.add_point(math.cos((k + .5) * math.pi / 2), math.sin((k + .5) * math.pi / 2), 0), ring[(k + 1) % 4])
+                    for k in range(4)], surface=Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 0.0, 2.0))
+    inside = model.add_line(*model.add_points([(.12, .02, .7), (.12, .02, 1.1)]))
+    assert beam_end_gaps(model, [inside]) == ()
+    close = model.add_line(*model.add_points([(.5 + 4e-4, 0, 1.0), (.2, 0, 1.0)]))
+    found = beam_end_gaps(model, [close])
+    assert len(found) == 1 and (found[0].gap is None or found[0].gap < 1e-3)
+
+
 def test_an_end_that_a_connection_names_is_tied_already():
     made, edge = project(4e-4)
     assert len(project_beam_end_gaps(made)) == 1
@@ -532,7 +561,7 @@ def test_the_warning_is_in_the_mesh_record_the_message_and_the_panel(route):
             warning = record.summary.get("beam_end_warning")
             assert ("beam_end_warning" in record.summary) == ("beam_end_gaps" in record.summary) == bool(gap)
             assert "'Post'" in warning and "0.4 mm from face 1" in warning if gap else warning is None
-            assert ("; warning: 1 beam end(s) stop" in app.status) == bool(gap)
+            assert app.status.startswith("Warning: 1 beam end(s) stop") == bool(gap) and "esh" in app.status
             if route == "Qt":
                 from anyfem.ui.qt.tasks import MeshTask
                 task = MeshTask(app)

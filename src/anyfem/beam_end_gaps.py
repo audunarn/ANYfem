@@ -133,6 +133,8 @@ def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GA
             distances = plate.distance(positions[near])[0]
             on_plate[near[distances <= plate.reach]] = True
             for row, gap in zip(near, distances):
+                if gap != gap and plate.surely_off(positions[row], limit):
+                    continue
                 if not gap >= limit:                        # also where it is not known
                     measured.setdefault(int(row), []).append((float(gap), face))
     found = []
@@ -211,6 +213,11 @@ class _Plate:
         exact = self.flat is not None or isinstance(geometry.faces[face].surface, (Plane, Cylinder, Cone))
         self.reach = geometry.tolerance.length if exact else max(geometry.tolerance.length, _ITERATED)
 
+    def surely_off(self, position: np.ndarray, limit: float) -> bool:
+        """Whether a point is ``limit`` or more from the whole surface that the plate is cut from."""
+
+        return self.curved is not None and bool(self.curved.at_least(position)[0] >= limit)
+
     def distance(self, positions: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """The distances of points and the ways to the nearest points; not a number where ANYgeometry cannot tell."""
 
@@ -227,10 +234,16 @@ class _Plate:
 
 
 def _goes_on(geometry: Any, vertex: int, edge: int, edges: Iterable[int]) -> int | None:
-    """The line in which a beam goes on at a point: another of its member, or without one a line that goes on straight."""
+    """The line in which a beam goes on at a point: another of its member, or without one a line that goes on straight.
 
-    owners = set(geometry.members_using_edge(edge))
-    others = [line for line in edges if line != edge and set(geometry.members_using_edge(line)) == owners]
+    Assigning a section to a line without a member gives it one of its own (``Project._ensure_beam_ownership``), which says
+    nothing about where the beam ends: such a line counts as one without."""
+
+    def members(line):
+        return {member for member in geometry.members_using_edge(line) if geometry.members[member].name != f"assigned beam {line}"}
+
+    owners = members(edge)
+    others = [line for line in edges if line != edge and members(line) == owners]
     if owners or not others:
         return min(others, default=None)
     here = np.asarray(geometry.vertex_position(vertex), dtype=float)
