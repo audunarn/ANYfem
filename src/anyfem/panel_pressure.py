@@ -87,6 +87,8 @@ class _Lost:
     reason: str
     surfaces: tuple | None = None
     beside: bool = True                     # whether it can be known for each element only: then it also counts for panels beside it
+    elements: tuple | None = None           # instead of surfaces
+    forces: bool = False                    # whether it is forces on the nodes, so no part of the pressure on any element
 
 
 # The notes are not put on the solver's load case, because it assembles the loads of an untouched load case only by its fast route.
@@ -115,13 +117,17 @@ def _why(error) -> str:
 def notes_to_send(case) -> tuple:
     """The notes of a case for another process, as ``(a mark of the case and all its notes, notes)``, or nothing without a note.
 
-    Each note is ``(bytes, its surfaces, whether it counts for panels beside it)``: one that cannot be sent or read there never stops the
-    result, and only the panels that it can concern are refused.
+    Each note is ``(bytes, its surfaces, whether it counts for panels beside it, its elements, whether it is forces on the nodes)``: one that
+    cannot be sent or read there never stops the result, and only the panels that it can concern are refused.
     """
     from .job_process import dumps
     made = []
     for source in sources(case):
-        where = getattr(source, "surfaces", None), source.beside if isinstance(source, _Lost) else not isinstance(source, (_Plate, _Wet, _Forces))
+        if isinstance(source, _Lost):
+            where = source.surfaces, source.beside, source.elements, source.forces
+        else:
+            elements = tuple(sorted(map(int, source.elements))) if isinstance(source, _Plate) else None
+            where = getattr(source, "surfaces", None), not isinstance(source, (_Plate, _Wet, _Forces)), elements, isinstance(source, _Forces)
         try:
             made.append((dumps(source), *where))
         except Exception as error:          # as in note_wet_pressures: any record that ANYfem can solve with
@@ -197,7 +203,10 @@ def lost_on(mesh, case) -> tuple[dict, dict]:
     for source in sources(case):
         if isinstance(source, _Lost):
             try:
-                names = (*mesh.quads, *mesh.tris) if source.surfaces is None else _on_surfaces(mesh, source.surfaces)[0]
+                if source.elements is not None:
+                    names = source.elements
+                else:
+                    names = (*mesh.quads, *mesh.tris) if source.surfaces is None else _on_surfaces(mesh, source.surfaces)[0]
             except ValueError:              # it is not known where
                 names = (*mesh.quads, *mesh.tris)
             for name in names:
@@ -311,18 +320,18 @@ def pressure_over(mesh, case, corners: dict, middle: bool = False) -> dict:
             raise ValueError("not a number")
         return dict(zip(wet, np.split(found, np.cumsum([len(points[name]) for name in wet])[:-1])))
 
-    lost = next((source.reason for source in noted if isinstance(source, _Lost) and source.surfaces is None), None)
+    lost = next((source.reason for source in noted if isinstance(source, _Lost) and source.surfaces is None and source.elements is None), None)
     if lost:
         return dict.fromkeys(names, lost)
     complete = None
     for source in noted:
-        if isinstance(source, (_Seal, _Forces)):              # of the second the panels are refused elsewhere
+        if isinstance(source, (_Seal, _Forces)) or (isinstance(source, _Lost) and source.forces):          # of forces the panels are refused elsewhere
             continue
         if isinstance(source, _Plate):
             parts = {name: np.full(len(points[name]), source.value) for name in names if name in source.elements}
         else:
             try:
-                if isinstance(source, _Each) and source.elements is not None:
+                if isinstance(source, (_Each, _Lost)) and source.elements is not None:
                     owner, by_face = source.elements, {}
                 else:
                     owner, by_face = _on_surfaces(mesh, source.surfaces)

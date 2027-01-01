@@ -1018,6 +1018,51 @@ def test_a_note_that_cannot_be_read_beside_a_panel_counts_with_one_row(rows, kin
     assert results[beside][0].use is None and (results[number][0].use is None) == (rows == 1 and kind == "each") and results[away][0].use is not None
 
 
+def unreadable(case, note):
+    """The note is added to the case, and all its notes are sent to another process, where this one cannot be read."""
+    from anyfem import panel_pressure
+    kind = type("Unreadable", (type(note),), {"__reduce__": lambda self: (cannot_be_made, ())})
+    noted = panel_pressure._noted(case)
+    noted.append(kind(**{item.name: getattr(note, item.name) for item in fields(note)}))
+    for _process in range(2):                   # there and on to a third
+        sent = panel_pressure.notes_to_send(case)
+        noted.clear()
+        panel_pressure.notes_arrived(case, sent)
+    assert sum(isinstance(item, panel_pressure._Lost) and "cannot be made again" in item.reason for item in noted) == 1
+    return case
+
+
+@pytest.mark.parametrize("rows", [1, 2])
+def test_a_plate_pressure_whose_note_cannot_be_read_refuses_only_the_panels_on_its_elements(rows):
+    from anyfem.panel_pressure import _Plate
+    project, mesh, found, frames, number, _make = strips(rows)
+    flat = [at for at, frame in enumerate(frames) if frame is not None and abs(frame.normal[2]) > .5]
+    lost = unreadable(_build_load_case(project, mesh, LoadCase("lost")), _Plate(frozenset(found.elements[number]), 1e4))
+    loads = panel_loads(MembraneOperator(build_fe_model(project, mesh), found, frames), found, frames, np.zeros((6 * len(mesh.nodes), 1)), [lost], mesh)
+    results = check_panels(project, found, frames, loads)
+    refused = {at for at in range(len(found.panels)) if any("cannot be evaluated again" in reason for reason in results[at][0].reasons)}
+    assert refused == {number} and all(results[at][0].use is not None for at in flat if at != number)
+
+
+@pytest.mark.parametrize("kind", ["forces", "plate", "field"])
+def test_a_note_that_cannot_be_read_beside_a_pressure_for_each_element(kind):
+    """Forces on the nodes are no part of the pressure on the elements, so those of a panel beside them still show how it changes.  With the
+    other kinds it is not known how much of the pressure there is the part that is known for each element only."""
+    from anyfem.model.regions import MeshEntityRef as ElementRef
+    from anyfem.panel_pressure import _Forces, _Plate, _Wet
+    project, mesh, found, frames, number, _make = strips()
+    shared = lambda at: {node for name in found.elements[at] for node in mesh.quads[name]}
+    beside = next(at for at, frame in enumerate(frames) if at != number and frame is not None and abs(frame.normal[2]) > .5 and shared(at) & shared(number))
+    on = surface_of(*(ElementRef(None, "element", name) for name in found.elements[beside])),
+    note = {"forces": _Forces(on), "plate": _Plate(frozenset(found.elements[beside]), 1.), "field": _Wet(on, None, None, {}, 1.)}[kind]
+    case = lambda: _build_load_case(project, mesh, by_element(project, mesh, lambda x, y, z: 1e4 + 1e3 * y))
+    whole, lost = case(), unreadable(case(), note)
+    loads = panel_loads(MembraneOperator(build_fe_model(project, mesh), found, frames), found, frames, np.zeros((6 * len(mesh.nodes), 2)), [whole, lost], mesh)
+    results = check_panels(project, found, frames, loads)
+    assert results[number][0].use is not None and results[beside][1].use is None
+    assert results[number][1].use == (results[number][0].use if kind == "forces" else None)
+
+
 def test_the_notes_of_a_load_case_are_complete_and_its_own():
     from anyfem import panel_pressure
     project, mesh, *_rest = floor()
