@@ -676,6 +676,21 @@ def test_every_plate_that_cannot_be_measured_is_named():
                                                    ring[(k + 1) % 4]) for k in range(4)], surface=Cone((x, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 0.0, 2.0)))
     line = model.add_line(*model.add_points([(1.00065, 0, 2e-4), (1.00065, .8, 2e-4)]))
     assert {(item.face, item.gap) for item in beam_end_gaps(model, [line])} == {(face, None) for face in faces}
+    assert beam_end_warning(beam_end_gaps(model, [line])).startswith("1 beam end(s) are near a plate whose distance")
+
+
+@pytest.mark.parametrize("end, near", [((1.0065, 0, -.013), False), ((1.0004, 0, 2e-4), True), ((1.0018, 0, 0), False), ((0, 0, 2.0004), True), ((0, 0, 2.002), False)])
+@pytest.mark.parametrize("height", [2.0, 40.0])
+def test_an_end_beyond_the_rim_or_the_tip_of_a_cone(end, near, height):
+    """The plate ends at a rim of 1 m, the surface goes on below it."""
+    from anygeometry.surfaces import Cone
+    model = GeometryModel()
+    ring = model.add_points([(math.cos(k * math.pi / 2), math.sin(k * math.pi / 2), 0) for k in range(4)])
+    model.add_face([model.add_arc(ring[k], model.add_point(math.cos((k + .5) * math.pi / 2), math.sin((k + .5) * math.pi / 2), 0), ring[(k + 1) % 4])
+                    for k in range(4)], surface=Cone((0, 0, -.3 * height / 2), (0, 0, 1), (1, 0, 0), 1.15, 0.0, 1.15 * height))
+    end = (*end[:2], end[2] + (height - 2 if end[2] > 1 else 0))
+    line = model.add_line(model.add_point(*end), model.add_point(end[0], .8, end[2]))
+    assert bool(beam_end_gaps(model, [line])) == near
 
 
 @pytest.mark.parametrize("turn", [.3, .785, 1.2, 2.0, 2.4, 3.9, 5.5])

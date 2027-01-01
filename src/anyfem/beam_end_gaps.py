@@ -250,9 +250,10 @@ def beam_end_warning(gaps: Sequence[BeamEndGap], *, limit: float = GAP_LIMIT) ->
                         (False, "are near a plate whose distance ANYgeometry cannot measure")):
         items = [item for item in gaps if (item.gap is not None) == known]
         named = [item.text for item in items if item.point in points]
-        more = sum(len(item.edges) for item in items if item.point not in points)
+        ends = {(item.point, edge) for item in items for edge in item.edges}        # one can be near several such plates
+        more = sum(point not in points for point, _edge in ends)
         if items:
-            parts.append(f"{sum(len(item.edges) for item in items)} beam end(s) {what}: "
+            parts.append(f"{len(ends)} beam end(s) {what}: "
                          + "; ".join([*named, *([f"and {more} more"] if more else [])]))
     return ". ".join(parts)
 
@@ -274,6 +275,14 @@ def beam_end_record(app: Any, record: Any = None) -> Any:
     else:
         shown = getattr(app, "mesh_record_id", None) if getattr(app, "mesh", None) is not None else None
     return app.project.mesh_records.get(shown, record)
+
+
+def _around(corners: np.ndarray) -> bool:
+    """Whether a closed line in the plane goes around the origin."""
+
+    way = np.roll(corners, -1, axis=0) - corners
+    cut = (corners[:, 1] > 0) != (np.roll(corners[:, 1], -1) > 0)
+    return bool(np.count_nonzero(corners[cut, 0] - corners[cut, 1] * way[cut, 0] / way[cut, 1] > 0) % 2)
 
 
 class _Plate:
@@ -303,21 +312,31 @@ class _Plate:
         surface = geometry.faces[self._face].surface
         if not isinstance(surface, Cone):
             return False
-        # Seen along the axis the plates of a cone lie side by side, and nothing is farther away than it is.
+        # Seen along the axis the plates of a cone lie side by side, and nothing is farther away than it is; the same for heights.
         across = np.stack([surface.radial_direction, np.cross(surface.axis, surface.radial_direction)], axis=1)
-        line = []
+        outline, room = [], 0.0
         for use in geometry.faces[self._face].loop:
             places = np.asarray(geometry.sample_edge(use.edge, np.linspace(0.0, 1.0, 129)), dtype=float)
-            line.append((places if use.forward else places[::-1])[:-1])
-        start = (np.concatenate(line) - position) @ across
-        end = np.roll(start, -1, axis=0)                        # closed, so that the ends of two lines are the same
-        way = end - start
-        size = (way * way).sum(axis=1)
-        share = np.clip(-(start * way).sum(axis=1) / np.maximum(size, 1.0e-300), 0.0, 1.0)
-        if np.any(np.linalg.norm(start + share[:, None] * way, axis=1) < limit + np.sqrt(size) / 2):
-            return False
-        cut = (start[:, 1] > 0) != (end[:, 1] > 0)
-        return np.count_nonzero(start[cut, 0] - start[cut, 1] * way[cut, 0] / way[cut, 1] > 0) % 2 == 0
+            outline.append((places if use.forward else places[::-1])[:-1])
+            steps = np.diff(places, axis=0)
+            size = np.linalg.norm(steps, axis=1)
+            ways = steps / np.maximum(size, 1.0e-300)[:, None]
+            # A chord is off its curve by an eighth of its length times the turn to the next one; here twice that.
+            room = max(room, float(size.max() * np.linalg.norm(np.diff(ways, axis=0), axis=1).max()) / 4)
+        outline = np.concatenate(outline)
+        heights = (outline - surface.origin) @ surface.axis
+        low, high = float(heights.min()), float(heights.max())
+        flat = (outline - surface.origin) @ across
+        if _around(flat):                                       # the plate goes to the tip
+            tip = surface.height * surface.radius_start / (surface.radius_start - surface.radius_end)
+            low, high = min(low, tip), max(high, tip)
+        height = float((position - surface.origin) @ surface.axis)
+        if max(low - height, height - high) >= limit + room:
+            return True
+        start = flat - (position - surface.origin) @ across
+        way = np.roll(start, -1, axis=0) - start
+        share = np.clip(-(start * way).sum(axis=1) / np.maximum((way * way).sum(axis=1), 1.0e-300), 0.0, 1.0)
+        return float(np.linalg.norm(start + share[:, None] * way, axis=1).min()) >= limit + room and not _around(start)
 
     def distance(self, positions: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """The distances of points and the ways to the nearest points; not a number where ANYgeometry cannot tell."""

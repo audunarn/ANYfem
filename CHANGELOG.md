@@ -8,7 +8,7 @@
   `beam_end_gaps` beside it, and Copy mesh diagnosis, have every end; the tooltip in the Mesh panel (Qt) has the first 20 entries. A mesh without such ends has
   neither entry, unless the check itself fails: then the mesh is kept and both say why. The check moves and connects nothing and changes no mesh or result. Not listed: an end that is on another plate, a point inside a beam, or where a line goes on straight (to 0.1 mrad, as after a split) in the next one that got its section by itself,
   also at a bend, a beam that is on the plate within 0.1 m of its end (the check does not say whether the mesh connects it there), and an end that a connection made by hand names or has on one of its lines. For
-  each beam end only the nearest such plate is named. An end beside a curved plate that ANYgeometry cannot measure is named as such, also beside that.
+  each beam end only the nearest such plate is named. Curved plates beside the end that ANYgeometry cannot measure are all named as such, in addition: any of them can be nearer.
   A curved beam with a dip onto the plate in a very short knot span can be listed although it is on the plate. A beam that runs less than 1 mm beside
   a curved plate that is no cylinder, cone or extruded wall, or beside a rim that is neither straight nor an arc, takes up to 0.2 s per end to check.
   The check needs the ANYgeometry version that has `anygeometry.flat_plates`. That version also connects a beam that lies in the plane of a flat plate and only
