@@ -1,5 +1,5 @@
 {
- "source": "Per-file test seconds from one local run of tests/ on 2026-12-08 (-n 8 --dist loadfile, ad74052). They only balance the hosted shards; they never decide which tests run. The nine files of the panel check (test_buckling_mesh, test_panel_*, test_qt_panel_check) have the mean seconds of the hosted runs 52813960098 and 52841954654 of 2026-12-30, except test_panel_own_bending: one local run without Numba, after its models were shared.",
+ "source": "Per-file test seconds from one local run of tests/ on 2026-12-08 (-n 8 --dist loadfile, ad74052). They only balance the hosted shards; they never decide which tests run. The nine files of the panel check (test_buckling_mesh, test_panel_*, test_qt_panel_check) have the mean seconds of the hosted runs 52813960098 and 52841954654 of 2026-12-30, except test_panel_own_bending: one local run without Numba, after its models were shared, and test_panel_curved: one local run of 2027-01-01.",
  "default_seconds": 3,
  "seconds": {
   "tests/test_analyses.py": 106,
@@ -129,6 +129,7 @@
   "tests/test_panel_buckling_known.py": 82,
   "tests/test_panel_buckling_refusals.py": 121,
   "tests/test_panel_check.py": 81,
+  "tests/test_panel_curved.py": 310,
   "tests/test_panel_one_row.py": 70,
   "tests/test_panel_own_bending.py": 240,
   "tests/test_panel_warnings.py": 23,

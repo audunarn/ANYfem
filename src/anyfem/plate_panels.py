@@ -24,6 +24,7 @@ import math
 from collections import defaultdict
 from dataclasses import dataclass
 from itertools import combinations
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -124,6 +125,14 @@ class PanelCylinder:
         out, side = vector @ outward, vector @ round_
         return (vector @ axis * axis + (out * math.cos(angle) - side * math.sin(angle)) * outward
                 + (side * math.cos(angle) + out * math.sin(angle)) * round_)
+
+    def holds(self, surface) -> bool:
+        """Whether a surface of ANYgeometry is this cylinder, within the same limits."""
+        from anygeometry.surfaces import Cylinder
+        if not isinstance(surface, Cylinder):
+            return False
+        axis = np.asarray(surface.axis, dtype=float)
+        return self.same(SimpleNamespace(radius=float(surface.radius), centre=np.asarray(surface.origin, dtype=float), axis=axis / np.linalg.norm(axis)))
 
     def same(self, other) -> bool:
         """Whether two panels lie on one cylinder, within what ANYgeometry allows where it joins plates."""

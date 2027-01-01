@@ -340,6 +340,12 @@ def test_a_flat_plate_between_two_lines_of_the_cylinder_is_not_on_it():
     faces[other.id] = SimpleNamespace(surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)))
     flat = SimpleNamespace(geometry=SimpleNamespace(faces=faces))
     assert face != other.id
+    # On another cylinder, and on the same one stored in another way
+    kept = other.surface
+    for surface, sides in ((Cylinder((R / 2, 0., 0.), (0., 0., 1.), (1., 0., 0.), R / 2, 1.), 1), (Cylinder(tuple(kept.origin), tuple(kept.axis), (1., 0., 0.), R * (1 + 1e-5), 1.), 1),
+                           (Cylinder((0., 0., 9.), (0., 0., -1.), (0., 1., 0.), R, 20.), 0)):
+        faces[other.id] = SimpleNamespace(surface=surface)
+        assert _Beside(leg.mesh, flat).ending(own, leg.frames[first])[1] == sides
     # On one that is flat there, but not stored as a plane, and past an arc whose chord it shares
     faces[other.id] = SimpleNamespace(surface=object())
     assert _Beside(leg.mesh, flat).ending(own, leg.frames[first])[1] == 1

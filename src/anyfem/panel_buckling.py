@@ -26,7 +26,6 @@ from dataclasses import dataclass, field, replace
 from itertools import chain, product
 
 import numpy as np
-from anygeometry.surfaces import Cylinder
 
 from .panel_check_methods import METHODS, RP_C201, SEMI_ANALYTICAL
 from .panel_mesh import MeshPanels, attributes, element_corners, polygon_measures
@@ -864,9 +863,10 @@ class _Beside:
 
     def __init__(self, mesh, project=None):
         self.mesh, self._users = mesh, defaultdict(list)
-        # Those of plates that are no cylinders: one between two lines of a cylinder can have its corners on it too
-        self._other = set() if project is None else {name for face, names in mesh.elements_of_face.items() if not isinstance(
-            getattr(project.geometry.faces.get(face), "surface", None), Cylinder) for name in names}
+        # A flat plate between two lines of a cylinder, or one on another cylinder, can have its corners on it too: the plates themselves tell
+        self._surface = None if project is None else {name: getattr(project.geometry.faces.get(face), "surface", None)
+                                                      for face, names in mesh.elements_of_face.items() for name in names}
+        self._held = {}
         for group in (mesh.quads, mesh.tris):
             for name in group:
                 for pair in chain(*self._pairs(name)):
@@ -883,8 +883,13 @@ class _Beside:
 
     def place(self, name, frame):
         """The corners along the length and the width of the panel, or None out of its plane."""
-        if frame.cylinder is not None and name in self._other:
-            return None
+        if frame.cylinder is not None and self._surface is not None:
+            surface = self._surface.get(name)
+            key = frame.cylinder, id(surface)
+            if key not in self._held:
+                self._held[key] = frame.cylinder.holds(surface)
+            if not self._held[key]:
+                return None
         nodes = self.mesh.quads.get(name) or self.mesh.tris[name]                   # also those in the middle of the sides
         flat = (frame.unrolled(element_corners(self.mesh, name)) - frame.origin) @ np.column_stack([frame.along, frame.across])
         out = (frame.unrolled(np.array([self.mesh.nodes[node] for node in nodes])) - frame.origin) @ frame.normal
