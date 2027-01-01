@@ -1255,8 +1255,9 @@ class FemSession:
         job = self._solution(job_id)
         solution, made = job.outcome, self._heading(job)
         made["settings"] = job.settings
-        if (getattr(solution, "info", None) or {}).get("mesh_warning"):
-            made["mesh_warning"] = solution.info["mesh_warning"]
+        for key in ("load_warning", "mesh_warning"):
+            if (getattr(solution, "info", None) or {}).get(key):
+                made[key] = solution.info[key]
         if isinstance(solution, MultiShapeSolution):
             made["value_unit"] = _VALUE_UNITS.get(job.settings["analysis"], "")
             made["shapes"] = _page(list(enumerate(zip(solution.labels, solution.values))), limit, offset,

@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
 )
 
 from ... import commands
+from ...opening_loads import lost_load_warning
 from ...ui.scene import build_geometry_scene
 
 
@@ -19,7 +20,8 @@ class SketchCutDialog(QDialog):
         self.setWindowTitle("Cut plate with sketch")
         self.setMinimumWidth(390)
         layout = QVBoxLayout(self)
-        hint = QLabel("Choose a plate and a closed sketch. Preview the opening, then Cut plate.")
+        hint = QLabel("Choose a plate and a closed sketch. Preview the opening, then Cut plate. "
+                      "An opening over an edge of the plate cuts the part on the plate.")
         hint.setWordWrap(True)
         layout.addWidget(hint)
         form = QFormLayout()
@@ -122,7 +124,11 @@ class SketchCutDialog(QDialog):
                 command.target_face, command.sketch_feature_id,
                 wire_ids=tuple(feature.parameters["wire_ids"]), name=command.name,
             )
-            self.status.setText("Opening preview is valid. Editing the source sketch will update this cut.")
+            pieces = len({ref for output in feature.outputs.values() for ref in staged.geometry.resolve_ref(output)})
+            divided = f" It divides the plate into {pieces}." if pieces > 1 else ""
+            lost = lost_load_warning(staged)
+            told = f" Note: {lost}." if lost else ""
+            self.status.setText(f"Opening preview is valid.{divided}{told} Editing the source sketch will update this cut.")
             self.apply_button.setEnabled(True)
         except (ValueError, KeyError, RuntimeError) as error:
             self.restore_view()
@@ -145,7 +151,9 @@ def cut_plate_with_sketch(app, sketch_feature_id=None):
         app._begin_modelling()
         feature = app.run(dialog.command)
         app.show_geometry()
-        app.set_status(f"Created {feature.name}. Edit its source sketch to change the opening.")
+        lost = lost_load_warning(app.project)
+        app.set_status(f"Created {feature.name}. Edit its source sketch to change the opening."
+                       + (f" Warning: {lost}." if lost else ""))
         return feature
     finally:
         dialog.deleteLater()

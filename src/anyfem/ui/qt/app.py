@@ -14,6 +14,7 @@ from ...application.controller import WorkbenchController, default_project
 from ...application.workflow import WorkbenchWorkflow,_job_progress_text
 from ...application.worker import JobWorkerFacade
 from ...diagnostics import ErrorDiagnostic
+from ...opening_loads import lost_load_warning
 from ...plan_handover import plan_shelf
 from ...presentation.colour_modes import PLAN_MODES
 from ...scripting import ScriptRunner
@@ -1102,7 +1103,16 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
             self.close_stale_panel_check()
             dialog=self.panels["Results"].panel_check_dialog
             if dialog is not None:dialog.sync()
+            self._tell_lost_loads()
         finally:self._refreshing=False
+
+    def _tell_lost_loads(self):
+        """Once for each change: a line load that an opening has taken a part of, also after an edit of the sketch or an undo."""
+        try:lost=lost_load_warning(self.project)
+        except Exception as error:lost=f"line loads at openings could not be checked ({type(error).__name__})"
+        told=(self.session,lost)
+        if lost and told!=getattr(self,"_told_lost_loads",None):self.set_status(f"Warning: {lost}.")
+        self._told_lost_loads=told
 
     def _refresh_committed_views(self):
         # Qt defers the tree until commit. Its full refresh includes badges.

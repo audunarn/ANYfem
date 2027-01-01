@@ -7,12 +7,13 @@ groups, at ANYfem's outer meshing boundary only, after any recovery has run.
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Callable, Iterable, Mapping, TypeVar
 
 from anygeometry import EntityRef
 from anymesher.errors import MeshError
 
-__all__ = ["call_naming_source_faces", "name_source_of_face_refusal"]
+__all__ = ["call_naming_source_faces", "call_parallel_naming_source_faces", "name_source_of_face_refusal"]
 
 T = TypeVar("T")
 
@@ -62,11 +63,40 @@ def _groups(sources: tuple[int, ...], source_geometry: Any, source_revision: Any
     return names if current() else None
 
 
+def _name_plates_in_text(error, source_to_working, source_geometry, source_revision) -> None:
+    """Add the project's plates to a refusal that names working faces in its text, if their numbers differ there.
+
+    The working model is numbered without gaps: after a deletion its face 2 can be plate 3, and plate 2 another one.
+    """
+    if not error.args or not isinstance(error.args[0], str):
+        return
+    original = error.__dict__.setdefault("refusal_message", error.args[0])
+    if error.args[0] != original and not error.args[0].startswith(original + " [numbered for the mesh: "):
+        original = error.__dict__["refusal_message"] = error.args[0]
+    named = {number: _source_faces(number, source_to_working)
+             for number in dict.fromkeys(map(int, re.findall(r"\bface (\d+)\b", original)))}
+    if not any(sources and sources != (number,) for number, sources in named.items()):
+        return
+    sources = tuple(sorted({item for items in named.values() for item in items}))
+    try:
+        groups = _groups(sources, source_geometry, source_revision)
+    except Exception:
+        groups = None
+    where = ", ".join(f"face {number} belongs to plate {', '.join(map(str, items))}" for number, items in named.items() if items)
+    where = f"numbered for the mesh: {where} of the project"
+    if groups:
+        where += "; groups: " + "; ".join(groups)
+    error.source_face_ids = sources
+    error.builder_groups = groups
+    error.args = (f"{original} [{where}]", *error.args[1:])
+
+
 def name_source_of_face_refusal(error: BaseException, source_to_working: Mapping[str, Iterable[str]],
                                 source_geometry: Any, source_revision: Any = None) -> None:
     """Render a mesher face refusal: ``[quad-first face W near (x, y, z); source face S; groups: ...]``.
 
-    Only a :class:`MeshError` carrying ``quad_first_face`` is touched; it keeps its type
+    A :class:`MeshError` without ``quad_first_face`` is touched only if its text names a face whose
+    number differs from that of its plate.  One that carries it keeps its type
     and cause and gains ``source_face_ids`` and ``builder_groups`` (``None`` when the
     source geometry changed since the lineage was prepared).  The suffix is rebuilt from
     the original message each time, so a re-raised refusal shows its current face.
@@ -76,7 +106,10 @@ def name_source_of_face_refusal(error: BaseException, source_to_working: Mapping
         return
     try:
         working = error.__dict__.get("quad_first_face")
-        if working is None or not error.args or not isinstance(error.args[0], str):
+        if working is None:
+            _name_plates_in_text(error, source_to_working, source_geometry, source_revision)
+            return
+        if not error.args or not isinstance(error.args[0], str):
             return
         original = error.__dict__.setdefault("refusal_message", error.args[0])
         if error.args[0] != original and not error.args[0].startswith(original + " [quad-first face "):
@@ -128,8 +161,39 @@ def call_naming_source_faces(action: Callable[..., T], source_to_working: Mappin
         return action(*args, **kwargs)
     except MeshError as error:
         if not _raised_from(error, raised):
-            name_source_of_face_refusal(error, source_to_working, source_geometry, source_revision)
+            if _from_worker(error):
+                _tell_part_numbers(error)
+            else:
+                name_source_of_face_refusal(error, source_to_working, source_geometry, source_revision)
         raise
+
+
+def call_parallel_naming_source_faces(run: Callable[..., T], source_to_working: Mapping[str, Iterable[str]],
+                                      source_geometry: Any, source_revision: Any, working: Any,
+                                      parameters: Mapping[str, Any], *args: Any, **kwargs: Any) -> T:
+    """:func:`call_naming_source_faces` for the parallel route, which takes the mesher's options as one mapping."""
+    def action(**check: Any) -> T:
+        return run(working, {**parameters, **check}, *args, **kwargs)
+
+    check = parameters.get("cancellation_check")
+    return call_naming_source_faces(action, source_to_working, source_geometry, source_revision,
+                                    **({} if check is None else {"cancellation_check": check}))
+
+
+def _from_worker(error: BaseException) -> bool:
+    """Whether the error was made in another process or thread: it then comes out of a future."""
+    step = error.__traceback__
+    while step is not None:
+        if step.tb_frame.f_globals.get("__name__") == "concurrent.futures._base":
+            return True
+        step = step.tb_next
+    return False
+
+
+def _tell_part_numbers(error: BaseException) -> None:
+    """A worker numbers its own part of the model from 1, and its error does not tell which part: name no plate."""
+    if error.args and isinstance(error.args[0], str) and re.search(r"\bface \d+\b", error.args[0]):
+        error.args = (f"{error.args[0]} [the number counts within one separate part of the model]", *error.args[1:])
 
 
 def _raised_from(error: BaseException, raised: list[BaseException]) -> bool:

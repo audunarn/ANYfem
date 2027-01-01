@@ -551,7 +551,7 @@ def _whole(project, field, seen, beams, why, divisions):
     sides = tuple(_side([seen[line.face, line.number] for line in side.lines], side.length, side.straight, side.start, side.end)
                   for side in field.sides)
     cylinder, sides = _cylinder(field, sides, divisions) or (None, sides)
-    shape = "curved rectangle" if cylinder else "curved plate" if field.shape in ("curved", "curved rectangle") else field.shape
+    shape = "curved rectangle" if cylinder else "curved plate" if field.shape in ("curved", "curved rectangle", "curved strip") else field.shape
     return _panel(project, field, shape, sides, loops, [line for loop in loops for line in loop], seen, beams, field.curved and not cylinder,
                   (OPENING, why) if len(loops) > 1 else (), cylinder=cylinder)
 

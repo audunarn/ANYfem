@@ -37,6 +37,7 @@ from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 import numpy as np
 
+from ..opening_loads import LostInCases
 from ..model.attributes import LoadCase
 from ..model.project import Project, ProjectError
 from . import build as builder
@@ -562,7 +563,7 @@ class PreparedStaticEvaluator:
 
     def _resolve_prepared_request(self, request):
         return _resolve_record(self._owned.project, self._owned, self._context,
-                               _capture_request(request))
+                               _capture_request(request), self._context.lost)
 
     def _iter_batches_open(
         self, load_cases: Iterable[str | LoadCase | StaticLoadRequest] | None = None, *,
@@ -580,7 +581,7 @@ class PreparedStaticEvaluator:
 
         from anyfesolver.control import cancellation_safe_point
         from ..post.prepared_static import PreparedStaticBlock
-        from .run import _step_reporter
+        from .run import _report, _step_reporter
 
         if self._closed:
             raise ValueError("the prepared static evaluator is closed")
@@ -592,11 +593,13 @@ class PreparedStaticEvaluator:
             if load_cases is None else load_cases
         )
         labels: dict[int, str] = {}
+        warnings: dict[int, str | None] = {}
         evaluator = self
 
         def records():
             source = None
             index = 0
+            lost = context.lost.again()                             # of this stream; there can be another one beside it
             try:
                 source = iter(requested)
                 while True:
@@ -608,6 +611,7 @@ class PreparedStaticEvaluator:
                     except StopIteration:
                         return
                     context.clear_case_caches()
+                    context.lost, lost.latest = lost, None
                     try:
                         record = evaluator._resolve_prepared_request(request)
                     except BaseException:
@@ -617,6 +621,9 @@ class PreparedStaticEvaluator:
                         context.clear_case_caches()
                     native = getattr(record, "load_case", None)
                     labels[index] = record.case_id if native is None else native.name
+                    warnings[index] = None if lost.latest is None else lost.latest.warning()
+                    for text in lost.news():
+                        _report(progress, "warning: " + text)
                     evaluator._prepared_cases += 1
                     index += 1
                     yield record
@@ -646,7 +653,7 @@ class PreparedStaticEvaluator:
                 block_labels = tuple(labels.pop(index) for index in block.input_indices)
                 yield PreparedStaticBlock(
                     block, self._connections, block_labels, self._node_dofs,
-                    self._provenance,
+                    self._provenance, tuple(warnings.pop(index) for index in block.input_indices),
                 )
         finally:
             if iterator is not None:
@@ -691,7 +698,7 @@ def _prepare_linear_static_evaluator(
             f"prepared static route requires anyfesolver.{_factory_name}"
         ) from error
     from anyfesolver.control import cancellation_safe_point
-    from .run import _resolve_built, _step_reporter
+    from .run import _report, _resolve_built, _step_reporter
 
     cancellation_safe_point(cancellation_token, "prepared_static.prepare_start")
     if built is None:
@@ -723,6 +730,7 @@ def _prepare_linear_static_evaluator(
         project=owned_project, connections=owned_connections,
     )
     context = _PreparedLoadContext(owned)
+    context.lost = LostInCases(owned_project)
     context.capture_geometry_normals()
     output_dofs, connections = _output_selection(
         owned, output_nodes, output_refs, output_connections, output_dofs,

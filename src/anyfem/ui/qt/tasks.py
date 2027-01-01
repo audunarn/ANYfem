@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, Q
 
 from ...application.workflow import ANALYSES, _solution_report
 from ...post.fields import BEAM_END_STRESSES, available_fields
+from ...opening_loads import told_warnings
 from ..result_export import request_field_export, request_report_export
 from ...presentation.visualization import VisualizationStyle
 from ...presentation.scene import RESULT_COLORMAPS
@@ -1095,14 +1096,14 @@ class ResultsTask(QWidget):
         self.frame.setMaximum(max(0,count-1))
         self._set_frame_index(self.app.shape_index)
         if solution is not None and not getattr(self,"_inspection_active",False):
-            warning=(getattr(solution,"info",None) or {}).get("mesh_warning")
+            warning="\nwarning: ".join(told_warnings(getattr(solution,"info",None)))
             self.report.setPlainText(_solution_report(solution)+(f"\nwarning: {warning}" if warning else ""))
         elif dataset is not None and not getattr(self,"_inspection_active",False):
             job=self.app.project.jobs.get(self.app.active_job_id)
             state="stale" if job is not None and self.app._job_is_stale(job) else "current"
             summary=dataset.metadata("summary");warning=None
             if isinstance(summary,Mapping):  # an old result may have saved a plain text
-                summary=dict(summary);warning=summary.pop("mesh_warning",None)
+                warning="\nwarning: ".join(told_warnings(summary));summary={key:value for key,value in summary.items() if key not in ("load_warning","mesh_warning")}
             deformation="Deformation available" if "displacement" in dataset.field_keys else "Deformation unavailable (undeformed display)"
             self.report.setPlainText(f"Retained result ({state})\n{len(dataset.frames)} frame(s)\n{deformation}\nStored solver summary:\n"+json.dumps(summary,indent=2,sort_keys=True)+"\nSelect a quantity to inspect its saved fields, histories or tables."+(f"\nwarning: {warning}" if warning else ""))
         elif dataset is None and solution is None:
