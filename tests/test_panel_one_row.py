@@ -278,7 +278,7 @@ def test_a_side_with_half_of_it_covered_is_open():
     for name, corner in ((2, (-2., 0.)), (3, (2., 0.)), (4, (0., -2.))):
         add(name, square(*corner, 2.))
     add(5, square(0., 2., 1.))
-    frame = SimpleNamespace(origin=np.zeros(3), along=np.array([1., 0, 0]), across=np.array([0, 1., 0]), normal=np.array([0, 0, 1.]), width=2.)
+    frame = PanelFrame(np.zeros(3), np.array([1., 0, 0]), np.array([0, 1., 0]), np.array([0, 0, 1.]), 2., 2.)
     mesh = lambda: SimpleNamespace(quads=elements, tris={}, nodes=dict(enumerate(places)))
     assert not _Beside(mesh()).shown(1, frame)
     add(6, square(1., 2., 1.))
@@ -695,7 +695,7 @@ def test_the_note_of_the_estimate_needs_the_estimate():
 
 def test_the_fields_of_the_loads_keep_their_order():
     """Earlier ones stay in place, because they can be given by position."""
-    assert [item.name for item in fields(PanelLoads)][-7:] == ["linear", "one_row", "own", "four_nodes", "estimated", "three_nodes", "open_side"]
+    assert [item.name for item in fields(PanelLoads)][-8:] == ["linear", "one_row", "own", "four_nodes", "estimated", "three_nodes", "open_side", "ending"]
 
 
 @pytest.mark.parametrize("ends", [(-1, 3), ()])
