@@ -5,6 +5,7 @@ on the screen and hangs free in the calculation. The model is read only; the dis
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -317,7 +318,12 @@ class _Plate:
         there = (position - surface.origin) @ across
         radius, height = float(np.linalg.norm(there)), float((position - surface.origin) @ surface.axis)
         slope = (surface.radius_end - surface.radius_start) / surface.height
-        foot = max(0.0, surface.radius_start + slope * (height + slope * (radius - surface.radius_start)) / (1.0 + slope * slope))
+        level = (height + slope * (radius - surface.radius_start)) / (1.0 + slope * slope)
+        foot = surface.radius_start + slope * level
+        if foot <= 0.0:                                         # beyond the tip: there is no surface
+            foot, level = 0.0, -surface.radius_start / slope
+        if math.hypot(radius - foot, height - level) >= limit:
+            return True
         loop, outline = geometry.faces[self._face].loop, []
         for use in loop:                                        # so many that a chord is off an arc of 20 m by 2e-6 m
             places = np.asarray(geometry.sample_edge(use.edge, np.linspace(0.0, 1.0, 2049)), dtype=float)
