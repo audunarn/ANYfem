@@ -218,6 +218,20 @@ def test_both_passes_get_the_same_refinements(mesher):
     assert meshes[0].num_elements == meshes[1].num_elements
 
 
+def test_refinements_are_read_when_the_beams_are_known():
+    project = default_project()
+    g = project.geometry
+    project.assign_plate(g.add_plate(g.add_points(((0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0)))), "plate")
+    project.edge_sections[g.add_line(*g.add_points(((2, 2, 0), (2, 2, 3))))] = "stiffener"      # as in an older project
+    seen = []
+
+    def given():
+        seen.append(len(g.members))
+        yield from ()
+    project.generate_mesh(1., order="linear", strategy="quad_first", refinements=given())
+    assert seen == [1]
+
+
 def test_an_error_of_the_callers_refinements_is_no_refusal(mesher):
     def given():
         raise MeshError("the caller's own")
@@ -319,6 +333,18 @@ def test_time_that_is_spent_in_the_callback_counts_too(mesher, monkeypatch, call
         column().generate_mesh(cancellation_check=check, automation=MeshAutomationOptions(max_seconds=10.))
     assert caught.value is mesher.error and len(mesher.seen) == 1
     assert any("time budget is spent" in note for note in caught.value.__notes__)
+
+
+def test_a_refusal_after_a_dropped_answer_of_the_caller_is_a_cancellation():
+    from anymesher import MeshAutomationOptions
+    passes = []
+
+    def check(stage):
+        passes.extend([stage] if stage == "mesh element generation" else [])
+        return len(passes) == 2
+    with pytest.raises(MeshError, match="cancelled"):
+        column().generate_mesh(cancellation_check=check, automation=MeshAutomationOptions(strict_method=True),
+                               quad_t3_minimum_angle=55.)
 
 
 @pytest.mark.parametrize("what", ("geometry", "settings"))

@@ -69,11 +69,23 @@ class Attempt:
         return () if self._working is None else seams(self._working)
 
 
+class _Once:
+    """Refinements that may be an iterator: read when the first pass asks for them, and the same again for the second."""
+
+    def __init__(self, source):
+        self._source, self._read = source, None
+
+    def __iter__(self):
+        if self._read is None:
+            self._read = tuple(self._source)
+        return iter(self._read)
+
+
 class _Callback:
     """The caller's cancellation check, and whether it has ended the request: by an error or by its answer."""
 
     def __init__(self, check):
-        self._check, self._ended = check, False
+        self._check, self._ended, self.answered = check, False, False
 
     @property
     def ended(self) -> bool:
@@ -82,7 +94,8 @@ class _Callback:
     def __call__(self, stage):
         try:
             answer = self._check(stage)
-            self._ended = self._ended or bool(answer)
+            if answer:
+                self._ended = self.answered = True
         except BaseException:
             self._ended = True
             raise
@@ -99,11 +112,11 @@ def with_seam_retry(project, once, target_size, options):
 
     limit = getattr(anymesher.errors, "StructuredElementLimitExceeded", ())     # an older ANYmesher has none
     stored = seam_policy_of(project.native_mesh_settings)
-    if stored == RETRY_POLICY or not project.beam_edges:
+    if stored == RETRY_POLICY:
         return once(target_size, **options)
     options = dict(options)
-    if options.get("refinements") is not None:  # an iterator gives them once, and both passes need them
-        options["refinements"] = list(options["refinements"])
+    if options.get("refinements") is not None:
+        options["refinements"] = _Once(options["refinements"])
     check = options.get("cancellation_check")
     if is_cancellation_signal(check):           # the owner's own type, which must stay what it is
         def ended():
@@ -146,6 +159,8 @@ def with_seam_retry(project, once, target_size, options):
         except OutOfTime:
             refusal.add_note(NO_TIME)
         except ValueError as error:
+            if getattr(check, "answered", False):       # the mesher's recovery can drop the answer and go on to a refusal
+                raise anymesher.errors.MeshError("mesh generation cancelled") from error
             if ended():
                 raise
             # The user gets the refusal of the ordinary model.
