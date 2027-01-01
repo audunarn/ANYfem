@@ -878,7 +878,7 @@ class _Surfaces:
 
     def flat(self, name) -> bool:
         """Whether the plate of an element is flat, or not known to be curved."""
-        return self._surface is None or type(self._surface.get(name)).__name__ in ("Plane", "CoonsSurface")
+        return self._surface is None or type(self._surface.get(name)).__name__ in ("Plane", "CoonsSurface", "NoneType")
 
 
 class _Beside:
@@ -1243,7 +1243,7 @@ class _Ends:
         return tuple(round(value, 3) for value in point)
 
     def goes_on(self, point, direction, plate, section, up):
-        """Whether a beam with this section, its web in the direction ``up``, leaves the point in this direction, on the same plate or on another
+        """Whether a beam with this section, its web on the side of the plate that ``up`` points to, leaves the point in this direction, on the same plate or on another
         one of the same cylinder.  One that stands on the other side of the plate is another stiffener."""
         cylinder = self._cylinders.get(plate)
         same = lambda face: face == plate or (cylinder is not None and cylinder.same(self._cylinders.get(face)))        # noqa: E731
@@ -1251,7 +1251,7 @@ class _Ends:
         for key in {self._key(np.add(point, (i * 1e-5, j * 1e-5, k * 1e-5))) for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1)} | {tuple(base)}:
             for place, step, face, sections, beams in self._at.get(key, ()):
                 if (same(face) and np.linalg.norm(place - point) <= SAME_PLACE and step @ direction > 1 - 1e-9
-                        and sections == {section} and all(np.asarray(self._project.beam_section_frame(beam)[2]) @ up > UPRIGHT for beam in beams)):
+                        and sections == {section} and all(np.asarray(self._project.beam_section_frame(beam)[2]) @ up > 0 for beam in beams)):
                     return True
         return False
 

@@ -464,6 +464,20 @@ def test_a_plate_that_turns_back_over_the_panel_does_not_go_on():
     assert _Beside(mesh).ending(leg.found.elements[first], frame) == (2, 1)
 
 
+def test_webs_that_lean_a_little_each_way_go_on(monkeypatch):
+    leg = Leg(order="linear", size=.6, stiffener=HEAVY, bays=2, girder=("T-bar", dict(web_height=.4, web_thickness=.01, flange_width=.1, flange_thickness=.01)), per_turn=40, sector=5)
+    as_it_is, upper = leg.project.beam_section_frame, {row[1] for row in leg.lines}
+
+    def leaning(_self, edge, **options):
+        axis, sideways, up = as_it_is(edge, **options)
+        lean = math.radians(3 if edge in upper else -3)
+        return axis, math.cos(lean) * sideways - math.sin(lean) * up, math.cos(lean) * up + math.sin(lean) * sideways
+    monkeypatch.setattr(type(leg.project), "beam_section_frame", leaning)
+    edges, _reasons = panel_edges(leg.project, leg.found, leg.frames)
+    number = curved(leg)[2]
+    assert sum(any(item.continues) for item in edges[number][1]) == 2
+
+
 @pytest.mark.parametrize("turned", [False, True])           # the stiffeners stand where the normals of the plates point
 def test_a_stiffener_on_the_other_side_of_the_plate_does_not_go_on(turned, monkeypatch):
     girder = "T-bar", dict(web_height=.4, web_thickness=.01, flange_width=.1, flange_thickness=.01)
