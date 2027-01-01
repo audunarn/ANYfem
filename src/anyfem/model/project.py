@@ -30,7 +30,7 @@ from anygeometry.surfaces import Cone, CoonsSurface, RuledSurface
 from ..mesh.mapped import ELEMENT_ORDERS, Mesh, generate_mesh as generate_mapped_mesh
 from ..mesh_numbering import MeshNumbering
 from anymesher.hybrid import generate_hybrid_mesh
-from ..mesh_refusal_names import call_naming_source_faces, source_stage
+from ..mesh_refusal_names import call_naming_source_faces, call_parallel_naming_source_faces, source_stage
 from anymesher import check_mappable
 if TYPE_CHECKING:
     from anymesher import MeshAutomationOptions
@@ -3503,7 +3503,7 @@ class Project:
                         if "quality_options" in meshing_parameters:
                             raise ParallelMeshUnsupported(
                                 "explicit quality policy requires validated serial admission")
-                        mesh = call_naming_source_faces(
+                        mesh = call_parallel_naming_source_faces(
                             run_parallel_hybrid_mesh, preparation.source_to_working,
                             source_geometry, closure.source_revision,
                             working,

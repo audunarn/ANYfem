@@ -12,19 +12,21 @@
 - Pins: ANYgeometry 6ccc89b6 (#185 to #189) and ANYmesher 993cd4a5 (#67 to #69). Besides the openings over an edge they bring **changed results**:
   - A cone that ends in a point, stored from its rim to its point, could lose its tips without a message when a plate cut it, or was refused. It is now cut right;
     cuts less than about 1 cm below the point may be refused. A plate that passes a few nanometres from the point now cuts it or is refused.
+    The area of such a cone with one face was 0 and is now right.
   - A cone with one face, or a wall of a pipe or closed extrusion with only one rim, was **meshed as a flat disc** without a message. It is now refused by name: divide
     it into panels. A four-sided plate that bulges by more than 0.5 % of its size between its sides, such as a round piece cut out of a pipe wall, was filled too flat.
     Automatic now meshes it on its surface; the strategy Mapped refuses it.
-  - Models where a plate ends in or passes through a NURBS shell can now be meshed with the automatic accuracy; all their plates then have one common limit for the distance
-    from the surface. Such a model is refused when two plates without a common line are closer than twice that limit. Its mesh cannot be updated in part.
+  - Where a plate ends in or passes through a NURBS shell, the mesher can use one common limit for the distance from the surface. It refuses such a model when two plates
+    without a common line are closer than twice that limit. Many of these models are still refused before that, when their joints are prepared.
   - Where the sizes along the edges of plates cut by other plates cannot be balanced with the usual growth of 1.5, 2.0 is tried before the model is refused.
     A growth that you have chosen yourself is kept.
   - Some meshes that stopped with an error, or were refused with "final boundary changed", are now made.
-  - Measure: the distance between points, straight lines, arcs and flat plates bounded by those is exact. It was the smallest distance between samples, which could be far
+  - Measure: the distance between points, straight lines, arcs and flat plates bounded by those is now calculated, in nearly all cases exactly. It was the smallest distance between samples, which could be far
     off: a point on a 4 x 3 m plate could measure 1.1 m instead of 0. Other distances are approximate, as before, and some that cannot be measured are refused.
   - `NeutralTrimHole` refuses a round hole that crosses a straight edge also where it crosses it by little. A feature that copies an edge from a cut through a pipe works.
   - Curved panels with slanted ends, such as at a mitre, have a name of their own in ANYgeometry. The panel check still refuses them, as before.
 - A refusal of the mesher that names a face in its text now also names the plate of the project and its groups, if a deletion has made the numbers differ.
+  In a mesh made by several processes the number can count within one separate part of the model; the message then says so.
 - **Panels after a deletion:** when a plate, a line or a member had been deleted, the panel check refused the whole model ("the mesh job
   numbered the plates anew"), and the Panels view could show plates with the numbers and thicknesses of others. Both now use the
   numbers of the project. Models without gaps in their numbers give the same as before.

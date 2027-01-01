@@ -13,7 +13,7 @@ from typing import Any, Callable, Iterable, Mapping, TypeVar
 from anygeometry import EntityRef
 from anymesher.errors import MeshError
 
-__all__ = ["call_naming_source_faces", "name_source_of_face_refusal"]
+__all__ = ["call_naming_source_faces", "call_parallel_naming_source_faces", "name_source_of_face_refusal"]
 
 T = TypeVar("T")
 
@@ -161,8 +161,39 @@ def call_naming_source_faces(action: Callable[..., T], source_to_working: Mappin
         return action(*args, **kwargs)
     except MeshError as error:
         if not _raised_from(error, raised):
-            name_source_of_face_refusal(error, source_to_working, source_geometry, source_revision)
+            if _from_worker(error):
+                _tell_part_numbers(error)
+            else:
+                name_source_of_face_refusal(error, source_to_working, source_geometry, source_revision)
         raise
+
+
+def call_parallel_naming_source_faces(run: Callable[..., T], source_to_working: Mapping[str, Iterable[str]],
+                                      source_geometry: Any, source_revision: Any, working: Any,
+                                      parameters: Mapping[str, Any], *args: Any, **kwargs: Any) -> T:
+    """:func:`call_naming_source_faces` for the parallel route, which takes the mesher's options as one mapping."""
+    def action(**check: Any) -> T:
+        return run(working, {**parameters, **check}, *args, **kwargs)
+
+    check = parameters.get("cancellation_check")
+    return call_naming_source_faces(action, source_to_working, source_geometry, source_revision,
+                                    **({} if check is None else {"cancellation_check": check}))
+
+
+def _from_worker(error: BaseException) -> bool:
+    """Whether the error was made in another process or thread: it then comes out of a future."""
+    step = error.__traceback__
+    while step is not None:
+        if step.tb_frame.f_globals.get("__name__") == "concurrent.futures._base":
+            return True
+        step = step.tb_next
+    return False
+
+
+def _tell_part_numbers(error: BaseException) -> None:
+    """A worker numbers its own part of the model from 1, and its error does not tell which part: name no plate."""
+    if error.args and isinstance(error.args[0], str) and re.search(r"\bface \d+\b", error.args[0]):
+        error.args = (f"{error.args[0]} [the number counts within one separate part of the model]", *error.args[1:])
 
 
 def _raised_from(error: BaseException, raised: list[BaseException]) -> bool:

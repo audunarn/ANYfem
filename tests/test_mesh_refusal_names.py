@@ -274,14 +274,11 @@ def test_an_equal_but_distinct_refusal_is_still_named():
     assert str(caught.value).endswith("[quad-first face 9; source face 2]")
 
 
-@pytest.mark.parametrize("options", [{}, {"strategy": "auto", "order": "linear"}])
-@pytest.mark.parametrize("gap", [False, True])
-@pytest.mark.parametrize("shape", ["cylinder", "cone"])
-def test_a_refusal_in_the_text_names_the_plate_of_the_project(shape, gap, options):
-    """A wall or cone with one rim; the mesh is made on a copy without gaps in its numbers, so face 2 there can be plate 3."""
+def _wall_with_one_rim(shape, gap):
+    """A flat plate (two of them, the first deleted, with a gap) and a wall or cone with one rim."""
     import math
 
-    from anygeometry import Cone, Cylinder, OrientedEdge
+    from anygeometry import Cone, Cylinder
     from anyfem.model.project import Project
 
     project = Project()
@@ -292,9 +289,19 @@ def test_a_refusal_in_the_text_names_the_plate_of_the_project(shape, gap, option
     surface = (Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 1.) if shape == "cylinder"
                else Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 0., 1.))
     face = g.add_face_from_loop(rim, (0, 1, 2, 3), surface=surface)
+    g.add_to_group("flat", [EntityRef("face", plates[-1])])
     g.add_to_group("roof", [EntityRef("face", face)])
     if gap:
         g.remove_face(plates[0])
+    return project, face
+
+
+@pytest.mark.parametrize("options", [{}, {"strategy": "auto", "order": "linear"}])
+@pytest.mark.parametrize("gap", [False, True])
+@pytest.mark.parametrize("shape", ["cylinder", "cone"])
+def test_a_refusal_in_the_text_names_the_plate_of_the_project(shape, gap, options):
+    """The mesh is made on a copy without gaps in its numbers, so face 2 there can be plate 3."""
+    project, face = _wall_with_one_rim(shape, gap)
     with pytest.raises(MeshError, match="single rim") as caught:
         project.generate_mesh(.25, **options)
     text = str(caught.value)
@@ -304,3 +311,35 @@ def test_a_refusal_in_the_text_names_the_plate_of_the_project(shape, gap, option
         assert caught.value.source_face_ids == (3,)
     else:
         assert face == 2 and "[" not in text
+
+
+def test_a_refusal_of_a_worker_process_does_not_name_a_plate():
+    """A worker numbers its own part of the model from 1, and does not tell which part it had."""
+    from anyfem.mesh_execution import MeshExecutionPolicy
+
+    project, _face = _wall_with_one_rim("cylinder", True)
+    with pytest.raises(MeshError, match="single rim") as caught:
+        project.generate_mesh(.25, execution_policy=MeshExecutionPolicy(mode="explicit", workers=2))
+    text = str(caught.value)
+    assert text.startswith("face 1 has a single rim") and "plate" not in text
+    assert text.endswith(" [the number counts within one separate part of the model]")
+    assert not hasattr(caught.value, "source_face_ids")
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_the_error_of_a_cancellation_callback_keeps_its_text(parallel):
+    from anyfem.mesh_execution import MeshExecutionPolicy
+
+    project, _face = _wall_with_one_rim("cylinder", True)
+    own = MeshError("cancel requested at face 2")
+
+    def check(phase=None):
+        import traceback
+        if any("component_parallel" in frame.filename or "hybrid.py" in frame.filename for frame in traceback.extract_stack()):
+            raise own
+        return False
+
+    options = {"execution_policy": MeshExecutionPolicy(mode="explicit", workers=2)} if parallel else {}
+    with pytest.raises(MeshError) as caught:
+        project.generate_mesh(.25, cancellation_check=check, **options)
+    assert caught.value is own and str(own) == "cancel requested at face 2"
