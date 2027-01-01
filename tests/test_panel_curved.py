@@ -265,7 +265,8 @@ def test_the_bending_is_measured_at_each_stiffener():
             other = next(item for item, near in enumerate(leg.frames) if item != number and at in (
                 angle(near.rolled(near.origin)), angle(near.rolled(near.origin + near.width * near.across))))
             there = 0 if angle(leg.frames[other].rolled(leg.frames[other].origin)) == at else 1
-            assert own.corners[:, side, :, number, 0] == pytest.approx(own.corners[:, there, :, other, 0], abs=1e-9)           # of the same stiffener
+            assert own.corners[:2, side, :, number, 0] == pytest.approx(own.corners[:2, there, :, other, 0], abs=1e-9)           # of the same stiffener
+            assert own.corners[2, side, :, number, 0] == pytest.approx(own.corners[2, there, :, other, 0], abs=.01)                # with the ring force of its own panel
     assert np.abs(own.corners[:, 1] - own.corners[:, 0]).max() > .3 * np.abs(own.corners).max()
 
 
@@ -288,6 +289,30 @@ def test_shear_of_the_web_does_not_hide_tension_at_an_end():
         ends, near = (mean - slope / 2, mean + slope / 2), 1e-3 * np.abs(bend * elastic * axis).max()               # of the sums by steps
         assert made[2] == pytest.approx(ends, abs=near)
         assert (made.min(axis=0) <= np.add(ends, near)).all()
+
+
+def test_girders_that_move_apart_make_the_load_uneven():
+    """One ring moves in more than the other, under an even pressure: the ring force changes along the span, and the web takes shear."""
+    from anyfem.panel_own_bending import _end_stresses
+    elastic, length, axis, inertia, thick, radius, spacing = 2.1e5, 2., .0315, 1.19e-4, .022, 6., math.tau * 6 / 48
+    stiff, shear, ring = elastic * inertia, elastic / 2.6 * 5 / 6 * .3 * .014, elastic * thick * spacing / radius ** 2
+    soft, x = 12 * stiff / shear / length ** 2, np.linspace(0, length, 2001)
+    # With t the turning and V the shear force:  w' = V/GA - t,  E I t'' = V,  V' = k w - p s
+    system = np.array([[0, -1, 0, 1 / shear], [0, 0, 1, 0], [0, 0, 0, 1 / stiff], [ring, 0, 0, 0]])              # w, t, t', V
+    value, vector = np.linalg.eig(system)
+    modes = np.array([(vector * np.exp(value * (at - length / 2))) for at in x])
+    for start, end, pressure in ((0., .006, .05), (.006, 0., .05), (.002, .006, .14)):
+        rest = np.array([pressure * spacing / ring, 0, 0, 0])
+        for hinged in (True, False):
+            row = 2 if hinged else 1                            # without a moment, or without turning
+            part = np.linalg.solve(np.array([modes[0, 0], modes[-1, 0], modes[0, row], modes[-1, row]]), np.array([start, end, 0, 0]) - [rest[0], rest[0], 0, 0])
+            w, t, bend, _force = (modes @ part).real.T + rest[:, None]
+            slope, mean = np.polyfit(x / length - .5, bend * elastic * axis, 1)
+            ends = mean - slope / 2, mean + slope / 2
+            uneven = -ring * np.polyfit(x / length - .5, w, 1)[0]                   # of the force round the cylinder
+            made = _end_stresses([t[:1], t[-1:]], [w[:1], w[-1:]], length, elastic, axis, inertia, soft, np.array([uneven]))[:, :, 0]
+            near = .01 * np.abs(bend * elastic * axis).max()
+            assert made[2] == pytest.approx(ends, abs=near) and (made.min(axis=0) <= np.add(ends, near)).all()
 
 
 def test_a_panel_without_elements_refuses_only_itself():
@@ -315,6 +340,15 @@ def test_a_flat_plate_between_two_lines_of_the_cylinder_is_not_on_it():
     faces[other.id] = SimpleNamespace(surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)))
     flat = SimpleNamespace(geometry=SimpleNamespace(faces=faces))
     assert face != other.id
+    # On one that is flat there, but not stored as a plane, and past an arc whose chord it shares
+    faces[other.id] = SimpleNamespace(surface=object())
+    assert _Beside(leg.mesh, flat).ending(own, leg.frames[first])[1] == 1
+    beside, corners = _Beside(leg.mesh), [leg.mesh.nodes[node] for node in leg.mesh.quads[own[0]]]
+    middle, normal = np.mean(corners, axis=0), leg.frames[first].cylinder.turned_back(leg.frames[first].normal, np.mean(corners, axis=0))
+    flat_one = SimpleNamespace(cylinder=object())
+    beside.place = lambda _name, _frame: None
+    assert [beside._follows(own[0], flat_one, normal, middle - leg.at[:, 2], leg.at[:, 2], straight) for straight in (True, False)] == [True, False]
+    faces[other.id] = SimpleNamespace(surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)))
     assert _Beside(leg.mesh, leg.project).ending(own, leg.frames[first])[1] == 0 and _Beside(leg.mesh, flat).ending(own, leg.frames[first])[1] == 1
 
 

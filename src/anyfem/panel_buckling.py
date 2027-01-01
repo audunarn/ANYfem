@@ -26,7 +26,7 @@ from dataclasses import dataclass, field, replace
 from itertools import chain, product
 
 import numpy as np
-from anygeometry.surfaces import Plane
+from anygeometry.surfaces import Cylinder
 
 from .panel_check_methods import METHODS, RP_C201, SEMI_ANALYTICAL
 from .panel_mesh import MeshPanels, attributes, element_corners, polygon_measures
@@ -864,9 +864,9 @@ class _Beside:
 
     def __init__(self, mesh, project=None):
         self.mesh, self._users = mesh, defaultdict(list)
-        # Those of flat plates: one between two lines of a cylinder has its corners on it too
-        self._flat = set() if project is None else {name for face, names in mesh.elements_of_face.items() if isinstance(
-            getattr(project.geometry.faces.get(face), "surface", None), Plane) for name in names}
+        # Those of plates that are no cylinders: one between two lines of a cylinder can have its corners on it too
+        self._other = set() if project is None else {name for face, names in mesh.elements_of_face.items() if not isinstance(
+            getattr(project.geometry.faces.get(face), "surface", None), Cylinder) for name in names}
         for group in (mesh.quads, mesh.tris):
             for name in group:
                 for pair in chain(*self._pairs(name)):
@@ -883,7 +883,7 @@ class _Beside:
 
     def place(self, name, frame):
         """The corners along the length and the width of the panel, or None out of its plane."""
-        if frame.cylinder is not None and name in self._flat:
+        if frame.cylinder is not None and name in self._other:
             return None
         nodes = self.mesh.quads.get(name) or self.mesh.tris[name]                   # also those in the middle of the sides
         flat = (frame.unrolled(element_corners(self.mesh, name)) - frame.origin) @ np.column_stack([frame.along, frame.across])
@@ -903,7 +903,7 @@ class _Beside:
 
     def ending(self, names, frame) -> tuple:
         """At how many of the two ends and of the two straight sides of a panel on a cylinder no plate goes on in the same direction: one on
-        the same cylinder, or a flat one that touches it along the side."""
+        the same cylinder, or a flat one that touches it along a straight side; past an arc none can."""
         size, open_, own = np.array([frame.length, frame.width]), set(), set(names)
         for name in names:
             corners = element_corners(self.mesh, name)
@@ -916,19 +916,19 @@ class _Beside:
                 middle, (way, end) = (corners[at] + corners[after]) / 2, lines[0]
                 normal = frame.cylinder.turned_back(frame.normal, middle)
                 away = frame.cylinder.turned_back((frame.along, frame.across)[way] * (2 * end - 1), middle)
-                on = lambda pair: any(other not in own and self._follows(other, frame, normal, middle, away) for other in self._users.get(pair, ()))     # noqa: E731
+                on = lambda pair: any(other not in own and self._follows(other, frame, normal, middle, away, way == 1) for other in self._users.get(pair, ()))     # noqa: E731
                 if not (on(whole) or (bool(halves) and all(map(on, halves)))):
                     open_.update(lines)
         return tuple(sum((way, end) in open_ for end in (0, 1)) for way in (0, 1))
 
-    def _follows(self, name, frame, normal, middle, away) -> bool:
+    def _follows(self, name, frame, normal, middle, away, straight) -> bool:
         corners = element_corners(self.mesh, name)
         if not (_middle(corners) - middle) @ away > 0:      # back over the panel
             return False
         if self.place(name, frame) is not None:
             return True
         area, _moment = polygon_measures(corners, corners[0])
-        return bool(abs(area @ normal) > (1 - 1e-6) * np.linalg.norm(area))
+        return bool(straight and abs(area @ normal) > (1 - 1e-6) * np.linalg.norm(area))
 
     def sides(self, name, frame):
         """``[(element, corners)]`` for each side, in the order of the corners."""

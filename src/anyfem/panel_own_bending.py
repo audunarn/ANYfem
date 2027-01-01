@@ -230,8 +230,9 @@ def _end_stresses(turned, moved, length, elastic, axis, inertia, soft, load):
     ``t'`` changes over the length by ``12 / L^2 ((t_0 + t_1) L / 2 + w_1 - w_0)`` when ``t = -w'``, with ``w`` the movement of the ends.
 
     Shear of the web adds ``soft = 12 E I / (G A L^2)`` times the change between the very ends of ``t'``.  With a linear ``t'`` that is the
-    same change.  A load that changes by ``load`` (per length) over the span makes them differ by ``-a load L^2 / (60 I)``; the ring force takes an
-    unknown part of it.  Hence three estimates: without shear, with it, and with it and all of the load.  What counts is the worst of them.
+    same change.  A load that changes by ``load`` (per length) over the span makes them differ by ``-a load L^2 / (60 I)``.  It is the pressure
+    minus what the ring force carries, where both are taken to change evenly.  Hence three estimates: without shear, with it, and with it and
+    the load.  What counts is the worst of them.
     """
     mean = elastic * axis * (turned[1] - turned[0]) / length
     change = elastic * axis * 12 / length ** 2 * ((turned[0] + turned[1]) * length / 2 + moved[1] - moved[0])
@@ -242,7 +243,8 @@ def _end_stresses(turned, moved, length, elastic, axis, inertia, soft, load):
 def _measured(operator, panel, frame, edges, elements, mesh, displacements, pressure):
     """The plate stress from the bending of the stiffeners between their ends, MPa, compression positive: ``(3 estimates, first and last side,
     start and end, columns of displacements)``, see :func:`_end_stresses`.  ``None`` without a mesh node at an end.  For a panel on a
-    cylinder; a side without a stiffener has what the other side has.  ``pressure``: how much it changes over the length, MPa.
+    cylinder; a side without a stiffener has what the other side has.  ``pressure``: how much the pressure that the ring force leaves changes over
+    the length, MPa.
     """
     project, made = operator.project, {}
     material = project.materials[panel.material]
@@ -293,8 +295,10 @@ def _on_cylinders(operator, found, frames, solutions, edges, own, loads, mesh):
         return loads
     moved, lost = np.column_stack([solutions[case].displacements for case in cases]), {}
     for number in numbers:
+        # The ring force carries stress x thickness / radius.  How it changes over the length shows what girders that move give the span.
+        carried = loads.slopes[1, 0, number, cases] * found.panels[number].thickness / frames[number].cylinder.radius
         found_ = _measured(operator, found.panels[number], frames[number], edges[number], found.elements[number], mesh, moved,
-                           np.nan_to_num(loads.slopes[3, 0, number, cases]))
+                           np.nan_to_num(loads.slopes[3, 0, number, cases] - carried))
         if found_ is None:
             lost.update(((number, case), (*loads.case_reasons.get((number, case), ()), "a stiffener without a mesh node at its end")) for case in cases)
         else:
