@@ -2280,8 +2280,10 @@ class WorkbenchWorkflow:
         if dataset is None:
             raise ValueError("the result artifact is unavailable")
         job_id=self.active_job_id
+        epoch=getattr(self,"_navigation_epoch",0)
         def metadata_ready():
-            if self.active_job_id!=job_id or self.result_datasets.get(job_id) is not dataset:
+            if (self.active_job_id!=job_id or self.result_datasets.get(job_id) is not dataset
+                    or getattr(self,"_navigation_epoch",0)!=epoch):
                 if on_cancel is not None:on_cancel()
                 return
             self.show_persisted_result(field_key,frame=frame,scale=scale,component=component,
@@ -2716,6 +2718,22 @@ class WorkbenchWorkflow:
         else:
             self.show_geometry()
 
+
+    def cancel_result_display(self):
+        """An explicit Model/Mesh choice retires display work begun earlier.
+
+        Only the 'display' channel is touched: queued or running display requests,
+        a scheduled retry and header waits (which compare ``_navigation_epoch``)
+        end as cancelled. Metadata, inspection, exports, source/read generations
+        and the results themselves stay. A later Results choice starts afresh.
+        """
+        self._navigation_epoch = getattr(self, "_navigation_epoch", 0) + 1
+        tokens = self.__dict__.get("_result_retry_tokens")
+        if tokens is not None:
+            tokens.pop("display", None)
+        loader = getattr(self, "_result_loader", None)
+        if loader is not None:
+            loader.cancel_channel("display")
 
     def invalidate_result_requests(self, *, source=False, reads=False):
         self._result_revision = getattr(self, "_result_revision", 0) + 1

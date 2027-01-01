@@ -646,7 +646,9 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         self._action(view,"Show all",self.show_all_items)
         self.canvas_action_menu=self._action(view,"Actions on canvas right-click",lambda:None)
         self.canvas_action_menu.setCheckable(True);self.canvas_action_menu.setChecked(True)
-        for name,callback in [("Geometry",self.show_geometry),("Mesh",self.show_mesh),("Results",self.panels["Results"].show_results),("Fit",self.viewport.fit)]:
+        for name,callback in [("Geometry",lambda:self._choose_model_view(self.show_geometry)),
+                              ("Mesh",lambda:self._choose_model_view(self.show_mesh)),
+                              ("Results",self.panels["Results"].show_results),("Fit",self.viewport.fit)]:
             self._action(view,name,callback)
         self._action(view,"Frame selection",self.viewport.frame_selection,"F")
         attributes=self._action(view,"Attributes / imperfections",lambda:self._set_show_attributes(attributes.isChecked()))
@@ -945,8 +947,14 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
             action.triggered.connect(lambda checked=False,key=key:self._request_colour_mode(key))
         self._model_colour_actions["default"].setChecked(True)
 
+    def _choose_model_view(self, show, *args):
+        """Only an explicit view or colour choice supersedes a pending result."""
+        self.cancel_result_display()
+        self.panels["Results"].leave_results()
+        show(*args)
+
     def _request_colour_mode(self, key):
-        self.guarded(lambda: self.set_model_colour_mode(key))()
+        self.guarded(lambda: self._choose_model_view(self.set_model_colour_mode, key))()
         # A refused command has no scene event to correct the exclusive group.
         self._sync_view_mode_buttons()
 
@@ -1034,7 +1042,8 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         button.setAccessibleName('Reset view')
         self._view_mode_actions={};group=QActionGroup(self);group.setExclusive(True)
-        callbacks={"geometry":lambda:self.show_geometry(),"mesh":lambda:self.show_mesh(),
+        callbacks={"geometry":lambda:self._choose_model_view(self.show_geometry),
+                   "mesh":lambda:self._choose_model_view(self.show_mesh),
                    "results":lambda:self.panels["Results"].show_results()}
         for label,key,_modes,icon,tip in self.VIEW_MODES:
             action=QAction(navigation_icon(icon),label,self);action.setCheckable(True);action.setToolTip(tip)
