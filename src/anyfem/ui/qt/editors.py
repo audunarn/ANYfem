@@ -18,6 +18,7 @@ from ...model.materials import MaterialSpec
 from ...model.sections import PlateSection, BeamSection
 from ...model.coordinates import CoordinateSystem
 from ...model.imperfections import Imperfection
+from ...presentation.measurement_text import measurement_text
 from ...model.records import OutputRequest
 from ...model.regions import region_from_dict, RegionRef
 from ...model.units import UnitProfile
@@ -436,8 +437,22 @@ class CommandEditor(QWidget):
     def execute(self):
         options=self.command_options()
         command=self.operation(**options)
-        result=self.app.commands.query(command) if self.operation is commands.MeasureGeometry else self.app.run(command)
+        if self.operation is commands.MeasureGeometry:
+            return self.show_measurement(command)
+        result=self.app.run(command)
         self.feedback.setText(f"Applied {title(self.operation.__name__)}"+(f": {result}" if isinstance(result,(int,str)) else ""))
+        return result
+
+    def show_measurement(self,command):
+        # Nothing of an earlier measurement stays beside one that fails.
+        self.feedback.clear();self.feedback.setToolTip("")
+        result=self.app.commands.query(command)
+        line,note=measurement_text(result,self.app.project.units)
+        line=line[0].upper()+line[1:]
+        measured=(command.references,) if hasattr(command.references,"kind") else command.references
+        text=f"{line}\nMeasured: {', '.join(self.encoded(item) for item in measured)}"+(f"\n{note}" if note else "")
+        self.feedback.setText(text);self.feedback.setToolTip(note)
+        self.app.set_status(line)
         return result
 
     @staticmethod
