@@ -64,17 +64,18 @@ def _groups(sources: tuple[int, ...], source_geometry: Any, source_revision: Any
 
 
 def closed_cut_refusal(working: Any, source_to_working: Mapping[str, Iterable[str]], source_geometry: Any,
-                       source_revision: Any = None) -> str | None:
+                       source_revision: Any = None, *, requested: Iterable[int] | None = None) -> str | None:
     """What to say if a flat plate goes through the middle of a curved free-form plate, which cannot be meshed yet.
 
     The cut is then a closed curve: a hole in the curved face, whose edges the piece inside it and the flat plate also
     have. The mesher refuses such a model in the end, but after up to 39 minutes and without naming a plate. Meshing it
-    is held by the owner, see ``docs/NURBS_CUT_MESH_RELEASE_HOLD.md``.
+    is held by the owner, see ``docs/NURBS_CUT_MESH_RELEASE_HOLD.md``. ``requested``: the working faces to mesh, if not all;
+    a cut that none of them has part in does not matter then.
     """
     from anygeometry.nurbs import NurbsSurface
     from anygeometry.support_curves import PlaneNurbsCurve
 
-    cuts = []
+    cuts, requested = [], None if requested is None else set(requested)
     for identifier, face in sorted(working.faces.items()):
         if not isinstance(face.surface, NurbsSurface):
             continue
@@ -83,7 +84,8 @@ def closed_cut_refusal(working: Any, source_to_working: Mapping[str, Iterable[st
                 continue
             beside = set(working.faces_using_edge(hole[0].edge)) - {identifier}
             flat = {item for item in beside if isinstance(working.faces[item].surface, Plane)}
-            if flat and any(working.faces[item].surface == face.surface for item in beside - flat):
+            inside = {item for item in beside - flat if working.faces[item].surface == face.surface}
+            if flat and inside and (requested is None or requested & ({identifier} | flat | inside)):
                 sources = [sorted({source for item in items for source in _source_faces(item, source_to_working)})
                            for items in (flat, (identifier,))]
                 if sources not in cuts:

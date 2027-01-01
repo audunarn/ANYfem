@@ -399,9 +399,6 @@ class NativeProjectMeshingSession:
         )
         preparation.source_edge_paths = source_edge_paths(snapshot.closure)
         preparation.source_to_working = source_work_mapping(snapshot.closure, edge_paths=preparation.source_edge_paths)
-        held = closed_cut_refusal(geometry, preparation.source_to_working, snapshot.source_geometry, snapshot.revision)
-        if held is not None:
-            raise ProjectError(held)
         view = GeometryMeshingView(geometry)
         component = snapshot.component
         face_ids: tuple[int, ...] = ()
@@ -419,6 +416,11 @@ class NativeProjectMeshingSession:
             raise ValueError(
                 f"unsupported native mesh component kind {component.kind!r}"
             )
+        held = closed_cut_refusal(geometry, preparation.source_to_working, snapshot.source_geometry, snapshot.revision,
+                                  requested=face_ids)
+        if held is not None:
+            request.cancellation.raise_if_cancelled()
+            raise ProjectError(held)
 
         target_size = float(request.settings.target_size)
         parameters: dict[str, Any] = request.settings.to_dict()["parameters"]

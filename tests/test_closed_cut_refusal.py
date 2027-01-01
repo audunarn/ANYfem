@@ -94,17 +94,29 @@ def test_a_part_meshed_by_itself_is_refused_too(monkeypatch):
     project = default_project()
     curved, level = dome(project), deck(project)
     sheets = sorted(project.geometry.sheets)
+    flat(project, (10., 0., 0.), (11., 0., 0.), (11., 1., 0.), (10., 1., 0.))
+    other = next(iter(set(project.geometry.sheets) - set(sheets)))
+    project.add_beam_section(rectangular_bar("bar", .1, .01, next(iter(project.materials))))
+    edge = project.geometry.add_line(*project.geometry.add_points(((10., 10., 0.), (12., 10., 0.))))
+    member = project.geometry.add_member([edge])
+    project.assign_beam(edge, "bar")
     project.set_native_triangulation_backend("python")
     settings = NativeMeshSettings.create(1., element_order="linear", backend="native", certification_mode="interactive",
                                          parameters={"geometry_approximation_error": .01, "recombine": False})
     with backend.NativeProjectMeshingSession(project, settings, max_background_jobs=1) as session:
+        def request_of(kind, identifier):
+            component = project.geometry.handle(kind, identifier)
+            return SimpleNamespace(cancellation=NativeMeshingCancellation(), snapshot=session.capture_component(component),
+                                   component=component, settings=settings, controls=(), backend=MeshBackend.NATIVE,
+                                   certification_mode=CertificationMode.INTERACTIVE, changes=None)
+
         for sheet in sheets:
-            component = project.geometry.handle("sheet", sheet)
-            request = SimpleNamespace(cancellation=NativeMeshingCancellation(), snapshot=session.capture_component(component),
-                                      component=component, settings=settings, controls=(), backend=MeshBackend.NATIVE,
-                                      certification_mode=CertificationMode.INTERACTIVE, changes=None)
             with pytest.raises(ProjectError, match=f"plate {level} goes through the curved plate {curved} "):
-                session.generate_component(request)
+                session.generate_component(request_of("sheet", sheet))
+        # a beam or a plate that has no part in the cut can be meshed by itself
+        for part in (("member", member), ("sheet", other)):
+            with pytest.raises(AssertionError, match="the mesher got the model"):
+                session.generate_component(request_of(*part))
 
 
 def reaches_the_mesher(project):

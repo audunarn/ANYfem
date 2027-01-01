@@ -3117,6 +3117,11 @@ class Project:
             preparation.panels = panel_listener.prepared(working)
             preparation.source_edge_paths = source_edge_paths(closure)
             preparation.source_to_working = source_work_mapping(closure, edge_paths=preparation.source_edge_paths)
+            held = closed_cut_refusal(working, preparation.source_to_working, source_geometry, closure.source_revision)
+            if held is not None:            # a kept preparation has no such cut: it is kept after a mesh was made
+                if cancellation_check is not None:
+                    cancellation_check("mesh element generation")
+                raise ProjectError(held)
             pending_mesh_preparation_cache = (
                 cache_key,
                 replace(closure, working_model=(
@@ -3126,9 +3131,6 @@ class Project:
                 deepcopy(preparation),
             )
         preparation.source_to_working = source_work_mapping(closure, edge_paths=preparation.source_edge_paths)
-        held = closed_cut_refusal(working, preparation.source_to_working, source_geometry, closure.source_revision)
-        if held is not None:
-            raise ProjectError(held)
 
         def descendants(kind: str, identifier: int) -> tuple[EntityRef, ...]:
             source = source_geometry.handle(kind, identifier)
