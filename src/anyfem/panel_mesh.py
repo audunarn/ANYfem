@@ -3,6 +3,7 @@
 The mesher divides a plate along the cells of the intersection plan and lists the elements per cell; afterwards the lists
 are merged to the authored plates.  Here the panels are found from that very plan, before it is applied, and the lists
 are kept.  A panel and its elements therefore always belong together, also when the model is edited after the mesh.
+The same is done for a panel on a cylinder, rolled out into a plane (``plate_panels.PanelCylinder``).
 
 Nothing is searched for in space.  The areas, centres and edges of the elements are compared with the exact outline as a check.
 Nothing here changes the mesh, its hash or the project.
@@ -12,10 +13,11 @@ from __future__ import annotations
 from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from types import SimpleNamespace
 
 import numpy as np
 
-from .plate_panels import Panel, find_panels
+from .plate_panels import Panel, PanelLine, find_panels
 
 __all__ = ["MeshPanels", "PanelListener", "PreparedPanels", "attributes"]
 
@@ -24,6 +26,8 @@ AREA_TOLERANCE = 1e-9
 CENTRE_TOLERANCE = 1e-9
 #: m per m, for a node on the outline.
 ON_LINE = 1e-7
+#: m, for a node on the cylinder of its panel.
+ON_CYLINDER = 1e-6
 
 
 def attributes(project) -> tuple:
@@ -159,8 +163,8 @@ def polygon_measures(points, origin):
 
 
 def exact_outline(panel) -> bool:
-    """Whether straight lines bound the panel, so that its polygon is exact."""
-    return bool(panel.loops) and panel.shape != "curved plate" and all(len(line.points) == 2 for loop in panel.loops for line in loop)
+    """Whether straight lines bound the panel, so that its polygon is exact; on a cylinder when it is rolled out."""
+    return panel.cylinder is not None or bool(panel.loops) and panel.shape != "curved plate" and all(len(line.points) == 2 for loop in panel.loops for line in loop)
 
 
 def panel_measures(panel, origin):
@@ -177,6 +181,10 @@ def _differs(panel, elements, mesh) -> str:
     """Why the elements do not fill the outline exactly; "" when they do, or when a curved outline cannot tell."""
     if not exact_outline(panel):
         return ""
+    if panel.cylinder is not None:
+        panel, mesh = _rolled_out(panel, elements, mesh)
+        if mesh is None:
+            return "elements that are not on the cylinder of the panel"
     origin = np.array(panel.loops[0][0].points[0])
     area, moment = panel_measures(panel, origin)
     size = max(float(np.linalg.norm(np.subtract(line.points[0], origin))) for line in panel.loops[0])
@@ -207,6 +215,21 @@ def _differs(panel, elements, mesh) -> str:
     if not all(any(_on_line(edge, line, ON_LINE * max(size, 1.)) for line in lines) for edge in border):
         return "elements that leave a gap"
     return ""
+
+
+def _rolled_out(panel, elements, mesh):
+    """The panel with the corners of its rectangle as outline, and the nodes of these elements, both in the plane of its cylinder."""
+    cylinder = panel.cylinder
+    nodes = sorted({node for element in elements for node in (mesh.quads.get(element) or mesh.tris[element])})
+    places = cylinder.unrolled(np.array([mesh.nodes[node] for node in nodes], dtype=float))
+    middle, axis, outward = (np.array(item) for item in (cylinder.centre, cylinder.axis, cylinder.outward))
+    across = np.cross(axis, outward)
+    if np.abs((places - middle) @ outward - cylinder.radius).max() > ON_CYLINDER:
+        return panel, None
+    corners = [tuple((middle + cylinder.radius * outward + x * cylinder.length / 2 * axis + y * cylinder.width / 2 * across).tolist())
+               for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    flat = replace(panel, cylinder=None, loops=(tuple(PanelLine("", pair) for pair in zip(corners, corners[1:] + corners[:1])),))
+    return flat, SimpleNamespace(nodes=dict(zip(nodes, places)), quads=mesh.quads, tris=mesh.tris)
 
 
 def _nodes(mesh, element):
