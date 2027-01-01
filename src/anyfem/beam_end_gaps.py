@@ -23,11 +23,8 @@ _ITERATED = 1.0e-7
 #: Places looked at along a beam beside a plate that is not flat, before the lowest of them decides. A curved beam with a
 #: dip onto the plate between two places (a very short knot span) can be listed although it is on the plate.
 _PLACES = 48
-#: Two lines go on straight where the bend between them moves their point less than this off the line along them (metres), and
-#: is no more than 0.1 rad: lines that were drawn to the millimetre.
-_STRAIGHT = 1.5e-3
-#: A smaller bend than this is none: one line that was split.
-_SPLIT = 1.0e-5
+#: Two lines go on straight where they bend less than this (rad), as where one line was split. It is the same however long they are.
+_STRAIGHT = 1.0e-4
 
 
 @dataclass(frozen=True)
@@ -308,14 +305,9 @@ class _Joints(dict):
         if len(free) > 1:
             ways = np.array([_way(geometry, vertex, line) for line in free])
             bends = np.linalg.norm(ways[:, None] + ways[None], axis=2)
-            for bend, first, second in sorted((float(bends[a, b]), free[a], free[b]) for a, b in zip(*np.nonzero(bends <= 0.1)) if a < b):
-                if first in pairs or second in pairs:
-                    continue
-                if bend > _SPLIT:
-                    length, other = _run(geometry, vertex, first, self), _run(geometry, vertex, second, self)
-                    if bend * length * other / (length + other) > _STRAIGHT:
-                        continue
-                pairs[first], pairs[second] = second, first
+            for _bend, first, second in sorted((float(bends[a, b]), free[a], free[b]) for a, b in zip(*np.nonzero(bends <= _STRAIGHT)) if a < b):
+                if first not in pairs and second not in pairs:
+                    pairs[first], pairs[second] = second, first
         return pairs
 
 
@@ -333,21 +325,6 @@ def _way(geometry: Any, vertex: int, edge: int) -> np.ndarray:
     near = 1.0 if isinstance(geometry.edges[edge].curve, Straight) else 1.0e-6
     here, there = _along(geometry, edge, vertex, np.array([0.0, near]))
     return (there - here) / np.linalg.norm(there - here)
-
-
-def _run(geometry: Any, vertex: int, edge: int | None, beams: Mapping[int, Sequence[int]]) -> float:
-    """The length of a beam from a point on, also through points where it was only split: those say nothing of its bends."""
-
-    length, passed = 0.0, set()
-    while edge is not None and edge not in passed:
-        passed.add(edge)
-        length += float(geometry.edge_length(edge))
-        vertex = geometry.edges[edge].end if _starts(geometry, edge, vertex) else geometry.edges[edge].start
-        owners, ends = set(geometry.members_using_edge(edge)), _by_hand(geometry, edge)
-        edge = next((line for line in beams.get(vertex, ()) if line not in passed
-                     and (owners and set(geometry.members_using_edge(line)) == owners
-                          or not ends and not _by_hand(geometry, line) and np.linalg.norm(_way(geometry, vertex, edge) + _way(geometry, vertex, line)) <= _SPLIT)), None)
-    return length
 
 
 def _along(geometry: Any, edge: int, vertex: int, parameters: np.ndarray) -> np.ndarray:

@@ -576,21 +576,19 @@ def test_another_member_beyond_changes_nothing_at_a_joint():
     joint, left, right, far = g.add_points([(1, 1, 4e-4), (.8, 1, 16e-4), (1.2, 1, 16e-4), (.1, 1, 58e-4)])
     for end in (left, right):
         made.assign_beam(g.add_line(joint, end), "beam")
-    assert project_beam_end_gaps(made) == ()
+    before = project_beam_end_gaps(made)
+    assert {item.point for item in before} == {joint}
     commands.CommandStack(made).run(commands.AddBeamMember([g.add_line(left, far)], "beam", "Girder"))
-    assert project_beam_end_gaps(made) == ()
+    assert project_beam_end_gaps(made) == before
 
 
-def test_a_divided_girder_with_branches_is_not_walked_along_at_each(monkeypatch):
-    from anyfem import beam_end_gaps as module
+def test_a_divided_girder_with_branches():
     model = GeometryModel()
     model.add_plate(model.add_points([(-1, -1, 0), (51, -1, 0), (51, 1, 0), (-1, 1, 0)]))
     points = model.add_points([(.25 * k, 0, 4e-4) for k in range(201)])
     lines = [model.add_line(*pair) for pair in zip(points, points[1:])]
     branches = [model.add_line(point, model.add_point(.25 * (k + 1), .6, .02)) for k, point in enumerate(points[1:-1])]
-    asked, run = [], module._run
-    monkeypatch.setattr(module, "_run", lambda *given: asked.append(1) or run(*given))
-    assert {edge for item in beam_end_gaps(model, lines + branches) for edge in item.edges} == {*branches, lines[0], lines[-1]} and not asked
+    assert {edge for item in beam_end_gaps(model, lines + branches) for edge in item.edges} == {*branches, lines[0], lines[-1]}
 
 
 def test_a_line_goes_on_in_one_other_only():
@@ -613,21 +611,21 @@ def test_a_line_goes_on_in_one_other_only():
     assert [item.edges for item in beam_end_gaps(model, lines) if item.point == joint] == [(lines[0],)]
 
 
-def test_a_short_piece_at_a_long_girder_and_a_branch():
-    """The joint can be 1.5 mm off the line between the far ends; a branch at a smaller angle does not take the place of the piece."""
-    model = GeometryModel()
-    model.add_plate(model.add_points([(-20, -1, 0), (20, -1, 0), (20, 1, 0), (-20, 1, 0)]))
-    joint = model.add_point(0, 0, 4e-4)
-    girder, up, piece, branch = (model.add_line(joint, model.add_point(*end)) for end in
-                                 ((-10, 0, 4e-4), (.5, 0, 29e-4), (.25, 1e-3, 4e-4), (10, 1e-2, 4e-4)))
-    loose = lambda *lines: {edge for item in beam_end_gaps(model, lines) if item.point == joint for edge in item.edges}
-    assert loose(girder, up) == {girder, up}
-    assert loose(girder, piece) == set()
-    assert girder not in loose(girder, piece, branch)
+def test_the_straightest_line_goes_on():
+    """A branch at 0.05 mrad does not take the place of the piece that goes straight on, whichever was drawn first."""
+    for first in (0, 1):
+        model = GeometryModel()
+        model.add_plate(model.add_points([(-20, -1, 0), (20, -1, 0), (20, 1, 0), (-20, 1, 0)]))
+        joint = model.add_point(0, 0, 4e-4)
+        girder = model.add_line(joint, model.add_point(-10, 0, 4e-4))
+        ends = ((.25, 0, 4e-4), (10, 5e-4, 4e-4))
+        drawn = {end: model.add_line(joint, model.add_point(*end)) for end in (ends[first], ends[1 - first])}
+        loose = {edge for item in beam_end_gaps(model, [girder, *drawn.values()]) if item.point == joint for edge in item.edges}
+        assert loose == {drawn[ends[1]]}
 
 
-@pytest.mark.parametrize("length, rise, bent", [(10, .025, True), (10, .04, True), (10, .001, False), (.1, .001, False), (.1, .02, True), (1, .01, True)])
-def test_lines_go_on_where_they_are_straight_to_the_millimetre(length, rise, bent):
+@pytest.mark.parametrize("length, rise, bent", [(10, .025, True), (10, .0, False), (10, .0005, False), (.1, .001, True), (.1, .02, True), (1, .01, True)])
+def test_lines_go_on_only_where_they_are_straight(length, rise, bent):
     """Whatever their length: a slight bend between two long girders is one."""
     model = GeometryModel()
     model.add_plate(model.add_points([(-20, -1, 0), (20, -1, 0), (20, 1, 0), (-20, 1, 0)]))

@@ -218,7 +218,7 @@ def _beam_end_text(task,record):
     record=beam_end_record(task.app,record) if kept is not None else record
     if record is None or not record.summary.get("beam_end_warning"):return ""
     ends=record.summary.get("beam_end_gaps",())
-    more=[f"and {len(ends)-20} more points: Copy mesh diagnosis has all"] if len(ends)>20 else []
+    more=[f"and {len(ends)-20} more entries: Copy mesh diagnosis has all"] if len(ends)>20 else []
     task.summary.setToolTip("<qt>"+"<br>".join(map(escape,[*ends[:20],*more])))      # a name can have a < in it
     task._beam_ends_shown=True
     return f" · {'Warning' if kept is None else 'Inspection mesh warning'}: {record.summary['beam_end_warning']}"
