@@ -549,6 +549,19 @@ def test_lines_that_were_drawn_apart_are_one_beam_where_they_meet():
         assert len(project_beam_end_gaps(made)) == (2 if target else 0)
 
 
+def test_a_short_piece_at_a_long_girder_and_a_branch():
+    """The joint can be 1.5 mm off the line between the far ends; a branch at a smaller angle does not take the place of the piece."""
+    model = GeometryModel()
+    model.add_plate(model.add_points([(-20, -1, 0), (20, -1, 0), (20, 1, 0), (-20, 1, 0)]))
+    joint = model.add_point(0, 0, 4e-4)
+    girder, up, piece, branch = (model.add_line(joint, model.add_point(*end)) for end in
+                                 ((-10, 0, 4e-4), (.5, 0, 29e-4), (.25, 1e-3, 4e-4), (10, 1e-2, 4e-4)))
+    loose = lambda *lines: {edge for item in beam_end_gaps(model, lines) if item.point == joint for edge in item.edges}
+    assert loose(girder, up) == {girder, up}
+    assert loose(girder, piece) == set()
+    assert girder not in loose(girder, piece, branch)
+
+
 @pytest.mark.parametrize("length, rise, bent", [(10, .025, True), (10, .04, True), (10, .001, False), (.1, .001, False), (.1, .02, True), (1, .01, True)])
 def test_lines_go_on_where_they_are_straight_to_the_millimetre(length, rise, bent):
     """Whatever their length: a slight bend between two long girders is one."""
@@ -604,6 +617,7 @@ def test_each_beam_of_a_joint_is_named_with_its_line():
 def test_the_warning_is_wrapped_to_the_width_of_the_tk_panel():
     tk = pytest.importorskip("tkinter")
     from anyfem.ui.panels import _pack_wrapped
+    from anyfem.ui.workspace import DetailsWorkspace
     made, _edge = project(4e-4)
     found = project_beam_end_gaps(made)
     try:
@@ -612,12 +626,25 @@ def test_the_warning_is_wrapped_to_the_width_of_the_tk_panel():
         pytest.skip("no display")
     try:
         root.geometry("350x600-3000-3000")
-        for size in (9, 14):                                                               # also with larger letters
-            label = tk.Label(root, text=beam_end_warning(found), font=("TkDefaultFont", size), justify="left")
+        for size, high in ((9, 50), (14, 50), (14, 900)):                                  # also larger letters, and a panel that scrolls
+            details = DetailsWorkspace(root)
+            details.pack(fill="both", expand=True)
+            panel = tk.Frame(details._content)
+            tk.Frame(panel, height=high).pack()
+            label = tk.Label(panel, text="no mesh", font=("TkDefaultFont", size), justify="left")
             _pack_wrapped(label)
+            details.add(panel, text="Mesh")
             root.update()
-            root.update()
+            canvas = details._canvas
+            assert details._content.winfo_height() == max(canvas.winfo_height(), details._content.winfo_reqheight())
+            label.configure(text=beam_end_warning(found) * 3)                              # as after meshing
+            for _ in range(4):
+                root.update()
             assert 300 < label.winfo_width() <= 350 and label.winfo_reqwidth() <= 350
+            assert label.winfo_height() >= label.winfo_reqheight() > 100
+            bottom = label.winfo_rooty() + label.winfo_height() - details._content.winfo_rooty()
+            assert bottom <= float(str(canvas.cget("scrollregion")).split()[3])
+            details.destroy()
     finally:
         root.destroy()
 

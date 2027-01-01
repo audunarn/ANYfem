@@ -299,9 +299,13 @@ def _goes_on(geometry: Any, vertex: int, edge: int, edges: Iterable[int]) -> int
         step = _along(geometry, line, vertex, np.array([1.0e-5]))[0] - here
         return step / np.linalg.norm(step)
 
-    bend, best = min((float(np.linalg.norm(way(edge) + way(line))), line) for line in others)
-    short = min(float(geometry.edge_length(line)) for line in (edge, best))
-    return best if bend <= 0.1 and bend * short / 2 <= _STRAIGHT else None
+    own, length = way(edge), float(geometry.edge_length(edge))
+    straight = []
+    for line in others:
+        bend, other = float(np.linalg.norm(own + way(line))), float(geometry.edge_length(line))
+        if bend <= 0.1 and bend * length * other / (length + other) <= _STRAIGHT:
+            straight.append((bend, line))
+    return min(straight, default=(0.0, None))[1]
 
 
 def _along(geometry: Any, edge: int, vertex: int, parameters: np.ndarray) -> np.ndarray:
