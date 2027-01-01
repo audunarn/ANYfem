@@ -180,7 +180,7 @@ class CommandEditor(QWidget):
         return super().eventFilter(watched, event)
 
     def rebuild(self):
-        self.loaded_ids={};self.optional_records={}
+        self.loaded_ids={};self.loaded_refs={};self.optional_records={}
         self.dimensions={}
         self.fields = {}
         self.record_fields = {}
@@ -428,7 +428,11 @@ class CommandEditor(QWidget):
         for name,(record,fields) in self.record_fields.items():
             if name in self.optional_records and not self.optional_records[name].isChecked():
                 options[name]=None;continue
-            values={key:self.value(field,annotation,default) for key,(field,annotation,default) in fields.items()}
+            loaded=self.loaded_refs.get(name)
+            # An unchanged target stays as the record names it. It can be a plate or line that has since been
+            # divided: no entity has that number, but it stands for all the parts.
+            values={key:loaded if key=="ref" and loaded is not None and field.text().strip()==self.encoded(loaded)
+                    else self.value(field,annotation,default) for key,(field,annotation,default) in fields.items()}
             if name in self.loaded_ids:values["id"]=self.loaded_ids[name]
             options[name]=record(**values)
         return options
@@ -459,6 +463,7 @@ class CommandEditor(QWidget):
                 if name in self.optional_records:self.optional_records[name].setChecked(value is not None)
                 if value is None:continue
                 if hasattr(value,"id"):self.loaded_ids[name]=value.id
+                if getattr(value,"ref",None) is not None:self.loaded_refs[name]=value.ref
                 for key,(field,*_) in self.record_fields[name][1].items():
                     number=getattr(value,key)
                     if isinstance(field,PressureHistoryEdit):

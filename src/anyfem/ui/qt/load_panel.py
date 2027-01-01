@@ -146,7 +146,7 @@ class LoadTask(CommandEditor):
             if hasattr(self,'case'):
                 self.case_changed(self.case_name());self.apply.setText('Apply advanced command');self.apply.setEnabled(not self.app.session.read_only)
             return
-        self.operation=getattr(commands,key);self.fields={};self.record_fields={};self.optional_records={};self.loaded_ids={};self.dimensions={}
+        self.operation=getattr(commands,key);self.fields={};self.record_fields={};self.optional_records={};self.loaded_ids={};self.loaded_refs={};self.dimensions={}
         self._draft_project=self.app.project;self._draft_revision=self.app.project.geometry.revision;self._draft_units=self.app.project.units
         container=QWidget();layout=QVBoxLayout(container);layout.setContentsMargins(0,0,0,0)
         title=QLabel(self.PRIMARY[key][0]);title.setObjectName('TaskTitle');layout.addWidget(title)

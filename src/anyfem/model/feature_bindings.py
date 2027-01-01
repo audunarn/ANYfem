@@ -186,6 +186,11 @@ def left_by_opening(geometry, kind, identifiers):
     return False
 
 
+def _all_parts(reference, parts, targets):
+    """``reference`` was divided into parts of its own kind, and they are what is attached to."""
+    return len(parts) > 1 and set(parts) == set(targets) and all(part.kind == reference.kind for part in parts)
+
+
 def _divided_by_opening(geometry, reference, targets):
     """The targets hold all the parts of the plate or plate edge ``reference`` that an opening over the edge has divided.
 
@@ -306,6 +311,9 @@ def _rebind_feature_attachments(project: Project, log, *, previous_geometry=None
         if len(lineage) == 1 and lineage[0].kind == reference.kind and lineage[0] in targets:
             # The authored scalar cache may name a predecessor. Canonical
             # regions own scope; consumers materialize their live targets.
+            return item
+        if region is None and isinstance(item, Refinement) and _all_parts(reference, lineage, targets):
+            # A mesh size on a divided plate or line stays a size on all of it, as it was before this edit.
             return item
         if isinstance(item, _DIVISIBLE) and _divided_by_opening(project.geometry, reference, targets):
             # Everything that reads one of these resolves its scope, so it acts on all parts.
