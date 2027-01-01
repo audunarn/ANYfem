@@ -381,3 +381,160 @@ def test_automatic_prefers_webgpu_and_reports_unavailability(qapp, tmp_path, mon
         window.session.mark_saved()
         window.close()
         qapp.processEvents()
+
+
+def _unit_square():
+    return {i: np.array([x, y, 0.]) for i, (x, y) in
+            enumerate(((0., 0.), (1., 0.), (1., 1.), (0., 1.)), 1)}
+
+
+def _plate_face(window):
+    from anyfem import commands as cmd
+    vertices = [window.run(cmd.AddPoint(x, y)) for x, y, _ in _unit_square().values()]
+    return window.run(cmd.AddPlate(vertices))
+
+
+def test_webgpu_deformed_frames_and_visibility_replace_drawn_geometry(window, qapp, tmp_path, monkeypatch):
+    from anymesher.mesh import Mesh
+    from anyfem.io.artifacts import ArtifactStore
+    from anyfem.model.records import ResultQuantityDescriptor
+
+    mesh = Mesh(nodes=_unit_square(), quads={1: (1, 2, 3, 4)}, elements_of_face={1: [1]})
+    field = ResultQuantityDescriptor("displacement", "Displacement", "node", "m",
+                                     ("ux", "uy", "uz"), frames=(0., 1.))
+    values = np.array([[[.01, .02, .03]] * 4, [[.02, .03, .04]] * 4])
+    store = ArtifactStore(tmp_path / "displacement.anyfem")
+    artifact = store.write_result(
+        job_id="synthetic", document_id=window.project.document_id, mesh_id="submitted",
+        model_hash="model", mesh_hash="mesh", analysis_hash="analysis",
+        fields={"displacement": (field, values)}, frames=(0., 1.),
+        tables={"displacement_node_ids": np.array([1, 2, 3, 4])})
+    window.active_job_id = "synthetic"
+    window.result_datasets["synthetic"] = store.open_result(artifact)
+    monkeypatch.setattr(window, "retained_result_mesh", lambda *_: mesh)
+    window.refresh_all()
+    wait(qapp, lambda: settled(window))
+    window._view_mode_actions["results"].trigger()
+    qapp.processEvents()
+    wait(qapp, lambda: settled(window))
+    vp = window.viewport
+    assert vp.canvas.backend_name == "webgpu"
+    original = vp._retained_result[1][0]
+    old = original.mesh.positions.copy()
+    window.panels["Results"].frame.setValue(1)
+    qapp.processEvents()
+    wait(qapp, lambda: settled(window))
+    current = vp._retained_result[1][0]
+    assert original.removed and current is not original
+    assert not np.array_equal(old, current.mesh.positions)
+    assert "_retained_topology_key" not in vars(vp._scene)
+    assert not vp.canvas.diagnostic_snapshot()["last_render_error"]
+    # A visibility-filtered copy may not inherit the full layout token.
+    owner = vp._visibility_scene.faces[0].owners_for_polygon(0)[0]
+    vp.visibility.set_hidden([owner])
+    vp.refresh_visibility()
+    assert current.removed
+    assert "_retained_topology_key" not in vars(vp._scene)
+
+
+def test_recover_from_partial_shell_appearance_write(window, qapp, monkeypatch):
+    from dataclasses import replace
+    from anymesher.mesh import Mesh
+
+    face = _plate_face(window)
+    window.mesh = Mesh(nodes=_unit_square(), quads={1: (1, 2, 3, 4)}, elements_of_face={face: [1]})
+    window.show_geometry()
+    qapp.processEvents()
+    window.show_mesh()
+    vp = window.viewport
+    original = np.asarray(vp.canvas.capture_image())
+    guard, handle = vp._retained_scene[2:]
+    scene = vp._scene.copy()
+    scene.faces = [replace(scene.faces[0], colors=["#ba304a"])]
+    update = type(handle).update_face_colors
+
+    def fail_after_update(self, values):
+        update(self, values)
+        raise RuntimeError("injected appearance failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(handle), "update_face_colors", fail_after_update)
+        with pytest.raises(RuntimeError, match="injected appearance failure"):
+            vp._render_scene(scene)
+    assert vp._retained_scene is None
+    window.show_mesh()
+    assert guard.removed and handle.removed
+    np.testing.assert_array_equal(original, np.asarray(vp.canvas.capture_image()))
+
+
+def test_webgpu_mesh_colour_opacity_and_owner_lifetime(window, qapp, monkeypatch):
+    from unittest.mock import Mock
+    from anymesher.mesh import Mesh
+
+    face = _plate_face(window)
+    nodes = _unit_square()
+    nodes[5] = np.array([2., 0., 0.])
+    mesh = Mesh(nodes=nodes, quads={10: (1, 2, 3, 4)}, tris={11: (2, 5, 3)},
+                elements_of_face={face: [10, 11]})
+    window.mesh = mesh
+    window.show_mesh()
+    vp = window.viewport
+    vp.canvas.set_top_view()
+    vp.canvas.fit_to_scene()
+    qapp.processEvents()
+    original = np.asarray(vp.canvas.capture_image())
+    guard = vp._retained_scene[2]
+    geometry_uploads = vp.canvas.diagnostic_snapshot()["geometry_uploads"]
+    # A capture renders on demand. Check the widget painted on its own first.
+    frames = vp.canvas.diagnostic_snapshot()["frame_count"]
+    window.set_model_colour_mode("density")
+    qapp.processEvents()
+    assert vp.canvas.diagnostic_snapshot()["frame_count"] > frames
+    density = np.asarray(vp.canvas.capture_image())
+    assert not guard.removed
+    assert not np.array_equal(original, density)
+    assert len(vp._scene.legend["entries"]) == 2
+    tip = window._model_colour_actions["density"].toolTip()
+    assert all(label in tip for label, _ in vp._scene.legend["entries"])
+    assert vp.canvas.diagnostic_snapshot()["geometry_uploads"] == geometry_uploads
+    frames = vp.canvas.diagnostic_snapshot()["frame_count"]
+    window.panels["Visualization"].transparency.setValue(55)
+    qapp.processEvents()
+    assert vp.canvas.diagnostic_snapshot()["frame_count"] > frames
+    transparent = np.asarray(vp.canvas.capture_image())
+    assert not guard.removed and not np.array_equal(density, transparent)
+    assert vp.canvas.diagnostic_snapshot()["geometry_uploads"] == geometry_uploads
+    # Full resubmission must agree exactly with in-place style updates.
+    vp.canvas.clear()
+    window.show_mesh()
+    np.testing.assert_array_equal(transparent, np.asarray(vp.canvas.capture_image()))
+    window.show_geometry()
+    from any3dview import PackedOwnerTable
+    pack = Mock(wraps=PackedOwnerTable.from_owners)
+    monkeypatch.setattr(PackedOwnerTable, "from_owners", pack)
+    window.show_mesh()
+    assert not any(call.kwargs.get("triangles") for call in pack.call_args_list)
+    np.testing.assert_array_equal(transparent, np.asarray(vp.canvas.capture_image()))
+    guard = vp._retained_scene[2]
+    # Geometry ownership determines the presentation tag. Losing the face
+    # association must rebind both the handle and the pick owners.
+    previous_tag = vp._scene.faces[0].tag
+    assert previous_tag
+    mesh.elements_of_face.clear()
+    window.show_mesh()
+    assert guard.removed and not vp._scene.faces[0].tag
+    assert any(call.kwargs.get("triangles") for call in pack.call_args_list)
+    mesh.elements_of_face[face] = [10, 11]
+    window.show_mesh()
+    assert vp._scene.faces[0].tag == previous_tag
+    pack.reset_mock()
+    guard = vp._retained_scene[2]
+    mesh._anyfem_mesh_record_id = "other"
+    window.show_mesh()
+    assert guard.removed
+    assert any(call.kwargs.get("triangles") for call in pack.call_args_list)
+    guard = vp._retained_scene[2]
+    mesh.nodes[5][0] = 3.
+    window.show_mesh()
+    assert guard.removed
+    assert not np.array_equal(transparent, np.asarray(vp.canvas.capture_image()))
