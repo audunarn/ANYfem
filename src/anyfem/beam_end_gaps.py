@@ -359,7 +359,7 @@ class _MeshJoints:
                     break
                 last = along[-1][0]
                 close |= {node for node, way in along if way <= left}
-                left -= float(self._geometry.edge_length(line))
+                left -= along[-1][1]
                 at = self._geometry.edges[line].end if _starts(self._geometry, line, at) else self._geometry.edges[line].start
                 line = self._joints.goes_on(at, line)
         return not self._faces[face].isdisjoint(self._close[vertex, edge])

@@ -1160,6 +1160,18 @@ def test_the_way_along_a_bent_beam_counts():
     assert (lines[0],) in [item.edges for item in unjoined_beam_ends(g, lines, mesh)]
 
 
+def test_the_way_is_that_of_the_elements_also_past_a_split():
+    """A half circle of 107 mm is one element of 68 mm here; the joint is 2 mm behind it."""
+    made, _edge, face = plate_from_a_file((1., 0., 0.), off=8e-9)
+    g = made.geometry
+    ends = g.add_points([(1., 0., 0.), (1., .034, -.034), (1., .068, 0.), (1., .068, 1.)])
+    lines = [g.add_arc(*ends[:3]), g.add_line(ends[2], ends[3])]
+    g.add_member(lines, name="Bracket")
+    mesh = beam_mesh({1: (1, 0, 0), 2: (1, .068, 0), 3: (1, .068, .002), 4: (1, .068, 1)}, {lines[0]: [(1, 2)], lines[1]: [(2, 3), (3, 4)]},
+                     {1: (3,)}, {face: [1]}, {ends[0]: 1, ends[2]: 2, ends[3]: 4})
+    assert unjoined_beam_ends(g, lines, mesh) == ()
+
+
 def test_the_way_along_a_curved_beam_counts():
     """A half circle of 40 mm: the joint is 126 mm along it and 80 mm across."""
     made, _edge, face = plate_from_a_file((1., 0., 0.), off=8e-9)
