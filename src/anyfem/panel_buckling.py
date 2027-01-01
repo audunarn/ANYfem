@@ -26,6 +26,7 @@ from dataclasses import dataclass, field, replace
 from itertools import chain, product
 
 import numpy as np
+from anygeometry.surfaces import Plane
 
 from .panel_check_methods import METHODS, RP_C201, SEMI_ANALYTICAL
 from .panel_mesh import MeshPanels, attributes, element_corners, polygon_measures
@@ -118,7 +119,7 @@ class OwnBending:
     most: np.ndarray                        # per panel: MPa for each MPa of pressure along the normal, the most that a panel's own pressure gives
     reasons: dict = field(default_factory=dict)             # (panel, case) -> why it is not known
     curved: np.ndarray | None = None        # per panel: on a cylinder, where it is all bending of the stiffeners between their ends
-    corners: np.ndarray | None = None       # of those: (first and last side, start and end, panels, cases), MPa; each side has its own stiffener
+    corners: np.ndarray | None = None       # of those: (estimates, first and last side, start and end, panels, cases), MPa; each side has its own stiffener
 
 
 @dataclass(frozen=True)
@@ -765,7 +766,7 @@ def panel_loads(operator: MembraneOperator, found: MeshPanels, frames, displacem
         for number, names in enumerate(found.elements if forced else ()):
             if not forced.isdisjoint(names):
                 others[number, column] = (*others.get((number, column), ()), FORCES)
-    for number, column, why in _lost(found, frames, solver_cases, mesh, one_row):
+    for number, column, why in _lost(found, frames, solver_cases, mesh, one_row, operator.project):
         if why not in others.get((number, column), ()):
             others[number, column] = (*others.get((number, column), ()), why)
     attached = _attached(mesh) if operator.connected else ()
@@ -775,18 +776,18 @@ def panel_loads(operator: MembraneOperator, found: MeshPanels, frames, displacem
                 others[number, column] = (*others.get((number, column), ()), "a load that reaches a side through a connection")
     return PanelLoads(*mean, slopes, reasons, others, operator.moved, frozenset(coarse), beyond, found.attributes, frozenset(linear),
                       frozenset(one_row), None, frozenset(four_nodes), frozenset(estimated), frozenset(three_nodes), frozenset(open_side),
-                      _ending(found, frames, mesh))
+                      _ending(found, frames, mesh, operator.project))
 
 
-def _ending(found, frames, mesh) -> dict:
+def _ending(found, frames, mesh, project) -> dict:
     """``panel -> (ends, straight sides)`` of the curved panels without stiffeners: the number where the plate does not go on smoothly."""
     wanted = [number for number, frame in enumerate(frames) if frame is not None and frame.cylinder is not None and not found.reasons[number]
               and not any(_side_kind(side)[0] == "stiffener" for side in found.panels[number].sides)]
-    beside = _Beside(mesh) if wanted else None
+    beside = _Beside(mesh, project) if wanted else None
     return {number: beside.ending(found.elements[number], frames[number]) for number in wanted}
 
 
-def _lost(found, frames, solver_cases, mesh, one_row):
+def _lost(found, frames, solver_cases, mesh, one_row, project=None):
     """``(panel, case, why)`` for each panel that a pressure can concern of which nothing is known."""
     beside = None
     for case, item in enumerate(solver_cases):
@@ -794,7 +795,7 @@ def _lost(found, frames, solver_cases, mesh, one_row):
         for number, names in enumerate(found.elements if lost else ()):
             why = next((lost[name] for name in names if name in lost), None)
             if not why and lost_beside and number in one_row:           # the elements beside it can show how the pressure changes over the panel
-                beside = _Beside(mesh) if beside is None else beside
+                beside = _Beside(mesh, project) if beside is None else beside
                 near = (other for name in names for others in beside.sides(name, frames[number]) for other, _corners in others)
                 why = next((lost_beside[name] for name in near if name in lost_beside), None)
             if why:
@@ -815,7 +816,7 @@ def _pressures_of_loads(operator, mesh, frames, solver_cases, one_row, mean, slo
             names, frame = operator.element[own].tolist(), frames[number]
             why, estimate = next((found[name] for name in names if isinstance(found[name], str)), None), None
             if each and not why:            # also beside a panel that has no such part itself
-                beside = _Beside(mesh) if beside is None else beside
+                beside = _Beside(mesh, operator.project) if beside is None else beside
                 estimate, why = _part_for_each_element(mesh, item, each, beside, frame, names, found, [operator.area[index[name]] for name in names])
             if why:
                 yield number, case, why
@@ -861,8 +862,11 @@ class _Beside:
     """The elements that share a whole side with an element and lie in the plane, or on the cylinder, of its panel, wherever they are in
     the model."""
 
-    def __init__(self, mesh):
+    def __init__(self, mesh, project=None):
         self.mesh, self._users = mesh, defaultdict(list)
+        # Those of flat plates: one between two lines of a cylinder has its corners on it too
+        self._flat = set() if project is None else {name for face, names in mesh.elements_of_face.items() if isinstance(
+            getattr(project.geometry.faces.get(face), "surface", None), Plane) for name in names}
         for group in (mesh.quads, mesh.tris):
             for name in group:
                 for pair in chain(*self._pairs(name)):
@@ -879,6 +883,8 @@ class _Beside:
 
     def place(self, name, frame):
         """The corners along the length and the width of the panel, or None out of its plane."""
+        if frame.cylinder is not None and name in self._flat:
+            return None
         nodes = self.mesh.quads.get(name) or self.mesh.tris[name]                   # also those in the middle of the sides
         flat = (frame.unrolled(element_corners(self.mesh, name)) - frame.origin) @ np.column_stack([frame.along, frame.across])
         out = (frame.unrolled(np.array([self.mesh.nodes[node] for node in nodes])) - frame.origin) @ frame.normal
@@ -1104,9 +1110,9 @@ def own_bending_taken_out(loads: PanelLoads, variation: bool = True):
     share = np.where(highest > most, most / np.where(highest > most, highest, 1.), 1.)
     mean, slopes = share * own.mean + (1 - share) * np.minimum(own.mean, 0.), share * own.slopes
     if own.curved is not None and own.curved.any():
-        there = own.corners[:, :, own.curved]
-        there = there if variation else np.broadcast_to(there.mean(axis=1, keepdims=True), there.shape)
-        tension = np.minimum(there, 0.)
+        there = own.corners[:, :, :, own.curved]
+        there = there if variation else np.broadcast_to(there.mean(axis=2, keepdims=True), there.shape)
+        tension = np.minimum(there.min(axis=0), 0.)
         twist = np.abs(tension[0, 0] + tension[1, 1] - tension[0, 1] - tension[1, 0]) / 4            # a plane through the four is this far off
         mean[own.curved] = tension.mean(axis=(0, 1)) - twist
         slopes[0, own.curved], slopes[1, own.curved] = (tension[:, 1] - tension[:, 0]).mean(axis=0), (tension[1] - tension[0]).mean(axis=0)
@@ -1118,7 +1124,7 @@ def own_bending_taken_out(loads: PanelLoads, variation: bool = True):
     if variation:
         left, taken = left + change(own.slopes - slopes), change(slopes)
     if own.curved is not None and own.curved.any():
-        left[own.curved] = np.maximum(there, 0.).max(axis=(0, 1))
+        left[own.curved] = np.maximum(there, 0.).max(axis=(0, 1, 2))
     return replace(loads, along=along, across=across, slopes=all_slopes), mean, taken, left
 
 

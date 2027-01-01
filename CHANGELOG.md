@@ -6,9 +6,9 @@
   method, as a flat panel of the same length and arc width. All 240 panels of the leg example get a result. The stresses follow the
   surface, and the pressure is that towards the axis minus what the ring force carries. The usage factor of DNV-RP-C202 is shown for
   information only. Curved plates without stiffeners have a warning where the method can be too optimistic or the plate ends at the edge of
-  the panel. Other curved plates stay refused, and results of flat panels do not change, with one exception:
+  the panel. Other curved plates stay refused, and results of flat panels do not change, with two exceptions:
   a pressure that cannot be read any more refuses only the panels that it can concern, not all. A stiffener whose web stands on the other side of
-  the plate past a girder is calculated as one that ends there. This needs the ANYgeometry and ANYbuckling with
+  the plate past a girder is calculated as one that ends there, on flat plates too. This needs the ANYgeometry and ANYbuckling with
   curved panels; with older ones these panels are refused as before.
 - The pinned ANYgeometry is 0febbc00 and the pinned ANYbuckling 85c41b58, for the curved panels above. ANYgeometry has corrections with it that
   **can change the joints, and so the mesh and the results, of some models:** plates that touch a cylinder or cone along a short arc

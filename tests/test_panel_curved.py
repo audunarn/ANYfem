@@ -225,7 +225,7 @@ def test_tension_from_the_bending_never_hides_compression():
     mean, change = np.array([[2., -2., 1., -1., 0., 3.]]), np.array([[1., 1., 6., -6., 4., 2.]])
     nothing = np.zeros_like(mean)
     corners = np.array([[mean - change / 2, mean + change / 2]] * 2)
-    own = OwnBending(mean, np.stack([change, nothing]), np.array([False]), np.array([0.]), {}, np.array([True]), corners)
+    own = OwnBending(mean, np.stack([change, nothing]), np.array([False]), np.array([0.]), {}, np.array([True]), corners[None])
     slopes = np.zeros((4, 2, *mean.shape))
     after = own_bending_taken_out(PanelLoads(nothing, nothing, nothing, nothing, slopes, ((),), own=own))[0]
     for place in np.linspace(-.5, .5, 11):
@@ -239,7 +239,7 @@ def test_bending_of_one_stiffener_never_hides_tension_from_that_of_the_other():
     corners = np.random.default_rng(3).uniform(-100, 100, (2, 2, 1, 400))           # first and last side, start and end
     corners[:, :, 0, 0] = [[-100, -100], [100, 100]]
     mean, nothing = corners.mean(axis=(0, 1)), np.zeros((1, 400))
-    own = OwnBending(mean, np.zeros((2, 1, 400)), np.array([False]), np.array([0.]), {}, np.array([True]), corners)
+    own = OwnBending(mean, np.zeros((2, 1, 400)), np.array([False]), np.array([0.]), {}, np.array([True]), corners[None])
     loads = PanelLoads(nothing, nothing, nothing, nothing, np.zeros((4, 2, 1, 400)), ((),), own=own)
     after, _taken, _change, left = own_bending_taken_out(loads)
     for side in (0, 1):
@@ -265,8 +265,57 @@ def test_the_bending_is_measured_at_each_stiffener():
             other = next(item for item, near in enumerate(leg.frames) if item != number and at in (
                 angle(near.rolled(near.origin)), angle(near.rolled(near.origin + near.width * near.across))))
             there = 0 if angle(leg.frames[other].rolled(leg.frames[other].origin)) == at else 1
-            assert own.corners[side, :, number, 0] == pytest.approx(own.corners[there, :, other, 0], abs=1e-9)           # of the same stiffener
-    assert np.abs(own.corners[1] - own.corners[0]).max() > .3 * np.abs(own.corners).max()
+            assert own.corners[:, side, :, number, 0] == pytest.approx(own.corners[:, there, :, other, 0], abs=1e-9)           # of the same stiffener
+    assert np.abs(own.corners[:, 1] - own.corners[:, 0]).max() > .3 * np.abs(own.corners).max()
+
+
+def test_shear_of_the_web_does_not_hide_tension_at_an_end():
+    """A beam with any bending at its ends and an even or uneven load, solved by hand: the estimates hold the linear part of its stress."""
+    from anyfem.panel_own_bending import _end_stresses
+    random, x = np.random.default_rng(5), np.linspace(0, 1, 4001)
+    elastic, inertia = 2.1e5, 1.2e-4
+    for number in range(200):
+        length, axis, soft = random.uniform(1, 6), random.choice([-1, 1]) * .03, random.uniform(.01, 1)
+        start, end, load, change = random.uniform(-1, 1, 4) * (5e-4, 5e-4, .05, .05 * (number % 2))
+        # t' with  E I t''' = -load  and the given ends; then t, and w' = E I t'' / (G A) - t
+        part = lambda at: -(load * at ** 2 / 2 + change * (at ** 3 / 6 - at ** 2 / 4)) * length ** 2 / elastic / inertia        # noqa: E731
+        bend = start + (end - start - part(1.)) * x + part(x)
+        total = lambda value: np.concatenate([[0.], np.cumsum((value[1:] + value[:-1]) / 2) * (x[1] - x[0]) * length])           # noqa: E731
+        turned = random.uniform(-1e-3, 1e-3) + total(bend)
+        moved = -total(turned) + soft * length ** 2 / 12 * (bend - bend[0])
+        made = _end_stresses([turned[:1], turned[-1:]], [moved[:1], moved[-1:]], length, elastic, axis, inertia, soft, np.array([change]))[:, :, 0]
+        slope, mean = np.polyfit(x - .5, bend * elastic * axis, 1)
+        ends, near = (mean - slope / 2, mean + slope / 2), 1e-3 * np.abs(bend * elastic * axis).max()               # of the sums by steps
+        assert made[2] == pytest.approx(ends, abs=near)
+        assert (made.min(axis=0) <= np.add(ends, near)).all()
+
+
+def test_a_panel_without_elements_refuses_only_itself():
+    leg = Leg(order="linear", size=.6, hinged=True, stiffener=HEAVY)
+    loads = leg.solve(LoadCase("pressure", pressures=leg.outside(P)))
+    found = replace(leg.found, elements=((), *leg.found.elements[1:]), reasons=("a panel without elements", *leg.found.reasons[1:]))
+    made = without_own_bending(MembraneOperator(leg.shapes[0].built, found, leg.frames), found, leg.frames, leg.shapes,
+                               solution_loads(MembraneOperator(leg.shapes[0].built, found, leg.frames), found, leg.frames, leg.shapes, leg.mesh), leg.mesh)
+    results = check_panels(leg.project, found, leg.frames, made)
+    assert results[0][0].use is None and "a panel without elements" in results[0][0].reasons and loads.along.shape == made.along.shape
+    whole = without_own_bending(leg.operator, leg.found, leg.frames, leg.shapes, loads, leg.mesh)
+    assert np.array_equal(made.own.corners[..., 1:, :], whole.own.corners[..., 1:, :]) and np.abs(made.own.mean[1:]).min() > 1
+
+
+def test_a_flat_plate_between_two_lines_of_the_cylinder_is_not_on_it():
+    from anyfem.panel_buckling import _Beside
+    leg, _loads = long_cylinder("linear", .6)
+    first = min(range(TURN), key=lambda number: leg.level(number)[1])
+    face, own = leg.found.panels[first].cells[0][0], leg.found.elements[first]
+    near = next(number for number in range(TURN) if number != first and set(leg.mesh.quads[own[0]]) & {node for name in leg.found.elements[number] for node in leg.mesh.quads[name]})
+    other = leg.project.geometry.faces[leg.found.panels[near].cells[0][0]]
+    from types import SimpleNamespace
+    from anygeometry.surfaces import Plane
+    faces = dict(leg.project.geometry.faces.items())
+    faces[other.id] = SimpleNamespace(surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)))
+    flat = SimpleNamespace(geometry=SimpleNamespace(faces=faces))
+    assert face != other.id
+    assert _Beside(leg.mesh, leg.project).ending(own, leg.frames[first])[1] == 0 and _Beside(leg.mesh, flat).ending(own, leg.frames[first])[1] == 1
 
 
 def test_the_elements_must_fill_the_panel():
