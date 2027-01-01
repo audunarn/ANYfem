@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from functools import lru_cache
 from numbers import Integral
 import re
 from typing import Callable, Iterable, Iterator, List, Optional, Sequence
@@ -75,6 +76,16 @@ _MODE_LABELS = {
     "element": "Element",
     "element_face": "Element face",
 }
+
+_MISSING = object()
+_DOMAIN_BY_NAME = {domain.value: domain for domain in SelectionDomain}
+_DIGITS = re.compile(r"\d+")
+_CANONICAL_KEY = re.compile(
+    r"(geometry|mesh)\.(vertex|edge|face|node|element|element_face)"
+    r"[:/]([0-9]+)(?:[:/_]([0-9]+))?"
+)
+_SHORT_FACE_KEY = re.compile(r"element_face(\d+)[_:./-](\d+)")
+_SHORT_KEY = re.compile(r"(vertex|edge|face|node|element)(\d+)")
 
 # Prefix so a legacy canvas pick can tell our tags from unrelated canvas tags.
 TAG_PREFIX = "ent_"
@@ -329,14 +340,21 @@ def owner_to_ref(owner: object, *, strict: bool = False) -> Optional[SelectableR
 
     if isinstance(owner, (EntityRef, MeshEntityRef)):
         return owner
-    if not hasattr(owner, "key") and hasattr(owner, "owner"):
-        owner = getattr(owner, "owner")
-    key = getattr(owner, "key", None)
-    kind_hint = str(getattr(owner, "kind", "") or "")
+    key = getattr(owner, "key", _MISSING)
+    if key is _MISSING:
+        # Unwrap a SelectionHit-like object; otherwise there is no key.
+        if hasattr(owner, "owner"):
+            owner = getattr(owner, "owner")
+            key = getattr(owner, "key", None)
+        else:
+            key = None
+    kind_hint = getattr(owner, "kind", "")
+    if type(kind_hint) is not str:
+        kind_hint = str(kind_hint or "")
     try:
         if key is None:
             raise ValueError("pick owner has no key")
-        return _owner_parts_to_ref(str(key), kind_hint)
+        return _owner_parts_to_ref(key if type(key) is str else str(key), kind_hint)
     except (TypeError, ValueError) as error:
         if strict:
             raise ValueError(f"cannot adapt pick owner: {error}") from None
@@ -346,7 +364,36 @@ def owner_to_ref(owner: object, *, strict: bool = False) -> Optional[SelectableR
 adapt_pick_owner = owner_to_ref
 
 
+# Repeated viewport gestures adapt the same canonical owners again and again.
+# The parse is a pure function of (key, hint), so an lru_cache of its *results*
+# (frozen refs; never owners, and exceptions are never cached) is exact.  Only
+# short exact-``str`` keys with a known spelling prefix are eligible: the real
+# viewport tags (``ent_face1`` / ``ent_element_face1_0``) and dotted
+# ``selection_key`` spellings.  Everything else parses uncached.
+_REF_CACHE_LIMIT = 16384
+_REF_CACHE_MAX_KEY = 48
+_REF_CACHE_MAX_HINT = 24
+_REF_CACHE_PREFIXES = (TAG_PREFIX, "mesh.", "geometry.")
+
+
+@lru_cache(maxsize=_REF_CACHE_LIMIT)
+def _cached_owner_ref(key: str, kind_hint: str) -> SelectableRef:
+    return _parse_owner_parts(key, kind_hint)
+
+
 def _owner_parts_to_ref(key: str, kind_hint: str) -> SelectableRef:
+    if (
+        type(key) is str
+        and type(kind_hint) is str
+        and len(key) <= _REF_CACHE_MAX_KEY
+        and len(kind_hint) <= _REF_CACHE_MAX_HINT
+        and key.startswith(_REF_CACHE_PREFIXES)
+    ):
+        return _cached_owner_ref(key, kind_hint)
+    return _parse_owner_parts(key, kind_hint)
+
+
+def _parse_owner_parts(key: str, kind_hint: str) -> SelectableRef:
     if not key:
         raise ValueError("pick owner key is empty")
     if kind_hint:
@@ -360,16 +407,12 @@ def _owner_parts_to_ref(key: str, kind_hint: str) -> SelectableRef:
                 raise ValueError(f"unknown owner kind {kind_hint!r}")
         if kind not in _KINDS_BY_DOMAIN[domain]:
             raise ValueError(f"kind {kind!r} does not belong to {domain.value}")
-        identifiers = [int(value) for value in re.findall(r"\d+", key)]
+        identifiers = [int(value) for value in _DIGITS.findall(key)]
         return _make_ref(domain, kind, identifiers)
 
-    canonical = re.fullmatch(
-        r"(geometry|mesh)\.(vertex|edge|face|node|element|element_face)"
-        r"[:/]([0-9]+)(?:[:/_]([0-9]+))?",
-        key,
-    )
+    canonical = _CANONICAL_KEY.fullmatch(key)
     if canonical:
-        domain = SelectionDomain(canonical[1])
+        domain = _DOMAIN_BY_NAME[canonical[1]]
         kind = canonical[2]
         identifiers = [int(canonical[3])]
         if canonical[4] is not None:
@@ -378,10 +421,10 @@ def _owner_parts_to_ref(key: str, kind_hint: str) -> SelectableRef:
     tagged = parse_entity_tag(key)
     if tagged is not None:
         return tagged
-    short_face = re.fullmatch(r"element_face(\d+)[_:./-](\d+)", key)
+    short_face = _SHORT_FACE_KEY.fullmatch(key)
     if short_face:
         return MeshEntityRef("element_face", (int(short_face[1]), int(short_face[2])))
-    short = re.fullmatch(r"(vertex|edge|face|node|element)(\d+)", key)
+    short = _SHORT_KEY.fullmatch(key)
     if short:
         kind = short[1]
         return _make_ref(_DOMAIN_BY_KIND[kind], kind, [int(short[2])])
