@@ -103,6 +103,12 @@ class PanelCylinder:
         angle = (offset @ round_ / self.radius)[..., None]
         return centre + (offset @ axis)[..., None] * axis + (offset @ outward)[..., None] * (np.cos(angle) * outward + np.sin(angle) * round_)
 
+    def surface(self, points) -> np.ndarray:
+        """Places beside the surface, as on a chord, moved onto it square to the axis."""
+        centre, axis, outward, _round_ = self._base()
+        flat = self.unrolled(points)
+        return self.rolled(flat + (self.radius - (flat - centre) @ outward)[..., None] * outward)
+
     def unrolled_vector(self, vector, point) -> np.ndarray:
         """A direction at a place in space, turned with the surface there into the plane."""
         _centre, axis, outward, round_ = self._base()

@@ -218,16 +218,14 @@ def _differs(panel, elements, mesh) -> str:
 
 
 def _rolled_out(panel, elements, mesh):
-    """The panel with the corners of its rectangle as outline, and the nodes of these elements, both in the plane of its cylinder."""
+    """The panel with straight lines between its corners as outline, and the nodes of these elements, both in the plane of its cylinder."""
     cylinder = panel.cylinder
     nodes = sorted({node for element in elements for node in (mesh.quads.get(element) or mesh.tris[element])})
     places = cylinder.unrolled(np.array([mesh.nodes[node] for node in nodes], dtype=float))
     middle, axis, outward = (np.array(item) for item in (cylinder.centre, cylinder.axis, cylinder.outward))
-    across = np.cross(axis, outward)
     if np.abs((places - middle) @ outward - cylinder.radius).max() > ON_CYLINDER:
         return panel, None
-    corners = [tuple((middle + cylinder.radius * outward + x * cylinder.length / 2 * axis + y * cylinder.width / 2 * across).tolist())
-               for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    corners = [tuple(cylinder.unrolled(side.start).tolist()) for side in panel.sides]
     flat = replace(panel, cylinder=None, loops=(tuple(PanelLine("", pair) for pair in zip(corners, corners[1:] + corners[:1])),))
     return flat, SimpleNamespace(nodes=dict(zip(nodes, places)), quads=mesh.quads, tris=mesh.tris)
 

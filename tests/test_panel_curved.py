@@ -9,7 +9,7 @@ from anygeometry import EntityRef
 from anygeometry.entities import OrientedEdge
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.surfaces import Cylinder
-from anyfem.model.attributes import LineLoad, LoadCase, Pressure, Support, fixed
+from anyfem.model.attributes import LineLoad, LoadCase, Pressure, Support, WetPressure, WetSurface, fixed
 from anyfem.model.sections import BeamSection
 from anyfem.panel_buckling import (RP_C201, SEMI_ANALYTICAL, MembraneOperator, PanelStiffener, check_panels, combined, own_bending_taken_out,
                                    panel_edges, panel_frames, solution_loads)
@@ -129,9 +129,10 @@ class Leg:
 
     def over_places(self, loads):
         """Everything known of the loads, panel by panel from the lower end and round the axis, whatever the numbers of the panels are."""
+        turned = np.array([np.sign(frame.along @ self.at[:, 2]) for frame in self.frames])[:, None]          # which way along the axis is not given
         order = sorted(range(len(self.frames)), key=lambda number: tuple(round(value, 6) for value in self.level(number)))
-        return np.concatenate([loads.along[order], loads.across[order], np.abs(loads.shear[order]), loads.pressure[order], loads.beyond[order],
-                               *np.abs(loads.slopes[:, :, order]).reshape(8, len(order), -1)])
+        return np.concatenate([loads.along[order], loads.across[order], loads.shear[order], loads.pressure[order], loads.beyond[order],
+                               *(loads.slopes * turned)[:, :, order].reshape(8, len(order), -1)])
 
     def check(self, loads, **options):
         return check_panels(self.project, self.found, self.frames, loads, **options)
@@ -223,13 +224,49 @@ def test_tension_from_the_bending_never_hides_compression():
     from anyfem.panel_buckling import OwnBending, PanelLoads
     mean, change = np.array([[2., -2., 1., -1., 0., 3.]]), np.array([[1., 1., 6., -6., 4., 2.]])
     nothing = np.zeros_like(mean)
-    own = OwnBending(mean, np.stack([change, nothing]), np.array([False]), np.array([0.]), {}, np.array([True]))
+    corners = np.array([[mean - change / 2, mean + change / 2]] * 2)
+    own = OwnBending(mean, np.stack([change, nothing]), np.array([False]), np.array([0.]), {}, np.array([True]), corners)
     slopes = np.zeros((4, 2, *mean.shape))
     after = own_bending_taken_out(PanelLoads(nothing, nothing, nothing, nothing, slopes, ((),), own=own))[0]
     for place in np.linspace(-.5, .5, 11):
         rest = mean + change * place            # of the bending there
         assert (after.along + after.slopes[0, 0] * place >= np.maximum(-rest, 0) - 1e-12).all()
     assert after.along[0, 0] == 0 and after.along[0, 1] == 2 and not after.slopes[0, 0, 0, 0]
+
+
+def test_bending_of_one_stiffener_never_hides_tension_from_that_of_the_other():
+    from anyfem.panel_buckling import OwnBending, PanelLoads
+    corners = np.random.default_rng(3).uniform(-100, 100, (2, 2, 1, 400))           # first and last side, start and end
+    corners[:, :, 0, 0] = [[-100, -100], [100, 100]]
+    mean, nothing = corners.mean(axis=(0, 1)), np.zeros((1, 400))
+    own = OwnBending(mean, np.zeros((2, 1, 400)), np.array([False]), np.array([0.]), {}, np.array([True]), corners)
+    loads = PanelLoads(nothing, nothing, nothing, nothing, np.zeros((4, 2, 1, 400)), ((),), own=own)
+    after, _taken, _change, left = own_bending_taken_out(loads)
+    for side in (0, 1):
+        for end in (0, 1):
+            put_back = after.along + after.slopes[0, 0] * (end - .5) + after.slopes[0, 1] * (side - .5)
+            assert (put_back >= np.maximum(-corners[side, end], 0) - 1e-9).all()
+    assert (after.along[0, 0], *after.slopes[0, :, 0, 0]) == pytest.approx((50, 0, -100)) and left[0, 0] == 100
+    alone = own_bending_taken_out(loads, variation=False)[0]
+    assert alone.along[0, 0] == pytest.approx(50)
+    twice = combined(loads, [[2.] + [0.] * 399])
+    assert own_bending_taken_out(twice)[0].along[0, 0] == pytest.approx(100)
+
+
+def test_the_bending_is_measured_at_each_stiffener():
+    """Pressure on the panels of one half only: the stiffeners beside its edge do not bend alike."""
+    leg = Leg(order="linear", size=math.tau * R / 48 / 2, hinged=True, poisson=0., stiffener=HEAVY, per_turn=48, sector=48)
+    before = leg.solve(LoadCase("half", pressures=leg.outside(P, set(range(24)))))
+    own = without_own_bending(leg.operator, leg.found, leg.frames, leg.shapes, before, leg.mesh).own
+    for number, frame in enumerate(leg.frames):
+        angle = lambda point: round(math.atan2(*(leg.at.T @ point)[1::-1]) % math.tau / (math.tau / 48)) % 48          # noqa: E731
+        for side in (0, 1):
+            at = angle(frame.rolled(frame.origin + side * frame.width * frame.across))
+            other = next(item for item, near in enumerate(leg.frames) if item != number and at in (
+                angle(near.rolled(near.origin)), angle(near.rolled(near.origin + near.width * near.across))))
+            there = 0 if angle(leg.frames[other].rolled(leg.frames[other].origin)) == at else 1
+            assert own.corners[side, :, number, 0] == pytest.approx(own.corners[there, :, other, 0], abs=1e-9)           # of the same stiffener
+    assert np.abs(own.corners[1] - own.corners[0]).max() > .3 * np.abs(own.corners).max()
 
 
 def test_the_elements_must_fill_the_panel():
@@ -241,6 +278,17 @@ def test_the_elements_must_fill_the_panel():
     assert "another place" in _differs(panel, other, leg.mesh)
     assert _differs(panel, (*own[1:], other[0]), leg.mesh)              # the right number, one of them of another panel
     assert _differs(panel, (*own[1:], own[1]), leg.mesh)                # one is there twice
+    # ANYgeometry allows a little skew; the nodes lie on the sides as they are
+    cylinder = panel.cylinder
+    top = max(np.dot(side.start, cylinder.axis) for side in panel.sides)
+    def skewed(point):
+        flat = cylinder.unrolled(np.array(point, dtype=float))
+        share = (flat @ cylinder.axis - top) / cylinder.length + 1
+        return tuple(cylinder.rolled(flat + 3e-7 * share * np.cross(cylinder.axis, cylinder.outward)).tolist())
+    from types import SimpleNamespace
+    moved = SimpleNamespace(nodes={node: skewed(place) for node, place in leg.mesh.nodes.items()}, quads=leg.mesh.quads, tris=leg.mesh.tris)
+    leaning = replace(panel, sides=tuple(replace(side, start=skewed(side.start), end=skewed(side.end)) for side in panel.sides))
+    assert _differs(leaning, own, moved) == "" and _differs(panel, own, moved)
     wrong = replace(leg.found, reasons=("elements that leave a gap", *leg.found.reasons[1:]))
     made = solution_loads(MembraneOperator(leg.shapes[0].built, wrong, leg.frames), wrong, leg.frames, leg.shapes, leg.mesh)
     assert check_panels(leg.project, wrong, leg.frames, made)[0][0].reasons == ("elements that leave a gap",)
@@ -299,6 +347,53 @@ def test_it_is_said_where_the_plate_does_not_go_on():
         assert all(any(f"does not go on in the same direction past {where}" in text for text in result.warnings) for result in results[number])      # above 1 too
     unknown = leg.check(replace(loads, ending=None))[first][0]
     assert any("it is not known whether the plate goes on" in text for text in unknown.warnings)
+
+
+def test_a_plate_that_turns_back_over_the_panel_does_not_go_on():
+    leg, loads = plain()
+    first = curved(leg)[0]
+    from anyfem.panel_buckling import _Beside
+    from copy import copy
+    frame, mesh = leg.frames[first], copy(leg.mesh)
+    flat = {name for name, nodes in mesh.quads.items() if all(abs(mesh.nodes[node][0] - R) < 1e-9 for node in nodes)}
+    assert flat and loads.ending[first] == (2, 0)
+    mesh.nodes = {node: (place[0], abs(place[1]), place[2]) if abs(place[0] - R) < 1e-9 else place for node, place in mesh.nodes.items()}
+    assert _Beside(mesh).ending(leg.found.elements[first], frame) == (2, 1)
+
+
+@pytest.mark.parametrize("turned", [False, True])           # the stiffeners stand where the normals of the plates point
+def test_a_stiffener_on_the_other_side_of_the_plate_does_not_go_on(turned, monkeypatch):
+    girder = "T-bar", dict(web_height=.4, web_thickness=.01, flange_width=.1, flange_thickness=.01)
+    leg = Leg(order="linear", size=.6, stiffener=HEAVY, bays=2, girder=girder, per_turn=40, sector=5)
+    if turned:
+        as_it_is, upper = leg.project.beam_section_frame, {row[1] for row in leg.lines}
+        monkeypatch.setattr(type(leg.project), "beam_section_frame", lambda _self, edge, **options: tuple(
+            item * (-1 if at and edge in upper else 1) for at, item in enumerate(as_it_is(edge, **options))))
+    edges, _reasons = panel_edges(leg.project, leg.found, leg.frames)
+    for number in curved(leg)[2:3] + curved(leg)[7:8]:
+        low = leg.level(number)[0] < BAY
+        assert all(item.continues == ((False, not turned) if low else (not turned, False)) for item in edges[number][1])
+
+
+def test_pressure_is_read_on_the_cylinder_and_not_on_the_chords():
+    leg, _loads = long_cylinder("quadratic", .6)
+    cylinder = leg.found.panels[2].cylinder
+    points = np.random.default_rng(1).uniform(-.1, .1, (20, 3)) + cylinder.centre + 1.97 * np.array(cylinder.outward)
+    moved = cylinder.surface(points)
+    offset = moved - cylinder.centre
+    assert np.linalg.norm(offset - np.outer(offset @ cylinder.axis, cylinder.axis), axis=1) == pytest.approx(R, abs=1e-12)
+    assert np.cross(points - cylinder.centre, offset) @ cylinder.axis == pytest.approx(0, abs=1e-12)
+    assert (moved - points) @ cylinder.axis == pytest.approx(0, abs=1e-12)
+
+
+def test_one_row_reads_a_pressure_on_the_cylinder():
+    """It would be 1 % lower on the chords of the elements."""
+    leg, _loads = long_cylinder("quadratic", .6)
+    project = leg.project
+    project.wet_surfaces[:] = [WetSurface(EntityRef("face", face), name=f"{face}", fluid_side="away_from_point", interior_point=(0., 0., .7)) for face in leg.faces]
+    loads = leg.solve(LoadCase("outside", wet_pressures=[WetPressure(expression=f"{P / R ** 2}*(x*x + y*y)")]))
+    assert loads.one_row and not any(loads.reasons) and not loads.case_reasons
+    assert loads.pressure == pytest.approx(P / 1e6, rel=1e-9) and np.abs(loads.slopes[3]).max() < 1e-9 and loads.beyond.max() < 1e-9
 
 
 def test_a_panel_that_is_wider_than_long_is_not_turned_and_is_refused():

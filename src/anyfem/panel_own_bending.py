@@ -223,16 +223,18 @@ def _with_plate(project, panel, width, item):
 
 
 def _measured(operator, panel, frame, edges, elements, mesh, displacements):
-    """``(mean, change over the length)`` of the plate stress from the bending of the stiffeners between their ends, MPa, compression
-    positive, for each column of ``displacements``; ``None`` without a mesh node at an end.  For a panel on a cylinder.
+    """The plate stress from the bending of the stiffeners between their ends, MPa, compression positive: ``(first and last side, start and
+    end, columns of displacements)``.  ``None`` without a mesh node at an end.  For a panel on a cylinder; a side without a stiffener
+    has what the other side has.
 
     With ``t`` the turning of a cross-section, the plate at the distance ``a`` from
     the neutral axis is shortened by ``a t'``.  The mean of
     ``t'`` over the span is the difference of ``t`` at its ends over ``L``, whatever the load and the ring force are.  The linear part of
     ``t'`` follows from both ends and the movement ``w`` between them, because ``t = -w'``:
-    ``12 / L^2 ((t_0 + t_1) L / 2 + w_1 - w_0)`` over the length.
+    ``12 / L^2 ((t_0 + t_1) L / 2 + w_1 - w_0)`` over the length.  Shear of the web makes ``t`` and ``-w'`` differ a little.  Then this
+    change is too large, never too small, and so is the tension at one of the ends.
     """
-    project, means, changes = operator.project, [], []
+    project, made = operator.project, {}
     elastic = project.materials[panel.material].elastic_modulus / 1e6
     for side, item in enumerate(edges[1]):
         if not isinstance(item, PanelStiffener):
@@ -248,9 +250,10 @@ def _measured(operator, panel, frame, edges, elements, mesh, displacements):
             turned.append(np.cross(frame.along, own[3:].T) @ normal)
             moved.append(normal @ own[:3])
         length, axis = frame.length, (1 if item.front else -1) * _with_plate(project, panel, frame.width, item)[1]
-        means.append(elastic * axis * (turned[1] - turned[0]) / length)
-        changes.append(elastic * axis * 12 / length ** 2 * ((turned[0] + turned[1]) * length / 2 + moved[1] - moved[0]))
-    return np.mean(means, axis=0), np.mean(changes, axis=0)
+        mean = elastic * axis * (turned[1] - turned[0]) / length
+        change = elastic * axis * 12 / length ** 2 * ((turned[0] + turned[1]) * length / 2 + moved[1] - moved[0])
+        made[side] = mean - change / 2, mean + change / 2
+    return np.array([made.get(side, made.get(1 - side)) for side in (0, 1)])
 
 
 def _neighbours(found, mesh, wanted) -> dict:
@@ -283,7 +286,9 @@ def _on_cylinders(operator, found, frames, solutions, edges, own, loads, mesh):
         if found_ is None:
             lost.update(((number, case), (*loads.case_reasons.get((number, case), ()), "a stiffener without a mesh node at its end")) for case in cases)
         else:
-            own.mean[number, cases], own.slopes[0, number, cases] = found_
+            own.corners[:, :, number, cases] = found_
+            own.mean[number, cases] = found_.mean(axis=(0, 1))
+            own.slopes[0, number, cases], own.slopes[1, number, cases] = (found_[:, 1] - found_[:, 0]).mean(axis=0), (found_[1] - found_[0]).mean(axis=0)
     return replace(loads, case_reasons={**loads.case_reasons, **lost}) if lost else loads
 
 
@@ -306,7 +311,7 @@ def without_own_bending(operator, found, frames, solutions, loads: PanelLoads, m
     ways = [None if edge is None or on else stiffened_direction(edge) for edge, on in zip(edges[0], curved)]
     own = OwnBending(np.zeros(loads.along.shape), np.zeros((2, *loads.along.shape)), np.array([way == 1 for way in ways], dtype=bool), np.array([
         0. if ways[number] is None else _most(operator.project, found.panels[number], frames[number], edges[0][number], ways[number])
-        for number in panels]), reasons, curved)
+        for number in panels]), reasons, curved, np.zeros((2, 2, *loads.along.shape)) if curved.any() else None)
     loads = _on_cylinders(operator, found, frames, solutions, edges[0], own, loads, mesh)
     if solved:
         wanted = [made[column] for column in solved]

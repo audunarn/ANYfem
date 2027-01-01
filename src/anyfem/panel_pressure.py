@@ -299,17 +299,21 @@ def _places(corners) -> np.ndarray:
     return np.vstack([np.mean(corners, axis=0), weights @ corners])
 
 
-def pressure_over(mesh, case, corners: dict, middle: bool = False) -> dict:
+def pressure_over(mesh, case, corners: dict, middle: bool = False, on: dict | None = None) -> dict:
     """``element -> (points, pressures, rest)`` along the element's normal in Pa, or a reason; the element's middle is the first point.
 
     The rest is the part of the pressure that is known for each element only, one number, and None without such a part.
     ``corners`` has the corners of each element that is asked for, ``case`` is the solver's load case; ``middle``: nowhere else.
+    ``on``: for elements of a curved plate, what moves places between their corners onto the plate.
     """
     from anyloads import LoadError
     from .model.wetfield import fluid_sign
     from .solve.build import _element_centroid_normal
     names = sorted(corners)
     points = {name: np.mean(corners[name], axis=0)[None] if middle else _places(corners[name]) for name in names}
+    # The solver reads a pressure at the mean of the corners: that place stays the first, to compare with, and is left out at the end.
+    on = {name: move for name, move in (on or {}).items() if name in points}
+    points |= {name: np.vstack([points[name][:1], move(points[name])]) for name, move in on.items()}
     values = {name: np.zeros(len(points[name])) for name in names}
     size, reasons, each = dict.fromkeys(names, 0.), {}, set()            # of the parts, which can be opposite
     noted = sources(case)
@@ -384,6 +388,9 @@ def pressure_over(mesh, case, corners: dict, middle: bool = False) -> dict:
             made[name] = CHANGED
         else:
             made[name] = points[name], values[name], None
+    for name in on:
+        if not isinstance(made[name], str):
+            made[name] = made[name][0][1:], made[name][1][1:], made[name][2]
     return made
 
 
