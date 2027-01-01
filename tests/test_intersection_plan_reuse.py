@@ -961,4 +961,5 @@ def test_a_beam_that_ends_just_past_its_touch_on_a_column_is_joined_saved_and_re
         shelf.offer(first.intersection_plan)
     same_mesh(first, mesh(project, shelf.request(project)))
     assert len(planned) == (1 if past else 0)
-    assert len(intersect_snapshot_project(project=project, plan_request=PlanShelf().request(project)).lines.plate_lines) > 0
+    drawn = intersect_snapshot_project(project=project, plan_request=PlanShelf().request(project)).lines
+    assert drawn.complete and min(np.linalg.norm(np.asarray(drawn.points) - (21., 0., 2.), axis=1)) < 2e-5
