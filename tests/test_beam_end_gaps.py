@@ -1109,7 +1109,8 @@ def beam_mesh(nodes, beams, shells, faces, vertices, couplings=()):
         beams={100 + k: item for k, (_edge, item) in enumerate(elements)}, elements_of_face=faces, node_of_vertex=vertices,
         elements_of_edge={edge: [100 + k for k, (other, _item) in enumerate(elements) if other == edge] for edge in beams},
         nodes_of_edge={edge: sorted({node for item in items for node in item}) for edge, items in beams.items()},
-        couplings={k: SimpleNamespace(beam_node=node, plate_nodes=tuple(plate)) for k, (node, plate) in enumerate(couplings)})
+        couplings={k: SimpleNamespace(beam_node=node, plate_nodes=tuple(plate), weights=tuple(weights) or (1 / len(plate),) * len(plate))
+                   for k, (node, plate, *weights) in enumerate(couplings)})
 
 
 def test_what_counts_as_joined_in_a_mesh():
@@ -1130,6 +1131,8 @@ def test_what_counts_as_joined_in_a_mesh():
     assert ends(beams={edge: [(1, 4), (4, 5)], leg: [(1, 6)]}) == []
     assert ends(couplings=[(2, (1, 3))]) == []
     assert ends(couplings=[(2, (4,))]) == [(edge,)]
+    assert ends(couplings=[(2, (4, 1, 3), 0., 1., 0.)]) == []   # a node without weight is not coupled
+    assert ends(couplings=[(2, (4, 1), .5, .5)]) == [(edge,)]
     assert ends(shells={1: (1, 3, 4)}) == []                    # the beam is joined 50 mm from its end
     assert ends(shells={1: (1, 3), 2: (4, 3)}) == [(edge,)]     # to another plate there
     assert ends(couplings=[(4, (1,))]) == []
@@ -1141,7 +1144,7 @@ def test_an_end_that_the_mesh_couples_across_its_gap_is_not_listed():
     mesh = meshed(made).mesh
     assert [item.gap for item in project_beam_end_gaps(made, mesh=mesh)] == [pytest.approx(4e-4)]
     node, near = mesh.node_of_vertex[made.geometry.edges[edge].start], next(iter(mesh.shells.values()))
-    mesh.couplings[max(mesh.couplings, default=10 ** 6) + 1] = SimpleNamespace(beam_node=node, plate_nodes=tuple(near))
+    mesh.couplings[max(mesh.couplings, default=10 ** 6) + 1] = SimpleNamespace(beam_node=node, plate_nodes=tuple(near), weights=(1 / len(near),) * len(near))
     assert project_beam_end_gaps(made, mesh=mesh) == ()
 
 
@@ -1188,6 +1191,34 @@ def test_an_eccentric_beam_counts_by_its_own_nodes(coupled, listed, gap):
     assert len(found) == listed and all(item.point == foot and item.joined is (None if gap else False) for item in found)
 
 
+@pytest.mark.parametrize("gap", [0., 4e-4])
+@pytest.mark.parametrize("offset, listed", [(False, 0), (True, 1)])
+def test_a_connection_at_the_point_of_an_eccentric_beam_does_not_hold_it(offset, listed, gap):
+    """The connection takes the node of the point; the elements of a beam with an eccentricity have others."""
+    made, _edge, face = plate_from_a_file((1., 0., 0.), off=8e-9)
+    g = made.geometry
+    foot, top = g.add_point(1., .5, 4e-9 + gap), g.add_point(1., .5, 3.)
+    line = g.add_line(foot, top)
+    made.assign_beam(line, "beam")
+    commands.CommandStack(made).run(commands.AddConnection(refs=(EntityRef("vertex", foot),), name="held"))
+    mesh = beam_mesh({1: (1, .5, gap), 2: (1, .5, 3), 21: (1.025, .5, gap), 22: (1.025, .5, 3), 31: (1, 0, 0), 32: (1, 1, 0), 33: (0, 1, 0)},
+                     {line: [(21, 22) if offset else (1, 2)]}, {1: (31, 32, 33)}, {face: [1]}, {foot: 1, top: 2})
+    assert len([item for item in project_beam_end_gaps(made, mesh=mesh) if item.edges == (line,)]) == listed
+
+
+def test_a_joint_to_one_plate_does_not_hide_the_gap_to_the_next():
+    """A wall beside the deck; the beam is joined to the deck 50 mm from its end."""
+    made, edge = project(4e-4)
+    g = made.geometry
+    wall = g.add_plate(g.add_points([(1 - 8e-4, 0, 0), (1 - 8e-4, 2, 0), (1 - 8e-4, 2, 1), (1 - 8e-4, 0, 1)]))
+    foot, top = g.edges[edge].start, g.edges[edge].end
+    deck_face = next(face for face in g.faces if face != wall)
+    mesh = beam_mesh({1: (1, 1, 4e-4), 2: (1, 1, .05), 3: (1, 1, 2), 11: (0, 0, 0), 12: (2, 0, 0), 13: (0, 2, 0)}, {edge: [(1, 2), (2, 3)]},
+                     {1: (11, 12, 13)}, {deck_face: [1]}, {foot: 1, top: 3}, [(2, (11, 12, 13))])
+    assert [item.face for item in project_beam_end_gaps(made)] == [deck_face]
+    assert [(item.face, item.gap) for item in project_beam_end_gaps(made, mesh=mesh)] == [(wall, pytest.approx(8e-4))]
+
+
 def test_couplings_are_read_once_for_all_plates():
     """Many plates with many stiffeners: the couplings are not gone through again for each plate."""
     model, edges, faces = deck(*(((20. * k, 0., 0.), (20. * k, -1., 0.)) for k in range(1, 7)),
@@ -1203,7 +1234,7 @@ def test_couplings_are_read_once_for_all_plates():
     mesh = beam_mesh({vertex: model.vertex_position(vertex) for vertex in points},
                      {edge: [(model.edges[edge].start, model.edges[edge].end)] for edge in edges}, {face: (-face,) for face in faces},
                      {face: [face] for face in faces}, {vertex: vertex for vertex in points})
-    mesh.couplings = Couplings({1: SimpleNamespace(beam_node=-99, plate_nodes=(-faces[1],))})
+    mesh.couplings = Couplings({1: SimpleNamespace(beam_node=-99, plate_nodes=(-faces[1],), weights=(1.,))})
     assert len(unjoined_beam_ends(model, edges, mesh)) == 6 and len(read) == 1
 
 
@@ -1219,5 +1250,8 @@ def test_a_split_near_the_end_changes_nothing():
     mesh = beam_mesh({1: (1, 0, -1), 2: (1.025, 0, -1), 3: (1.06, 0, -1), 4: (3, 0, -1)}, {lines[0]: [(1, 2)], lines[1]: [(2, 3), (3, 4)]},
                      {1: (3,)}, {low: [1]}, {first: 1, second: 2, third: 4})
     assert unjoined_beam_ends(g, lines, mesh) == ()
+    apart = beam_mesh({1: (1, 0, -1), 2: (1.025, 0, -1), 5: (1.025, 0, -.975), 3: (1.06, 0, -.975), 4: (3, 0, -.975)},
+                      {lines[0]: [(1, 2)], lines[1]: [(5, 3), (3, 4)]}, {1: (3,)}, {low: [1]}, {first: 1, second: 2, third: 4})
+    assert [item.edges for item in unjoined_beam_ends(g, lines, apart)] == [(lines[0],)]     # no common node at the split
     mesh.shells = {1: (4,)}                                     # joined only far from that end
     assert [(item.edges, item.point) for item in unjoined_beam_ends(g, lines, mesh)] == [((lines[0],), first)]
