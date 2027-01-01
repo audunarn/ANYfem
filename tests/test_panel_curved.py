@@ -577,3 +577,20 @@ def test_the_stress_breaks_are_those_between_panels_of_one_cylinder():
     broken = stress_breaks(leg.found, leg.frames, replace(loads, across=across))[:, 0]
     near = [other for other in range(TURN) if abs((leg.level(other)[1] - leg.level(number)[1] + math.pi) % math.tau - math.pi) < 1.5 * math.tau / TURN]
     assert len(near) == 3 and set(np.flatnonzero(broken > .1)) == set(near)
+
+
+def test_a_plate_that_was_deleted_leaves_the_panels_of_the_cylinder(monkeypatch):
+    """The mesh job numbers its copy without gaps."""
+    from anyfem.commands import DeleteEntity
+    plain_model = model
+
+    def with_another():
+        project = plain_model()
+        plate(project, ((20, 0, 0), (24, 0, 0), (24, 2, 0), (20, 2, 0)))
+        return project
+    monkeypatch.setitem(globals(), "model", with_another)
+    leg = Leg(order="linear", size=.6, per_turn=40, sector=5)
+    DeleteEntity(EntityRef("face", 1)).do(leg.project)
+    found = leg.project.generate_mesh(.6, order="linear")._anyfem_panels
+    assert leg.faces[0] == 2 and not found.problem and not any(found.reasons)
+    assert [panel.cells[0][0] for panel in found.panels] == leg.faces and all(panel.cylinder is not None for panel in found.panels)

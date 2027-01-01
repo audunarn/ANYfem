@@ -901,3 +901,51 @@ def test_the_only_opening_is_deleted_and_one_over_the_edge_is_drawn(undo):
     mesh = project.generate_mesh(.5)
     assert sum(part.area for part in elements(mesh)) == pytest.approx(PLATE.difference(shape).area)
     assert set(project.face_sections.values()) == {"Plate"}
+
+
+@pytest.mark.parametrize("name", ["rectangle-edge", "rectangle-across"])
+def test_the_panels_of_other_plates_are_checked_and_named_after_a_cut(name):
+    """A cut leaves gaps in the numbers of the edges, and right across of the plates; the mesh is made on a copy without gaps."""
+    pytest.importorskip("anybuckling.panels")
+    from anyfem.application.panel_check import calculate, load_choices, payload_of
+    from anyfem.panel_buckling import RP_C201
+    from anyfem.plan_handover import PlanShelf
+    from anyfem.presentation.intersections import geometry_intersections, intersect_snapshot_project
+    project, face, stack = plate_project()
+    g = project.geometry
+    deck = ((20, 0, 0), (24, 0, 0), (24, 2, 0), (20, 2, 0))
+    top, low = g.add_points(deck), g.add_points([(x, y, -1) for x, y, _z in deck])
+    other = g.add_plate(top)                    # held by a plate along each side
+    walls = [g.add_plate((top[k], top[(k + 1) % 4], low[(k + 1) % 4], low[k])) for k in range(4)]
+    for number in (other, *walls):
+        project.assign_plate(number, "Plate")
+    for number in (face, other):
+        project.load_case().add_pressure(EntityRef("face", number), 1000.)
+    for number in (face, *walls):
+        for use in g.faces[number].loop:
+            project.add_support(support(EntityRef("edge", use.edge), ux=0., uy=0., uz=0.))
+
+    def use_of_the_other():
+        def told(view):
+            return [(sorted({number for number, _cell in panel.cells}), panel.status, panel.refused, panel.thickness) for panel in view.panels]
+        own = told(geometry_intersections(project).panels)
+        assert told(intersect_snapshot_project(project=project, plan_request=PlanShelf().request(project)).lines.panels) == own
+        assert sorted(number for cells, *_rest in own for number in cells) == sorted(g.faces)
+        assert [status for cells, status, *_rest in own if cells == [other]] == ["ready"]
+        mesh = project.generate_mesh(.5, order="linear")
+        found = mesh._anyfem_panels
+        assert not found.problem and not any(found.reasons)
+        for panel, elements in zip(found.panels, found.elements):
+            number, = {number for number, _cell in panel.cells}
+            assert sorted(elements) == sorted(mesh.elements_of_face[number])
+        solution = solve_linear_static(project, mesh=mesh)
+        run = calculate(payload=payload_of(solution), loads=load_choices(solution)[:1], method=RP_C201)
+        result, = [result for panel, result in zip(run.panels, run.results) if panel["plate"] == other]
+        return result[0].use
+
+    before = use_of_the_other()
+    assert before > 0
+    cut(stack, face, CASES[name][0][0])
+    assert sorted(g.edges) != list(range(1, len(g.edges) + 1))
+    assert (sorted(g.faces) != list(range(1, len(g.faces) + 1))) == (name == "rectangle-across")
+    assert use_of_the_other() == pytest.approx(before, rel=1e-9)

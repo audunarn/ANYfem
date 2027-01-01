@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ..plate_panels import Panel, PanelSet, _dot, _unit, find_panels
+from ..plate_panels import Panel, PanelSet, _dot, _unit, find_panels, in_project_numbers
 
 __all__ = ["PanelView", "describe_panel", "describe_plate", "panel_at", "panel_scene", "prepare_panel_view"]
 
@@ -48,11 +48,15 @@ class PanelView:
 
 
 # ---------------------------------------------------------------------- in the worker
-def prepare_panel_view(project, geometry, plan) -> PanelView:
-    """Never raises: the lines of the Intersections view, which come along, do not depend on it."""
+def prepare_panel_view(project, geometry, plan, closure=None) -> PanelView:
+    """Never raises: the lines of the Intersections view, which come along, do not depend on it.
+
+    With a ``closure`` the ``geometry`` is its working model, which has numbers of its own."""
     try:
         from anygeometry.plate_fields import plate_fields
         fields = plate_fields(geometry, plan)
+        if closure is not None:
+            fields, geometry = in_project_numbers(fields, closure), project.geometry
         return _pack(find_panels(project, geometry, plan, fields), {plate.face: plate for plate in fields.plates})
     except Exception as error:                  # noqa: BLE001 - shown to the user, with no panels
         return PanelView(error=f"{type(error).__name__}: {error}")

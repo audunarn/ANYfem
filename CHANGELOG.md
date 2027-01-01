@@ -9,6 +9,9 @@
   Refused by name: an opening that cuts nothing, covers the whole plate or touches an edge only in a point. A plate with a wet surface, mass or
   imperfection cannot be cut right across. A finer mesh zone round a whole plate that has got a notch is refused with the reason;
   a size for the plate itself works. `NeutralTrimHole` refuses a hole that reaches over a slanted edge. Openings inside the plate are as before. Needs an ANYgeometry that has it; the pinned one still refuses.
+- **Panels after a deletion:** when a plate, a line or a member had been deleted, the panel check refused the whole model ("the mesh job
+  numbered the plates anew"), and the Panels view could show plates with the numbers and thicknesses of others. Both now use the
+  numbers of the project. Models without gaps in their numbers give the same as before.
 - **Panel buckling of curved plates:** a panel on a cylinder with two sides along the axis and two arcs across it is now checked, with either
   method, as a flat panel of the same length and arc width. All 240 panels of the leg example get a result. The stresses follow the
   surface, and the pressure is that towards the axis minus what the ring force carries. The usage factor of DNV-RP-C202 is shown for
