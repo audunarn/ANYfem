@@ -5,7 +5,7 @@
 - New warning after meshing: beam ends that stop less than 1 mm from a plate without being on it. They look connected on the screen, but are not
   connected there in the calculation. The message names the beam, its line, the end point, the plate and the gap, for the first ten such points, and
   counts the other ends. It is shown in the status line and the Mesh panel, saved with the mesh record, also by `project.mesh_session()`, and given by automation as `beam_end_warning`;
-  `beam_end_gaps` beside it, and Copy mesh diagnosis, have every end; the tooltip in the Mesh panel (Qt) has the first 20. A mesh without such ends has
+  `beam_end_gaps` beside it, and Copy mesh diagnosis, have every end; the tooltip in the Mesh panel (Qt) has those at the first 20 points. A mesh without such ends has
   neither entry, unless the check itself fails: then the mesh is kept and both say why. The check moves and connects nothing and changes no mesh or result. Not listed: an end that is on another plate, a point inside a beam, or where a line goes on straight (to 1.5 mm) in the next one that got its section by itself,
   also at a bend, a beam that is on the plate within 0.1 m of its end (the check does not say whether the mesh connects it there), and an end that a connection made by hand names. For
   each beam end only the nearest such plate is named. An end beside a curved plate that ANYgeometry cannot measure is named as such.

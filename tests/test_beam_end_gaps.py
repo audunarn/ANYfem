@@ -593,6 +593,26 @@ def test_a_divided_girder_with_branches_is_not_walked_along_at_each(monkeypatch)
     assert {edge for item in beam_end_gaps(model, lines + branches) for edge in item.edges} == {*branches, lines[0], lines[-1]} and not asked
 
 
+def test_a_line_goes_on_in_one_other_only():
+    """A stiffener that rises slowly from a point where a girder was split does not go on in the girder."""
+    made, _edge = project(1.0)
+    g = made.geometry
+    a, b = g.add_points([(.05, 1, 4e-4), (1.95, 1, 4e-4)])
+    girder = g.add_line(a, b)
+    made.assign_beam(girder, "beam")
+    split = commands.CommandStack(made).run(commands.SplitEdge(girder, .05 / 1.9))
+    rising = g.add_line(split, g.add_point(.6, 1, .0124))
+    made.assign_beam(rising, "beam")
+    made.generate_mesh(.5)
+    assert {(item.edges, item.point) for item in project_beam_end_gaps(made) if item.point == split} == {((rising,), split)}
+    # The same where the girder is two lines that got their sections one by one.
+    model = GeometryModel()
+    model.add_plate(model.add_points([(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0)]))
+    a, joint, b = model.add_points([(.05, 1, 4e-4), (.1, 1, 4e-4), (1.95, 1, 4e-4)])
+    lines = [model.add_line(joint, model.add_point(.6, 1, .0124)), model.add_line(a, joint), model.add_line(joint, b)]
+    assert [item.edges for item in beam_end_gaps(model, lines) if item.point == joint] == [(lines[0],)]
+
+
 def test_a_short_piece_at_a_long_girder_and_a_branch():
     """The joint can be 1.5 mm off the line between the far ends; a branch at a smaller angle does not take the place of the piece."""
     model = GeometryModel()
