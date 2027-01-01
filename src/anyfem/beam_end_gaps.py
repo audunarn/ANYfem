@@ -312,31 +312,19 @@ class _Plate:
         surface = geometry.faces[self._face].surface
         if not isinstance(surface, Cone):
             return False
-        # Seen along the axis the plates of a cone lie side by side, and nothing is farther away than it is; the same for heights.
+        # The nearest place on the whole cone is on the plate, or the nearest one of the plate is on its outline.
         across = np.stack([surface.radial_direction, np.cross(surface.axis, surface.radial_direction)], axis=1)
-        outline, room = [], 0.0
-        for use in geometry.faces[self._face].loop:
-            places = np.asarray(geometry.sample_edge(use.edge, np.linspace(0.0, 1.0, 129)), dtype=float)
+        there = (position - surface.origin) @ across
+        radius, height = float(np.linalg.norm(there)), float((position - surface.origin) @ surface.axis)
+        slope = (surface.radius_end - surface.radius_start) / surface.height
+        foot = max(0.0, surface.radius_start + slope * (height + slope * (radius - surface.radius_start)) / (1.0 + slope * slope))
+        loop, outline = geometry.faces[self._face].loop, []
+        for use in loop:                                        # so many that a chord is off an arc of 20 m by 2e-6 m
+            places = np.asarray(geometry.sample_edge(use.edge, np.linspace(0.0, 1.0, 2049)), dtype=float)
             outline.append((places if use.forward else places[::-1])[:-1])
-            steps = np.diff(places, axis=0)
-            size = np.linalg.norm(steps, axis=1)
-            ways = steps / np.maximum(size, 1.0e-300)[:, None]
-            # A chord is off its curve by an eighth of its length times the turn to the next one; here twice that.
-            room = max(room, float(size.max() * np.linalg.norm(np.diff(ways, axis=0), axis=1).max()) / 4)
-        outline = np.concatenate(outline)
-        heights = (outline - surface.origin) @ surface.axis
-        low, high = float(heights.min()), float(heights.max())
-        flat = (outline - surface.origin) @ across
-        if _around(flat):                                       # the plate goes to the tip
-            tip = surface.height * surface.radius_start / (surface.radius_start - surface.radius_end)
-            low, high = min(low, tip), max(high, tip)
-        height = float((position - surface.origin) @ surface.axis)
-        if max(low - height, height - high) >= limit + room:
-            return True
-        start = flat - (position - surface.origin) @ across
-        way = np.roll(start, -1, axis=0) - start
-        share = np.clip(-(start * way).sum(axis=1) / np.maximum((way * way).sum(axis=1), 1.0e-300), 0.0, 1.0)
-        return float(np.linalg.norm(start + share[:, None] * way, axis=1).min()) >= limit + room and not _around(start)
+        if _around((np.concatenate(outline) - surface.origin) @ across - there * (foot / radius if radius else 0.0)):
+            return False
+        return min(geometry.closest_edge_point(use.edge, position)[2] for use in loop) >= limit
 
     def distance(self, positions: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """The distances of points and the ways to the nearest points; not a number where ANYgeometry cannot tell."""

@@ -679,18 +679,35 @@ def test_every_plate_that_cannot_be_measured_is_named():
     assert beam_end_warning(beam_end_gaps(model, [line])).startswith("1 beam end(s) are near a plate whose distance")
 
 
-@pytest.mark.parametrize("end, near", [((1.0065, 0, -.013), False), ((1.0004, 0, 2e-4), True), ((1.0018, 0, 0), False), ((0, 0, 2.0004), True), ((0, 0, 2.002), False)])
-@pytest.mark.parametrize("height", [2.0, 40.0])
-def test_an_end_beyond_the_rim_or_the_tip_of_a_cone(end, near, height):
-    """The plate ends at a rim of 1 m, the surface goes on below it."""
+@pytest.mark.parametrize("size, height", [(1, 2), (1, 40), (20, 2), (20, 40)])
+def test_an_end_beyond_the_rim_or_the_tip_of_a_cone(size, height):
+    """The plate ends at the rim, the surface goes on below it: each end against the distance from the line of the cone."""
     from anygeometry.surfaces import Cone
+    rng = np.random.default_rng(3)
     model = GeometryModel()
-    ring = model.add_points([(math.cos(k * math.pi / 2), math.sin(k * math.pi / 2), 0) for k in range(4)])
-    model.add_face([model.add_arc(ring[k], model.add_point(math.cos((k + .5) * math.pi / 2), math.sin((k + .5) * math.pi / 2), 0), ring[(k + 1) % 4])
-                    for k in range(4)], surface=Cone((0, 0, -.3 * height / 2), (0, 0, 1), (1, 0, 0), 1.15, 0.0, 1.15 * height))
-    end = (*end[:2], end[2] + (height - 2 if end[2] > 1 else 0))
-    line = model.add_line(model.add_point(*end), model.add_point(end[0], .8, end[2]))
-    assert bool(beam_end_gaps(model, [line])) == near
+    at = lambda k: (size * math.cos(k * math.pi / 2), size * math.sin(k * math.pi / 2), 0)
+    ring = model.add_points([at(k) for k in range(4)])
+    model.add_face([model.add_arc(ring[k], model.add_point(*at(k + .5)), ring[(k + 1) % 4]) for k in range(4)],
+                   surface=Cone((0, 0, -.15 * height), (0, 0, 1), (1, 0, 0), 1.15 * size, 0.0, 1.15 * height))
+    slant = np.array([-size, height]) / math.hypot(size, height)
+    seen = set()
+    for k, off in enumerate(rng.uniform(-3e-3, 3e-3, (60, 2))):
+        corner = np.array([(size, 0.0), (size / 2, height / 2), (0.0, height)][k % 3])
+        place = np.abs(corner + off) if k % 3 == 2 else corner + off
+        along = float(np.clip((place - (size, 0.0)) @ slant, 0.0, math.hypot(size, height)))
+        gap = float(np.linalg.norm(place - (size, 0.0) - along * slant))
+        if abs(gap - 1e-3) < 1e-6 or gap < 1e-6:
+            continue
+        turn = rng.uniform(0, 2 * math.pi)
+        end = (place[0] * math.cos(turn), place[0] * math.sin(turn), place[1])
+        line = model.add_line(model.add_point(*end), model.add_point(end[0], end[1], height + 5))
+        found = beam_end_gaps(model, [line])
+        listed = bool([item for item in found if item.point == model.edges[line].start])
+        inside = place[1] > 0 and place[0] / size + place[1] / height < 1
+        met = not listed and gap < 1e-3 and inside              # from there the beam goes up through the cone, and is joined to it
+        assert met or listed == (gap < 1e-3), (k, gap)
+        seen.add(listed)
+    assert seen == {True, False}
 
 
 @pytest.mark.parametrize("turn", [.3, .785, 1.2, 2.0, 2.4, 3.9, 5.5])
