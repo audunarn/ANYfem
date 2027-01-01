@@ -280,6 +280,7 @@ class GeometryActions:
         self.app.selection.set_mode("vertex")
         draft = PlateDraft(self, refs)
         self.app.viewport.plate_draft = draft
+        self.app._update_wordmark()
         draft.update_preview()
         self.dialogs.append(draft)
         draft.finished.connect(lambda _result: self.dialogs.remove(draft) if draft in self.dialogs else None)

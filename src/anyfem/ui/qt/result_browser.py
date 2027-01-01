@@ -1,4 +1,6 @@
 """Searchable left-hand result worktree over the existing result contracts."""
+from dataclasses import dataclass
+
 from PySide6.QtCore import Qt, QSignalBlocker
 from PySide6.QtGui import QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import QComboBox, QLabel, QLineEdit, QSpinBox, QTreeView, QVBoxLayout, QWidget
@@ -6,6 +8,23 @@ from PySide6.QtWidgets import QComboBox, QLabel, QLineEdit, QSpinBox, QTreeView,
 from ...presentation.result_browser import result_entries
 from ...presentation.result_display import unit_transform
 from .navigation import navigation_icon
+
+
+@dataclass(slots=True)
+class _SearchRow:
+    item: QStandardItem
+    label: str
+    children: tuple
+    hidden: bool = False
+
+
+def _search_rows(parent):
+    rows = []
+    for row in range(parent.rowCount()):
+        item = parent.child(row)
+        children = _search_rows(item) if item.hasChildren() else ()
+        rows.append(_SearchRow(item, item.text().casefold(), children))
+    return tuple(rows)
 
 
 class ResultComponentSelector(QComboBox):
@@ -26,6 +45,8 @@ class ResultFrameSelector(QSpinBox):
 class QtResultBrowser(QWidget):
     def __init__(self,app):
         super().__init__();self.app=app;self._signature=None;self._items={};self._updating=False
+        self._search_rows = None
+        self._result_title = None
         layout=QVBoxLayout(self);layout.setContentsMargins(6,6,6,6)
         self.status=QLabel("Run or open an analysis to browse results.");self.status.setWordWrap(True)
         self.status.setToolTip("Only available result fields and components are listed. Saved fields retain their submitted model and units.")
@@ -50,13 +71,14 @@ class QtResultBrowser(QWidget):
         stale=job is not None and self.app._job_is_stale(job)
         name=job.name if job else "Active result"
         state=" · stale — submitted model" if stale else ""
-        self.status.setText(f"{name}{state}\nFrame {panel.frame.value()+1} of {panel.frame.maximum()+1}" if entries else
-                            "Run or open an analysis to browse results.")
+        self._result_title = f"{name}{state}" if entries else None
+        self.sync_frame()
         signature=(owner,entries,panel.display_units())
         if signature!=self._signature:
             self._updating=True
             expanded=self._expanded_paths() if self._signature and owner==self._signature[0] else None
             try:
+                self._search_rows = None
                 self.model.removeRows(0,self.model.rowCount());self._items={};parents={():self.model.invisibleRootItem()};quantity_parents={}
                 for entry in entries:
                     quantity=(entry.kind in {"field","field_table","live"})
@@ -89,6 +111,11 @@ class QtResultBrowser(QWidget):
             finally:self._updating=False
         self.sync_selection()
 
+    def sync_frame(self):
+        frame = self.app.panels["Results"].frame
+        self.status.setText(f"{self._result_title}\nFrame {frame.value()+1} of {frame.maximum()+1}"
+                            if self._result_title else "Run or open an analysis to browse results.")
+
     def _expanded_paths(self):
         paths=set()
         def visit(parent):
@@ -100,16 +127,25 @@ class QtResultBrowser(QWidget):
 
     def _filter(self,text):
         needle=text.strip().casefold()
-        def visit(parent,ancestor_match=False):
+        # Labels and hierarchy are fixed until the catalog is replaced. Cross
+        # the Qt boundary only for changed visibility or matching branches.
+        if self._search_rows is None:
+            if not needle:return
+            self._search_rows = _search_rows(self.model.invisibleRootItem())
+        def visit(rows,ancestor_match=False):
             any_visible=False
-            for row in range(parent.rowCount()):
-                item=parent.child(row);matches=ancestor_match or needle in item.text().casefold()
-                child_visible=visit(item,matches) if item.hasChildren() else False
+            for row in rows:
+                matches=ancestor_match or needle in row.label
+                child_visible=visit(row.children,matches) if row.children else False
                 visible=not needle or matches or child_visible
-                self.tree.setRowHidden(row,parent.index(),not visible);any_visible|=visible
-                if needle and child_visible:self.tree.setExpanded(item.index(),True)
+                if row.hidden != (not visible):
+                    index = row.item.index()
+                    self.tree.setRowHidden(index.row(), index.parent(), not visible)
+                    row.hidden = not visible
+                any_visible|=visible
+                if needle and child_visible:self.tree.setExpanded(row.item.index(),True)
             return any_visible
-        visit(self.model.invisibleRootItem())
+        visit(self._search_rows)
 
     def _selected(self,current,previous):
         if self._updating:return

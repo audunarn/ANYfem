@@ -287,6 +287,7 @@ class QtViewport(SceneViewport):
             interaction_scene = camera_scene(scene if interaction_scene is None else interaction_scene)
         mesh=self._window.mesh;job=self._window.active_job_id
         if mesh is not self._visibility_mesh or job != self._visibility_job:
+            self._shell_owners = None
             self.visibility.hidden=self.effective_hidden()
             self._visibility_mesh=mesh;self._visibility_job=job
         # Visibility and style can redraw a previous contour while a new job
@@ -303,6 +304,9 @@ class QtViewport(SceneViewport):
             visible._prepared_result_batches = remaining
         if not self.visibility.hidden and prepared is not None:
             visible._prepared_result_batches = prepared
+            # The worker's layout token belongs to these exact batches. A
+            # filtered scene has different ownership and must build its own.
+            visible._retained_topology_key = getattr(scene, "_retained_topology_key", None)
         super().show(visible, interaction_scene=self.visibility.filter_scene(interaction_scene),
                      reset_view=reset_view)
         if scene.result_mesh is None:
@@ -323,6 +327,7 @@ class QtViewport(SceneViewport):
             super()._refresh_visualization_scene()
 
     def reset_visibility(self):
+        self._shell_owners = None
         self.visibility.hidden.clear()
         self._visibility_scene = None
         self._visibility_interaction_scene = None
@@ -789,6 +794,7 @@ class QtViewport(SceneViewport):
         self._position_colour_legend();label.show()
 
     def close(self):
+        self._shell_owners = None
         self.hide_location()
         self.cancel_plate()
         self._closed=True
