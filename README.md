@@ -167,12 +167,12 @@ python -m anyfem.ui.qt
 ```
 
 The PySide6 workbench uses the shared Qt host. CI checks out ANY3dView at
-[`bd9fe2d480c1f2308f534e1394ed760b8aaac813`](https://github.com/audunarn/ANY3dView/commit/bd9fe2d480c1f2308f534e1394ed760b8aaac813).
+[`161b2177bc70409104c3d37dc3038c256184880d`](https://github.com/audunarn/ANY3dView/commit/161b2177bc70409104c3d37dc3038c256184880d).
 Install that revision before the ANYfem GUI extra.
 
 ```bash
 python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@2a1016f56ab13a1fa98ec9743671de2fa5a9713e" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@3193ff48057adbcf2b10aa619f1eaf9bc189ae82" "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@993cd4a58e74250ea79d28c52f540f4f641c0d75"
-python -m pip install "ANY3dView[gpu,qt,webgpu] @ git+https://github.com/audunarn/ANY3dView.git@bd9fe2d480c1f2308f534e1394ed760b8aaac813"
+python -m pip install "ANY3dView[gpu,qt,webgpu] @ git+https://github.com/audunarn/ANY3dView.git@161b2177bc70409104c3d37dc3038c256184880d"
 python -m pip install -e ".[gui]"
 ```
 
@@ -241,7 +241,9 @@ current renderer, camera, scene, selection, clipping and construction preview in
 
 ANYfem enables the commercial interaction profile across renderers.
 
-- LMB click selects; LMB drag uses box or lasso selection.
+- Click with the left mouse button to select an item. Drag to draw a box or lasso.
+  In Qt, hold Shift, Ctrl or Alt when you start the drag to choose the operation.
+  Release the button to select the items or press `Esc` to cancel and clear the selection.
 - MMB drag pans, RMB drag orbits, the wheel zooms, and RMB click opens context actions.
 - No modifier replaces; Shift adds; Ctrl toggles; Alt removes.
 - Left-to-right windows enclose; right-to-left windows cross.

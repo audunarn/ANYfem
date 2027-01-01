@@ -146,3 +146,58 @@ def test_apply_mesh_size_from_tree_preserves_source_and_roundtrips(window, qapp,
     window.save_project(path=str(path))
     window.open_project(str(path))
     assert len(window.project.refinements) == 3
+
+
+def test_sync_from_selection_ignores_large_unindexed_mesh_selection_and_clears_rows(window, qapp):
+    from anyfem.selection import MeshEntityRef
+
+    faces = selected_faces(window, qapp)
+    tree = window.tree
+    rows = [tree._ref_rows[EntityRef("face", face)][0].index() for face in faces]
+    mesh = [MeshEntityRef("node", number) for number in range(5000)]
+    assert not any(ref in tree._ref_rows or ref in tree._ref_beams for ref in mesh)
+    window.selection.restore(mesh)
+    tree.sync_from_selection()
+    assert not set(tree.selectionModel().selectedRows())
+    window.selection.restore([EntityRef("face", faces[0]), *mesh])
+    tree.sync_from_selection()
+    assert set(tree.selectionModel().selectedRows()) == {rows[0]}
+    window.selection.restore([])
+    tree.sync_from_selection()
+    assert not tree.selectionModel().selectedRows()
+
+
+def test_shared_refs_iterates_only_the_smaller_container():
+    from anyfem.ui.qt.tree import QtModelTree
+
+    class NoIterDict(dict):
+        def __iter__(self):
+            raise AssertionError("iterated the larger index")
+
+    class NoIterSet(set):
+        def __iter__(self):
+            raise AssertionError("iterated the larger selection")
+
+    shared = QtModelTree._shared_refs
+    big_index = NoIterDict.fromkeys(range(100))
+    assert shared(big_index, {3, 200}) == [3]
+    assert shared({5: None, 300: None}, NoIterSet(range(100))) == [5]
+    assert shared({}, NoIterSet(range(3))) == [] and shared(big_index, set()) == []
+
+
+def test_sync_from_selection_selects_beam_only_when_all_its_refs_selected(window, qapp):
+    points = [window.run(commands.AddPoint(x, 0)) for x in (0, 1, 2)]
+    edges = [window.run(commands.AddLine(a, b)) for a, b in zip(points, points[1:])]
+    identifier = window.run(commands.AddBeamMember(edges, "stiffener"))
+    window.selection.set_mode("edge")
+    qapp.processEvents()
+    tree = window.tree
+    row = tree._rows["Beams"][identifier][0].index()
+    ordered = [EntityRef("edge", edge) for edge in edges]
+    assert tree._beam_refs[identifier] == set(ordered)
+    window.selection.restore(ordered[:-1])
+    tree.sync_from_selection()
+    assert row not in set(tree.selectionModel().selectedRows())
+    window.selection.restore(ordered)
+    tree.sync_from_selection()
+    assert row in set(tree.selectionModel().selectedRows())

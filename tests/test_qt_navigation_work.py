@@ -144,3 +144,79 @@ def test_result_filter_handles_ancestors_and_skips_unchanged_rows(window, qapp, 
     window.new_project()
     browser.search.setText("stress")
     assert not browser._items
+
+
+def test_mesh_drag_updates_selection_and_highlights_without_document_refresh(window, qapp, monkeypatch):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from anyfem.selection import MeshEntityRef, entity_tag
+
+    _, refs = geometry(window)
+    # Three columns, so the middle column straddles a half-width drag.
+    nodes = {1 + x + 4 * y: np.array([x / 3, y / 2, 0.]) for y in range(3) for x in range(4)}
+    quads = {10 + i: (n, n + 1, n + 5, n + 4) for i, n in enumerate((1, 2, 3, 5, 6, 7))}
+    window.mesh = Mesh(nodes=nodes, quads=quads, elements_of_face={refs[-1].id: list(quads)})
+    window.show_geometry()
+    qapp.processEvents()
+    window._view_mode_actions["mesh"].trigger()
+    qapp.processEvents()
+    view = window.viewport
+    view.set_view("top")
+    view.fit()
+    window._quick_select("element")
+    qapp.processEvents()
+    history, revision = window.commands.history(), window.session.revision
+    panels = Mock(wraps=window.refresh_panels)
+    tree = Mock(wraps=window.tree.refresh)
+    monkeypatch.setattr(window, "refresh_panels", panels)
+    monkeypatch.setattr(window.tree, "refresh", tree)
+    canvas = view.canvas
+    surface = canvas.event_widget
+    left, mid, right = 3, surface.width() // 2, surface.width() - 4
+    top, bottom = 3, surface.height() - 4
+
+    def drag(x0, x1, modifiers=Qt.NoModifier, *, lasso=False, cancel=False):
+        view.configure_selection(tool="lasso" if lasso else "box",
+                                 depth="visible" if lasso else "through")
+        start = QPoint(x0, top)
+        points = [QPoint(x1, bottom)]
+        if lasso:
+            points = [QPoint(x1, top), *points, QPoint(x0, bottom), start]
+        QTest.mousePress(surface, Qt.LeftButton, modifiers, start, 0)
+        qapp.processEvents()
+        after_press = window.selection.ordered_items
+        for point in points:
+            QTest.mouseMove(surface, point, 0)
+            qapp.processEvents()
+            assert window.selection.ordered_items == after_press
+        if cancel:
+            # ANYfem clears the selection and the viewer cancels the gesture.
+            QTest.keyClick(surface, Qt.Key_Escape)
+            assert not window.selection.ordered_items
+        QTest.mouseRelease(surface, Qt.LeftButton, modifiers, points[-1], 0)
+        qapp.processEvents()
+        if cancel:
+            assert not window.selection.ordered_items  # no late selection on release
+
+    def check(*ids):
+        items = window.selection.ordered_items
+        assert len(items) == len(ids)
+        assert set(items) == {MeshEntityRef("element", i) for i in ids}
+        assert view.highlighted_tags() == {entity_tag(r) for r in items}
+        assert view.canvas is canvas
+        assert window.commands.history() == history and window.session.revision == revision
+        assert not tree.called and not panels.called
+        return items
+
+    drag(left, mid)  # left to right requires full containment
+    first = check(10, 13)
+    drag(mid, left, Qt.ShiftModifier)  # crossing adds partly enclosed items
+    assert check(10, 11, 13, 14)[:len(first)] == first
+    drag(left, right, Qt.ControlModifier, lasso=True)
+    check(12, 15)
+    drag(left, right, Qt.AltModifier)
+    check()
+    drag(left, mid)
+    assert check(10, 13) == first
+    drag(left, right, Qt.ControlModifier, lasso=True, cancel=True)
+    check()

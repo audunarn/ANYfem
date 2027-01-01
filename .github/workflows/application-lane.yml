@@ -58,7 +58,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: audunarn/ANY3dView
-          ref: bd9fe2d480c1f2308f534e1394ed760b8aaac813
+          ref: 161b2177bc70409104c3d37dc3038c256184880d
           path: .ecosystem/ANY3dView
       # ANYfeSolver carries qualification paths near the Windows MAX_PATH limit.
       - name: Allow long paths on Windows
