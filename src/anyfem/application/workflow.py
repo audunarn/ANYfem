@@ -166,9 +166,10 @@ _DRAWN_LATER = object()
 
 
 def _mesh_status(record: Any, text: str) -> str:
-    """The text with the warning about beam ends right after "Mesh created", as a narrow status line cuts off the end."""
-    warning, done = record.summary.get("beam_end_warning"), "Mesh created"
-    return f"{done}; warning: {warning}{text.removeprefix(done)}" if warning else text
+    """The text with the warning about beam ends right after whether the mesh can be solved: a narrow status line cuts off the end."""
+    warning = record.summary.get("beam_end_warning")
+    state = next(end for end in ("ready to solve", "admission is blocked") if end in text)
+    return text.replace(state, f"{state}; warning: {warning}", 1) if warning else text
 
 
 class WorkbenchWorkflow:

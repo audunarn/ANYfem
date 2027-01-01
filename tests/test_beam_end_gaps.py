@@ -320,9 +320,11 @@ def test_braces_beside_a_shell_are_looked_at_in_few_places(monkeypatch):
     asked = []
     for kind, name in ((GeometryModel, "project_to_face_many"), (CurvedPlate, "nearest"), (CurvedPlate, "at_least")):
         monkeypatch.setattr(kind, name, lambda self, *a, real=getattr(kind, name): asked.append(len(a[-1])) or real(self, *a))
-    found = beam_end_gaps(model, posts)
+    found = beam_end_gaps(model, posts[:2])
     assert [(item.edges, item.face) for item in found] == [((posts[0],), face), ((posts[1],), face)]
-    assert all(item.gap == pytest.approx(4e-4, abs=1e-9) for item in found) and 0 < sum(asked) < 500 * len(posts), asked
+    assert all(item.gap == pytest.approx(4e-4, abs=1e-9) for item in found) and 0 < sum(asked) <= 5 * len(found), asked
+    asked.clear()
+    assert beam_end_gaps(model, posts[2:]) == () and 0 < sum(asked) < 1500, asked           # by formula, all in a few calls
 
 
 def test_stiffeners_beside_a_shell_are_looked_at_once(monkeypatch):
@@ -516,6 +518,21 @@ def test_a_beam_that_is_split_before_it_gets_its_section_goes_on():
     assert {item.point for item in project_beam_end_gaps(made)} == {a, c, d, e, f}
 
 
+def test_a_beam_that_is_split_and_bent_after_it_got_its_section_goes_on():
+    """Its lines are one member, straight or not."""
+    made, _edge = project(1.0)
+    g = made.geometry
+    a, b = g.add_points([(.25, 1, 4e-4), (1.75, 1, 4e-4)])
+    line = g.add_line(a, b)
+    made.assign_beam(line, "beam")
+    stack = commands.CommandStack(made)
+    middle = stack.run(commands.SplitEdge(line, .5))
+    stack.run(commands.MoveEntities([commands.EntityRef("vertex", middle)], (0, .2, 0)))
+    assert tuple(made.geometry.vertex_position(middle)) == (1, 1.2, 4e-4)
+    made.generate_mesh(.5)
+    assert {item.point for item in project_beam_end_gaps(made)} == {a, b}
+
+
 def test_a_beam_well_inside_a_cone_with_one_rim_is_not_near_it():
     """Its distance is not known there, but that of the whole cone is."""
     from anygeometry.surfaces import Cone
@@ -566,7 +583,7 @@ def test_the_warning_is_in_the_mesh_record_the_message_and_the_panel(route):
             warning = record.summary.get("beam_end_warning")
             assert ("beam_end_warning" in record.summary) == ("beam_end_gaps" in record.summary) == bool(gap)
             assert "'Post'" in warning and "0.4 mm from face 1" in warning if gap else warning is None
-            assert app.status.startswith("Mesh created; warning: 1 beam end(s) stop") == bool(gap) and "ready to solve" in app.status
+            assert ("ready to solve; warning: 1 beam end(s) stop" in app.status) == bool(gap) and app.status.startswith("Mesh created")
             if route == "Qt":
                 from anyfem.ui.qt.tasks import MeshTask
                 task = MeshTask(app)

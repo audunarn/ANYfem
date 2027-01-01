@@ -241,15 +241,18 @@ def _goes_on(geometry: Any, vertex: int, edge: int, edges: Iterable[int]) -> int
     """The line in which a beam goes on at a point: another of its member, or without one a line that goes on straight.
 
     Assigning a section to a line without a member gives it one of its own (``Project._ensure_beam_ownership``), which says
-    nothing about where the beam ends: such a line counts as one without."""
+    nothing about where the beam ends: for lines of two such members it counts whether they go on straight."""
 
-    def members(line):
-        return {member for member in geometry.members_using_edge(line) if not _BY_ITSELF.fullmatch(geometry.members[member].name or "")}
+    def by_hand(members):
+        return any(not _BY_ITSELF.fullmatch(geometry.members[member].name or "") for member in members)
 
-    owners = members(edge)
-    others = [line for line in edges if line != edge and members(line) == owners]
-    if owners or not others:
-        return min(others, default=None)
+    owners, others = set(geometry.members_using_edge(edge)), [line for line in edges if line != edge]
+    same = [line for line in others if set(geometry.members_using_edge(line)) == owners]
+    if same and owners or by_hand(owners):
+        return min(same, default=None)
+    others = [line for line in others if not by_hand(geometry.members_using_edge(line))]
+    if not others:
+        return None
     here = np.asarray(geometry.vertex_position(vertex), dtype=float)
 
     def way(line):
