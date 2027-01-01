@@ -147,7 +147,7 @@ def test_result_filter_handles_ancestors_and_skips_unchanged_rows(window, qapp, 
 
 
 @pytest.mark.skipif(os.environ.get("ANYFEM_TEST_WEBGPU") != "1", reason="opt-in hardware")
-def test_webgpu_frame_reuses_only_matching_unfiltered_geometry(qapp, monkeypatch, request):
+def test_webgpu_deformed_frames_and_visibility_replace_drawn_geometry(qapp, monkeypatch, request):
     monkeypatch.setenv("ANYFEM_QT_TEST_BACKEND", "webgpu")
     window = request.getfixturevalue("window")
     request.getfixturevalue("retained")
@@ -159,14 +159,16 @@ def test_webgpu_frame_reuses_only_matching_unfiltered_geometry(qapp, monkeypatch
     old = original.mesh.positions.copy()
     window.panels["Results"].frame.setValue(1)
     settle_result_requests(window, qapp)
-    assert vp._retained_result[1][0] is original
-    assert not np.array_equal(old, original.mesh.positions)
+    current = vp._retained_result[1][0]
+    assert original.removed and current is not original
+    assert not np.array_equal(old, current.mesh.positions)
+    assert "_retained_topology_key" not in vars(vp._scene)
     assert not vp.canvas.diagnostic_snapshot()["last_render_error"]
     # A visibility-filtered copy may not inherit the full layout token.
     owner = vp._visibility_scene.faces[0].owners_for_polygon(0)[0]
     vp.visibility.set_hidden([owner])
     vp.refresh_visibility()
-    assert original.removed
+    assert current.removed
 
 
 @pytest.mark.skipif(os.environ.get("ANYFEM_TEST_WEBGPU") != "1", reason="opt-in hardware")

@@ -304,9 +304,8 @@ class QtViewport(SceneViewport):
             visible._prepared_result_batches = remaining
         if not self.visibility.hidden and prepared is not None:
             visible._prepared_result_batches = prepared
-            # The worker's layout token belongs to these exact batches. A
-            # filtered scene has different ownership and must build its own.
-            visible._retained_topology_key = getattr(scene, "_retained_topology_key", None)
+            # Leave the topology key behind. A new model for each deformed
+            # frame preserves line order and lets Qt reject a failed upload.
         super().show(visible, interaction_scene=self.visibility.filter_scene(interaction_scene),
                      reset_view=reset_view)
         if scene.result_mesh is None:
