@@ -3,6 +3,7 @@
 The mesher divides a plate along the cells of the intersection plan and lists the elements per cell; afterwards the lists
 are merged to the authored plates.  Here the panels are found from that very plan, before it is applied, and the lists
 are kept.  A panel and its elements therefore always belong together, also when the model is edited after the mesh.
+The same is done for a panel on a cylinder, rolled out into a plane (``plate_panels.PanelCylinder``).
 
 Nothing is searched for in space.  The areas, centres and edges of the elements are compared with the exact outline as a check.
 Nothing here changes the mesh, its hash or the project.
@@ -12,10 +13,11 @@ from __future__ import annotations
 from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from types import SimpleNamespace
 
 import numpy as np
 
-from .plate_panels import Panel, find_panels
+from .plate_panels import Panel, PanelLine, find_panels, in_project_numbers
 
 __all__ = ["MeshPanels", "PanelListener", "PreparedPanels", "attributes"]
 
@@ -24,6 +26,8 @@ AREA_TOLERANCE = 1e-9
 CENTRE_TOLERANCE = 1e-9
 #: m per m, for a node on the outline.
 ON_LINE = 1e-7
+#: m, for a node on the cylinder of its panel.
+ON_CYLINDER = 1e-6
 
 
 def attributes(project) -> tuple:
@@ -54,28 +58,29 @@ class PanelListener:
     def __init__(self, project, closure):
         self._project, self._closure = project, closure
         self._found, self._fields, self._attributes = None, None, None
-        self._cells, self._problem = {}, "the mesh was made without an intersection plan"
+        self._cells, self._work, self._problem = {}, {}, "the mesh was made without an intersection plan"
 
     def __call__(self, geometry, plan):
         # A failure here must not stop the mesh: the mesh then has no panels, and says why.
         try:
-            self._problem = self._unusable(geometry)
+            self._problem = self._unusable()
             if not self._problem:
                 self._attributes = attributes(self._project)
                 from anygeometry.plate_fields import plate_fields
-                self._fields = plate_fields(geometry, plan)
-                self._found = find_panels(self._project, geometry, plan, self._fields)
-                self._cells = {item.face_id: len(item.cells) for item in plan.arrangements}
+                # In the numbers of the project, as ``current`` needs them too
+                self._fields = in_project_numbers(plate_fields(geometry, plan), self._closure)
+                self._found = find_panels(self._project, self._project.geometry, None, self._fields)
+                self._work = {source.id: work.id for source, work in self._closure.source_to_work.items() if source.kind == "face"}
+                cells = {item.face_id: len(item.cells) for item in plan.arrangements}
+                self._cells = {face: cells[work] for face, work in self._work.items() if work in cells}
         except Exception as error:          # noqa: BLE001
             self._found, self._problem = None, f"the panels could not be found: {type(error).__name__}: {error}"
 
-    def _unusable(self, geometry):
-        project = self._project
-        if any(source.id != work.id for source, work in self._closure.source_to_work.items()
-               if source.kind in ("face", "edge", "member")):
-            return "the mesh job numbered the plates anew"
-        owned = {use.edge_id for use in geometry.member_edge_uses.values()}
-        if not owned >= set(project.edge_sections) or project.mesh_members() != set(geometry.members):
+    def _unusable(self):
+        project, geometry = self._project, self._project.geometry
+        members = {source.id for source in self._closure.source_to_work if source.kind == "member"}         # those in the mesh
+        owned = {use.edge_id for use in geometry.member_edge_uses.values() if use.member_id in members}
+        if not owned >= set(project.edge_sections) or project.mesh_members() != members:
             return "the mesh leaves out a beam that may divide a plate"
         return ""
 
@@ -86,9 +91,10 @@ class PanelListener:
             return PreparedPanels((), (), (), (), self._problem)
         children = {}
         for face in {face for panel in self._found.panels for face, _cell in panel.cells}:
-            made = tuple(item.id for item in working.resolve_ref(EntityRef("face", face)))
-            if not made and face in working.faces:
-                made = (face,)
+            work = self._work[face]
+            made = tuple(item.id for item in working.resolve_ref(EntityRef("face", work)))
+            if not made and work in working.faces:
+                made = (work,)
             children[face] = made if len(made) == self._cells.get(face, 1) else ()
         return _placed(self._found, children, self._fields, self._attributes)
 
@@ -123,7 +129,7 @@ class PreparedPanels:
         now = attributes(project)
         if now == self.attributes:
             return self
-        try:                                # the numbers of the plates are those of the project, see ``_unusable``
+        try:                                # the fields have the numbers of the project
             return _placed(find_panels(project, project.geometry, None, self.fields), self.children, self.fields, now)
         except Exception as error:          # noqa: BLE001
             return PreparedPanels((), (), (), (), f"the panels could not be found again: {type(error).__name__}: {error}")
@@ -159,8 +165,8 @@ def polygon_measures(points, origin):
 
 
 def exact_outline(panel) -> bool:
-    """Whether straight lines bound the panel, so that its polygon is exact."""
-    return bool(panel.loops) and panel.shape != "curved plate" and all(len(line.points) == 2 for loop in panel.loops for line in loop)
+    """Whether straight lines bound the panel, so that its polygon is exact; on a cylinder when it is rolled out."""
+    return panel.cylinder is not None or bool(panel.loops) and panel.shape != "curved plate" and all(len(line.points) == 2 for loop in panel.loops for line in loop)
 
 
 def panel_measures(panel, origin):
@@ -177,6 +183,10 @@ def _differs(panel, elements, mesh) -> str:
     """Why the elements do not fill the outline exactly; "" when they do, or when a curved outline cannot tell."""
     if not exact_outline(panel):
         return ""
+    if panel.cylinder is not None:
+        panel, mesh = _rolled_out(panel, elements, mesh)
+        if mesh is None:
+            return "elements that are not on the cylinder of the panel"
     origin = np.array(panel.loops[0][0].points[0])
     area, moment = panel_measures(panel, origin)
     size = max(float(np.linalg.norm(np.subtract(line.points[0], origin))) for line in panel.loops[0])
@@ -207,6 +217,19 @@ def _differs(panel, elements, mesh) -> str:
     if not all(any(_on_line(edge, line, ON_LINE * max(size, 1.)) for line in lines) for edge in border):
         return "elements that leave a gap"
     return ""
+
+
+def _rolled_out(panel, elements, mesh):
+    """The panel with straight lines between its corners as outline, and the nodes of these elements, both in the plane of its cylinder."""
+    cylinder = panel.cylinder
+    nodes = sorted({node for element in elements for node in (mesh.quads.get(element) or mesh.tris[element])})
+    places = cylinder.unrolled(np.array([mesh.nodes[node] for node in nodes], dtype=float))
+    middle, axis, outward = (np.array(item) for item in (cylinder.centre, cylinder.axis, cylinder.outward))
+    if np.abs((places - middle) @ outward - cylinder.radius).max() > ON_CYLINDER:
+        return panel, None
+    corners = [tuple(cylinder.unrolled(side.start).tolist()) for side in panel.sides]
+    flat = replace(panel, cylinder=None, loops=(tuple(PanelLine("", pair) for pair in zip(corners, corners[1:] + corners[:1])),))
+    return flat, SimpleNamespace(nodes=dict(zip(nodes, places)), quads=mesh.quads, tris=mesh.tris)
 
 
 def _nodes(mesh, element):

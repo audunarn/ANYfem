@@ -15,6 +15,12 @@ that is nothing.  How much is taken out is therefore decided in each load combin
 (:func:`anyfem.panel_buckling.own_bending_taken_out`).
 
 A panel for which that cannot be done keeps its stress as it was solved, and its result says so.
+
+On a cylinder the forces cannot be moved like this.  The ring force carries a part of the pressure, and how much follows from how far the
+skin moves inwards together with the ring girders.  Without the pressure on the ends of its spans a girder moves back, and the spans then
+bend otherwise than they did.  What the span and the movement of the girders each give to the bending cannot be told apart with one more
+solution.  So there nothing is solved: all bending of the stiffeners between their ends is read from the turning of these ends
+(:func:`_measured`), compression from it stays in the stress, and tension from it is not counted.  Both are on the safe side.
 """
 from __future__ import annotations
 
@@ -71,7 +77,7 @@ def moved_loads(project, found, frames, solver_cases, mesh, *, edges=None):
     for column, kept in enumerate(stays):
         for number, reason in kept.items():
             for other in (number, *near[number]):
-                if edges[other] is not None and stiffened_direction(edges[other]) is not None:
+                if edges[other] is not None and frames[other].cylinder is None and stiffened_direction(edges[other]) is not None:
                     reasons.setdefault((other, column), reason if other == number else f"next to it is {reason}")
     return made, reasons
 
@@ -88,8 +94,8 @@ def _case(case, pressures, nodes):
 
 def _way(number, found, frame, edges, unclear, mesh):
     """``(corner, direction and length, direction and width, two sides)`` of the stiffened span, ``None`` without a stiffener, or a reason."""
-    if frame is None:
-        return "a panel that is not a rectangle"
+    if frame is None or frame.cylinder is not None:
+        return "a panel that is not a rectangle"            # only said of a flat panel beside it
     if edges is None:
         return (unclear or ("a panel whose sides are not clear",))[0]
     direction = stiffened_direction(edges)
@@ -200,14 +206,67 @@ def _most(project, panel, frame, edges, direction) -> float:
     for item in edges[1 - direction]:
         if not isinstance(item, PanelStiffener):
             continue
-        section, spacing, thickness = project.beam_sections[item.section], (width + item.other_width) / 2, panel.thickness
-        parts = [(w * h, z + thickness / 2, w * h ** 3 / 12) for _y, z, w, h in section.profile_rectangles()]
-        parts.append((spacing * thickness, 0., spacing * thickness ** 3 / 12))
-        area, first = sum(part[0] for part in parts), sum(part[0] * part[1] for part in parts)
-        axis = first / area
-        inertia = sum(own + size * (place - axis) ** 2 for size, place, own in parts)
+        spacing, axis, inertia = _with_plate(project, panel, width, item)
         found.append((1 if item.front else -1) * spacing * span ** 2 / 12 * axis / inertia * SHELL)
     return float(np.mean(found))
+
+
+def _with_plate(project, panel, width, item):
+    """Spacing of a stiffener, height of its neutral axis with the whole plate between the stiffeners above the middle of the plate, and
+    the moment of inertia."""
+    section, spacing, thickness = project.beam_sections[item.section], (width + item.other_width) / 2, panel.thickness
+    parts = [(w * h, z + thickness / 2, w * h ** 3 / 12) for _y, z, w, h in section.profile_rectangles()]
+    parts.append((spacing * thickness, 0., spacing * thickness ** 3 / 12))
+    area, first = sum(part[0] for part in parts), sum(part[0] * part[1] for part in parts)
+    axis = first / area
+    return spacing, axis, sum(own + size * (place - axis) ** 2 for size, place, own in parts)
+
+
+def _end_stresses(turned, moved, length, elastic, axis, inertia, soft, load):
+    """The plate stress at the start and the end of a stiffener from its bending, compression positive: ``(3 estimates, 2, cases)``.
+
+    With ``t`` the turning of a cross-section, the plate at the distance ``a`` from the neutral axis is shortened by ``a t'``.  The mean of
+    ``t'`` over the span is the difference of ``t`` at its ends over ``L``, whatever the load and the ring force are.  The linear part of
+    ``t'`` changes over the length by ``12 / L^2 ((t_0 + t_1) L / 2 + w_1 - w_0)`` when ``t = -w'``, with ``w`` the movement of the ends.
+
+    Shear of the web adds ``soft = 12 E I / (G A L^2)`` times the change between the very ends of ``t'``.  With a linear ``t'`` that is the
+    same change.  A load that changes by ``load`` (per length) over the span makes them differ by ``-a load L^2 / (60 I)``.  It is the pressure
+    minus what the ring force carries, where both are taken to change evenly.  Hence three estimates: without shear, with it, and with it and
+    the load.  What counts is the worst of them.
+    """
+    mean = elastic * axis * (turned[1] - turned[0]) / length
+    change = elastic * axis * 12 / length ** 2 * ((turned[0] + turned[1]) * length / 2 + moved[1] - moved[0])
+    uneven = -axis * load * length ** 2 / (60 * inertia)
+    return np.array([(mean - item / 2, mean + item / 2) for item in (change, change / (1 + soft), (change - soft * uneven) / (1 + soft))])
+
+
+def _measured(operator, panel, frame, edges, elements, mesh, displacements, pressure):
+    """The plate stress from the bending of the stiffeners between their ends, MPa, compression positive: ``(3 estimates, first and last side,
+    start and end, columns of displacements)``, see :func:`_end_stresses`.  ``None`` without a mesh node at an end.  For a panel on a
+    cylinder; a side without a stiffener has what the other side has.  ``pressure``: how much the pressure that the ring force leaves changes over
+    the length, MPa.
+    """
+    project, made = operator.project, {}
+    material = project.materials[panel.material]
+    elastic = material.elastic_modulus / 1e6
+    for side, item in enumerate(edges[1]):
+        if not isinstance(item, PanelStiffener):
+            continue
+        start = frame.origin + side * frame.width * frame.across
+        ends = _ends_of(frame.rolled(start), frame.along, frame.length, elements, mesh)
+        if ends is None:
+            return None
+        turned, moved = [], []
+        for node in ends:
+            own = displacements[operator.model.mesh.nodes[node].dofs]
+            normal = frame.cylinder.turned_back(frame.normal, mesh.nodes[node])
+            turned.append(np.cross(frame.along, own[3:].T) @ normal)
+            moved.append(normal @ own[:3])
+        spacing, axis, inertia = _with_plate(project, panel, frame.width, item)
+        _y, _z, thick, height = project.beam_sections[item.section].profile_rectangles()[0]                 # the web
+        soft = 12 * 2 * (1 + material.poisson_ratio) * inertia / (5 / 6 * thick * height * frame.length ** 2)
+        made[side] = _end_stresses(turned, moved, frame.length, elastic, axis if item.front else -axis, inertia, soft, spacing * pressure)
+    return np.stack([made.get(side, made.get(1 - side)) for side in (0, 1)], axis=1)
 
 
 def _neighbours(found, mesh, wanted) -> dict:
@@ -227,6 +286,29 @@ def _neighbours(found, mesh, wanted) -> dict:
                      if other != number and abs(normals[other] @ normals[number]) > 1 - 1e-6} for number in wanted}
 
 
+def _on_cylinders(operator, found, frames, solutions, edges, own, loads, mesh):
+    """Put the bending of the stiffeners of panels on a cylinder into ``own``.  Where it cannot be read it may hide compression: refused."""
+    from .post.results import LinearSolution
+    cases = [case for case, item in enumerate(solutions) if type(item) is LinearSolution and item.built.fe_model is operator.model]
+    numbers = [number for number in np.flatnonzero(own.curved).tolist() if edges[number] is not None and found.elements[number] and stiffened_direction(edges[number]) is not None]
+    if not numbers or not cases:
+        return loads
+    moved, lost = np.column_stack([solutions[case].displacements for case in cases]), {}
+    for number in numbers:
+        # The ring force carries stress x thickness / radius.  How it changes over the length shows what girders that move give the span.
+        carried = loads.slopes[1, 0, number, cases] * found.panels[number].thickness / frames[number].cylinder.radius
+        found_ = _measured(operator, found.panels[number], frames[number], edges[number], found.elements[number], mesh, moved,
+                           np.nan_to_num(loads.slopes[3, 0, number, cases] - carried))
+        if found_ is None:
+            lost.update(((number, case), (*loads.case_reasons.get((number, case), ()), "a stiffener without a mesh node at its end")) for case in cases)
+        else:
+            own.corners[:, :, :, number, cases] = found_
+            found_ = found_[0]
+            own.mean[number, cases] = found_.mean(axis=(0, 1))
+            own.slopes[0, number, cases], own.slopes[1, number, cases] = (found_[:, 1] - found_[:, 0]).mean(axis=0), (found_[1] - found_[0]).mean(axis=0)
+    return replace(loads, case_reasons={**loads.case_reasons, **lost}) if lost else loads
+
+
 def without_own_bending(operator, found, frames, solutions, loads: PanelLoads, mesh) -> PanelLoads:
     """The loads of ``solution_loads`` with the bending of the stiffeners on their own span, from one more solution.
 
@@ -242,10 +324,12 @@ def without_own_bending(operator, found, frames, solutions, loads: PanelLoads, m
     reasons = {(number, use[column]): (why,) for (number, column), why in wrong.items()}
     solved = [column for column, case in enumerate(made) if case is not None]
     panels = range(len(found.panels))
-    ways = [None if edge is None else stiffened_direction(edge) for edge in edges[0]]
+    curved = np.array([frame is not None and frame.cylinder is not None for frame in frames], dtype=bool)
+    ways = [None if edge is None or on else stiffened_direction(edge) for edge, on in zip(edges[0], curved)]
     own = OwnBending(np.zeros(loads.along.shape), np.zeros((2, *loads.along.shape)), np.array([way == 1 for way in ways], dtype=bool), np.array([
         0. if ways[number] is None else _most(operator.project, found.panels[number], frames[number], edges[0][number], ways[number])
-        for number in panels]), reasons)
+        for number in panels]), reasons, curved, np.zeros((3, 2, 2, *loads.along.shape)) if curved.any() else None)
+    loads = _on_cylinders(operator, found, frames, solutions, edges[0], own, loads, mesh)
     if solved:
         wanted = [made[column] for column in solved]
         if operator.moved:                  # the given movement of a support is in every solution

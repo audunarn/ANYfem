@@ -14,6 +14,24 @@
   The check needs the ANYgeometry version that has `anygeometry.flat_plates`. That version also connects a beam that lies in the plane of a flat plate and
   starts or ends exactly on its side or corner. Before, such a beam could stay unconnected without a message. Where that was so, the model gets a common node there, and other results.
 - The pinned ANYgeometry is ee08f4c8. **Faster, same results:** after a small change of a model with curved plates cut from one cylinder, cone or
+- **Panels after a deletion:** when a plate, a line or a member had been deleted, the panel check refused the whole model ("the mesh job
+  numbered the plates anew"), and the Panels view could show plates with the numbers and thicknesses of others. Both now use the
+  numbers of the project. Models without gaps in their numbers give the same as before.
+- **Panel buckling of curved plates:** a panel on a cylinder with two sides along the axis and two arcs across it is now checked, with either
+  method, as a flat panel of the same length and arc width. All 240 panels of the leg example get a result. The stresses follow the
+  surface, and the pressure is that towards the axis minus what the ring force carries. The usage factor of DNV-RP-C202 is shown for
+  information only. Curved plates without stiffeners have a warning where the method can be too optimistic or the plate ends at the edge of
+  the panel. Other curved plates stay refused, and results of flat panels do not change, with two exceptions:
+  a pressure that cannot be read any more refuses only the panels that it can concern, not all. A stiffener whose web stands on the other side of
+  the plate past a girder is calculated as one that ends there, on flat plates too. This needs the ANYgeometry and ANYbuckling with
+  curved panels; with older ones these panels are refused as before.
+- The pinned ANYgeometry is 0febbc00 and the pinned ANYbuckling 85c41b58, for the curved panels above. ANYgeometry has corrections with it that
+  **can change the joints, and so the mesh and the results, of some models:** plates that touch a cylinder or cone along a short arc
+  are now joined, where they could be left loose without a message, and some such contacts are refused with a reason; the ends of some intersection curves on
+  cylinders and extruded walls, which could be far off, are now on both surfaces, and joints that were refused only for that are made. The strict
+  geometry check can approve more models with NURBS shells, and finds a shell that cuts through itself where it meets a plate. ANYbuckling warns when RP-C201
+  can be too optimistic for a curved plate without stiffeners.
+- ANYgeometry ee08f4c8. **Faster, same results:** after a small change of a model with curved plates cut from one cylinder, cone or
   extruded wall, the intersections of neighbouring plates are no longer calculated again, except of rectangular plates of one cylinder that meet
   along a side and are on no common sheet. The panels along a curved girder are found without measuring every arc of it. On the leg example, with 240 plates, the background calculation after a new beam takes 3 s instead of 63 s.
   The first calculation there still takes over a minute. **Changed results** from the same ANYgeometry update: a cylinder or cone plate whose outline goes past its stored surface, as in SAT imports, now gets the crossings

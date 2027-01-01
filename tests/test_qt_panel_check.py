@@ -375,3 +375,38 @@ def test_one_row_of_elements_under_pressure_is_checked_in_the_program(window, qa
         assert run.results[number][case].use is not None, run.results[number][case].reasons
     finally:
         dialog.close()
+
+
+def test_curved_panels_keep_their_notes_warnings_and_information_in_the_program(window, qapp, tmp_path):
+    """From the process that makes the mesh, through that of the solution and that of the check, to the table, the text and the file."""
+    from anyfem.io.project_file import project_from_dict, project_to_dict
+    from anyfem.model.attributes import LoadCase
+    from test_panel_curved import F, P, Leg
+    leg = Leg(order="linear", size=.27, webs=tuple(range(4)), sector=3)
+    leg.project.load_cases = {"default": LoadCase("default", pressures=leg.outside(P), line_loads=leg.squeeze(F))}
+    window._set_project(project_from_dict(project_to_dict(leg.project)))
+    window.generate_mesh_async(.27, strategy="auto")
+    wait_until(qapp, lambda: window.mesh is not None, timeout=120)
+    solve(window, qapp, "Batch linear static", {"load_tolerance": None}, "process")
+    dialog = window.panels["Results"].open_panel_check()
+    try:
+        choose(dialog, RP_C201)
+        run, why = calculate(dialog, qapp)
+        numbers = [number for number, panel in enumerate(run.panels) if run.results[number][0].use is not None]
+        assert not why and len(numbers) == 3
+        for number in numbers:
+            result = run.results[number][0]
+            assert run.panels[number]["length"] == pytest.approx(1.5) and result.use < 1
+            assert any("too optimistic" in text for text in result.warnings) and any("does not go on" in text for text in result.warnings)
+            assert list(result.information) == [panels.RP_C202_INFORMATION] and any("not checked: the shell as a whole" in text for text in result.notes)
+            dialog.table.selectRow(dialog._numbers.index(number))
+            text = dialog.details.toPlainText()
+            for part in ("for information only, does not count: DNV-RP-C202", "too optimistic", "does not go on", "not checked: the shell as a whole"):
+                assert part in text
+            remarks = cells(dialog, 6)[dialog._numbers.index(number)]
+            assert "for information only, does not count: DNV-RP-C202" in remarks and "too optimistic" in remarks
+        dialog.write(tmp_path / "curved.csv")
+        rows = list(csv.DictReader(open(tmp_path / "curved.csv", encoding="utf-8")))
+        assert sum("DNV-RP-C202" in row["for information only"] and "too optimistic" in row["warnings"] for row in rows) == 3
+    finally:
+        dialog.close()

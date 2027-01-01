@@ -100,7 +100,7 @@
       "bundled": false,
       "license_expression": "MPL-2.0",
       "name": "ANYgeometry",
-      "requirement": "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@ee08f4c8df9222511605b411f8e833e384dc2646",
+      "requirement": "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@0febbc0061b78cef0aa5666e369ba5f82f5f72ac",
       "scope": "optional:gui",
       "upstream": "https://github.com/audunarn/ANYgeometry"
     },
@@ -364,7 +364,7 @@
       "bundled": false,
       "license_expression": "GPL-3.0-or-later",
       "name": "ANYbuckling",
-      "requirement": "ANYbuckling @ git+https://github.com/audunarn/ANYbuckling.git@47d76bd40b01f8b2fe43a2cb5eb8ce2392afcc12",
+      "requirement": "ANYbuckling @ git+https://github.com/audunarn/ANYbuckling.git@85c41b58f3bd2270b6d3f8ff002a10eb269056a7",
       "scope": "optional:buckling",
       "upstream": "https://github.com/audunarn/ANYbuckling"
     },

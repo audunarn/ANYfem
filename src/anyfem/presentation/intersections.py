@@ -323,7 +323,7 @@ def _approximate(plan):
                 (("member", member), ("face", contact.face_id)) in unsure for member, _parameter in contact.member_parameters)))
 
 
-def _from_plan(project, geometry, plan, shared):
+def _from_plan(project, geometry, plan, shared, closure=None):
     from .panels import prepare_panel_view
     # The plan does not repeat a beam that already uses a plate's own edge, so shared edges come first.
     boundary = _face_edges(geometry)
@@ -375,7 +375,7 @@ def _from_plan(project, geometry, plan, shared):
                            approximate_plate_lines=plates.approximate(), approximate_beam_lines=traces.approximate(),
                            approximate_points=positions(near_beam_points), complete=not special, note=note,
                            plate_edges=shared.plate_edges, edge_ids=shared.edge_ids, edge_seams=shared.edge_seams,
-                           panels=prepare_panel_view(project, geometry, plan))
+                           panels=prepare_panel_view(project, geometry, plan, closure))
 
 
 def mesh_intersections(mesh) -> IntersectionSet:
@@ -470,7 +470,8 @@ def shared_intersections(project, handover) -> IntersectionSet | None:
         return None
     policy = make_policy(None, seam_policy)
     try:
-        working = project.extract_mesh_closure(**handover.closure_options).working_model
+        closure = project.extract_mesh_closure(**handover.closure_options)
+        working = closure.working_model
         operands = batch_operands(working, tuple(sorted(working.members)))
         # Sheets are planned plate by plate, so both ways of asking agree unless one takes a special route.
         parts = [working.handle(kind, i) for kind, ids in (("face", working.faces), ("member", working.members)) for i in sorted(ids)]
@@ -482,7 +483,7 @@ def shared_intersections(project, handover) -> IntersectionSet | None:
             handover.record(plan)
     except anygeometry.GeometryError:
         return None                             # the authored model gives the refusal its own numbers
-    return _from_plan(project, working, plan, topology_intersections(project))
+    return _from_plan(project, working, plan, topology_intersections(project), closure)
 
 
 @dataclass(frozen=True)
