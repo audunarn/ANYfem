@@ -104,7 +104,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: audunarn/ANYgeometry
-          ref: ee08f4c8df9222511605b411f8e833e384dc2646
+          ref: 0febbc0061b78cef0aa5666e369ba5f82f5f72ac
           path: .ecosystem/ANYgeometry
       - uses: actions/checkout@v4
         with:
@@ -140,7 +140,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: audunarn/ANYbuckling
-          ref: 47d76bd40b01f8b2fe43a2cb5eb8ce2392afcc12
+          ref: 85c41b58f3bd2270b6d3f8ff002a10eb269056a7
           path: .ecosystem/ANYbuckling
           persist-credentials: false
       - uses: actions/setup-python@v5
