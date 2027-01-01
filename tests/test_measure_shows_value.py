@@ -103,6 +103,7 @@ def test_a_measurement_does_not_stay_when_something_changes(change):
         panel._selection_signature = tuple(("face", face) for face in (1,))
         main.selection.select(EntityRef("face", 1))
         panel.check_mappable()
+        assert "mappable" in panel.feedback.text().lower()
     elif change == "units":
         main.run(commands.SetUnitProfile(unit_profile("SI-mm-N-MPa")))
     else:
@@ -144,3 +145,4 @@ def test_the_tk_window_marks_an_approximate_value():
     assert tk_status(project, (EntityRef("vertex", corners[0]), EntityRef("vertex", corners[2]))) == "distance: 5 m"
     text = tk_status(project, (EntityRef("vertex", off), EntityRef("face", curved)))
     assert text.startswith("distance: about ") and "approximate" in text
+    assert "(approximate): " in text and text.split("(approximate): ", 1)[1].strip()

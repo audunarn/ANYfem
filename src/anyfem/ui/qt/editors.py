@@ -647,6 +647,7 @@ class GeometryTask(CommandEditor):
         self.feedback.setText(help_text)
         if self.operation is commands.AddSketch:
             self.apply.setToolTip("Start an interactive sketch on the chosen support. Finish sketch saves one undoable model edit; Escape cancels.")
+        elif self.operation is commands.MeasureGeometry:self.apply.setToolTip("Measure the named or selected geometry and show the value here. The model is not changed.")
         else:self.apply.setToolTip(f"Apply {self.choice.currentText()} using the entered values as an undoable model edit. {help_text}")
         if hasattr(self, "construct_plate"):
             self.construct_plate.setVisible(self.choice.currentData() == "AddPlate")
@@ -741,10 +742,10 @@ class GeometryTask(CommandEditor):
 
     def check_mappable(self):
         from anymesher.decomposition import check_mappable
+        self.clear_measurement()
         refs=self.app.selection.ordered_items
         if not refs or any(ref.kind!="face" for ref in refs):raise ValueError("Select plates to check")
         reports=[check_mappable(self.app.project.geometry,ref.id) for ref in refs]
-        self.clear_measurement()
         bad=[report for report in reports if not report.ok]
         self.feedback.setText(str(bad[0]) if bad else f"{len(reports)} plate(s): all mappable")
         return reports
