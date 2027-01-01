@@ -1557,7 +1557,7 @@ class GeometryPanel(StagePanel):
 def _pack_wrapped(label):
     """Pack a label over the width of its panel, which does not scroll sideways, with its text wrapped to that width."""
     label.pack(fill="x")
-    label.bind("<Configure>", lambda event: label.configure(wraplength=event.width), add="+")
+    label.bind("<Configure>", lambda event: label.configure(wraplength=event.width))
 
 
 class MeshPanel(StagePanel):

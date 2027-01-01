@@ -746,7 +746,9 @@ def test_automation_gives_the_warning():
             session.document = DocumentSession(project(gap)[0])
             answer = session.call("mesh", {"target_size": .5, "wait_s": 60})
             assert answer["status"] == "completed", answer
-            assert ("0.4 mm from face 1" in str(answer)) == bool(gap)
+            given = {key: value for key, value in answer["mesh"].items() if key.startswith("beam_end")}
+            assert set(given) == ({"beam_end_warning", "beam_end_gaps"} if gap else set())
+            assert all("0.4 mm from face 1" in str(value) for value in given.values())
         finally:
             session.close()
 
