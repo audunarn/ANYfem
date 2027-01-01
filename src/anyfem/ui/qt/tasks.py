@@ -3,6 +3,7 @@ import json
 from collections.abc import Mapping
 import inspect
 import math
+from html import escape
 from bisect import bisect_left
 from .theme import overlay
 from dataclasses import replace, fields,asdict
@@ -218,7 +219,7 @@ def _beam_end_text(task,record):
     if record is None or not record.summary.get("beam_end_warning"):return ""
     ends=record.summary.get("beam_end_gaps",())
     more=[f"and {len(ends)-20} more: Copy mesh diagnosis has all"] if len(ends)>20 else []
-    task.summary.setToolTip("\n".join([*ends[:20],*more]))
+    task.summary.setToolTip("<qt>"+"<br>".join(map(escape,[*ends[:20],*more])))      # a name can have a < in it
     task._beam_ends_shown=True
     return f" · {'Warning' if kept is None else 'Inspection mesh warning'}: {record.summary['beam_end_warning']}"
 
@@ -278,7 +279,7 @@ class MeshTask(QWidget):
         cancel=QPushButton("Cancel mesh")
         cancel.clicked.connect(app.guarded(app.cancel_mesh));actions.addWidget(cancel)
         layout.addLayout(actions)
-        self.summary=QLabel();self.summary.setObjectName("Hint");self.summary.setWordWrap(True);layout.addWidget(self.summary)
+        self.summary=QLabel();self.summary.setObjectName("Hint");self.summary.setWordWrap(True);self.summary.setTextFormat(Qt.PlainText);layout.addWidget(self.summary)
         advanced=QFormLayout()
         self.backend=QComboBox();self.backend.addItems(["auto","python","native"]);self.backend.setCurrentText(app.project.native_triangulation_backend);advanced.addRow("Triangulation backend",self.backend)
         self.layout_policy=QComboBox();self.layout_policy.addItems(["adaptive","existing"]);advanced.addRow("Quad-first layout policy",self.layout_policy)

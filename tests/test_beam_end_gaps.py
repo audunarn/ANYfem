@@ -707,11 +707,14 @@ def test_the_warning_is_in_the_mesh_record_the_message_and_the_panel(route):
             assert "'Post'" in warning and "0.4 mm from face 1" in warning if gap else warning is None
             assert ("ready to solve; warning: 1 beam end(s) stop" in app.status) == bool(gap) and app.status.startswith("Mesh created")
             if route == "Qt":
+                from html import escape
+                from PySide6.QtCore import Qt
                 from anyfem.ui.qt.tasks import MeshTask
                 task = MeshTask(app)
                 task.refresh()
                 assert (warning in task.summary.text()) if gap else "beam end" not in task.summary.text()
-                assert task.summary.toolTip() == "\n".join(record.summary.get("beam_end_gaps", ()))
+                assert task.summary.toolTip() == ("<qt>" + "<br>".join(map(escape, record.summary["beam_end_gaps"])) if gap else "")
+                assert task.summary.textFormat() == Qt.PlainText                        # as in "Post <B>"
                 assert "\n".join(record.summary.get("beam_end_gaps", ())) in app.mesh_diagnostic_report()
                 mesh, app.mesh = app.mesh, None
                 later = replace(record, id="later", summary={"status": "cancelled"})
@@ -800,6 +803,7 @@ def test_the_mesh_is_the_same_without_the_check(monkeypatch):
     # As delivered: nodes, elements and what belongs to them; the two left out have a new name and the times of each run.
     whole = [{key: repr(value) for key, value in mesh_to_dict(result.mesh).items() if key not in ("structural_preparation", "hybrid_diagnostics")}
              for result in results]
+    assert first.mesh.hybrid_diagnostics.get("automation", {}).get("status") == second.mesh.hybrid_diagnostics.get("automation", {}).get("status")
     assert whole[0] == whole[1] and {"nodes", "quads", "beams", "elements_of_member"} <= set(whole[0]) and whole[0]["beams"] != "[]"
 
 
