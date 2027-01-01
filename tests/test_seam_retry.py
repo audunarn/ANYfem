@@ -1,0 +1,205 @@
+"""A mesh the mesher refuses is tried once more without the seams at shared points; the mesh says so.
+
+The model is a stiffened column on a plate: every stiffener line starts two seams in the plate by default, and none with
+ANYgeometry's seam policy ``shared_vertex``, because it stands on the corner of two strips of the column.
+"""
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import replace
+
+import pytest
+from anygeometry import EllipticArc
+from anygeometry.surfaces import Cylinder
+from anymesher.errors import MeshError, StructuredElementLimitExceeded
+
+from anyfem import seam_retry
+from anyfem.application.controller import default_project
+from anyfem.io.project_file import load_project, project_to_dict
+from anyfem.jobs import _cancellation_token
+from anyfem.mesh_execution import MeshExecutionPolicy
+from anyfem.mesh_jobs import MeshSettings, run_mesh_job
+from anyfem.model import project as project_module
+from anyfem.native_meshing import NativeMeshSettings
+from anyfem.structural_preparation import StructuralPreparationError, prepare_structural_connectivity
+
+
+def column(beams=True, size=1., **parameters):
+    project = default_project()
+    g, webs, R, H, turn = project.geometry, 4, 2., 2., .3
+    angles = [turn + 2 * math.pi * k / webs for k in range(webs)]
+    rings = [[g.add_point(R * math.cos(a), R * math.sin(a), z) for a in angles] for z in (0., H)]
+    x, y = (R * math.cos(turn), R * math.sin(turn), 0.), (-R * math.sin(turn), R * math.cos(turn), 0.)
+    arcs = [[g.add_curve(ring[k], ring[(k + 1) % webs], EllipticArc((0., 0., z), x, y, angles[k] - turn, 2 * math.pi / webs))
+             for k in range(webs)] for ring, z in zip(rings, (0., H))]
+    lines = [g.add_line(a, b) for a, b in zip(*rings)]
+    support = dict(origin=(0., 0., -1.), axis=(0., 0., 1.), radial_direction=x, radius=R, height=H + 2.,
+                   sweep_angle=2 * math.pi)
+    faces = [g.add_face((arcs[0][k], lines[(k + 1) % webs], arcs[1][k], lines[k]), corners=(0, 1, 2, 3),
+                        surface=Cylinder(**support, start_angle=(0. if k < webs // 2 else math.pi) - math.pi / webs))
+             for k in range(webs)]
+    faces.append(g.add_plate(g.add_points(((-5, -4, 0), (5, -4, 0), (5, 4, 0), (-5, 4, 0)))))
+    for face in faces:
+        project.assign_plate(face, "plate")
+    if beams:
+        for line in lines:
+            project.assign_beam(line, "stiffener")
+    project.set_native_mesh_settings(NativeMeshSettings.create(
+        size, element_order="linear", backend="quad_first", parameters=parameters))
+    return project
+
+
+def plate_with_a_post():
+    """Two seams as well, where the post stands on the plate alone; this meshes."""
+    project = default_project()
+    g = project.geometry
+    project.assign_plate(g.add_plate(g.add_points(((0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0)))), "plate")
+    project.assign_beam(g.add_line(*g.add_points(((2, 2, 0), (2, 2, 3)))), "stiffener")
+    project.set_native_mesh_settings(NativeMeshSettings.create(1., element_order="linear", backend="quad_first"))
+    return project
+
+
+@pytest.fixture
+def mesher(monkeypatch):
+    """The real mesher, which refuses the first ``refuse`` models it gets; ``seen``: the seams of each."""
+    class Mesher:
+        refuse, seen, error = 1, [], MeshError("face 5: a corner of 5 degrees")
+    state, real = Mesher(), project_module.call_naming_source_faces
+    state.seen = []
+
+    def call(action, mapping, source, revision, working, *args, **options):
+        state.seen.append(len(seam_retry.seams(working)))
+        if len(state.seen) <= state.refuse:
+            raise state.error
+        return real(action, mapping, source, revision, working, *args, **options)
+    monkeypatch.setattr(project_module, "call_naming_source_faces", call)
+    return state
+
+
+def test_the_corner_of_a_few_degrees_beside_a_stiffener_is_gone():
+    """The fault of the public tripod with beams on its heave plate, without any help from this file."""
+    project = column()
+    mesh = project.generate_mesh()
+    record = project._last_mesh_preparation["seam_retry"]
+    assert record["refusal"] == "QuadQualityRejected" and "corner angle 8.59 < 15 deg" in record["reason"]
+    assert mesh.num_elements > 20
+
+
+@pytest.mark.parametrize("stored", [None, "ring_split"])
+def test_a_refused_mesh_is_made_without_the_seams_and_says_so(mesher, stored):
+    project = column(**({} if stored is None else {"seam_policy": stored}))
+    project.generate_mesh()
+    assert len(mesher.seen) == 2 and mesher.seen[0] > 0 and mesher.seen[1] == 0
+    record = {"policy": "shared_vertex", "stored_policy": stored, "reason": "face 5: a corner of 5 degrees",
+              "refusal": "MeshError"}
+    assert project._last_mesh_preparation["seam_retry"] == record
+    assert project._last_mesh_execution["seam_retry"]["refusal_seconds"] > 0.
+    assert dict(project.native_mesh_settings.parameters).get("seam_policy") == stored   # the model itself is unchanged
+
+
+def test_a_mesh_that_is_not_refused_has_one_pass_and_no_record(mesher):
+    mesher.refuse = 0
+    project = plate_with_a_post()
+    project.generate_mesh()
+    assert len(mesher.seen) == 1 and mesher.seen[0] > 0
+    assert "seam_retry" not in project._last_mesh_preparation
+    assert "seam_retry" not in project._last_mesh_execution
+
+
+def test_the_first_refusal_comes_back_when_the_second_pass_is_refused_too(mesher):
+    mesher.refuse = 9
+    with pytest.raises(MeshError) as caught:
+        column().generate_mesh()
+    assert caught.value is mesher.error and len(mesher.seen) == 2
+    assert any("also tried without seams at shared points: MeshError" in note for note in caught.value.__notes__)
+
+
+@pytest.mark.parametrize("case", ["no beams", "already stored", "element limit"])
+def test_there_is_no_second_pass(mesher, case):
+    if case == "element limit":
+        mesher.error = StructuredElementLimitExceeded(5, 4)
+    project = column(beams=case != "no beams", **({"seam_policy": "shared_vertex"} if case == "already stored" else {}))
+    with pytest.raises(MeshError) as caught:
+        project.generate_mesh()
+    assert caught.value is mesher.error and len(mesher.seen) == 1
+
+
+def test_a_model_with_the_same_seams_is_not_meshed_again(mesher, monkeypatch):
+    monkeypatch.setattr(seam_retry, "RETRY_POLICY", "baseline")
+    with pytest.raises(MeshError) as caught:
+        column().generate_mesh()
+    assert caught.value is mesher.error and len(mesher.seen) == 1
+
+
+def test_a_refused_preparation_is_not_tried_again(monkeypatch):
+    calls = []
+
+    def refuse(*args, **options):
+        calls.append(options["seam_policy"])
+        raise StructuralPreparationError("no")
+    monkeypatch.setattr(project_module, "prepare_structural_connectivity", refuse)
+    with pytest.raises(project_module.ProjectError):
+        column().generate_mesh()
+    assert calls == [None]
+
+
+def test_an_anygeometry_without_the_policy_leaves_the_first_refusal(mesher, monkeypatch):
+    monkeypatch.setattr(seam_retry, "RETRY_POLICY", "unknown")
+    with pytest.raises(MeshError) as caught:
+        column().generate_mesh()
+    assert caught.value is mesher.error and len(mesher.seen) == 1
+
+
+def test_cancelling_between_the_passes_is_not_reported_as_a_refusal(mesher):
+    class Stopped(RuntimeError):
+        pass
+
+    def check(stage):
+        if "the mesh was refused" in stage:
+            raise Stopped
+    with pytest.raises(Stopped):
+        column().generate_mesh(cancellation_check=check)
+    assert len(mesher.seen) == 1
+
+
+def job(project, **options):
+    return run_mesh_job(project, "m", replace(MeshSettings.create(
+        1., element_order="linear", strategy="quad_first", execution_policy=MeshExecutionPolicy.off()), **options),
+        lambda *a: None, _cancellation_token())
+
+
+def test_the_plan_of_the_second_pass_does_not_replace_the_one_on_the_shelf(mesher, monkeypatch):
+    from anyfem.plan_handover import PlanHandover, PlanShelf
+    project, shelf = column(), PlanShelf()
+    result = job(project, intersection_plan=shelf.request(project))
+    shelf.offer(result.intersection_plan)
+    assert "seam_retry" in result.structural_preparation
+    request = shelf.request(project)
+    assert request.packet is not None and request.steps is not None
+    project._mesh_preparation_cache = None
+    adopted = []
+    real = PlanHandover.adopt
+    monkeypatch.setattr(PlanHandover, "adopt", lambda *a: adopted.append(real(*a)) or adopted[-1])
+    mesher.refuse, mesher.seen = 1, []
+    again = job(project, intersection_plan=request)
+    assert len(adopted) == 1 and adopted[0] is not None and len(mesher.seen) == 2   # the plan of the model's own policy
+    assert again.mesh_hash == result.mesh_hash
+    assert again.execution["intersections"].startswith("calculated (") and "refused" not in again.execution["intersections"]
+
+
+def test_a_mesh_of_the_second_pass_has_no_baseline_for_a_local_update(mesher):
+    from anyfem.regional_dispatch import capture_regional_baseline
+    project = column()
+    mesh = project.generate_mesh()
+    assert capture_regional_baseline(project, None, mesh) is None
+
+
+def test_the_record_says_so_and_the_project_is_the_same_after_reopening(tmp_path):
+    session = column().mesh_session()
+    session.generate_mesh(MeshSettings.create(1., element_order="linear", strategy="quad_first"))
+    record = list(session.project.mesh_records.values())[-1].structural_preparation["seam_retry"]
+    assert record["policy"] == "shared_vertex" and "8.59" in record["reason"]
+    again = load_project(session.save(tmp_path / "a.anyfem"))
+    assert json.dumps(project_to_dict(again), sort_keys=True) == json.dumps(project_to_dict(session.project), sort_keys=True)
+    assert list(again.mesh_records.values())[-1].structural_preparation["seam_retry"] == record

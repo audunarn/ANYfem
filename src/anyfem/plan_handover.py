@@ -251,6 +251,7 @@ class PlanHandover:
         self._store = self._used = self._earlier = None
         self._refused = self._counted = None    # notes on the last search; a job can prepare its model more than once
         self._searched = self._adopted = False
+        self._other = False                     # whether the job now prepares with a policy of its own
         self._files = ()                        # where steps of this job are to be kept
         self._new = False                       # whether there are steps that the project's own file may lack
         self._began_finished = False            # whether this job adds to the steps of a finished calculation
@@ -435,10 +436,15 @@ class PlanHandover:
         """The crossings are known now; unless a plan was reused or refused, they were searched for."""
         self._searched = True
 
+    def other_policy(self) -> None:
+        """From here on the job prepares with a seam policy that is not the model's (``anyfem.seam_retry``).  The plan on the
+        shelf does not fit, and the new one must not take its place; the steps are used and kept as before."""
+        self.request, self._other = replace(self.request, packet=None), True
+
     def record(self, plan) -> None:
         """Pack a plan made here.  Owner-issued and very large plans cannot travel and are not kept."""
         self.searched()
-        if self._owner is None:
+        if self._owner is None or self._other:
             return
         try:
             data = self._owner.encode_intersection_plan(plan, job_id=self.request.working_id)

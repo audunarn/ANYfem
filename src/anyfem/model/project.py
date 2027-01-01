@@ -2678,18 +2678,23 @@ class Project:
         ``CoonsSurface``) therefore counts as curved and falls back too (owner decision 2026-11-24).  The rerun
         is not tried with ``MeshAutomationOptions(strict_method=True)``, and it gets only the automation time
         budget the refused pass left.
+
+        Any pass with beams that the mesher refuses is tried once more without the helper edges at shared points, see
+        :mod:`anyfem.seam_retry`; ``structural_preparation['seam_retry']`` of its record then says so.
         """
 
         import anymesher.errors
 
+        from ..seam_retry import with_seam_retry
+
         # An ANYmesher without the typed refusal cannot report it, so Automatic stays exactly as it was.
         StructuredElementLimitExceeded = getattr(anymesher.errors, "StructuredElementLimitExceeded", None)
         if StructuredElementLimitExceeded is None or not self._automatic_fallback_applies(options):
-            return self._generate_mesh_once(target_size, **options)
+            return with_seam_retry(self, self._generate_mesh_once, target_size, options)
 
         started = perf_counter()
         try:
-            return self._generate_mesh_once(target_size, **options)
+            return with_seam_retry(self, self._generate_mesh_once, target_size, options)
         except StructuredElementLimitExceeded as refusal:
             from ..structural_preparation import seam_policy_of
 
@@ -2718,7 +2723,7 @@ class Project:
                     raise
                 retry["automation"] = replace(automation, max_seconds=remaining)
             try:
-                mesh = self._generate_mesh_once(target_size, **retry)
+                mesh = with_seam_retry(self, self._generate_mesh_once, target_size, retry)
             except BaseException as error:
                 error.add_note(f"Automatic fell back to quad_first after: {refusal}")
                 raise
@@ -2803,6 +2808,7 @@ class Project:
         cancellation_check: Callable[[str], None] | None = None,
         _source_cancellation=None,
         _plan_handover=None,
+        _seam_attempt=None,
         execution_policy: object | None = None,
         pool_lease: object | None = None,
     ) -> Mesh:
@@ -2950,7 +2956,8 @@ class Project:
                 "adaptive layout requires strategy='quad_first' or 'smart_mapped'"
             )
         parameters = {} if settings is None else dict(settings.parameters)
-        seam_policy = seam_policy_of(settings)
+        seam_retry = None if _seam_attempt is None else _seam_attempt.record
+        seam_policy = seam_policy_of(settings) if seam_retry is None else seam_retry["policy"]
         resolved_t3_angle = (
             quad_t3_minimum_angle if quad_t3_minimum_angle is not None
             else parameters.get("quad_t3_minimum_angle", 15.0)
@@ -3131,6 +3138,8 @@ class Project:
                 deepcopy(preparation),
             )
         preparation.source_to_working = source_work_mapping(closure, edge_paths=preparation.source_edge_paths)
+        if _seam_attempt is not None:
+            _seam_attempt.generating(working)
 
         def descendants(kind: str, identifier: int) -> tuple[EntityRef, ...]:
             source = source_geometry.handle(kind, identifier)
@@ -3582,6 +3591,8 @@ class Project:
                     ).mesh
         if self.geometry is not source_geometry or source_geometry.revision != closure.source_revision:
             raise ProjectError("source geometry changed during mesh generation; stale result rejected")
+        if _seam_attempt is not None:
+            _seam_attempt.generated()
         panels = None
         owner_parallel = getattr(mesh, "hybrid_diagnostics", {}).get("parallel")
         self._last_mesh_execution["preparation_cache_hit"] = cache_hit
@@ -3671,6 +3682,8 @@ class Project:
                 preparation_payload["structured_layout"] = dict(
                     structured_layout
                 )
+        if seam_retry is not None:
+            preparation_payload["seam_retry"] = dict(seam_retry)
         # A rejected/cancelled mesh must not replace the previous reusable
         # preparation or its source-publication receipt.
         if not cache_hit:

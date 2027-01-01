@@ -30,6 +30,8 @@ def regional_refusal(project):
 
 
 def capture_regional_baseline(project, settings, mesh):
+    if "seam_retry" in (getattr(project, "_last_mesh_preparation", None) or {}):
+        return None                             # made with another seam policy than an update would prepare with
     if periodic.periodic_ring_family(project):
         baseline = periodic.capture_periodic_baseline(project, settings, mesh)
         if baseline is not None:
