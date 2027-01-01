@@ -113,7 +113,7 @@ def _middle_on_support(curve: Any, surface: Any) -> tuple[float, float] | None:
 
 
 def _off_the_tip(surface: Any, uv: Sequence[float]) -> tuple[float, float]:
-    """The same local coordinates, but inside the plate for a place on the tip of a cone.
+    """The same local coordinates, but just inside the plate for a place on the tip of a cone.
 
     There is no normal on the tip itself, and rounding decides whether the coordinates are on it or beside it. The normal of
     a cone is the same all along a line from its tip, so the one inside is the one beside the tip.
@@ -123,7 +123,7 @@ def _off_the_tip(surface: Any, uv: Sequence[float]) -> tuple[float, float]:
     if type(surface) is Cone:
         start, end = float(surface.radius_start), float(surface.radius_end)
         if abs((1.0 - v) * start + v * end) <= 1.0e-9 * max(start, end):
-            return u, 0.5
+            return u, 2.0**-20 if start < end else 1.0 - 2.0**-20
     return u, v
 
 
