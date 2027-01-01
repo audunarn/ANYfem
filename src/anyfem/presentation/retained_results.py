@@ -300,7 +300,63 @@ def drawn_scalar_bytes(viewport, scene, batches):
     return size(batches)
 
 
-def prepare(viewport, scene):
+def _collect_primitives(viewport, scene):
+    """Resolve owners once for layout comparison and retained submission.
+
+    Keep membership at the source patch/line level for frame templates.
+    Bindings are only built when the current layout cannot be reused.
+    """
+    groups, members = {}, {}
+    remaining = scene.copy()
+    remaining.result_field = remaining.result_mesh = None
+    remaining.faces, remaining.lines = [], []
+    for index, patch in enumerate(scene.faces):
+        resolved = []
+        for row in range(len(patch.polygons)):
+            owners = patch.owners_for_polygon(row)
+            eid = element_id(owners)
+            if eid is None:
+                break
+            resolved.append((eid, owners))
+        if not resolved or len(resolved) != len(patch.polygons):
+            # A mixed patch stays entirely on the ordinary overlay path.
+            remaining.faces.append(patch)
+            continue
+        key = ("face",) + viewport._face_style(patch)
+        members.setdefault(key, []).append(index)
+        group = groups.setdefault(key, [])
+        for row, (eid, owners) in enumerate(resolved):
+            nodes = None if patch.polygon_node_ids is None else patch.polygon_node_ids[row]
+            group.append((np.asarray(patch.polygons[row]), eid, owners, nodes, patch))
+    for index, line in enumerate(scene.lines):
+        owners = line.pick_owners
+        eid = element_id(owners)
+        if eid is None or line.annotation:
+            remaining.lines.append(line)
+            continue
+        key = ("line", int(line.width), bool(line.draw_overlay))
+        members.setdefault(key, []).append(index)
+        group = groups.setdefault(key, [])
+        points = np.asarray(line.points)
+        for row, (start, end) in enumerate(zip(points, points[1:])):
+            nodes = None if line.point_node_ids is None else line.point_node_ids[row:row+2]
+            group.append((np.asarray([start, end]), eid, owners, nodes, line))
+    return groups, remaining, [(key[0], indices) for key, indices in members.items()]
+
+
+def _bind_primitives(viewport, kind, rows):
+    """Replace source references by pick bindings for this fresh submission."""
+    previous = None
+    for index, (points, eid, owners, nodes, source) in enumerate(rows):
+        if source is not previous:
+            tag = source.tag
+        if kind == "face" or source is not previous:
+            binding = viewport._pick_binding(owners, tag)
+        rows[index] = (points, eid, binding, nodes)
+        previous = source
+
+
+def prepare(viewport, scene, *, _collected=None):
     from any3dview import MeshArrays, PackedOwnerTable
     field, source_mesh = scene.result_field, scene.result_mesh
     if field is None or source_mesh is None:
@@ -316,33 +372,13 @@ def prepare(viewport, scene):
             nodes = tris[eid] if eid in tris else quads[eid] if eid in quads else beams.get(eid,())
         values = [field.node_values.get(node,np.nan) for node in nodes]
         return float(np.mean(values)) if values and np.isfinite(values).all() else np.nan
-    groups = {}
-    remaining = scene.copy()
-    remaining.result_field = remaining.result_mesh = None
-    remaining.faces, remaining.lines = [], []
-    for patch in scene.faces:
-        if not patch.polygons or any(element_id(patch.owners_for_polygon(i)) is None for i in range(len(patch.polygons))):
-            remaining.faces.append(patch);continue
-        style = viewport._face_style(patch)
-        group = groups.setdefault(("face",)+style, [])
-        for index, polygon in enumerate(patch.polygons):
-            owners = patch.owners_for_polygon(index)
-            node_ids=None if patch.polygon_node_ids is None else patch.polygon_node_ids[index]
-            group.append((np.asarray(polygon), element_id(owners), viewport._pick_binding(owners,patch.tag),node_ids))
-    for line in scene.lines:
-        eid = element_id(line.pick_owners)
-        if eid is None or line.annotation:
-            remaining.lines.append(line);continue
-        group = groups.setdefault(("line",int(line.width),bool(line.draw_overlay)), [])
-        binding = viewport._pick_binding(line.pick_owners,line.tag)
-        points = np.asarray(line.points)
-        for index,(start,end) in enumerate(zip(points,points[1:])):
-            node_ids=None if line.point_node_ids is None else line.point_node_ids[index:index+2]
-            group.append((np.asarray([start,end]),eid,binding,node_ids))
+    groups, remaining, _ = (_collect_primitives(viewport, scene)
+                            if _collected is None else _collected)
     batches = []; edge_batches = []; node_maps=[]
     digest = hashlib.sha256()
     _digest_value(digest,viewport.visualization)
     for key, primitives in groups.items():
+        _bind_primitives(viewport, key[0], primitives)
         # Preserve original geometry dtype/shape/bytes before mesh conversion.
         signatures = [(points.dtype.str, points.shape) for points, eid, binding, nodes in primitives]
         digest.update(repr((len(signatures), signatures if len(set(signatures)) > 1 else signatures[:1])).encode())
@@ -549,25 +585,24 @@ def _publish_buffers(field,retained,scalars,colors,include_scalars):
     field._display_buffer_bytes=resident
 
 
-def cpu_color_bytes(scene,updates=None):
+def cpu_color_bytes(scene, updates=None):
+    """Count storage once per object, including equal but distinct colours."""
     import sys
-    seen=set();total=0
-    def count(value):
-        nonlocal total
-        if id(value) not in seen:seen.add(id(value));total+=sys.getsizeof(value)
-    if updates is not None and type(updates) is tuple:
-        # Distinct objects are found in C; this runs on the GUI owner.
-        distinct={}
-        for index,colors in updates[0]:
-            distinct[id(colors)]=colors;distinct.update(zip(map(id,colors),colors))
-        for index,color in updates[1]:distinct[id(color)]=color
-        return sum(map(sys.getsizeof,distinct.values()))
-    faces,lines=updates if updates is not None else (tuple((i,p.colors) for i,p in enumerate(scene.faces)),tuple((i,p.color) for i,p in enumerate(scene.lines)))
-    for i,colors in faces:
-        count(colors)
-        for color in colors:count(color)
-    for i,color in lines:count(color)
-    return total
+    faces, lines = updates if updates is not None else (
+        enumerate(patch.colors for patch in scene.faces),
+        enumerate(line.color for line in scene.lines))
+    distinct = {}
+    for _, colors in faces:
+        distinct[id(colors)] = colors
+        if type(colors) in (list, tuple):
+            # Build the identity map in C on both initial and warm publication.
+            distinct.update(zip(map(id, colors), colors))
+        else:
+            for color in colors:
+                distinct[id(color)] = color
+    for _, color in lines:
+        distinct[id(color)] = color
+    return sum(map(sys.getsizeof, distinct.values()))
 
 
 def prepared_publication_bytes(field,scene,scalar_bytes):

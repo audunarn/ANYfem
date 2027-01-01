@@ -903,7 +903,9 @@ class ResultsTask(QWidget):
         ready()
 
     def _frame_changed(self,value):
-        self.app.shape_index=value
+        self._editing_frame=True
+        try:self.app.shape_index=value
+        finally:self._editing_frame=False
         self.refresh_details()
         self._controls_changed()
 
@@ -1842,6 +1844,7 @@ class VisualizationTask(QWidget):
         self.sync_from_viewport()
         self.render.currentTextChanged.connect(app.guarded(self.apply))
         self.opacity.editingFinished.connect(app.guarded(self.apply))
+        self.transparency.sliderMoved.connect(lambda value:self.transparency_value.setText(f"{value}%"))
         self.transparency.valueChanged.connect(self._transparency_changed)
         for widget in self.appearance.values():
             signal=widget.toggled if isinstance(widget,QCheckBox) else widget.currentTextChanged if isinstance(widget,QComboBox) else widget.editingFinished

@@ -62,7 +62,7 @@ gui = [
   # The Panels view needs anygeometry.plate_fields and anygeometry.plate_openings, and the direction of beams
   # anygeometry.oriented_normals, which no release has yet.
   "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@6ccc89b645d9355667f1fff47748c7f3724b0abb",
-  "ANY3dView[gpu,qt]>=0.5.6,<0.6",
+  "ANY3dView[gpu,qt,webgpu]>=0.5.6,<0.6",
   "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@993cd4a58e74250ea79d28c52f540f4f641c0d75",
   "Pillow>=10,<13",
   "PySide6>=6.10.1,<6.11",

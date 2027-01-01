@@ -89,8 +89,7 @@ class _DockFooter(QObject):
             if self.tab_bar is not None and not isValid(self.tab_bar):self.tab_bar=None
             names={dock.windowTitle() for dock in self.window._workspace_docks[2:]
                    if not dock.isFloating() and self.window.dockWidgetArea(dock)==Qt.BottomDockWidgetArea}
-            bars=[bar for bar in self.window.findChildren(QTabBar)
-                  if bar.parentWidget() is self.window]
+            bars=self.window.findChildren(QTabBar, options=Qt.FindDirectChildrenOnly)
             for bar in bars:
                 if bar not in self._watched:
                     bar.installEventFilter(self);self._watched.add(bar)
@@ -501,6 +500,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         self.panels["Drawings"] = DrawingWorkspace(self)
         from .result_browser import QtResultBrowser
         self.result_browser=QtResultBrowser(self);self.left_tabs.addTab(self.result_browser,"Results")
+        self.panels["Results"].frame.valueChanged.connect(self.result_browser.sync_frame)
         from .navigation import install_option_icons,ActionIcons
         selectors={"Geometry":"choice","Construction":"mode","Generators":"kind","Sections":"choice",
                    "Loads & BC":"choice","Mesh":"strategy","Solve":"analysis","Results":"field",
@@ -942,8 +942,13 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
             action.setProperty("colour_base_tip",tip)
             group.addAction(action);toolbar.addAction(action);self._model_colour_actions[key]=action
             button=toolbar.widgetForAction(action);button.setToolButtonStyle(Qt.ToolButtonIconOnly if key in ("intersections","panels") else Qt.ToolButtonTextBesideIcon);button.setAccessibleName({"thickness":"Plate thickness","section":"Beam section","density":"Mesh density","intersections":"Internal intersections","panels":"Plate panels","default":"Default"}[key]+" colours")
-            action.triggered.connect(lambda checked=False,key=key:self.guarded(lambda:self.set_model_colour_mode(key))())
+            action.triggered.connect(lambda checked=False,key=key:self._request_colour_mode(key))
         self._model_colour_actions["default"].setChecked(True)
+
+    def _request_colour_mode(self, key):
+        self.guarded(lambda: self.set_model_colour_mode(key))()
+        # A refused command has no scene event to correct the exclusive group.
+        self._sync_view_mode_buttons()
 
     def set_model_colour_mode(self,mode):
         super().set_model_colour_mode(mode)
@@ -1037,11 +1042,12 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
             group.addAction(action);toolbar.addAction(action);self._view_mode_actions[key]=action
             toolbar.widgetForAction(action).setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
             toolbar.widgetForAction(action).setAccessibleName(f"{label} visualization mode")
-        self._view_mode_timer=QTimer(self);self._view_mode_timer.setInterval(250)
-        self._view_mode_timer.timeout.connect(self._sync_view_mode_buttons);self._view_mode_timer.start()
+        self._view_mode_timer=QTimer(self);self._view_mode_timer.setSingleShot(True)
+        self._view_mode_timer.timeout.connect(self._sync_view_mode_buttons)
         self._sync_view_mode_buttons()
 
     def _sync_view_mode_buttons(self):
+        self._view_mode_timer.stop()
         self._update_wordmark()
         mode=getattr(self,"_view_mode",None)
         for key,action in getattr(self,"_model_colour_actions",{}).items():
@@ -1128,11 +1134,15 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         if switching:self.resizeDocks([self._workspace_docks[0]],[370],Qt.Horizontal)
 
     def _on_workbench_event(self,event):
+        if event.kind=="state_changed" and event.field=="view_mode":
+            # The scene and its legend are published after this event. Only
+            # navigation controls changed. Leave queued document work intact.
+            self._update_view_label()
+            return
         if event.kind=="state_changed" and event.field=="shape_index":
             panel=getattr(self,"panels",{}).get("Results")
-            if getattr(panel,"playback_active",False):
-                # Playback updates its frame/details directly; document trees
-                # and every other workbench panel did not change with this frame.
+            if getattr(panel,"playback_active",False) or getattr(panel,"_editing_frame",False):
+                # Playback and the frame control update their details directly.
                 return
         if event.kind=="state_changed" and event.field=="geometry_selection_mode":
             # This is a navigation preference. Selection listeners already
@@ -1276,7 +1286,10 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         panel._preview()
         self._schedule_autosave()
 
-    def _update_view_label(self):pass
+    def _update_view_label(self):
+        timer=getattr(self,"_view_mode_timer",None)
+        if timer is not None and not self._closing and not timer.isActive():
+            timer.start(0)
 
     def _refresh_recent_menu(self):
         menu=getattr(self,"_recent_menu",None)
@@ -1386,6 +1399,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         settings=QSettings("ANY","ANYfem-Qt")
         settings.setValue("geometry",self.saveGeometry());settings.setValue("docks",self.saveState());settings.setValue("view_toolbar",1)
         self._closing=True
+        self._view_mode_timer.stop()
         self._cancel_intersections()
         if getattr(self,"_sat_import",None) is not None:
             self._sat_import.cancel()
