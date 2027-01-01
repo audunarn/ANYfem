@@ -322,7 +322,7 @@ def test_braces_beside_a_shell_are_looked_at_in_few_places(monkeypatch):
         monkeypatch.setattr(kind, name, lambda self, *a, real=getattr(kind, name): asked.append(len(a[-1])) or real(self, *a))
     found = beam_end_gaps(model, posts[:2])
     assert [(item.edges, item.face) for item in found] == [((posts[0],), face), ((posts[1],), face)]
-    assert all(item.gap == pytest.approx(4e-4, abs=1e-9) for item in found) and 0 < sum(asked) <= 5 * len(found), asked
+    assert all(item.gap == pytest.approx(4e-4, abs=1e-9) for item in found) and 0 < sum(asked) <= 5, asked
     asked.clear()
     assert beam_end_gaps(model, posts[2:]) == () and 0 < sum(asked) < 1500, asked           # by formula, all in a few calls
 
@@ -516,6 +516,30 @@ def test_a_beam_that_is_split_before_it_gets_its_section_goes_on():
     for name, ends in (("One", (d, e)), ("Two", (e, f))):
         commands.CommandStack(made).run(commands.AddBeamMember([g.add_line(*ends)], "beam", name))
     assert {item.point for item in project_beam_end_gaps(made)} == {a, c, d, e, f}
+
+
+def test_lines_that_were_drawn_apart_are_one_beam_where_they_meet():
+    """Two points in one place are one node of the mesh; a beam onto the plate, or a connection, counts for both."""
+    made, _edge = project(1.0)
+    g = made.geometry
+    a, b, again, c = g.add_points([(.25, 1, 4e-4), (1, 1, 4e-4), (1, 1, 4e-4), (1.75, 1, 4e-4)])
+    assert b != again
+    for line in (g.add_line(a, b), g.add_line(c, again)):
+        made.assign_beam(line, "beam")
+    assert {item.point for item in project_beam_end_gaps(made)} == {a, c}
+    # A beam that comes onto the plate 30 mm further on in its second line.
+    parts = g.add_line(*g.add_points([(.5, .5, 4e-4), (.52, .5, 2.4e-4)])), g.add_line(*g.add_points([(.52, .5, 2.4e-4), (.8, .5, -2e-3)]))
+    assert beam_end_gaps(g, parts) == ()
+    # A connection to the point of one line holds the other too.
+    made, _edge = project(1.0)
+    g = made.geometry
+    first, second = g.add_points([(1, 1, 4e-4), (1, 1, 4e-4)])
+    for foot, head in ((first, (1, 1, 1)), (second, (1, 1.5, 1))):
+        made.assign_beam(g.add_line(foot, g.add_point(*head)), "beam")
+    assert len(project_beam_end_gaps(made)) == 1
+    for name, target in (("side", next(iter(g.faces[1].loop)).edge), ("foot", None)):
+        commands.CommandStack(made).run(commands.AddConnection(refs=(made.edge(target) if target else commands.EntityRef("vertex", second),), name=name))
+        assert len(project_beam_end_gaps(made)) == bool(target)
 
 
 def test_a_beam_that_is_split_and_bent_after_it_got_its_section_goes_on():

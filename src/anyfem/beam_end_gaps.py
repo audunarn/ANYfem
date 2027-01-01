@@ -94,7 +94,25 @@ def project_beam_end_gaps(project: Any, *, check: Callable[[], None] | None = No
                 tied.add(target.id)
             elif target.kind == "edge":
                 tied.update((geometry.edges[target.id].start, geometry.edges[target.id].end))
-    return tuple(item for item in beam_end_gaps(geometry, project.beam_edges, check=check) if item.point not in tied)
+    found = beam_end_gaps(geometry, project.beam_edges, check=check)
+    if found and tied:
+        one = _in_one_place(geometry, tied.union(item.point for item in found))
+        tied = {one[point] for point in tied}
+        found = tuple(item for item in found if one[item.point] not in tied)
+    return found
+
+
+def _in_one_place(geometry: Any, vertices: Iterable[int]) -> dict[int, int]:
+    """For each point the lowest of those in the same place: they are one in the mesh, as where two lines were drawn apart."""
+
+    from scipy.spatial import cKDTree
+
+    vertices = sorted(vertices)
+    one = {vertex: vertex for vertex in vertices}
+    places = np.array([geometry.vertex_position(vertex) for vertex in vertices], dtype=float).reshape(-1, 3)
+    for low, high in sorted(cKDTree(places).query_pairs(geometry.tolerance.length)):
+        one[vertices[high]] = min(one[vertices[high]], one[vertices[low]])
+    return one
 
 
 def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GAP_LIMIT,
@@ -105,12 +123,15 @@ def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GA
     Not listed: an end on some plate, and one of a beam that is on that plate within ``NEAR_END`` of the end. Each beam
     of a joint counts by itself."""
 
+    lines = sorted(set(map(int, beam_edges)))
+    one = _in_one_place(geometry, {vertex for line in lines for vertex in (geometry.edges[line].start, geometry.edges[line].end)})
     beams: dict[int, list[int]] = {}
-    for edge_id in sorted(set(map(int, beam_edges))):
-        edge = geometry.edges[edge_id]
-        if edge.start != edge.end:
-            beams.setdefault(edge.start, []).append(edge_id)
-            beams.setdefault(edge.end, []).append(edge_id)
+    for edge_id in lines:
+        start, end = (one[vertex] for vertex in (geometry.edges[edge_id].start, geometry.edges[edge_id].end))
+        if start != end:
+            beams.setdefault(start, []).append(edge_id)
+            beams.setdefault(end, []).append(edge_id)
+    joints = {vertex: beams.get(first, ()) for vertex, first in one.items()}
     on_outline = {vertex for face in geometry.faces.values() for loop in (face.loop, *face.holes) for use in loop
                   for vertex in (geometry.edges[use.edge].start, geometry.edges[use.edge].end)}
     ends = [vertex for vertex in sorted(beams) if vertex not in on_outline]
@@ -150,7 +171,7 @@ def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GA
         unknown = next(((None, face) for gap, face in distances if gap != gap), None)
         nearest: dict[tuple[float | None, int], list[int]] = {}
         for edge in ending:
-            first = next((item for item in close if not _meets(geometry, edge, vertex, plates[item[1]], beams)), unknown)
+            first = next((item for item in close if not _meets(geometry, edge, vertex, plates[item[1]], joints)), unknown)
             if first is not None:
                 nearest.setdefault(first, []).append(edge)
         for (gap, face), loose in nearest.items():
@@ -266,8 +287,17 @@ def _goes_on(geometry: Any, vertex: int, edge: int, edges: Iterable[int]) -> int
 def _along(geometry: Any, edge: int, vertex: int, parameters: np.ndarray) -> np.ndarray:
     """Points of a line, by the parameter from its end at ``vertex``."""
 
-    from_start = geometry.edges[edge].start == vertex
-    return np.asarray(geometry.sample_edge(edge, parameters if from_start else 1.0 - parameters), dtype=float)
+    return np.asarray(geometry.sample_edge(edge, parameters if _starts(geometry, edge, vertex) else 1.0 - parameters), dtype=float)
+
+
+def _starts(geometry: Any, edge: int, vertex: int) -> bool:
+    """Whether the end of a line at ``vertex``, or at the same place, is its start."""
+
+    start, end = geometry.edges[edge].start, geometry.edges[edge].end
+    if vertex in (start, end):
+        return vertex == start
+    here, first, last = (np.asarray(geometry.vertex_position(item), dtype=float) for item in (vertex, start, end))
+    return bool(np.linalg.norm(first - here) <= np.linalg.norm(last - here))
 
 
 def _meets(geometry: Any, edge: int, vertex: int, plate: _Plate, beams: Mapping[int, Sequence[int]]) -> bool:
@@ -279,7 +309,7 @@ def _meets(geometry: Any, edge: int, vertex: int, plate: _Plate, beams: Mapping[
         if _touches(geometry, edge, vertex, plate, left):
             return True
         left -= float(geometry.edge_length(edge))
-        vertex = geometry.edges[edge].end if geometry.edges[edge].start == vertex else geometry.edges[edge].start
+        vertex = geometry.edges[edge].end if _starts(geometry, edge, vertex) else geometry.edges[edge].start
         edge = _goes_on(geometry, vertex, edge, beams.get(vertex, ()))
     return False
 
