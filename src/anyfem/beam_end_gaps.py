@@ -26,6 +26,8 @@ _PLACES = 48
 #: Two lines go on straight where the bend between them moves their point less than this off the line along them (metres), and
 #: is no more than 0.1 rad: lines that were drawn to the millimetre.
 _STRAIGHT = 1.5e-3
+#: A smaller bend than this is none: one line that was split.
+_SPLIT = 1.0e-5
 
 
 @dataclass(frozen=True)
@@ -174,7 +176,7 @@ def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GA
         vertex, position = ends[row], positions[row]
         if on_plate[row]:
             continue
-        ending = [edge for edge in beams[vertex] if _goes_on(geometry, vertex, edge, beams[vertex]) is None]
+        ending = [edge for edge in beams[vertex] if _goes_on(geometry, vertex, edge, joints) is None]
         close = sorted((gap, face) for gap, face in distances if gap < limit)
         unknown = next(((None, face) for gap, face in distances if gap != gap), None)
         nearest: dict[tuple[float | None, int, int], list[int]] = {}
@@ -277,7 +279,7 @@ class _Plate:
 _BY_ITSELF = re.compile(r"assigned beam \d+")                  # also of a line that was split or joined since
 
 
-def _goes_on(geometry: Any, vertex: int, edge: int, edges: Iterable[int]) -> int | None:
+def _goes_on(geometry: Any, vertex: int, edge: int, beams: Mapping[int, Sequence[int]]) -> int | None:
     """The line in which a beam goes on at a point: another of its member, or without one a line that goes on straight.
 
     Assigning a section to a line without a member gives it one of its own (``Project._ensure_beam_ownership``), which says
@@ -286,26 +288,49 @@ def _goes_on(geometry: Any, vertex: int, edge: int, edges: Iterable[int]) -> int
     def by_hand(members):
         return any(not _BY_ITSELF.fullmatch(geometry.members[member].name or "") for member in members)
 
-    owners, others = set(geometry.members_using_edge(edge)), [line for line in edges if line != edge]
+    owners, others = set(geometry.members_using_edge(edge)), [line for line in beams.get(vertex, ()) if line != edge]
     same = [line for line in others if set(geometry.members_using_edge(line)) == owners]
     if same and owners or by_hand(owners):
         return min(same, default=None)
     others = [line for line in others if not by_hand(geometry.members_using_edge(line))]
     if not others:
         return None
-    here = np.asarray(geometry.vertex_position(vertex), dtype=float)
-
-    def way(line):
-        step = _along(geometry, line, vertex, np.array([1.0e-5]))[0] - here
-        return step / np.linalg.norm(step)
-
-    own, length = way(edge), float(geometry.edge_length(edge))
     straight = []
     for line in others:
-        bend, other = float(np.linalg.norm(own + way(line))), float(geometry.edge_length(line))
-        if bend <= 0.1 and bend * length * other / (length + other) <= _STRAIGHT:
-            straight.append((bend, line))
+        bend = _bend(geometry, vertex, edge, line)
+        if bend > _SPLIT:
+            length, other = _run(geometry, vertex, edge, beams), _run(geometry, vertex, line, beams)
+            if bend > 0.1 or bend * length * other / (length + other) > _STRAIGHT:
+                continue
+        straight.append((bend, line))
     return min(straight, default=(0.0, None))[1]
+
+
+def _bend(geometry: Any, vertex: int, first: int, second: int) -> float:
+    """The angle between two lines at a point, 0 where they go straight on; exact enough for the small ones."""
+
+    from anygeometry import Straight
+
+    ways = []
+    for line in (first, second):
+        near = 1.0 if isinstance(geometry.edges[line].curve, Straight) else 1.0e-6
+        here, there = _along(geometry, line, vertex, np.array([0.0, near]))
+        ways.append((there - here) / np.linalg.norm(there - here))
+    return float(np.linalg.norm(ways[0] + ways[1]))
+
+
+def _run(geometry: Any, vertex: int, edge: int | None, beams: Mapping[int, Sequence[int]]) -> float:
+    """The length of a beam from a point on, also through points where it was only split: those say nothing of its bends."""
+
+    length, passed = 0.0, set()
+    while edge is not None and edge not in passed:
+        passed.add(edge)
+        length += float(geometry.edge_length(edge))
+        vertex = geometry.edges[edge].end if _starts(geometry, edge, vertex) else geometry.edges[edge].start
+        owners = set(geometry.members_using_edge(edge))
+        edge = next((line for line in beams.get(vertex, ()) if line not in passed
+                     and (owners and set(geometry.members_using_edge(line)) == owners or _bend(geometry, vertex, edge, line) <= _SPLIT)), None)
+    return length
 
 
 def _along(geometry: Any, edge: int, vertex: int, parameters: np.ndarray) -> np.ndarray:
@@ -334,7 +359,7 @@ def _meets(geometry: Any, edge: int, vertex: int, plate: _Plate, beams: Mapping[
             return True
         left -= float(geometry.edge_length(edge))
         vertex = geometry.edges[edge].end if _starts(geometry, edge, vertex) else geometry.edges[edge].start
-        edge = _goes_on(geometry, vertex, edge, beams.get(vertex, ()))
+        edge = _goes_on(geometry, vertex, edge, beams)
     return False
 
 

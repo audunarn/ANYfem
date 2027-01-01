@@ -549,6 +549,26 @@ def test_lines_that_were_drawn_apart_are_one_beam_where_they_meet():
         assert len(project_beam_end_gaps(made)) == (2 if target else 0)
 
 
+@pytest.mark.parametrize("before", [True, False])
+def test_a_split_for_the_mesh_changes_nothing_at_another_joint(before):
+    """50 mm from a joint with a bend of 20 mrad, before or after the lines got their sections."""
+    made, _edge = project(1.0)
+    g, stack = made.geometry, commands.CommandStack(made)
+    joint = g.add_point(1, 1, 4e-4)
+    left, right = (g.add_line(joint, g.add_point(x, 1, 79e-4)) for x in (.25, 1.75))
+    lines = [left, right]
+    if before:
+        stack.run(commands.SplitEdge(left, 1 / 15))
+        lines = [right, *(edge for edge in g.edges if edge > right)]
+    for line in lines:
+        made.assign_beam(line, "beam")
+    if not before:
+        stack.run(commands.SplitEdge(left, 1 / 15))
+    made.generate_mesh(.5)
+    found = project_beam_end_gaps(made)
+    assert {item.point for item in found} == {joint} and sum(len(item.edges) for item in found) == 2
+
+
 def test_a_short_piece_at_a_long_girder_and_a_branch():
     """The joint can be 1.5 mm off the line between the far ends; a branch at a smaller angle does not take the place of the piece."""
     model = GeometryModel()
