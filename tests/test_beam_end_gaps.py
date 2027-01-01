@@ -637,13 +637,21 @@ def test_the_warning_is_wrapped_to_the_width_of_the_tk_panel():
             root.update()
             canvas = details._canvas
             assert details._content.winfo_height() == max(canvas.winfo_height(), details._content.winfo_reqheight())
-            label.configure(text=beam_end_warning(found) * 3)                              # as after meshing
+            label.configure(text=beam_end_warning(found) * 12)                             # as after meshing
             for _ in range(4):
                 root.update()
             assert 300 < label.winfo_width() <= 350 and label.winfo_reqwidth() <= 350
             assert label.winfo_height() >= label.winfo_reqheight() > 100
             bottom = label.winfo_rooty() + label.winfo_height() - details._content.winfo_rooty()
             assert bottom <= float(str(canvas.cget("scrollregion")).split()[3])
+            canvas.yview_moveto(1.0)
+            root.update()
+            label.configure(text="no mesh")                                                # and after the next one, without an end
+            for _ in range(4):
+                root.update()
+            assert details._content.winfo_ismapped() and label.winfo_viewable()
+            assert float(str(canvas.cget("scrollregion")).split()[3]) == max(canvas.winfo_height(), details._content.winfo_reqheight())
+            assert canvas.canvasy(canvas.winfo_height()) <= details._content.winfo_reqheight()
             details.destroy()
     finally:
         root.destroy()
@@ -771,6 +779,7 @@ def test_a_mesh_job_brings_the_list(executor):
 def test_the_mesh_is_the_same_without_the_check(monkeypatch):
     from anyfem import mesh_jobs
     from anyfem.document import DocumentSession
+    from anymesher.serialize import mesh_to_dict
 
     snapshot, results = DocumentSession(project(4e-4)[0]).snapshot(), []
     for _ in range(2):
@@ -788,7 +797,10 @@ def test_the_mesh_is_the_same_without_the_check(monkeypatch):
     first, second = results
     assert len(first.beam_end_gaps) == 1 and second.beam_end_gaps == ()
     assert first.mesh_hash == second.mesh_hash and first.mesh_input_hash == second.mesh_input_hash
-    assert {key: tuple(value) for key, value in first.mesh.nodes.items()} == {key: tuple(value) for key, value in second.mesh.nodes.items()}
+    # As delivered: nodes, elements and what belongs to them; the two left out have a new name and the times of each run.
+    whole = [{key: repr(value) for key, value in mesh_to_dict(result.mesh).items() if key not in ("structural_preparation", "hybrid_diagnostics")}
+             for result in results]
+    assert whole[0] == whole[1] and {"nodes", "quads", "beams", "elements_of_member"} <= set(whole[0]) and whole[0]["beams"] != "[]"
 
 
 def test_every_end_is_in_the_summary_also_those_that_the_message_only_counts():
@@ -803,7 +815,10 @@ def test_a_connection_that_cannot_be_read_does_not_stop_the_check(monkeypatch):
     made, edge = project(4e-4)
     commands.CommandStack(made).run(commands.AddConnection(refs=(made.edge(edge),), name="post"))
 
-    def broken(self, connection):
+    asked = []
+
+    def broken(self, connection, *, among=None):
+        asked.append(connection)
         raise TypeError("a text and a number")
     monkeypatch.setattr(Project, "connection_targets", broken)
-    assert len(project_beam_end_gaps(made)) == 1
+    assert len(project_beam_end_gaps(made)) == 1 and len(asked) == 1

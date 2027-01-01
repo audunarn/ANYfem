@@ -84,6 +84,8 @@ class DetailsWorkspace(ttk.Frame):
         self._filler = ttk.Frame(self._content)
         self._filler.pack(side="left")
         self._content.bind("<Configure>", self._content_configured)
+        # Out of view it says nothing when it gets shorter: bring it back into view.
+        self._content.bind("<Unmap>", self._content_configured, add="+")
         self._canvas.bind("<Configure>", self._canvas_configured)
         self._canvas.bind("<MouseWheel>", self._mousewheel, add="+")
         self._content.bind("<MouseWheel>", self._mousewheel, add="+")
