@@ -349,14 +349,30 @@ class SceneViewport:
         """Draw one retained scene while retaining ``self._scene`` as source."""
 
         self._apply_render_quality(self.visualization)
-        from .retained_scene import lifetime_guard, scene_key
+        from .retained_scene import ShellKey, lifetime_guard, restyle_shells, scene_key, submit_shells
         key = scene_key(self, scene)
         cached = getattr(self, "_retained_scene", None)
-        if (key is not None and cached is not None
-                and cached[0] is self.canvas and cached[1] == key
-                and not cached[2].removed):
+        current = (key is not None and cached is not None and cached[0] is self.canvas
+                   and not cached[2].removed)
+        if current and isinstance(key, ShellKey) and isinstance(cached[1], ShellKey):
+            current = not cached[3].removed
+            if current and cached[1].content == key.content and cached[1] != key:
+                # A failed appearance write must force a fresh submission on retry.
+                self._retained_scene = None
+                restyle_shells(self, scene, cached[3], cached[1], key)
+                self._retained_scene = cached = (self.canvas, key, cached[2], cached[3])
+        if current and cached[1] == key:
             if reset_view:
                 self.canvas.fit_to_scene()
+            highlighted = getattr(self.canvas, "highlighted_tags", None)
+            # Feature/collection overlays must be rebound to every new scene
+            # even if their final set of visible tags happens to compare equal.
+            if (not reset_view and callable(highlighted)
+                    and not getattr(self, "_feature_ids", ()) and not getattr(self, "_collection_refs", ())
+                    and highlighted() == frozenset(self._highlight_tags())
+                    and (not self._commercial_selection
+                         or self._selection_filter_signature() == getattr(self, "_canvas_filter_signature", None))):
+                return
             self._apply_highlight()
             self.canvas.redraw()
             return
@@ -405,6 +421,7 @@ class SceneViewport:
             opacity=getattr(self,"_retained_opacity",None)
             if opacity is not None and opacity[0] is previous:self._retained_opacity=(current,*opacity[1:])
             self._retained_result=current
+            self._retained_result_topology=topology
             from .retained_results import snapshot_appearance_field
             scene._appearance_field=snapshot_appearance_field(scene.result_field)
             self._draw_legend(scene)
@@ -420,7 +437,13 @@ class SceneViewport:
         self._retained_opacity = None
         self.canvas.clear(keep_canvas=True)
         self._clear_hover_state()
-        if retained is None:
+        surface = None
+        if isinstance(key, ShellKey):
+            surface = submit_shells(self, scene, key)
+            remaining = scene.copy()
+            remaining.faces = []
+            self._draw(remaining)
+        elif retained is None:
             self._draw(scene)
         else:
             handles = [self.canvas.add_mesh_arrays(mesh, **options) for mesh, options in retained[1]]
@@ -458,7 +481,7 @@ class SceneViewport:
         if key is not None:
             guard = lifetime_guard(self.canvas)
             if guard is not None:
-                self._retained_scene = (self.canvas, key, guard)
+                self._retained_scene = (self.canvas, key, guard, surface)
         if reset_view:
             self.canvas.fit_to_scene()
         self._apply_highlight()

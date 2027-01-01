@@ -16,7 +16,33 @@
   small gap off such a plate whose beam touches the plate within 0.1 m of its end where the mesh could not join it either. That happens where ANYgeometry could not make the joint, as on a plate from a file with about nine digits, whose corners are some nanometres off its stored plane.
   The check needs the ANYgeometry version that has `anygeometry.flat_plates`. That version also connects a beam that lies in the plane of a flat plate and
   starts or ends exactly on its side or corner. Before, such a beam could stay unconnected without a message. Where that was so, the model gets a common node there, and other results.
-- The pinned ANYgeometry is ee08f4c8. **Faster, same results:** after a small change of a model with curved plates cut from one cylinder, cone or
+- **Changed result:** Cut plate with sketch now takes an opening that crosses an edge of the plate, or of a hole in it, and cuts only the part on the
+  plate, for outlines of lines and circular arcs. It was refused before. An opening right across gives two or more plates, all kept, with the same thickness,
+  material, loads, supports, mesh sizes, named regions and result selections. A beam on the cut edge spans the notch; a line load or support on the edge stays where plate
+  or beam is left. The line load that is lost in the opening is told in length and force: at the cut, in the model tree, and for the load cases, combinations, series and load patterns that are solved, with their factors, in every analysis, its saved result and its report.
+  Refused by name: an opening that cuts nothing, covers the whole plate or touches an edge only in a point. A plate with a wet surface, mass or
+  imperfection cannot be cut right across. A finer mesh zone round a whole plate that has got a notch is refused with the reason;
+  a size for the plate itself works. `NeutralTrimHole` refuses a hole that reaches over a slanted edge. Openings inside the plate are as before.
+- Pins: ANYgeometry 6ccc89b6 (#185 to #189) and ANYmesher 993cd4a5 (#67 to #69). Besides the openings over an edge they bring **changed results**:
+  - A cone that ends in a point, stored from its rim to its point, could lose its tips without a message when a plate cut it, or was refused. It is now cut right;
+    cuts less than about 1 cm below the point may be refused. A plate that passes a few nanometres from the point now cuts it or is refused.
+    The plate area that the intersections use for such a cone with one face was 0 and is now right.
+  - A cone with one face, or a wall of a pipe or closed extrusion with only one rim, was **meshed as a flat disc** without a message. It is now refused by name: divide
+    it into panels. A four-sided plate that bulges by more than 0.5 % of its size between its sides, such as a round piece cut out of a pipe wall, was filled too flat.
+    Automatic now meshes it on its surface; the strategy Mapped refuses it.
+  - Where a plate ends in or passes through a NURBS shell, the mesher can use one common limit for the distance from the surface. It refuses such a model when two plates
+    without a common line are closer than twice that limit. Many of these models are still refused before that, when their joints are prepared.
+  - Where the sizes along the edges of plates cut by other plates cannot be balanced with the usual growth of 1.5, 2.0 is tried before the model is refused.
+    A growth that you have chosen yourself is kept.
+  - Some meshes that stopped with an error, or were refused with "final boundary changed", are now made.
+  - Measure: the distance between points, straight lines, arcs and flat plates bounded by those is now calculated, in nearly all cases exactly. It was the smallest distance between samples, which could be far
+    off: a point on a 4 x 3 m plate could measure 1.1 m instead of 0. Other distances are approximate, as before, and some that cannot be measured are refused.
+  - `NeutralTrimHole` refuses a round hole that crosses a straight edge also where it crosses it by little. A feature that copies an edge from a cut through a pipe works.
+  - Curved panels with slanted ends, such as at a mitre, have a name of their own in ANYgeometry. The panel check still refuses them, as before.
+- A refusal of the mesher that names a face in its text now also names the plate of the project and its groups, if a deletion has made the numbers differ.
+  In a mesh made by several processes the number can count within one separate part of the model; the message then says so.
+- A beam whose middle is on the tip of a cone plate, with an automatic offset and a web direction, could be refused with "degenerate normal" on some computers,
+  depending on rounding. It now always gets the offset that it got on the others.
 - **Panels after a deletion:** when a plate, a line or a member had been deleted, the panel check refused the whole model ("the mesh job
   numbered the plates anew"), and the Panels view could show plates with the numbers and thicknesses of others. Both now use the
   numbers of the project. Models without gaps in their numbers give the same as before.
@@ -28,7 +54,7 @@
   a pressure that cannot be read any more refuses only the panels that it can concern, not all. A stiffener whose web stands on the other side of
   the plate past a girder is calculated as one that ends there, on flat plates too. This needs the ANYgeometry and ANYbuckling with
   curved panels; with older ones these panels are refused as before.
-- The pinned ANYgeometry is 0febbc00 and the pinned ANYbuckling 85c41b58, for the curved panels above. ANYgeometry has corrections with it that
+- The pinned ANYbuckling is 85c41b58 and the pinned ANYgeometry (above) has the changes up to 0febbc00, for the curved panels above. ANYgeometry has corrections with it that
   **can change the joints, and so the mesh and the results, of some models:** plates that touch a cylinder or cone along a short arc
   are now joined, where they could be left loose without a message, and some such contacts are refused with a reason; the ends of some intersection curves on
   cylinders and extruded walls, which could be far off, are now on both surfaces, and joints that were refused only for that are made. The strict

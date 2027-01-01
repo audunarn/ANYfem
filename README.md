@@ -150,8 +150,8 @@ python -m pip install --upgrade -e "C:\Github\ANYmaterial" -e "C:\Github\ANYgeom
 The launcher uses the sibling ANY3dView and ANYtk3D 0.5 source trees directly,
 so the application can switch between their coordinated GPU and software
 implementations without mixing installed generations.
-Use the `qt` extra for editable source development: it accepts the sibling viewer.
-The `gui` extra instead pins its published viewer source for installed use.
+Both the `qt` and `gui` extras accept a compatible sibling viewer and request WebGPU.
+For the tested combination, install the viewer revision below.
 
 The ANYmesher source is selected the same way. The shared `ANYmesher` checkout
 is used whenever it declares version 0.5.1 or newer; newer compatible releases
@@ -166,19 +166,19 @@ that appears in place of the selected source tree.
 python -m anyfem.ui.qt
 ```
 
-The default PySide6 workbench uses the shared workflow and the Qt host in the updated
-ANY3dView checkout at candidate commit
-[`9f88d1aff6ee26d100829c89b0a22104c3eebb5d`](https://github.com/audunarn/ANY3dView/commit/9f88d1aff6ee26d100829c89b0a22104c3eebb5d).
-Install this exact source candidate before the ANYfem GUI extra:
+The PySide6 workbench uses the shared Qt host. CI checks out ANY3dView at
+[`9c52ea076cf664f448a3c3377b8ebf2a0bc967aa`](https://github.com/audunarn/ANY3dView/commit/9c52ea076cf664f448a3c3377b8ebf2a0bc967aa).
+Install that revision before the ANYfem GUI extra.
 
 ```bash
-python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@2a1016f56ab13a1fa98ec9743671de2fa5a9713e" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@0febbc0061b78cef0aa5666e369ba5f82f5f72ac" "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@7dc6a45e2d7615215268583b07a6dadc46f286a2"
-python -m pip install "ANY3dView[gpu,qt] @ git+https://github.com/audunarn/ANY3dView.git@9f88d1aff6ee26d100829c89b0a22104c3eebb5d"
+python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@2a1016f56ab13a1fa98ec9743671de2fa5a9713e" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@6ccc89b645d9355667f1fff47748c7f3724b0abb" "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@993cd4a58e74250ea79d28c52f540f4f641c0d75"
+python -m pip install "ANY3dView[gpu,qt,webgpu] @ git+https://github.com/audunarn/ANY3dView.git@9c52ea076cf664f448a3c3377b8ebf2a0bc967aa"
 python -m pip install -e ".[gui]"
 ```
 
-The `gui` extra requires `ANY3dView[gpu,qt]>=0.5.6,<0.6` with its Qt host; the source commit
-above (ANY3dView 0.5.6, the one CI checks out) provides it. The GUI extra also pins
+The `gui` and `qt` extras request `ANY3dView[gpu,qt,webgpu]>=0.5.6,<0.6`.
+The source commit above provides the Qt host and WebGPU runtime dependency.
+The GUI extra also pins
 the coordinated ANYmesher source because the published 0.5.0 wheel lacks the
 workbench's meshing-control APIs. The ANYfeSolver, ANYgeometry, ANYmesher and ANY3dView
 revisions above are the ones CI checks out; the application lane
@@ -233,13 +233,13 @@ materials/sections, coordinate systems, regions, meshes, load cases, analyses,
 jobs and results remain visible throughout the workflow. Common controls are
 shown first; solver-specific controls live under **Advanced**.
 
-The toolbar's **Renderer** selector switches live between **Automatic**,
-**GPU**, and **Tk**. Automatic prefers ModernGL and falls back to Tk with the
-reason available in the status bar. A failed explicit switch leaves the current
-renderer, camera, scene, selection, clipping and construction preview intact.
+In the Qt workbench, **Renderer** defaults to **Automatic**. It tries **WebGPU**
+first and reports the reason in the status bar if it falls back to **Software**.
+Select **WebGPU** or launch with `python run_gui.py --renderer webgpu` to require it.
+**GPU (OpenGL)** selects the legacy renderer. A failed explicit switch leaves the
+current renderer, camera, scene, selection, clipping and construction preview intact.
 
-The commercial interaction profile is implemented by both viewer backends and
-enabled by ANYfem:
+ANYfem enables the commercial interaction profile across renderers.
 
 - LMB click selects; LMB drag uses box or lasso selection.
 - MMB drag pans, RMB drag orbits, the wheel zooms, and RMB click opens context actions.

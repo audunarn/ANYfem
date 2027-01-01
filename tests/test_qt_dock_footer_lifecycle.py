@@ -67,8 +67,8 @@ def test_constructor_owns_footer_and_hosts_status_in_bottom_tab_row(window,qapp)
 def test_child_added_only_schedules_one_coalesced_sync(window,qapp,monkeypatch):
     wait_until(qapp,lambda:settled(window))
     calls=[];find=window.findChildren
-    def spy(*args):
-        calls.append(args);return find(*args)
+    def spy(*args, **kwargs):
+        calls.append((args, kwargs));return find(*args, **kwargs)
     monkeypatch.setattr(window,"findChildren",spy)
 
     class Child(QWidget):
@@ -80,7 +80,8 @@ def test_child_added_only_schedules_one_coalesced_sync(window,qapp,monkeypatch):
     assert calls==[]
     assert window._dock_footer._timer.isActive()
     wait_until(qapp,lambda:not window._dock_footer._timer.isActive())
-    assert calls
+    assert any(args == (QTabBar,) and kwargs.get("options") == Qt.FindDirectChildrenOnly
+               for args, kwargs in calls)
     for child in children:child.deleteLater()
     qapp.sendPostedEvents(None,QEvent.DeferredDelete);qapp.processEvents()
     assert not any(isValid(child) for child in children)

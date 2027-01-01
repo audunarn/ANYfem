@@ -40,6 +40,51 @@ def scene(mesh,z=0,value=2):
         result_scalar_range=(0.,10.),result_colormap=((0.,'#0000ff'),(1.,'#ff0000')))
 
 
+def test_frame_preparation_resolves_each_polygon_once(monkeypatch):
+    view, mesh = setup()
+    first = scene(mesh)
+    patch = first.faces[0]
+    patch.polygons *= 3
+    patch.colors *= 3
+    first.lines = [
+        Polyline(MeshEntityRef("element", 1), np.array([[0., 0., 0.], [0., 1., 0.], [1., 1., 0.]]),
+                 color="red"),
+        Polyline(None, np.array([[0., 0., 0.], [1., 1., 1.]]), color="blue", annotation=True),
+    ]
+    visits = []
+    original = patch.owners_for_polygon
+
+    def owners(index):
+        visits.append(index)
+        return original(index)
+
+    monkeypatch.setattr(patch, "owners_for_polygon", owners)
+    prepared = prepare_frame(snapshot(view), first)
+    assert visits == [0, 1, 2]
+    assert first._retained_frame_layout.members == [("face", [0]), ("line", [0])]
+    assert len(prepared[1][1][0].lines) == 2
+    assert prepared[2].lines == first.lines[1:]
+    visits.clear()
+    prepare_frame(snapshot(view), first, first._retained_frame_layout)
+    assert visits == [0, 1, 2]
+
+
+def test_resident_colour_accounting_uses_identity_in_all_publication_paths():
+    import sys
+    from anyfem.presentation.retained_results import cpu_color_bytes
+    view, mesh = setup()
+    first = scene(mesh)
+    a, b = ("".join(chars) for chars in (["#ab", "cdef"], ["#a", "bcdef"]))
+    assert a == b and a is not b
+    colors = [a, b, a]
+    first.faces[0].colors = colors
+    first.faces.append(first.faces[0])
+    first.lines = [Polyline(None, np.array([[0., 0., 0.], [1., 1., 1.]]), color=b)]
+    expected = sum(map(sys.getsizeof, (colors, a, b)))
+    assert cpu_color_bytes(first) == expected
+    assert cpu_color_bytes(first, ([(0, colors), (1, colors)], [(0, b)])) == expected
+
+
 def test_exact_canonical_arrays_and_owner_tables_then_position_only_publication():
     view,mesh=setup();first=scene(mesh)
     canonical=prepare(view,first);prepare_frame(snapshot(view),first)
@@ -79,6 +124,43 @@ def test_source_ownership_styles_topology_and_overlay_changes_refuse_reuse():
 def test_custom_preparation_methods_stay_on_conservative_path():
     view,mesh=setup();view._face_style=lambda value:('',1.,False)
     assert snapshot(view) is None
+
+
+def test_opacity_change_keeps_packed_owners_but_replaces_style_and_layout_token():
+    view, mesh = setup()
+    first = scene(mesh)
+    prepare_frame(snapshot(view), first)
+    layout = first._retained_frame_layout
+    view._visualization = replace(view._visualization, surface_opacity=.45)
+    second = scene(mesh, .5, 7)
+    with patch("anyfem.presentation.frame_updates.prepare", side_effect=AssertionError("repacked owners")):
+        prepared = prepare_frame(snapshot(view), second, layout)
+    actual, options = prepared[1][0]
+    expected, canonical = prepare(view, second)[1][0]
+    np.testing.assert_array_equal(actual.positions, expected.positions)
+    np.testing.assert_array_equal(actual.element_scalars, expected.element_scalars)
+    assert options["owners"] is layout.batches[0][1]["owners"]
+    assert options["opacity"] == canonical["opacity"] == .45
+    assert layout.batches[0][1]["opacity"] == 1.
+    assert second._retained_topology_key != first._retained_topology_key
+    changed = scene(mesh)
+    changed.faces[0].ref = MeshEntityRef("element", 2)
+    fresh = prepare_frame(snapshot(view), changed, layout)
+    assert fresh[1][0][1]["owners"] is not options["owners"]
+
+
+def test_repeated_nodal_frames_never_compute_discarded_element_means():
+    view, mesh = setup()
+    first, second = scene(mesh), scene(mesh, .5)
+    for frame in (first, second):
+        frame.faces[0].polygon_node_ids = [(1, 2, 3, 4)]
+        frame.result_field = Field("u", "m", node_values={1: .2, 2: .3, 3: .4})
+    prepare_frame(snapshot(view), first)
+    with patch("anyfem.presentation.frame_updates.scalar_values", side_effect=AssertionError("unused means")):
+        prepared = prepare_frame(snapshot(view), second, first._retained_frame_layout)
+    actual = prepared[1][0][0]
+    assert actual.element_scalars is None
+    np.testing.assert_array_equal(actual.node_scalars, np.array([.2, .3, .4, np.nan], dtype=np.float32))
 
 
 @pytest.mark.parametrize('times',[1,9])
@@ -202,6 +284,22 @@ def test_a_line_without_a_segment_is_prepared():
     view,mesh=setup();drawn=scene(mesh);drawn.lines=[Polyline(MeshEntityRef('element',2),np.zeros((1,3)))]
     batches=prepare(view,drawn)[1]
     assert [len(batch.positions) for batch,_ in batches]==[4,0]
+    prepare_frame(snapshot(view), drawn)
+    reused = prepare_frame(snapshot(view), drawn, drawn._retained_frame_layout)
+    assert [batch.positions.shape for batch, _ in reused[1]] == [(4, 3), (0, 3)]
+
+
+def test_mixed_result_owners_keep_the_complete_patch_in_the_overlay():
+    view, mesh = setup()
+    drawn = scene(mesh)
+    patch = drawn.faces[0]
+    mixed = replace(patch, polygons=patch.polygons * 2, colors=patch.colors * 2,
+                    polygon_owners=[(patch.ref,), ()])
+    drawn.faces.append(mixed)
+    prepared = prepare_frame(snapshot(view), drawn)
+    assert prepared[2].faces == [mixed]
+    assert drawn._retained_frame_layout.members == [("face", [0])]
+    assert len(prepared[1][0][0].positions) == 4
 
 
 def test_a_refused_frame_is_never_drawn_or_switched_later():

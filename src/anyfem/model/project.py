@@ -30,7 +30,7 @@ from anygeometry.surfaces import Cone, CoonsSurface, RuledSurface
 from ..mesh.mapped import ELEMENT_ORDERS, Mesh, generate_mesh as generate_mapped_mesh
 from ..mesh_numbering import MeshNumbering
 from anymesher.hybrid import generate_hybrid_mesh
-from ..mesh_refusal_names import call_naming_source_faces, source_stage
+from ..mesh_refusal_names import call_naming_source_faces, call_parallel_naming_source_faces, source_stage
 from anymesher import check_mappable
 if TYPE_CHECKING:
     from anymesher import MeshAutomationOptions
@@ -110,6 +110,21 @@ def _middle_on_support(curve: Any, surface: Any) -> tuple[float, float] | None:
         return None
     u, v = chart(np.asarray([0.5]))[0]          # of the normalized edge parameter
     return float(u), float(v)
+
+
+def _off_the_tip(surface: Any, uv: Sequence[float]) -> tuple[float, float]:
+    """The same local coordinates, but just inside the plate for a place on the tip of a cone.
+
+    There is no normal on the tip itself, and rounding decides whether the coordinates are on it or beside it. The normal of
+    a cone is the same all along a line from its tip, so the one inside is the one beside the tip.
+    """
+
+    u, v = (float(value) for value in uv)
+    if type(surface) is Cone:
+        start, end = float(surface.radius_start), float(surface.radius_end)
+        if abs((1.0 - v) * start + v * end) <= 1.0e-9 * max(start, end):
+            return u, 2.0**-20 if start < end else 1.0 - 2.0**-20
+    return u, v
 
 
 def _oriented_normals() -> Any:
@@ -1183,6 +1198,10 @@ class Project:
         # generated singleton region in that case would create a second scope
         # over the same topology and fail with an overlap instead of replacing
         # the section selected by the engineer.
+        before_assignments = dict(self.section_assignments)
+        if materialized is not None and materialized.legacy_singleton and self._divide_section_assignment(
+                materialized, reference, materialized_ids, legacy_by_region):
+            materialized = None
         materialized_singleton = (
             materialized
             if materialized is not None
@@ -1235,14 +1254,35 @@ class Project:
         try:
             self.resolve_section_assignments(strict=True, adopt_legacy=False)
         except BaseException:
-            if old_record is None:
-                self.section_assignments.pop(assignment.id, None)
-            else:
-                self.section_assignments[old_record.id] = old_record
+            self.section_assignments.clear()
+            self.section_assignments.update(before_assignments)
             assert previous is not None
             self._restore_section_compatibility(previous)
             raise
         return assignment
+
+    def _divide_section_assignment(self, shared, reference, owners, by_region) -> bool:
+        """Give each plate or edge part that an opening left its own assignment, when one of them gets another section.
+
+        The parts of one plate have one assignment after the cut.  Changing that would change the section of all of them.
+        """
+        from .feature_bindings import left_by_opening
+
+        parts = [identifier for identifier, owner in owners.items() if owner == shared.id]
+        if len(parts) < 2 or not left_by_opening(self.geometry, reference.kind, parts):
+            return False
+        section = self._section_name(shared.kind, shared.section_id)
+        del self.section_assignments[shared.id]
+        if by_region is not None:
+            by_region.pop((shared.kind, shared.region.id), None)
+        for identifier in sorted(set(parts)-{reference.id}):
+            region = self.singleton_region(EntityRef(reference.kind, identifier))
+            own = SectionAssignment(kind=shared.kind, section_id=shared.section_id, region=region,
+                                    name=f"{section} on {reference.kind} {identifier}", legacy_singleton=True)
+            self.section_assignments[own.id] = own
+            if by_region is not None:
+                by_region[(shared.kind, region.id)] = own
+        return True
 
     def _assign_many(
         self, identifiers: Iterable[int], kind: str, section: str
@@ -1885,6 +1925,7 @@ class Project:
                         dtype=float,
                     )[0]
                     uv = geometry.face_local_uv(int(face_id), midpoint)
+                uv = _off_the_tip(evaluable, uv)
             normal = np.asarray(
                 geometry.face_normal_many(int(face_id), [uv])[0], dtype=float
             )
@@ -2710,6 +2751,33 @@ class Project:
         # Non-planar means a support other than Plane, ANYfem's existing curved-support classification.
         return bool(classify_curved_support(self))
 
+    def _current_divisions(
+        self, edge_id: int, divisions: int, pinned: Iterable[int] = ()
+    ) -> tuple[int, tuple[int, ...]]:
+        """A pinned number of divisions, and the edges it is for now.
+
+        An opening over the edge of a plate divides the edge.  The parts that are left keep the spacing, so the number goes
+        down by the length in the opening.  A part in ``pinned`` has a number of its own, which goes first.  An edge that is gone without a successor is still refused by name.
+        """
+        from ..opening_loads import in_opening
+        from .feature_bindings import left_by_opening
+
+        def parts_of(edge: int) -> set[int]:
+            return {ref.id for ref in self.geometry.resolve_ref(EntityRef("edge", edge)) if ref.kind == "edge"}
+
+        if edge_id in self.geometry.edges:
+            return divisions, (edge_id,)
+        parts = [ref for ref in self.geometry.resolve_ref(EntityRef("edge", edge_id)) if ref.kind == "edge"]
+        if not parts or len(parts) > 1 and not left_by_opening(self.geometry, "edge", [ref.id for ref in parts]):
+            return divisions, (edge_id,)
+        whole_edge = {ref.id for ref in parts}
+        own = {part for other in map(int, pinned) if other != edge_id
+               if (its := parts_of(other)) < whole_edge or its == whole_edge and other > edge_id for part in its}
+        left = [ref.id for ref in parts if not in_opening(self, ref) and ref.id not in own]
+        whole = sum(self.geometry.edge_length(ref.id) for ref in parts)
+        share = sum(map(self.geometry.edge_length, left)) / whole if whole > 0. else 1.
+        return max(1, round(divisions * share)), tuple(left)
+
     def _generate_mesh_once(
         self,
         target_size: float | None = None,
@@ -3098,7 +3166,9 @@ class Project:
         )
         working_overrides: dict[int, int] = {}
         for source_id, divisions in source_overrides.items():
-            made = descendants("edge", int(source_id))
+            divisions, parts = self._current_divisions(
+                int(source_id), int(divisions), source_overrides)
+            made = tuple(item for part in parts for item in descendants("edge", part))
             if not made:
                 continue
             lengths = [working.edge_length(item.id) for item in made]
@@ -3116,7 +3186,7 @@ class Project:
                         ),
                     )
                     share = min(share, remaining - (len(made) - index - 1))
-                working_overrides[item.id] = int(share)
+                working_overrides[item.id] = working_overrides.get(item.id, 0) + int(share)
                 remaining -= int(share)
 
         source_refinements = (
@@ -3160,6 +3230,14 @@ class Project:
                     f"{refinement.ref.kind} {refinement.ref.id}, which does not "
                     "exist in the model"
                 )
+            if getattr(refinement, "mode", "refine") != "override":
+                for item in made:
+                    if item.kind == "face" and len(working.faces[item.id].corners) != 4:
+                        raise ProjectError(
+                            f"mesh size {refinement.name!r} is a zone round plate {item.id}, which has not four sides, for example "
+                            "because an opening crosses its edge; the mesher cannot lay out the zone. Give the plate itself the size "
+                            "(mode 'override'), or put the zone round its edges"
+                        )
             working_refinements.extend(
                 replace(refinement, ref=item) for item in made
             )
@@ -3444,7 +3522,9 @@ class Project:
                         if "quality_options" in meshing_parameters:
                             raise ParallelMeshUnsupported(
                                 "explicit quality policy requires validated serial admission")
-                        mesh = run_parallel_hybrid_mesh(
+                        mesh = call_parallel_naming_source_faces(
+                            run_parallel_hybrid_mesh, preparation.source_to_working,
+                            source_geometry, closure.source_revision,
                             working,
                             meshing_parameters,
                             route,

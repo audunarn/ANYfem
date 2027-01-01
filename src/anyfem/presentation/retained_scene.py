@@ -9,7 +9,7 @@ import hashlib
 import io
 import pickle
 import struct
-from dataclasses import fields
+from dataclasses import dataclass, fields, replace
 
 import numpy as np
 
@@ -103,6 +103,109 @@ class _IdentityPickler(pickle.Pickler):
         raise TypeError(f"unsupported retained scene identity: {cls.__name__}")
 
 
+@dataclass(frozen=True)
+class ShellKey:
+    """Separate the mutable surface appearance from the complete draw identity."""
+    content: tuple[bytes, bytes, VisualizationStyle]
+    colors: tuple[str, ...]
+    opacity: float
+    legend: bytes
+
+
+def _shell_key(viewport, scene):
+    # Only the flat, single-style shell batch has a fixed correspondence
+    # between the submitted polygons and retained fan triangles.
+    if (not scene.show_element_edges or not scene.faces or not viewport._commercial_selection
+            or not callable(getattr(viewport.canvas, "add_recolorable_faces", None))
+            or not callable(getattr(viewport.canvas, "set_mesh_opacity", None))):
+        return None
+    from .viewport import SceneViewport
+    if (type(viewport.visualization) is not VisualizationStyle
+            or getattr(viewport._face_style, "__func__", None) is not SceneViewport._face_style
+            or getattr(viewport._pick_binding, "__func__", None) is not SceneViewport._pick_binding
+            or getattr(viewport._face_pick_binding, "__func__", None) is not SceneViewport._face_pick_binding):
+        return None
+    surfaces, bindings, colors = [], [], []
+    for patch in scene.faces:
+        if (type(patch) is not FacePatch or patch.grouped_pick or patch.wireframe
+                or (patch.ref is not None and type(patch.ref) is not EntityRef)
+                or patch.filled or patch.owners or patch.outline_groups is not None
+                or patch.polygon_visibility_owners is not None or patch.polygon_node_ids is not None
+                or type(patch.polygon_owners) is not list or type(patch.polygons) is not list
+                or not patch.polygons or type(patch.colors) is not list
+                or len(patch.polygons) != len(patch.colors)
+                or len(patch.polygons) != len(patch.polygon_owners)
+                or any(type(c) is not str for c in patch.colors)
+                or any(type(p) is not np.ndarray or p.shape not in ((3, 3), (4, 3))
+                       or p.dtype.kind not in "biuf" for p in patch.polygons)):
+            return None
+        # The compact representation is lossless for canonical mesh owners.
+        # In particular, a different mesh record with the same numeric IDs
+        # must invalidate both rendering and picking.
+        owners = []
+        for row in patch.polygon_owners:
+            if type(row) is not tuple or len(row) not in (2, 3):
+                return None
+            element, face = row[-2:]
+            if (type(element) is not MeshEntityRef or element.kind != "element"
+                    or type(face) is not MeshEntityRef or face.kind != "element_face"
+                    or (element.mesh_id is not None and type(element.mesh_id) is not str)
+                    or (face.mesh_id is not None and type(face.mesh_id) is not str)
+                    or face.id != (element.id, 0) or face.mesh_id != element.mesh_id
+                    or (len(row) == 3 and row[0] is not patch.ref)):
+                return None
+            owners.append((len(row), element.id, element.mesh_id))
+        surfaces.append((patch.outline, _polygon_identity(patch.polygons)))
+        bindings.append((patch.ref, owners))
+        colors.extend(patch.colors)
+    style = replace(viewport.visualization, surface_opacity=1.)
+    # Qt controls round-trip equal string values with different sharing.
+    # Compare the frozen style by value, independent of pickle memoization.
+    content = _digest((surfaces, scene.lines, scene.points, scene.arrows, scene.spheres))
+    ownership = _digest(bindings)
+    legend = _digest(scene.legend)
+    if content is None or ownership is None or legend is None:
+        return None
+    return ShellKey((content, ownership, style), tuple(colors), viewport._face_style(scene.faces[0])[1], legend)
+
+
+def submit_shells(viewport, scene, key):
+    """Keep the viewer's polygon packing, outlines, bindings and pick order."""
+    from any3dview import PackedOwnerTable
+    outline, opacity, lit = viewport._face_style(scene.faces[0])
+    polygons = [polygon.copy() for patch in scene.faces for polygon in patch.polygons]
+    identity = (key.content[1], viewport._selection_api["PickBinding"], viewport._selection_api["PickOwner"])
+    cached = getattr(viewport, "_shell_owners", None)
+    if cached is not None and cached[0] == identity:
+        owners = cached[1]
+    else:
+        owners = PackedOwnerTable.from_owners(triangles=[
+            viewport._face_pick_binding(patch, index) for patch in scene.faces
+            for index in range(len(patch.polygons))])
+    handle = viewport.canvas.add_recolorable_faces(
+        polygons, colors=key.colors, bindings=owners, outline=outline,
+        width=viewport.visualization.edge_width, opacity=opacity, lit=lit,
+        tags=scene.faces[0].tag if len(scene.faces) == 1 else "")
+    # Keep at most one bounded CPU mapping between modes. No hidden GPU
+    # meshes, coordinates, result arrays or document references are retained.
+    viewport._shell_owners = (identity, owners) if len(polygons) <= 65536 else None
+    return handle
+
+
+def restyle_shells(viewport, scene, handle, previous, key):
+    if previous.colors != key.colors:
+        colors = iter(key.colors)
+        triangles = []
+        for patch in scene.faces:
+            for polygon in patch.polygons:
+                triangles.extend([next(colors)] * (len(polygon) - 2))
+        handle.update_face_colors(triangles)
+    if previous.opacity != key.opacity:
+        viewport.canvas.set_mesh_opacity(handle, key.opacity)
+    if previous.legend != key.legend:
+        viewport._draw_legend(scene)
+
+
 def scene_key(viewport, scene):
     # Construction callbacks and formatters may change independently of scene
     # data. Rebuild those overlays normally. GPU result fields have their own
@@ -114,6 +217,15 @@ def scene_key(viewport, scene):
             or not hasattr(viewport.canvas, "preselected_key")
             or not callable(getattr(viewport.canvas, "add_mesh_arrays", None))):
         return None
+    shell = _shell_key(viewport, scene)
+    if shell is not None:
+        return shell
+    return _digest((scene.faces, scene.lines, scene.points, scene.arrows,
+                    scene.spheres, scene.legend, scene.show_element_edges, viewport.visualization,
+                    viewport._commercial_selection))
+
+
+def _digest(payload):
     digest = hashlib.sha256()
     buffers = []
     try:
@@ -122,11 +234,7 @@ def scene_key(viewport, scene):
         # contiguous NumPy storage as buffers, avoiding a second geometry copy.
         # This is an in-memory identity only: never persist or unpickle it.
         stream = io.BytesIO()
-        _IdentityPickler(stream, protocol=5, buffer_callback=buffers.append).dump(
-            (scene.faces, scene.lines, scene.points, scene.arrows,
-             scene.spheres, scene.legend, scene.show_element_edges, viewport.visualization,
-             viewport._commercial_selection),
-        )
+        _IdentityPickler(stream, protocol=5, buffer_callback=buffers.append).dump(payload)
         metadata = stream.getbuffer()
     except (TypeError, AttributeError, pickle.PicklingError):
         # Third-party payloads remain drawable through the uncached route.

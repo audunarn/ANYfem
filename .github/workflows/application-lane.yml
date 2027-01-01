@@ -16,7 +16,7 @@ on:
         default: all
       mesher_ref:
         type: string
-        default: '7dc6a45e2d7615215268583b07a6dadc46f286a2'
+        default: '993cd4a58e74250ea79d28c52f540f4f641c0d75'
       backend:
         type: string
         default: software
@@ -58,7 +58,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: audunarn/ANY3dView
-          ref: 9f88d1aff6ee26d100829c89b0a22104c3eebb5d
+          ref: 9c52ea076cf664f448a3c3377b8ebf2a0bc967aa
           path: .ecosystem/ANY3dView
       # ANYfeSolver carries qualification paths near the Windows MAX_PATH limit.
       - name: Allow long paths on Windows
@@ -104,7 +104,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: audunarn/ANYgeometry
-          ref: 0febbc0061b78cef0aa5666e369ba5f82f5f72ac
+          ref: 6ccc89b645d9355667f1fff47748c7f3724b0abb
           path: .ecosystem/ANYgeometry
       - uses: actions/checkout@v4
         with:

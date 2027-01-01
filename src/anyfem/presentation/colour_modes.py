@@ -106,6 +106,37 @@ def _intersection_scene(scene, found, style, parts):
     return result
 
 
+def _mesh_display_sizes(mesh, elements):
+    """Evaluate each visible FE owner once using its original corner nodes."""
+    sizes = {}
+    pending = {}
+
+    def flush(rows):
+        polygons = np.asarray(list(rows.values()), dtype=float)
+        vectors = np.sum(np.cross(polygons, np.roll(polygons, -1, axis=1)), axis=1)
+        # Keep the original per-vector norm, including its reduction order.
+        for element, vector in zip(rows, vectors):
+            sizes[element] = float(np.sqrt(.5 * np.linalg.norm(vector)))
+        rows.clear()
+
+    for element in elements:
+        if element is None:
+            sizes[element] = None
+        elif element in mesh.beams:
+            nodes = mesh.beams[element]
+            sizes[element] = float(np.linalg.norm(np.asarray(mesh.nodes[nodes[-1]]) - mesh.nodes[nodes[0]]))
+        else:
+            corners = mesh.corners_of(element)
+            rows = pending.setdefault(len(corners), {})
+            rows[element] = [mesh.nodes[node] for node in corners]
+            if len(rows) == 4096:
+                flush(rows)
+    for rows in pending.values():
+        if rows:
+            flush(rows)
+    return sizes
+
+
 def colour_scene(scene, project, mode='default', *, mesh=None, intersections=None, style=None, parts=()):
     """Return independent coloured draw records, preserving every pick binding.
 
@@ -121,15 +152,22 @@ def colour_scene(scene, project, mode='default', *, mesh=None, intersections=Non
         return panel_scene(scene, intersections, mesh=mesh is not None)
     field,note=_target_field(project) if mode=='density' and mesh is None else (None,'')
     values={}
-    element_faces={} if mesh is None else {eid:fid for fid,ids in mesh.elements_of_face.items() for eid in ids}
-    element_edges={} if mesh is None else {eid:edge for edge,ids in mesh.elements_of_edge.items() for eid in ids}
-    actual_sizes={}
+    element_faces={} if mesh is None or mode!='thickness' else {eid:fid for fid,ids in mesh.elements_of_face.items() for eid in ids}
+    element_edges={} if mesh is None or mode!='section' else {eid:edge for edge,ids in mesh.elements_of_edge.items() for eid in ids}
+    density_elements={}
     def register(key,label):
         values[key]=label
         return key
     def classify(owners,points):
-        geom=next((x for x in owners if isinstance(x,EntityRef) and x.kind in ('face','edge')),None)
+        if mode=='density' and mesh is None:
+            size=None if field is None else float(field.size_at(np.mean(points,axis=0))[0])
+            return register(size,'Unassigned / unavailable' if size is None else '')
         element=next((x.id for x in owners if isinstance(x,MeshEntityRef) and x.kind=='element'),None)
+        if mode=='density':
+            # Collect in display order. Beam section faces share an element.
+            density_elements[element]=None
+            return element
+        geom=next((x for x in owners if isinstance(x,EntityRef) and x.kind in ('face','edge')),None)
         face_id=geom.id if geom is not None and geom.kind=='face' else element_faces.get(element)
         edge_id=geom.id if geom is not None and geom.kind=='edge' else element_edges.get(element)
         if mode=='thickness':
@@ -139,30 +177,21 @@ def colour_scene(scene, project, mode='default', *, mesh=None, intersections=Non
                 thickness=None if section is None else section.thickness
             if thickness is None and mesh is not None and element is not None:
                 thickness=mesh.thickness_of_face.get(face_id)
-            return register(float(thickness),project.units.format(thickness,'length')) if thickness is not None else register(None,'Unassigned')
+            if thickness is None:return register(None,'Unassigned')
+            key=float(thickness)
+            if key not in values:register(key,project.units.format(thickness,'length'))
+            return key
         if mode=='section':
             section=None
             if edge_id is not None:section=project.beam_sections.get(project.edge_sections.get(edge_id))
             return register(section.id,section.name) if section is not None else register(None,'Unassigned')
-        if mesh is None:
-            size=None if field is None else float(field.size_at(np.mean(points,axis=0))[0])
-        elif element in actual_sizes:size=actual_sizes[element]
-        elif element in mesh.beams:
-            nodes=mesh.beams[element];size=float(np.linalg.norm(np.asarray(mesh.nodes[nodes[-1]])-mesh.nodes[nodes[0]]))
-        elif element is not None:
-            polygon=np.asarray([mesh.nodes[n] for n in mesh.corners_of(element)],dtype=float)
-            area=.5*np.linalg.norm(np.sum(np.cross(polygon,np.roll(polygon,-1,axis=0)),axis=0))
-            size=float(np.sqrt(area))
-        else:size=None
-        if mesh is not None and element is not None:actual_sizes[element]=size
-        return register(size,project.units.format(size,'length')) if size is not None else register(None,'Unassigned / unavailable')
     face_keys=[]
     for patch in scene.faces:
         keys=[]
         for i,polygon in enumerate(patch.polygons):
-            owners=patch.polygon_visibility_owners[i] if patch.polygon_visibility_owners is not None else patch.owners_for_polygon(i)
             # Mesh owners remain essential alongside exact geometry owners.
-            if mesh is not None:owners=patch.owners_for_polygon(i)
+            owners=(patch.polygon_visibility_owners[i] if mesh is None and patch.polygon_visibility_owners is not None
+                    else patch.owners_for_polygon(i))
             keys.append(classify(owners,polygon))
         face_keys.append(keys)
     line_keys=[]
@@ -171,14 +200,25 @@ def colour_scene(scene, project, mode='default', *, mesh=None, intersections=Non
         # Keep annotations and topology outlines canonical in section/thickness views.
         applicable=not line.annotation and (mode=='density' or (mode=='section' and any(getattr(x,'kind',None)=='edge' or (isinstance(x,MeshEntityRef) and x.kind=='element' and mesh is not None and x.id in mesh.beams) for x in owners)))
         line_keys.append(classify(owners,line.points) if applicable else 'unchanged')
+    if density_elements:
+        sizes = _mesh_display_sizes(mesh, density_elements)
+        face_keys = [[sizes[key] for key in keys] for keys in face_keys]
+        line_keys = [sizes[key] if key != 'unchanged' else key for key in line_keys]
+        # Only the short legend needs formatted labels.
+        for size in sizes.values():
+            register(size, 'Unassigned / unavailable' if size is None else '')
     numeric=sorted(k for k in values if k is not None) if mode!='section' else []
     uniform_density=(mode=='density' and bool(numeric) and project.units.format(numeric[0],'length',precision=4)==project.units.format(numeric[-1],'length',precision=4))
-    def color(key):
+    def make_color(key):
         if key is None:return UNASSIGNED
         if mode!='density':return _category_colour(key)
         lo,hi=(numeric[0],numeric[-1]) if numeric else (0,0)
         fraction=0.5 if hi==lo or uniform_density else (key-lo)/(hi-lo)
         return '#%02x%02x%02x' % tuple(round(v*255) for v in colorsys.hsv_to_rgb((1-fraction)*.65,.7,.86))
+    colors={}
+    def color(key):
+        if key not in colors:colors[key]=make_color(key)
+        return colors[key]
     result.faces=[replace(patch,colors=[color(key) for key in keys]) for patch,keys in zip(scene.faces,face_keys)]
     result.lines=[line if key=='unchanged' else replace(line,color=color(key)) for line,key in zip(scene.lines,line_keys)]
     keys=sorted(values,key=lambda k:(k is None,str(k))) if mode=='section' else numeric+([None] if None in values else [])

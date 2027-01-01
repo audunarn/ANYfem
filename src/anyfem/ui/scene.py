@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from types import MappingProxyType, SimpleNamespace
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, TypeVar
 
@@ -1346,6 +1347,22 @@ def _mesh_owners(geometry_ref, *mesh_refs: MeshEntityRef) -> tuple[SceneOwner, .
     return mesh_refs if geometry_ref is None else (geometry_ref, *mesh_refs)
 
 
+@lru_cache(maxsize=32768)
+def _shell_refs(element_id, mesh_id, face_mesh_id):
+    """Only frozen value objects. Never cache the mesh, coordinates or field."""
+    return (MeshEntityRef("element", element_id, mesh_id),
+            MeshEntityRef("element_face", (element_id, 0), face_mesh_id))
+
+
+def _shell_owners(geometry_ref, element_id, mesh_id, *, result=False):
+    # Result element faces have historically been unqualified. Do not merge
+    # those with the qualified element faces of an editable mesh.
+    make = (_shell_refs if type(element_id) is int and (mesh_id is None or type(mesh_id) is str)
+            else _shell_refs.__wrapped__)
+    refs = make(element_id, mesh_id, None if result else mesh_id)
+    return refs if geometry_ref is None else (geometry_ref, *refs)
+
+
 def build_mesh_scene(
     project: Project, mesh: Mesh, *, show_beam_sections: bool = True,
     show_nodes: bool | None = None,
@@ -1384,11 +1401,7 @@ def build_mesh_scene(
             else None
         )
         polygon_owners = [
-            _mesh_owners(
-                geometry_ref,
-                MeshEntityRef("element", element_id, mesh_id),
-                MeshEntityRef("element_face", (element_id, 0), mesh_id),
-            )
+            _shell_owners(geometry_ref, element_id, mesh_id)
             for element_id in available
         ]
         scene.faces.append(
@@ -1417,10 +1430,7 @@ def build_mesh_scene(
                 colors=[COLOR_MESH_FILL] * len(ungrouped_shells),
                 outline=COLOR_MESH_EDGE,
                 polygon_owners=[
-                    (
-                        MeshEntityRef("element", element_id, mesh_id),
-                        MeshEntityRef("element_face", (element_id, 0), mesh_id),
-                    )
+                    _shell_owners(None, element_id, mesh_id)
                     for element_id in ungrouped_shells
                 ],
             )
@@ -1630,15 +1640,14 @@ def build_result_scene(
         polygons: List[np.ndarray] = []
         colors: List[str] = []
         rendered_ids: List[int] = []
+        corner_ids: List[tuple[int, ...]] = []
         for element_id in element_ids:
             if element_id not in shells:
                 continue
             nodes = shells[element_id]
-            polygons.append(
-                np.array(
-                    [deformed[node] for node in mesh.corners_of(element_id)]
-                )
-            )
+            corners = mesh.corners_of(element_id)
+            polygons.append(np.array([deformed[node] for node in corners]))
+            corner_ids.append(tuple(map(int, corners)))
             rendered_ids.append(int(element_id))
             if prepared_colours is not None:
                 colors.append(prepared_colours.get(element_id, COLOR_MESH_FILL))
@@ -1664,13 +1673,9 @@ def build_result_scene(
                     polygons=polygons,
                     colors=colors,
                     outline="",
-                    polygon_node_ids=[tuple(int(node) for node in mesh.corners_of(element_id)) for element_id in rendered_ids],
+                    polygon_node_ids=corner_ids,
                     polygon_owners=[
-                        _mesh_owners(
-                            geometry_ref,
-                            MeshEntityRef("element", element_id, mesh_id),
-                            MeshEntityRef("element_face", (element_id, 0)),
-                        )
+                        _shell_owners(geometry_ref, element_id, mesh_id, result=True)
                         for element_id in rendered_ids
                     ],
                 )

@@ -56,6 +56,7 @@ from ..model import wetfield as _wetfield
 from ..model.formulations import ShellFormulationPolicy
 from ..model.project import Project, ProjectError
 from ..model.regions import ElementFaceRef, MeshEntityRef, RegionRef
+from ..opening_loads import LostWhenBuilt, in_opening
 from ..panel_pressure import note_complete, note_plate_pressure, note_wet_pressures
 
 __all__ = ["BuiltModel", "ResolvedConnection", "build_fe_model"]
@@ -82,6 +83,8 @@ class BuiltModel:
     # it as the build element map (stored format /2): the mesh store keeps no
     # face order, so it cannot be recovered after the build.
     shell_faces: Optional[Dict[int, int]] = field(default=None, compare=False, repr=False)
+    # What the line loads of this model lose to openings, as one text.
+    load_warning: Optional[str] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         policy = getattr(self.project, "shell_formulation_policy", None)
@@ -167,8 +170,9 @@ def build_fe_model(
     if apply_imperfections and project.imperfections:
         fe_model = _apply_imperfections(project, mesh, fe_model)
 
+    lost = LostWhenBuilt(project)
     if combination is not None:
-        cases = _build_combination(project, mesh, fe_model, combination)
+        cases = _build_combination(project, mesh, fe_model, combination, _lost=lost)
         return BuiltModel(
             fe_model=fe_model,
             load_case=cases,
@@ -177,6 +181,7 @@ def build_fe_model(
             combination=combination,
             connections=connections,
             shell_faces=shell_faces,
+            load_warning=lost.warning(),
         )
 
     # A load-free build is used for deck handoff, neutral-mesh inspection, and
@@ -206,7 +211,7 @@ def build_fe_model(
     ):
         resolved = None
     solver_case = (
-        None if resolved is None else _build_load_case(project, mesh, resolved)
+        None if resolved is None else _build_load_case(project, mesh, resolved, _lost=lost)
     )
     if solver_case is not None:
         fe_model.add_load_case(solver_case)
@@ -218,13 +223,14 @@ def build_fe_model(
         project=project,
         connections=connections,
         shell_faces=shell_faces,
+        load_warning=lost.warning(),
     )
 
 
 def _build_combination(
     project: Project, mesh: Mesh, fe_model: FEModel, name: str,
     *, _load_context: Any = None, _register: bool = True,
-    _time_override: float | None = None,
+    _time_override: float | None = None, _lost: LostWhenBuilt | None = None,
 ) -> SolverLoadCase:
     """Fold a factored set of cases into one equivalent load case.
 
@@ -256,7 +262,7 @@ def _build_combination(
             case = copy(project.resolve_case(case))
             case.time = _time_override
         _accumulate_case(
-            project, mesh, case, float(factor), folded, _load_context=_load_context
+            project, mesh, case, float(factor), folded, _load_context=_load_context, _lost=_lost
         )
 
     if follower and any(
@@ -1335,10 +1341,10 @@ def _envelope_factor(case: LoadCase, load: Any) -> float:
 
 
 def _build_load_case(
-    project: Project, mesh: Mesh, case: LoadCase, *, _load_context: Any = None
+    project: Project, mesh: Mesh, case: LoadCase, *, _load_context: Any = None, _lost: LostWhenBuilt | None = None
 ) -> SolverLoadCase:
     solver_case = SolverLoadCase(name=case.name)
-    _accumulate_case(project, mesh, case, 1.0, solver_case, _load_context=_load_context)
+    _accumulate_case(project, mesh, case, 1.0, solver_case, _load_context=_load_context, _lost=_lost)
     note_complete(solver_case)
     solver_case.follower_pressure = bool(project.resolve_case(case).follower_pressure)
     return solver_case
@@ -1352,6 +1358,7 @@ def _accumulate_case(
     target: SolverLoadCase,
     *,
     _load_context: Any = None,
+    _lost: LostWhenBuilt | None = None,
 ) -> None:
     """Add one case's loads into a solver load case, scaled by ``factor``.
 
@@ -1463,6 +1470,8 @@ def _accumulate_case(
         factor = case_factor * _envelope_factor(case, load)
         if factor == 0.0:
             continue
+        if _lost is not None:
+            _lost.note(case.name, load, factor)
         system = _coordinate_system(project, load.coordinate_system_id)
         targets = attribute_targets(
             project,
@@ -2475,6 +2484,16 @@ def _coordinate_system(project: Project, coordinate_system_id: str):
         ) from None
 
 
+def _without_opening_edges(project: Project, targets: Sequence[Any]) -> tuple[Any, ...]:
+    """The targets without the parts of a cut plate edge that lie in the opening and carry nothing.
+
+    ANYgeometry marks them (``cut_opening_edge``) when an opening crosses the edge of a plate.  A load or support on the whole
+    edge acts on the parts that are left, and on a beam that spans the opening.  A target that is only such a part stays, and is
+    refused as one without mesh.
+    """
+    return tuple(target for target in targets if not in_opening(project, target)) or tuple(targets)
+
+
 def _attribute_targets(
     project: Project,
     region_ref: RegionRef | None,
@@ -2526,6 +2545,7 @@ def _attribute_targets(
             ) from exc
     if not targets:
         raise ProjectError(f"region {getattr(region_ref, 'id', '')!r} resolves to nothing")
+    targets = _without_opening_edges(project, targets)
 
     geometry_allowed = None if geometry_kinds is None else set(geometry_kinds)
     mesh_allowed = None if mesh_kinds is None else set(mesh_kinds)
