@@ -1,7 +1,8 @@
-"""Beam ends that stop a small gap off a plate: listed as a warning, never moved or connected (owner decision 332(d)).
+"""Beam ends that stop a small gap off a plate, or are on it and not joined to it: listed, never moved or connected (owner decision 332(d)).
 
 A beam is connected to a plate only where it is on it. An end that is off by a fraction of a millimetre looks connected
-on the screen and hangs free in the calculation. The model is read only; the distances are ANYgeometry's."""
+on the screen and hangs free in the calculation. So does one on a plate where ANYgeometry could not make the joint, as on a
+plate whose corners are some nanometres off its own stored plane; that is read from the nodes of the finished mesh. The model is read only; the distances are ANYgeometry's."""
 
 from __future__ import annotations
 
@@ -32,7 +33,8 @@ _STRAIGHT = 1.0e-4
 class BeamEndGap:
     """One beam end: the lines of the beams that end there and a name for each, its point, the nearest plate and the gap in metres.
 
-    The gap is None where the distance to that plate could not be measured."""
+    The gap is None where the distance to that plate could not be measured. ``joined`` is False for an end that is on the plate
+    within the tolerance while the mesh has no node of a plate there for it."""
 
     edges: tuple[int, ...]
     point: int
@@ -40,12 +42,15 @@ class BeamEndGap:
     face: int
     gap: float | None
     names: tuple[str, ...] = ()
+    joined: bool | None = None
 
     @property
     def text(self) -> str:
         place = ", ".join(f"{value:.6g}" for value in self.position)
         names = self.names or ("",) * len(self.edges)
         beams = ", ".join((f"beam '{name}'" if name else "beam") + f" on edge {edge}" for name, edge in zip(names, self.edges))
+        if self.joined is False:
+            return f"{beams}, end at point {self.point} ({place}): on face {self.face}, not joined"
         gap = "distance not known" if self.gap is None else f"{self.gap * 1000:.3g} mm"
         return f"{beams}, end at point {self.point} ({place}): {gap} from face {self.face}"
 
@@ -61,7 +66,7 @@ class BeamEndsNotChecked:
         return f"beam ends near plates were not checked: {self.reason}"
 
 
-def checked_beam_end_gaps(project: Any, *, check: Callable[[], None] | None = None) -> tuple[BeamEndGap | BeamEndsNotChecked, ...]:
+def checked_beam_end_gaps(project: Any, *, mesh: Any = None, check: Callable[[], None] | None = None) -> tuple[BeamEndGap | BeamEndsNotChecked, ...]:
     """:func:`project_beam_end_gaps` for a finished mesh: an error of it is an entry, but what ``check`` raises is raised."""
 
     stopped = []
@@ -74,20 +79,24 @@ def checked_beam_end_gaps(project: Any, *, check: Callable[[], None] | None = No
             raise
 
     try:
-        return project_beam_end_gaps(project, check=None if check is None else ask)
+        return project_beam_end_gaps(project, mesh=mesh, check=None if check is None else ask)
     except Exception as error:
         if stopped:
             raise
         return (BeamEndsNotChecked(f"{type(error).__name__}: {error}"),)
 
 
-def project_beam_end_gaps(project: Any, *, check: Callable[[], None] | None = None) -> tuple[BeamEndGap, ...]:
-    """:func:`beam_end_gaps` of a project, without the points that a connection made by hand names, or a line of it."""
+def project_beam_end_gaps(project: Any, *, mesh: Any = None, check: Callable[[], None] | None = None) -> tuple[BeamEndGap, ...]:
+    """:func:`beam_end_gaps` of a project and :func:`unjoined_beam_ends` of its mesh, without those that a connection names.
+
+    That is a connection made by hand, to the point or a line of it."""
 
     if not getattr(project, "beam_edges", None):
         return ()
     geometry, tied = project.geometry, set()
     found = beam_end_gaps(geometry, project.beam_edges, check=check)
+    if mesh is not None:
+        found += unjoined_beam_ends(geometry, project.beam_edges, mesh, check=check)
     if not found or not project.connections:
         return found
     one = _in_one_place(geometry, geometry.vertices)
@@ -222,11 +231,62 @@ def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GA
                 line = geometry.edges[edge]                     # with its own point, where several are in one place
                 nearest.setdefault((*first, line.start if _starts(geometry, edge, vertex) else line.end), []).append(edge)
         for (gap, face, point), loose in nearest.items():
-            names = tuple("', '".join(sorted({geometry.members[member].name or f"Beam {member}" for member in geometry.members_using_edge(edge)}))
-                          for edge in loose)
-            found.append(BeamEndGap(tuple(loose), point, tuple(map(float, position)), face, gap,
-                                    names if any(names) else ()))
+            found.append(BeamEndGap(tuple(loose), point, tuple(map(float, position)), face, gap, _names(geometry, loose)))
     return tuple(found)
+
+
+def _names(geometry: Any, edges: Sequence[int]) -> tuple[str, ...]:
+    names = tuple("', '".join(sorted({geometry.members[member].name or f"Beam {member}" for member in geometry.members_using_edge(edge)}))
+                  for edge in edges)
+    return names if any(names) else ()
+
+
+def unjoined_beam_ends(geometry: Any, beam_edges: Iterable[int], mesh: Any, *,
+                       check: Callable[[], None] | None = None) -> tuple[BeamEndGap, ...]:
+    """The beam ends on a plate with elements whose own node is in no plate element there, nor coupled to one.
+
+    Not listed: an end whose beam has such a node within ``NEAR_END`` of it."""
+
+    lines = [edge for edge in sorted(set(map(int, beam_edges))) if mesh.elements_of_edge.get(edge)]
+    plated = {int(node) for nodes in mesh.shells.values() for node in nodes}
+    plated |= {int(item.beam_node) for item in mesh.couplings.values() if plated.issuperset(map(int, item.plate_nodes))}
+    one = _in_one_place(geometry, {vertex for line in lines for vertex in (geometry.edges[line].start, geometry.edges[line].end)})
+    beams: dict[int, list[int]] = {}
+    for edge in lines:
+        for vertex in {geometry.edges[edge].start, geometry.edges[edge].end}:
+            beams.setdefault(one[vertex], []).append(edge)
+    joints = _Joints(geometry, {vertex: beams[first] for vertex, first in one.items()})
+    loose: dict[int, list[int]] = {}
+    for edge in lines:
+        start, end = geometry.edges[edge].start, geometry.edges[edge].end
+        for vertex in (start, end) if one[start] != one[end] else ():
+            node = mesh.node_of_vertex.get(vertex)
+            if node is None or node in plated or joints.goes_on(vertex, edge) is not None:
+                continue
+            place = geometry.vertex_position(vertex)
+            if not any(other in plated and math.dist(mesh.nodes[other], place) <= NEAR_END for other in mesh.nodes_of_edge.get(edge, ())):
+                loose.setdefault(vertex, []).append(edge)
+    if not loose:
+        return ()
+    ends = sorted(loose)
+    positions = np.array([geometry.vertex_position(vertex) for vertex in ends], dtype=float)
+    nearest: dict[int, tuple[float, int]] = {}
+    for face in sorted(geometry.faces):
+        if check is not None:
+            check()
+        box = geometry.conservative_face_bounds(face) if mesh.elements_of_face.get(face) else None
+        if box is None:
+            continue
+        box = np.array(box, dtype=float)
+        near = np.flatnonzero(np.all((box[:3] - _ITERATED <= positions) & (positions <= box[3:] + _ITERATED), axis=1))
+        if not len(near):
+            continue
+        plate = _Plate(geometry, face)
+        for row, gap in zip(near, plate.distance(positions[near])[0]):
+            if gap <= plate.reach:
+                nearest[int(row)] = min(nearest.get(int(row), (math.inf, 0)), (float(gap), face))
+    return tuple(BeamEndGap(tuple(loose[ends[row]]), ends[row], tuple(map(float, positions[row])), face, gap,
+                            _names(geometry, loose[ends[row]]), joined=False) for row, (gap, face) in sorted(nearest.items()))
 
 
 def beam_end_lines(summary: Mapping[str, Any]) -> list[str]:
@@ -247,9 +307,10 @@ def beam_end_warning(gaps: Sequence[BeamEndGap], *, limit: float = GAP_LIMIT) ->
         return gaps[0].text[0].upper() + gaps[0].text[1:]
     points = set(list(dict.fromkeys(item.point for item in gaps))[:ENDS_NAMED])
     parts = []
-    for known, what in ((True, f"stop less than {limit * 1000:g} mm from a plate without touching it there"),
-                        (False, "are near a plate whose distance ANYgeometry cannot measure")):
-        items = [item for item in gaps if (item.gap is not None) == known]
+    for kind, what in (("gap", f"stop less than {limit * 1000:g} mm from a plate without touching it there"),
+                       ("unknown", "are near a plate whose distance ANYgeometry cannot measure"),
+                       ("unjoined", "are on a plate but not joined to it in the mesh")):
+        items = [item for item in gaps if kind == ("unjoined" if item.joined is False else "unknown" if item.gap is None else "gap")]
         named = [item.text for item in items if item.point in points]
         ends = {(item.point, edge) for item in items for edge in item.edges}        # one can be near several such plates
         more = sum(point not in points for point, _edge in ends)

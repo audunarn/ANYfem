@@ -864,7 +864,7 @@ class WorkbenchWorkflow:
                     )
                     else None
                 ),
-                **beam_end_summary(checked_beam_end_gaps(self.project)),
+                **beam_end_summary(checked_beam_end_gaps(self.project, mesh=created_mesh)),
                 "solver_admission": "BLOCKED" if inspection_only else "ADMITTED",
             },
         )

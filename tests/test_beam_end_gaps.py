@@ -4,17 +4,18 @@ import math
 import os
 import sys
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from anygeometry import GeometryModel, OrientedEdge, Plane
+from anygeometry import EntityRef, GeometryModel, OrientedEdge, Plane
 from anygeometry.nurbs import NurbsCurve
 from anygeometry.extrusions import EllipseDirectrix
 from anygeometry.surfaces import Cylinder, ExtrudedSurface
 from anyfem import commands
 from anyfem.beam_end_gaps import (ENDS_NAMED, beam_end_gaps, beam_end_summary, beam_end_warning, checked_beam_end_gaps,
-                                  project_beam_end_gaps)
+                                  project_beam_end_gaps, unjoined_beam_ends)
 from anyfem.mesh_jobs import MeshSettings, MeshTaskManager
 from anyfem.model import Project, steel
 from anyfem.model.sections import BeamSection
@@ -1009,3 +1010,91 @@ def test_a_connection_that_cannot_be_read_does_not_stop_the_check(monkeypatch):
         raise TypeError("a text and a number")
     monkeypatch.setattr(Project, "connection_targets", broken)
     assert len(project_beam_end_gaps(made)) == 1 and len(asked) == 1
+
+
+def meshed(made, size=.25):
+    """The result of a mesh job of a project."""
+    from anyfem.document import DocumentSession
+
+    manager = MeshTaskManager(executor="thread")
+    try:
+        manager.submit("job", DocumentSession(made).snapshot(), MeshSettings.create(size, element_order="linear"))
+        stop, event = time.monotonic() + 100, None
+        while time.monotonic() < stop and event is None:
+            event = next(iter([item for item in manager.poll() if item.kind in ("completed", "failed")]), None)
+            time.sleep(.02)
+    finally:
+        manager.shutdown()
+    assert event is not None and event.kind == "completed", event and event.message
+    return event.payload
+
+
+def plate_from_a_file(start, *, off, stored=True, section="plate", far=None):
+    """A plate whose third corner is ``off`` its own stored plane, as rounded numbers make it, and a beam from a point of its own."""
+    made = project(0)[0].__class__()
+    made.add_material(steel("S355", .01))
+    made.add_plate_section("plate", .01, "S355")
+    made.add_beam_section(BeamSection("beam", "T-bar", "S355", web_height=.2, web_thickness=.008, flange_width=.1,
+                                      flange_thickness=.01))
+    g = made.geometry
+    corners = g.add_points([(0., 0., 0.), (1., 0., 0.), (1., 1., off), (0., 1., 0.)])
+    face = g.add_face([g.add_line(corners[k], corners[(k + 1) % 4]) for k in range(4)], corners=(0, 1, 2, 3),
+                      surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)) if stored else None)
+    if section:
+        made.assign_plate(face, section)
+    edge = g.add_line(g.add_point(*start), g.add_point(*(far or (3., start[1], 0.))))
+    commands.CommandStack(made).run(commands.AddBeamMember([edge], "beam", "Post"))
+    return made, edge, face
+
+
+@pytest.mark.parametrize("stored", [True, False])
+@pytest.mark.parametrize("start", [(1., 0., 0.), (1., .5, 4e-9)])
+def test_an_end_on_a_plate_that_the_mesh_does_not_join_is_listed(start, stored):
+    """ANYgeometry cannot lay out a plate that is off its own plane, and leaves the end loose; the mesh has two nodes at one place."""
+    made, edge, face = plate_from_a_file(start, off=8e-9, stored=stored)
+    result = meshed(made)
+    point = made.geometry.edges[edge].start
+    node = result.mesh.node_of_vertex[point]
+    assert not any(node in nodes for nodes in result.mesh.shells.values())
+    assert [(item.edges, item.point, item.face, item.joined) for item in result.beam_end_gaps] == [((edge,), point, face, False)]
+    warning = beam_end_warning(result.beam_end_gaps)
+    assert warning.startswith(f"1 beam end(s) are on a plate but not joined to it in the mesh: beam 'Post' on edge {edge}, ")
+    assert warning.endswith(f"on face {face}, not joined") and " mm" not in warning
+
+
+@pytest.mark.parametrize("start, far", [((1., 0., 0.), None), ((1., .5, 0.), None), ((.4, .5, 0.), (.4, .5, 2.)), ((0., .5, 0.), (1., .5, 0.))])
+def test_an_end_that_the_mesh_joins_is_not_listed(start, far):
+    made, _edge, _face = plate_from_a_file(start, off=0., far=far)
+    assert meshed(made).beam_end_gaps == ()
+
+
+def test_an_unjoined_end_that_a_connection_names_is_not_listed():
+    made, edge, _face = plate_from_a_file((1., .5, 4e-9), off=8e-9)
+    mesh = meshed(made).mesh
+    assert len(project_beam_end_gaps(made, mesh=mesh)) == 1
+    point = made.geometry.edges[edge].start
+    made.connection_targets = lambda _connection, among: [EntityRef("vertex", point)]
+    made.connections["tie"] = object()
+    assert project_beam_end_gaps(made, mesh=mesh) == ()
+
+
+def test_what_counts_as_joined_in_a_mesh():
+    """By its own node: of two beams at the corner one starts in the corner itself, the other in a point of its own there."""
+    made, edge, face = plate_from_a_file((1., 0., 0.), off=8e-9)
+    g = made.geometry
+    corner, foot = g.edges[g.faces[face].loop[0].edge].end, g.edges[edge].start
+    leg = g.add_line(corner, g.add_point(1., 0., 2.))
+
+    def ends(**changes):
+        mesh = SimpleNamespace(**{
+            "nodes": {1: np.array([1., 0., 0.]), 2: np.array([1., 0., 0.]), 3: np.array([1., 1., 0.]), 4: np.array([1.05, 0., 0.])},
+            "shells": {1: (1, 3)}, "couplings": {}, "elements_of_edge": {edge: [7], leg: [8]}, "elements_of_face": {face: [1]},
+            "node_of_vertex": {corner: 1, foot: 2}, "nodes_of_edge": {edge: [2, 4], leg: [1]}, **changes})
+        return [item.edges for item in unjoined_beam_ends(g, [edge, leg], mesh)]
+
+    assert ends() == [(edge,)]
+    assert ends(node_of_vertex={corner: 1, foot: 1}) == []
+    assert ends(couplings={9: SimpleNamespace(beam_node=2, plate_nodes=(1, 3))}) == []
+    assert ends(couplings={9: SimpleNamespace(beam_node=2, plate_nodes=(4,))}) == [(edge,)]
+    assert ends(shells={1: (1, 3, 4)}) == []                    # the beam is joined 50 mm from its end
+    assert ends(elements_of_face={}) == [] == ends(elements_of_edge={leg: [8]})
