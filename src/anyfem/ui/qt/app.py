@@ -1344,13 +1344,24 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         that drawing leaves nothing of the old model on screen.
         """
         self._project_switch_depth+=1
+        failure=None
         try:
             yield
+        except BaseException as error:
+            failure=error
+            raise
         finally:
             self._project_switch_depth-=1
             if not self._project_switch_depth and self._project_refresh_owed:
+                # The one owed refresh, tried once. After a failed body the
+                # primary error still propagates and carries this one as a
+                # note; after a successful body a failing refresh propagates.
                 self._project_refresh_owed=False
-                self.refresh_all()
+                try:
+                    self.refresh_all()
+                except Exception as secondary:
+                    if failure is None:raise
+                    failure.add_note(f"Secondary failure refreshing after the project switch: {type(secondary).__name__}: {secondary}")
 
     def _set_project(self,*args,**kwargs):
         self.viewport.hide_location()
@@ -1368,6 +1379,9 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
             # visibility scenes and handles) keeps it from being redrawn or picked
             # when the saved appearance is restored; the caller draws the new one.
             self.viewport.clear()
+            # The controller already set the view mode; the coalescing timer
+            # syncs the navigation buttons even if the caller fails later.
+            self._update_view_label()
         self.panels["Solve"].reset()  # only after a successful replacement: a failed switch keeps the Solve controls
         self.panels["Visualization"].presentation_controls.reset_project()
         self.tree.cancel_pending_search()

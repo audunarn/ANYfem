@@ -176,6 +176,87 @@ def test_failure_after_replacement_still_refreshes_once(window, tmp_path, monkey
     assert window._project_switch_depth == 0 and not window._project_refresh_owed
 
 
+def test_double_failure_note_and_single_attempt(window, tmp_path, monkeypatch):
+    path, ids, base, marker = two_plate_project(window, tmp_path)
+    show_other_project(window, base)
+    current = window.project
+    calls = []
+
+    def refuse(_path):
+        raise RuntimeError("recent list failed")
+
+    def refuse_refresh():
+        calls.append(1)
+        raise ValueError("refresh failed")
+    monkeypatch.setattr(window, "_remember_recent", refuse)
+    original = window.refresh_all
+    monkeypatch.setattr(window, "refresh_all", lambda: refuse_refresh() if window._project_switch_depth == 0 else original())
+    with pytest.raises(RuntimeError, match="recent list failed") as caught:
+        window.open_project(str(path))
+    assert window.project is not current
+    assert calls == [1]                                                 # one scope refresh, no retry
+    assert any("ValueError" in note and "refresh failed" in note for note in getattr(caught.value, "__notes__", ()))
+    assert window._project_switch_depth == 0 and not window._project_refresh_owed
+
+
+def test_failed_final_refresh_propagates_on_success(window, monkeypatch):
+    calls = []
+
+    def refuse_refresh():
+        calls.append(1)
+        raise ValueError("refresh failed")
+    monkeypatch.setattr(window, "refresh_all", refuse_refresh)
+    with pytest.raises(ValueError, match="refresh failed"):
+        with window._project_transition():
+            window._set_project(default_project())
+    assert calls == [1]
+    assert window._project_switch_depth == 0 and not window._project_refresh_owed
+
+
+def test_queued_user_event_waits_for_coherent_window(window, qapp, tmp_path, monkeypatch):
+    from PySide6.QtCore import QTimer
+    window.project.name = "Two saved plates"
+    path, ids, base, marker = two_plate_project(window, tmp_path)
+    show_other_project(window, base)
+    work = Work(window, monkeypatch)
+    delivered = []
+    original = window._remember_recent
+    previous = window.project.name
+
+    def arm(recent_path):
+        QTimer.singleShot(0, lambda: delivered.append((
+            len(window.tree._rows["Points"]) == len(window.project.geometry.vertices),
+            window.project.name != previous
+            and window.windowTitle().lstrip("*").startswith(f"{window.project.name} —"),
+            work.drawn[-1] if work.drawn else None)))
+        return original(recent_path)
+    monkeypatch.setattr(window, "_remember_recent", arm)
+    window.open_project(str(path))
+    assert delivered == []                                              # nothing ran during the restore
+    qapp.processEvents()
+    assert delivered == [(True, True, ids)]                             # then it saw tree, title and drawing agree
+    assert work.tree == 1 and work.renders == 1
+
+
+def test_deferred_set_project_syncs_view_label_even_if_caller_fails(window, qapp, tmp_path, monkeypatch):
+    path, _, base, _ = two_plate_project(window, tmp_path)
+    show_other_project(window, base)
+    window._view_mode = "mesh"
+    window._sync_view_mode_buttons()
+    assert window._view_mode_actions["mesh"].isChecked()
+    assert not window._view_mode_timer.isActive()
+
+    def refuse(_path):
+        raise RuntimeError("recent list failed")
+    monkeypatch.setattr(window, "_remember_recent", refuse)
+    with pytest.raises(RuntimeError, match="recent list failed"):
+        window.open_project(str(path))
+    assert window._view_mode_timer.isActive()
+    qapp.processEvents()
+    assert window._view_mode_actions["geometry"].isChecked()
+    assert not window._view_mode_actions["mesh"].isChecked()
+
+
 def test_direct_set_project_still_syncs(window, tmp_path, monkeypatch):
     path, ids, base, marker = two_plate_project(window, tmp_path)
     show_other_project(window, base)
