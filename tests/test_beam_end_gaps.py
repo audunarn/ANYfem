@@ -1101,6 +1101,17 @@ def test_each_kind_of_warning_names_its_ends():
     assert "and 2 more. 1 beam end(s) are on a plate but not joined to it in the mesh: beam on edge 99, " in warning
 
 
+def beam_mesh(nodes, beams, shells, faces, vertices, couplings=()):
+    """What the check reads of a mesh: the places of the nodes, for each line the nodes of its elements, and the plates."""
+    elements = [(edge, tuple(item)) for edge, items in beams.items() for item in items]
+    return SimpleNamespace(
+        nodes={node: np.array(place, float) for node, place in nodes.items()}, shells=dict(shells),
+        beams={100 + k: item for k, (_edge, item) in enumerate(elements)}, elements_of_face=faces, node_of_vertex=vertices,
+        elements_of_edge={edge: [100 + k for k, (other, _item) in enumerate(elements) if other == edge] for edge in beams},
+        nodes_of_edge={edge: sorted({node for item in items for node in item}) for edge, items in beams.items()},
+        couplings={k: SimpleNamespace(beam_node=node, plate_nodes=tuple(plate)) for k, (node, plate) in enumerate(couplings)})
+
+
 def test_what_counts_as_joined_in_a_mesh():
     """By its own node: of two beams at the corner one starts in the corner itself, the other in a point of its own there."""
     made, edge, face = plate_from_a_file((1., 0., 0.), off=8e-9)
@@ -1109,20 +1120,20 @@ def test_what_counts_as_joined_in_a_mesh():
     leg = g.add_line(corner, g.add_point(1., 0., 2.))
 
     def ends(**changes):
-        mesh = SimpleNamespace(**{
-            "nodes": {1: np.array([1., 0., 0.]), 2: np.array([1., 0., 0.]), 3: np.array([1., 1., 0.]), 4: np.array([1.05, 0., 0.])},
-            "shells": {1: (1, 3)}, "couplings": {}, "elements_of_edge": {edge: [7], leg: [8]}, "elements_of_face": {face: [1]},
-            "node_of_vertex": {corner: 1, foot: 2}, "nodes_of_edge": {edge: [2, 4], leg: [1]}, **changes})
+        mesh = beam_mesh(**{
+            "nodes": {1: (1, 0, 0), 2: (1, 0, 0), 3: (1, 1, 0), 4: (1.05, 0, 0), 5: (3, 0, 0), 6: (1, 0, 2)},
+            "shells": {1: (1, 3)}, "beams": {edge: [(2, 4), (4, 5)], leg: [(1, 6)]}, "faces": {face: [1]},
+            "vertices": {corner: 1, foot: 2}, **changes})
         return [item.edges for item in unjoined_beam_ends(g, [edge, leg], mesh)]
 
     assert ends() == [(edge,)]
-    assert ends(node_of_vertex={corner: 1, foot: 1}) == []
-    assert ends(couplings={9: SimpleNamespace(beam_node=2, plate_nodes=(1, 3))}) == []
-    assert ends(couplings={9: SimpleNamespace(beam_node=2, plate_nodes=(4,))}) == [(edge,)]
+    assert ends(beams={edge: [(1, 4), (4, 5)], leg: [(1, 6)]}) == []
+    assert ends(couplings=[(2, (1, 3))]) == []
+    assert ends(couplings=[(2, (4,))]) == [(edge,)]
     assert ends(shells={1: (1, 3, 4)}) == []                    # the beam is joined 50 mm from its end
     assert ends(shells={1: (1, 3), 2: (4, 3)}) == [(edge,)]     # to another plate there
-    assert ends(couplings={9: SimpleNamespace(beam_node=4, plate_nodes=(1,))}) == []
-    assert ends(elements_of_face={}) == [] == ends(elements_of_edge={leg: [8]})
+    assert ends(couplings=[(4, (1,))]) == []
+    assert ends(faces={}) == [] == ends(beams={leg: [(1, 6)]})
 
 
 def test_an_end_that_the_mesh_couples_across_its_gap_is_not_listed():
@@ -1141,11 +1152,40 @@ def test_the_way_along_a_bent_beam_counts():
     first, bend, last = g.add_point(1., 0., 0.), g.add_point(1.07, .06, 0.), g.add_point(.9, .03, 0.)
     lines = [g.add_line(first, bend), g.add_line(bend, last)]
     g.add_member(lines, name="Bent")
-    mesh = SimpleNamespace(
-        nodes={1: np.array([1., 0., 0.]), 2: np.array([1.07, .06, 0.]), 3: np.array([1.02, .05, 0.]), 4: np.array([.9, .03, 0.])},
-        shells={1: (3,)}, couplings={}, elements_of_edge={line: [7] for line in lines}, elements_of_face={face: [1]},
-        node_of_vertex={first: 1, bend: 2, last: 4}, nodes_of_edge={lines[0]: [1, 2], lines[1]: [2, 3, 4]})
+    mesh = beam_mesh({1: (1, 0, 0), 2: (1.07, .06, 0), 3: (1.02, .05, 0), 4: (.9, .03, 0)}, {lines[0]: [(1, 2)], lines[1]: [(2, 3), (3, 4)]},
+                     {1: (3,)}, {face: [1]}, {first: 1, bend: 2, last: 4})
     assert (lines[0],) in [item.edges for item in unjoined_beam_ends(g, lines, mesh)]
+
+
+def test_the_way_along_a_curved_beam_counts():
+    """A half circle of 40 mm: the joint is 126 mm along it and 80 mm across."""
+    made, _edge, face = plate_from_a_file((1., 0., 0.), off=8e-9)
+    g = made.geometry
+    places = [(1., .04 - .04 * math.cos(a), -.04 * math.sin(a)) for a in np.linspace(0., math.pi, 9)]
+    ends = g.add_points([places[0], places[4], places[8]])
+    line = g.add_arc(*ends)
+    nodes = {k + 1: place for k, place in enumerate(places)}
+    # elements with a node between their ends, in any order and either direction
+    mesh = beam_mesh({**nodes, 50: (.5, .5, 0)}, {line: [(5, 6, 7), (3, 2, 1), (3, 4, 5), (9, 8, 7)]}, {1: (9, 50)}, {face: [1]},
+                     {ends[0]: 1, ends[2]: 9})
+    assert [(item.edges, item.point) for item in unjoined_beam_ends(g, [line], mesh)] == [((line,), ends[0])]
+
+
+@pytest.mark.parametrize("gap", [0., 4e-4])
+@pytest.mark.parametrize("coupled, listed", [((), 1), ((21,), 0), ((22,), 0), ((23,), 1)])
+def test_an_eccentric_beam_counts_by_its_own_nodes(coupled, listed, gap):
+    """Its elements are 25 mm off the line, on nodes of their own: the tip, 50 mm and 1 m from it. Both kinds of warning."""
+    made, _edge, face = plate_from_a_file((1., 0., 0.), off=8e-9)
+    g = made.geometry
+    foot, top = g.add_point(1., .5, 4e-9 + gap), g.add_point(1., .5, 3.)
+    line = g.add_line(foot, top)
+    made.assign_beam(line, "beam")
+    nodes = {1: (1, .5, gap), 2: (1, .5, 3), 21: (1.025, .5, gap), 22: (1.025, .5, gap + .05), 23: (1.025, .5, 1), 24: (1.025, .5, 3),
+             31: (1, 0, 0), 32: (1, 1, 0), 33: (0, 1, 0)}
+    mesh = beam_mesh(nodes, {line: [(21, 22), (22, 23), (23, 24)]}, {1: (31, 32, 33)}, {face: [1]}, {foot: 1, top: 2},
+                     [(node, (31, 32)) for node in coupled])
+    found = [item for item in project_beam_end_gaps(made, mesh=mesh) if item.edges == (line,)]
+    assert len(found) == listed and all(item.point == foot and item.joined is (None if gap else False) for item in found)
 
 
 def test_couplings_are_read_once_for_all_plates():
@@ -1160,11 +1200,10 @@ def test_couplings_are_read_once_for_all_plates():
             return super().values()
 
     points = [vertex for edge in edges for vertex in (model.edges[edge].start, model.edges[edge].end)]
-    mesh = SimpleNamespace(nodes={vertex: np.array(model.vertex_position(vertex)) for vertex in points}, shells={face: (-face,) for face in faces},
-                           couplings=Couplings({1: SimpleNamespace(beam_node=-99, plate_nodes=(-faces[1],))}),
-                           elements_of_edge={edge: [1] for edge in edges}, elements_of_face={face: [face] for face in faces},
-                           node_of_vertex={vertex: vertex for vertex in points},
-                           nodes_of_edge={edge: [model.edges[edge].start, model.edges[edge].end] for edge in edges})
+    mesh = beam_mesh({vertex: model.vertex_position(vertex) for vertex in points},
+                     {edge: [(model.edges[edge].start, model.edges[edge].end)] for edge in edges}, {face: (-face,) for face in faces},
+                     {face: [face] for face in faces}, {vertex: vertex for vertex in points})
+    mesh.couplings = Couplings({1: SimpleNamespace(beam_node=-99, plate_nodes=(-faces[1],))})
     assert len(unjoined_beam_ends(model, edges, mesh)) == 6 and len(read) == 1
 
 
@@ -1177,10 +1216,8 @@ def test_a_split_near_the_end_changes_nothing():
                       for a, b in zip(points, points[1:] + points[:1])], surface=Plane((0., 0., -1.), (1., 0., 0.), (0., 1., 0.)))
     lines = [g.add_line(first, second), g.add_line(second, third)]
     g.add_member(lines, name="Split")
-    mesh = SimpleNamespace(
-        nodes={1: np.array([1., 0., -1.]), 2: np.array([1.025, 0., -1.]), 3: np.array([1.06, 0., -1.]), 4: np.array([3., 0., -1.])},
-        shells={1: (3,)}, couplings={}, elements_of_edge={line: [7] for line in lines}, elements_of_face={low: [1]},
-        node_of_vertex={first: 1, second: 2, third: 4}, nodes_of_edge={lines[0]: [1, 2], lines[1]: [2, 3, 4]})
+    mesh = beam_mesh({1: (1, 0, -1), 2: (1.025, 0, -1), 3: (1.06, 0, -1), 4: (3, 0, -1)}, {lines[0]: [(1, 2)], lines[1]: [(2, 3), (3, 4)]},
+                     {1: (3,)}, {low: [1]}, {first: 1, second: 2, third: 4})
     assert unjoined_beam_ends(g, lines, mesh) == ()
     mesh.shells = {1: (4,)}                                     # joined only far from that end
     assert [(item.edges, item.point) for item in unjoined_beam_ends(g, lines, mesh)] == [((lines[0],), first)]
