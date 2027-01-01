@@ -275,6 +275,13 @@ class QtViewport(SceneViewport):
             return self.visibility.hidden
         return {key for key in self.visibility.hidden if key[0] in {"vertex","edge","face","plane"}}
 
+    def _world_marker_size(self, scene):
+        # Both construction and model points use pixel-sized markers here.
+        # Qt also re-enters _render_scene when the renderer changes.
+        if self._commercial_selection and hasattr(self.canvas, "add_markers"):
+            return 0.0
+        return super()._world_marker_size(scene)
+
     def show(self, scene, *, interaction_scene=None, reset_view=False):
         from ...presentation.interaction_scene import camera_scene
         drop=getattr(self._window,"_drop_panel_text",None)

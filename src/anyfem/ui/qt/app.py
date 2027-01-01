@@ -1091,6 +1091,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
             return
         self._refreshing=True
         self._refresh_pending=False
+        self._project_refresh_owed=False
         try:
             self.run_monitor.bind_document()
             self.tree.refresh();self.refresh_panels();self.job_status.refresh()
@@ -1217,11 +1218,12 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         if answer!=QMessageBox.Ok or not self._confirm_discard():return
         project=(drawing_barge_60m() if drawing else floating_barge_large() if large
                  else floating_barge_seaway() if end_loading=="seaway" else floating_barge_section(end_loading))
-        self._set_project(project)
-        plan_shelf(self).clear(example=f"barge {end_loading}")
-        self.session.dirty=True
-        self.refresh_all()
-        self.show_geometry(reset_view=True)
+        with self._project_transition():
+            self._set_project(project)
+            plan_shelf(self).clear(example=f"barge {end_loading}")
+            self.session.dirty=True
+            self.refresh_all()
+            self.show_geometry(reset_view=True)
         self.set_status("60 m drawing barge: illustrative geometry and load; generate mesh, then solve linear static" if drawing
                         else "S355 barge in a seaway: 600 load cases over 60 s; generate mesh, then Batch linear static" if end_loading=="seaway"
                         else "S355 barge, 15 m: bulkhead openings with FB 120×10 edges; fixed X=0; My at X=15; generate mesh (250 mm), then solve" if large
@@ -1234,13 +1236,14 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         answer=QMessageBox.question(self,"Floating tripod",tripod_description()+"\n\nCreate this example as a new project?",
                                    QMessageBox.Ok|QMessageBox.Cancel,QMessageBox.Cancel)
         if answer!=QMessageBox.Ok or not self._confirm_discard():return
-        self._set_project(floating_tripod())
-        plan_shelf(self).clear(example="tripod")
-        self.session.dirty=True
-        self.refresh_all()
-        solve=self.panels["Solve"];solve.analysis.setCurrentText("Linear static")
-        solve.load_settings(next(iter(self.project.analyses.values())).settings)
-        self.show_geometry(reset_view=True)
+        with self._project_transition():
+            self._set_project(floating_tripod())
+            plan_shelf(self).clear(example="tripod")
+            self.session.dirty=True
+            self.refresh_all()
+            solve=self.panels["Solve"];solve.analysis.setCurrentText("Linear static")
+            solve.load_settings(next(iter(self.project.analyses.values())).settings)
+            self.show_geometry(reset_view=True)
         self.set_status(f"{TRIPOD_NAME}: one uplift load on arm 1's heave plate, no supports; generate mesh, then solve linear static (inertia relief)")
         self._schedule_autosave()
 
@@ -1250,13 +1253,14 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         answer=QMessageBox.question(self,"Tripod leg section",leg_description()+"\n\nCreate this example as a new project?",
                                    QMessageBox.Ok|QMessageBox.Cancel,QMessageBox.Cancel)
         if answer!=QMessageBox.Ok or not self._confirm_discard():return
-        self._set_project(tripod_leg_section())
-        plan_shelf(self).clear(example="leg")
-        self.session.dirty=True
-        self.refresh_all()
-        solve=self.panels["Solve"];solve.analysis.setCurrentText("Linear static")
-        solve.load_settings(next(iter(self.project.analyses.values())).settings)
-        self.show_geometry(reset_view=True)
+        with self._project_transition():
+            self._set_project(tripod_leg_section())
+            plan_shelf(self).clear(example="leg")
+            self.session.dirty=True
+            self.refresh_all()
+            solve=self.panels["Solve"];solve.analysis.setCurrentText("Linear static")
+            solve.load_settings(next(iter(self.project.analyses.values())).settings)
+            self.show_geometry(reset_view=True)
         self.set_status(f"{LEG_NAME}: water pressure and 100 MN axial compression, fixed at the bottom; generate mesh, then solve linear static")
         self._schedule_autosave()
 
@@ -1315,6 +1319,29 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
             panel.show_progress(entries[-1][0])
             panel.append_progress_batch(entries)
 
+    _project_switch_depth=0
+    _project_refresh_owed=False
+
+    @contextmanager
+    def _project_transition(self):
+        """Scope of one complete project switch (open, new, recovery, example).
+
+        ``_set_project`` called inside it leaves its tree/panel refresh to the
+        scope: the caller's own ``refresh_all`` after restoring meshes and
+        results is the single one, and the scope makes it on exit if the caller
+        failed before that. The shown scene is drawn once, by the caller; after
+        a replacement the old model's scene is cleared, so a failure before
+        that drawing leaves nothing of the old model on screen.
+        """
+        self._project_switch_depth+=1
+        try:
+            yield
+        finally:
+            self._project_switch_depth-=1
+            if not self._project_switch_depth and self._project_refresh_owed:
+                self._project_refresh_owed=False
+                self.refresh_all()
+
     def _set_project(self,*args,**kwargs):
         self.viewport.hide_location()
         self.viewport.cancel_plate()
@@ -1323,11 +1350,19 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         self.panels["Results"].close_panel_check()
         self._cancel_intersections()
         super()._set_project(*args,**kwargs)
+        deferred=self._project_switch_depth>0
+        if deferred:
+            # Owed at once: whatever fails below, the scope still settles the switch.
+            self._project_refresh_owed=True
+            # The scene on screen is the replaced model's. Clearing it (with its
+            # visibility scenes and handles) keeps it from being redrawn or picked
+            # when the saved appearance is restored; the caller draws the new one.
+            self.viewport.clear()
         self.panels["Solve"].reset()  # only after a successful replacement: a failed switch keeps the Solve controls
         self.panels["Visualization"].presentation_controls.reset_project()
         self.tree.cancel_pending_search()
         self.tree.search_edit.setText(self.tree.query)
-        self.refresh_all()
+        if not deferred:self.refresh_all()
 
     def switch_viewer_backend(self,backend):
         stop_playback=getattr(self.panels["Results"],"stop_playback",None)

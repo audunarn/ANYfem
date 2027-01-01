@@ -9,7 +9,7 @@ import numpy as np
 from PySide6.QtCore import Qt,QTimer,QSignalBlocker
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QFormLayout,QHBoxLayout,QPushButton,
     QLineEdit,QComboBox,QCheckBox,QSpinBox,QLabel,QSplitter,QInputDialog,QProgressBar,QSizePolicy)
-from ...presentation.workspace import (store_presentation,camera_record,apply_camera,
+from ...presentation.workspace import (store_presentation,store_workspace,camera_record,apply_camera,
     section_box_values,stable_sample_ids,annotation_stale)
 class PresentationControls(QWidget):
     def __init__(self,app):
@@ -229,7 +229,27 @@ class PresentationControls(QWidget):
         record=self.record();self._saved_clip=(record.get('box'),record.get('plane'))
         current=self.app.viewport.canvas.export_view_state()
         self._seen_clip=(current.section_box,current.section_plane);self._clip_candidate=None
-        self.persist(lambda state:state.update(workspace=record))
+        session = self.app.session
+        previous = getattr(getattr(session, "revision", None), "id", None)
+        store_workspace(session, record, 'Presentation settings')
+        if not PresentationControls._title_refreshed(self.app, session, previous):
+            self.app._update_window_title()
+
+    @staticmethod
+    def _title_refreshed(app, session, previous):
+        # The window's revision listener already refreshed (and retitled) for the
+        # commit just made. Anything less certain falls back to an explicit update.
+        current = getattr(getattr(session, "revision", None), "id", None)
+        if previous is None or current is None or current == previous:
+            return False
+        if getattr(session, '_transaction_depth', 0):
+            return False
+        if any(getattr(app, name, False) for name in ('_closing', '_refresh_suspended', '_refreshing')):
+            return False
+        marker = getattr(app, '_last_refreshed_revision', None)
+        return (isinstance(marker, tuple) and len(marker) == 2
+                and marker[0] is session and marker[1] == current)
+
     def refresh_names(self):
         self.names.clear();self.names.addItems(sorted(getattr(self.app.project,'presentation',{}).get('views',{})))
     def save_view(self):

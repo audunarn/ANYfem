@@ -12,7 +12,9 @@ from types import MappingProxyType
 from uuid import UUID
 import numpy as np
 from ..ui.visualization import LINE_STYLE_FIELDS
-from ..ui.scene import _ramp_color as _REFERENCE_RAMP_COLOR, _blend as _REFERENCE_BLEND
+from anygeometry.entities import EntityRef
+from ..selection import MeshEntityRef
+from ..ui.scene import _ramp_color as _REFERENCE_RAMP_COLOR, _blend as _REFERENCE_BLEND, FacePatch as _REFERENCE_PATCH
 
 _REFERENCE_RAMP_CODE = _REFERENCE_RAMP_COLOR.__code__
 _REFERENCE_BLEND_CODE = _REFERENCE_BLEND.__code__
@@ -118,6 +120,30 @@ def _native_connectivity(mesh):
 
 
 _NO_ELEMENT = np.iinfo(np.int64).min
+_CANONICAL_OWNERS = _REFERENCE_PATCH.owners_for_polygon
+
+
+_PLAIN_OWNERS = (MeshEntityRef, EntityRef)
+
+
+def _shared_owner(patch):
+    """``(owners, element ID)`` shared by every polygon of ``patch``, else ``None``.
+
+    Only an exact, non-empty FacePatch with the canonical owner method, no
+    per-polygon owners, a built-in polygon list and a tuple of plain owner
+    references qualifies: its owners cannot change while they are resolved.
+    Every other patch is resolved polygon by polygon by the caller.
+    """
+    if (type(patch) is not _REFERENCE_PATCH or type(patch).owners_for_polygon is not _CANONICAL_OWNERS
+            or 'owners_for_polygon' in vars(patch) or patch.polygon_owners is not None
+            or type(patch.polygons) is not list or not patch.polygons):
+        return None
+    own, ref = patch.owners, patch.ref
+    if (type(own) is not tuple or any(type(o) not in _PLAIN_OWNERS for o in own)
+            or (ref is not None and type(ref) not in _PLAIN_OWNERS)):
+        return None
+    owners = patch.owners_for_polygon(0)
+    return owners, element_id(owners)
 
 
 def _scene_elements(scene):
@@ -134,7 +160,12 @@ def _scene_elements(scene):
         return cached[2],cached[3]
     faces=[]
     for patch in scene.faces:
-        ids=[element_id(patch.owners_for_polygon(i)) for i in range(len(patch.polygons))]
+        shared=_shared_owner(patch)
+        if shared is not None:  # one owner tuple, resolved once
+            eid=shared[1]
+            faces.append(np.full(len(patch.polygons),_NO_ELEMENT if eid is None else eid,dtype=np.int64))
+            continue
+        ids=[element_id(patch.owners_for_polygon(i)) for i in range(len(patch.polygons))]  # every polygon is read
         faces.append(np.asarray([_NO_ELEMENT if eid is None else eid for eid in ids],dtype=np.int64))
     ids=[element_id(line.pick_owners) for line in scene.lines]
     line_ids=np.asarray([_NO_ELEMENT if eid is None else eid for eid in ids],dtype=np.int64)
@@ -311,14 +342,21 @@ def _collect_primitives(viewport, scene):
     remaining.result_field = remaining.result_mesh = None
     remaining.faces, remaining.lines = [], []
     for index, patch in enumerate(scene.faces):
-        resolved = []
-        for row in range(len(patch.polygons)):
-            owners = patch.owners_for_polygon(row)
-            eid = element_id(owners)
-            if eid is None:
-                break
-            resolved.append((eid, owners))
-        if not resolved or len(resolved) != len(patch.polygons):
+        shared = _shared_owner(patch)
+        if shared is not None:
+            # One element and owner tuple for every polygon, resolved once.
+            resolved = repeat((shared[1], shared[0]), len(patch.polygons))
+            complete = shared[1] is not None
+        else:
+            resolved = []
+            for row in range(len(patch.polygons)):
+                owners = patch.owners_for_polygon(row)
+                eid = element_id(owners)
+                if eid is None:
+                    break
+                resolved.append((eid, owners))
+            complete = bool(resolved) and len(resolved) == len(patch.polygons)
+        if not complete:
             # A mixed patch stays entirely on the ordinary overlay path.
             remaining.faces.append(patch)
             continue

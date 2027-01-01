@@ -1363,6 +1363,36 @@ def _shell_owners(geometry_ref, element_id, mesh_id, *, result=False):
     return refs if geometry_ref is None else (geometry_ref, *refs)
 
 
+def _mesh_shell_groups(mesh):
+    """Display order, including shells without any geometry association."""
+    shells = mesh.shells
+    grouped = set()
+    for face_id, element_ids in sorted(mesh.elements_of_face.items()):
+        available = [int(element) for element in element_ids if int(element) in shells]
+        if available:
+            grouped.update(available)
+            yield face_id, available
+    ungrouped = sorted(set(shells) - grouped)
+    if ungrouped:
+        yield None, ungrouped
+
+
+def _mesh_face_ref(project, face_id):
+    if face_id is not None and face_id in project.geometry.faces:
+        return EntityRef("face", face_id)
+    return None
+
+
+def _mesh_shell_patch(ref, polygons, owners):
+    return FacePatch(
+        ref=ref,
+        polygons=polygons,
+        colors=[COLOR_MESH_FILL] * len(polygons),
+        outline=COLOR_MESH_EDGE,
+        polygon_owners=owners,
+    )
+
+
 def build_mesh_scene(
     project: Project, mesh: Mesh, *, show_beam_sections: bool = True,
     show_nodes: bool | None = None,
@@ -1379,62 +1409,14 @@ def build_mesh_scene(
 
     scene = Scene(show_element_edges=True)
     mesh_id = getattr(mesh, "_anyfem_mesh_record_id", None)
-    shells = mesh.shells
-    grouped_shells: set[int] = set()
-
-    for face_id, element_ids in sorted(mesh.elements_of_face.items()):
-        available = [
-            int(element_id)
-            for element_id in element_ids
-            if int(element_id) in shells
-        ]
+    for face_id, elements in _mesh_shell_groups(mesh):
         polygons = [
-            np.array([mesh.nodes[node] for node in mesh.corners_of(element_id)])
-            for element_id in available
+            np.array([mesh.nodes[node] for node in mesh.corners_of(element)])
+            for element in elements
         ]
-        if not polygons:
-            continue
-        grouped_shells.update(available)
-        geometry_ref = (
-            EntityRef("face", face_id)
-            if face_id in project.geometry.faces
-            else None
-        )
-        polygon_owners = [
-            _shell_owners(geometry_ref, element_id, mesh_id)
-            for element_id in available
-        ]
-        scene.faces.append(
-            FacePatch(
-                ref=geometry_ref,
-                polygons=polygons,
-                colors=[COLOR_MESH_FILL] * len(polygons),
-                outline=COLOR_MESH_EDGE,
-                polygon_owners=polygon_owners,
-            )
-        )
-
-    # Imported meshes are allowed to have incomplete geometry associations.
-    # They must still be visible and selectable directly as mesh entities.
-    ungrouped_shells = sorted(set(shells) - grouped_shells)
-    if ungrouped_shells:
-        scene.faces.append(
-            FacePatch(
-                ref=None,
-                polygons=[
-                    np.array(
-                        [mesh.nodes[node] for node in mesh.corners_of(element_id)]
-                    )
-                    for element_id in ungrouped_shells
-                ],
-                colors=[COLOR_MESH_FILL] * len(ungrouped_shells),
-                outline=COLOR_MESH_EDGE,
-                polygon_owners=[
-                    _shell_owners(None, element_id, mesh_id)
-                    for element_id in ungrouped_shells
-                ],
-            )
-        )
+        ref = _mesh_face_ref(project, face_id)
+        owners = [_shell_owners(ref, element, mesh_id) for element in elements]
+        scene.faces.append(_mesh_shell_patch(ref, polygons, owners))
 
     # A dict's stored subclass keys can execute equality callbacks even when
     # the lookup key is native. Check keys once before eligibility performs
@@ -1536,6 +1518,40 @@ def build_mesh_scene(
 # ----------------------------------------------------------------------
 # results
 # ----------------------------------------------------------------------
+_RESULT_CORNERS = Mesh.corners_of
+
+
+def _result_node_rows(mesh, positions, ordered_nodes, show_nodes):
+    """Use row indices instead of one array per node on plain shell drawings."""
+    if (show_nodes or type(mesh) is not Mesh or type(mesh.elements_of_edge) is not dict
+            or mesh.elements_of_edge or type(mesh.elements_of_face) is not dict
+            or type(mesh.nodes) is not dict or type(mesh.quads) is not dict or type(mesh.tris) is not dict
+            or type(positions) is not np.ndarray or positions.shape != (len(ordered_nodes), 3)
+            or positions.dtype != np.float64 or positions.dtype.metadata is not None
+            or getattr(mesh.corners_of, "__func__", None) is not _RESULT_CORNERS
+            or any(type(node) is not int for node in ordered_nodes)
+            or any(type(ids) not in (tuple, list) for ids in mesh.elements_of_face.values())):
+        return None
+    return dict(zip(ordered_nodes, range(len(ordered_nodes))))
+
+
+def _result_polygons(positions, rows, corners):
+    """Gather fresh corner coordinates in bounded blocks, keeping face order."""
+    from itertools import chain
+
+    polygons = []
+    for start in range(0, len(corners), 4096):
+        block = corners[start:start + 4096]
+        width = len(block[0])
+        if width not in (3, 4) or any(len(ids) != width for ids in block):
+            polygons.extend(np.array([positions[rows[node]] for node in ids]) for ids in block)
+            continue
+        index = np.fromiter(map(rows.__getitem__, chain.from_iterable(block)),
+                            dtype=np.intp, count=width * len(block))
+        polygons.extend(positions[index.reshape(-1, width)])
+    return polygons
+
+
 def build_result_scene(
     shape,
     *,
@@ -1579,7 +1595,9 @@ def build_result_scene(
         # Imported stress-only files have no translation field.  They remain
         # valid contour results and are displayed on the undeformed mesh.
         positions = mesh.node_positions()
-    deformed = {node: positions[index] for index, node in enumerate(ordered_nodes)}
+    rows = _result_node_rows(mesh, positions, ordered_nodes, show_nodes)
+    deformed = ({node: positions[index] for index, node in enumerate(ordered_nodes)}
+                if rows is None else {})
     # Lightweight imported/test result adapters historically expose only a
     # mesh on ``built``.  Geometry ownership is additive: keep those adapters
     # renderable and simply omit a geometry PickOwner when no project exists.
@@ -1592,7 +1610,7 @@ def build_result_scene(
     finite_values = [
         float(value)
         for value in resolved.values.values()
-        if np.isfinite(float(value))
+        if math.isfinite(float(value))
     ]
     has_values = bool(finite_values)
     if limits is None:
@@ -1646,8 +1664,11 @@ def build_result_scene(
                 continue
             nodes = shells[element_id]
             corners = mesh.corners_of(element_id)
-            polygons.append(np.array([deformed[node] for node in corners]))
-            corner_ids.append(tuple(map(int, corners)))
+            if rows is None:
+                polygons.append(np.array([deformed[node] for node in corners]))
+                corner_ids.append(tuple(map(int, corners)))
+            else:
+                corner_ids.append(corners)
             rendered_ids.append(int(element_id))
             if prepared_colours is not None:
                 colors.append(prepared_colours.get(element_id, COLOR_MESH_FILL))
@@ -1661,6 +1682,8 @@ def build_result_scene(
                 if value is None or not np.isfinite(float(value))
                 else colour(float(value))
             )
+        if rows is not None:
+            polygons = _result_polygons(positions, rows, corner_ids)
         if polygons:
             geometry_ref = (
                 EntityRef("face", face_id)
@@ -1907,11 +1930,16 @@ def persisted_display_positions(dataset, mesh, field_key, descriptor, *, frame=0
         return positions
     count = min(len(ids), len(values))
     translations = np.take(values[:count], [labels.index(label) for label in ("ux", "uy", "uz")], axis=-1)
-    moved = np.zeros((len(ordered_nodes), 3))
     if count:
         translations = translations.reshape(count, -1, 3)[:, 0]
+        node_ids = ids[:count].tolist()
+        if (type(mesh.nodes) is dict and count == len(ordered_nodes)
+                and all(type(node) is int for node in ordered_nodes) and node_ids == ordered_nodes):
+            return positions + scale * translations
+    moved = np.zeros((len(ordered_nodes), 3))
+    if count:
         # The last row of a repeated node wins; unlisted nodes do not move.
-        row_of = dict(zip(ids[:count].tolist(), range(count)))
+        row_of = dict(zip(node_ids, range(count)))
         rows = np.fromiter((row_of.get(int(node), -1) for node in ordered_nodes), dtype=np.intp, count=len(ordered_nodes))
         moved[rows >= 0] = translations[rows[rows >= 0]]
     return positions + scale * moved

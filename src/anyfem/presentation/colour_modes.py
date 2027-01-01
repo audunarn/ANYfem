@@ -106,6 +106,12 @@ def _intersection_scene(scene, found, style, parts):
     return result
 
 
+def _shell_sizes(polygons):
+    vectors = np.sum(np.cross(polygons, np.roll(polygons, -1, axis=1)), axis=1)
+    # Keep the original per-vector norm, including its reduction order.
+    return [float(np.sqrt(.5 * np.linalg.norm(vector))) for vector in vectors]
+
+
 def _mesh_display_sizes(mesh, elements):
     """Evaluate each visible FE owner once using its original corner nodes."""
     sizes = {}
@@ -113,10 +119,7 @@ def _mesh_display_sizes(mesh, elements):
 
     def flush(rows):
         polygons = np.asarray(list(rows.values()), dtype=float)
-        vectors = np.sum(np.cross(polygons, np.roll(polygons, -1, axis=1)), axis=1)
-        # Keep the original per-vector norm, including its reduction order.
-        for element, vector in zip(rows, vectors):
-            sizes[element] = float(np.sqrt(.5 * np.linalg.norm(vector)))
+        sizes.update(zip(rows, _shell_sizes(polygons)))
         rows.clear()
 
     for element in elements:
@@ -207,6 +210,16 @@ def colour_scene(scene, project, mode='default', *, mesh=None, intersections=Non
         # Only the short legend needs formatted labels.
         for size in sizes.values():
             register(size, 'Unassigned / unavailable' if size is None else '')
+    return _paint(scene, result, project, mode, mesh, values, face_keys, line_keys, note)
+
+
+def colour_shell_sizes(scene, project, mesh, face_keys):
+    """Apply the ordinary mesh legend and units to freshly bound shell sizes."""
+    values = {size: '' for keys in face_keys for size in keys}
+    return _paint(scene, scene.copy(), project, 'density', mesh, values, face_keys, [], '')
+
+
+def _paint(scene, result, project, mode, mesh, values, face_keys, line_keys, note):
     numeric=sorted(k for k in values if k is not None) if mode!='section' else []
     uniform_density=(mode=='density' and bool(numeric) and project.units.format(numeric[0],'length',precision=4)==project.units.format(numeric[-1],'length',precision=4))
     def make_color(key):

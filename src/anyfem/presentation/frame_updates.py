@@ -3,6 +3,7 @@ from dataclasses import dataclass,replace
 from types import SimpleNamespace
 import hashlib
 import os
+from operator import attrgetter, itemgetter
 import numpy as np
 from .retained_results import prepare, _collect_primitives, _digest_value, scalar_values
 
@@ -32,6 +33,9 @@ def snapshot(viewport):
     return view
 
 
+_POINTS, _ELEMENT, _OWNERS, _NODES, _SHAPE = itemgetter(0), itemgetter(1), itemgetter(2), itemgetter(3), attrgetter('shape')
+
+
 def _schema(view, scene, groups, remaining):
     saved = remaining.legend
     remaining.legend = None
@@ -40,8 +44,9 @@ def _schema(view, scene, groups, remaining):
         _digest_value(digest, remaining)
     finally:
         remaining.legend = saved
-    rows = tuple((key, tuple((eid, tuple(owners), points.shape, nodes)
-                             for points, eid, owners, nodes, _ in items))
+    # The same (element, owners, shape, nodes) rows, gathered in C per primitive.
+    rows = tuple((key, tuple(zip(map(_ELEMENT, items), map(tuple, map(_OWNERS, items)),
+                                 map(_SHAPE, map(_POINTS, items)), map(_NODES, items))))
                  for key, items in groups.items())
     return id(scene.result_mesh), view.visualization, view._commercial_selection, rows, digest.digest()
 

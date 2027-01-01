@@ -177,9 +177,12 @@ class ButtonHelp(QObject):
             self.describe(button)
 
     def eventFilter(self, target, event):
-        if isinstance(target, QAbstractButton) and self.owns(target):
-            if event.type() in (QEvent.ToolTip, QEvent.Show, QEvent.Enter):
-                self.describe(target)
+        # This application-wide filter also sees every button paint and layout
+        # event. Walk the parent chain only when the help can actually change.
+        if (isinstance(target, QAbstractButton)
+                and event.type() in (QEvent.ToolTip, QEvent.Show, QEvent.Enter)
+                and self.owns(target)):
+            self.describe(target)
         return False
 
     def close(self):
