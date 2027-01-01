@@ -530,6 +530,10 @@ def test_lines_that_were_drawn_apart_are_one_beam_where_they_meet():
     # A beam that comes onto the plate 30 mm further on in its second line.
     parts = g.add_line(*g.add_points([(.5, .5, 4e-4), (.52, .5, 2.4e-4)])), g.add_line(*g.add_points([(.52, .5, 2.4e-4), (.8, .5, -2e-3)]))
     assert beam_end_gaps(g, parts) == ()
+    # The point named is that of the beam, not of another one that starts in the same place and is on the plate.
+    p, q = g.add_points([(1.5, .5, 4e-4), (1.5, .5, 4e-4)])
+    meets, clear = g.add_line(p, g.add_point(1.75, .5, -.01)), g.add_line(g.add_point(1.5, .8, .5), q)
+    assert [(item.edges, item.point) for item in beam_end_gaps(g, [meets, clear])] == [((clear,), q)]
     # A connection to the point of one line holds the other too.
     made, _edge = project(1.0)
     g = made.geometry

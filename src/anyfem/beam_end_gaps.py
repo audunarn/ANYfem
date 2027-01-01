@@ -176,7 +176,8 @@ def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GA
                 nearest.setdefault(first, []).append(edge)
         for (gap, face), loose in nearest.items():
             names = {geometry.members[member].name for edge in loose for member in geometry.members_using_edge(edge)}
-            found.append(BeamEndGap(tuple(loose), vertex, tuple(map(float, position)), face, gap,
+            line = geometry.edges[loose[0]]                     # its own point, where several are in one place
+            found.append(BeamEndGap(tuple(loose), line.start if _starts(geometry, loose[0], vertex) else line.end, tuple(map(float, position)), face, gap,
                                     tuple(sorted(filter(None, names)))))
     return tuple(found)
 
