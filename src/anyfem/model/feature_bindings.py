@@ -1,12 +1,16 @@
 """Staged feature regeneration and engineering-attachment projections."""
 from __future__ import annotations
+from collections.abc import Mapping
 from copy import copy, deepcopy
-from dataclasses import replace
+from dataclasses import fields, is_dataclass, replace
+from enum import Enum
 from typing import Any, Dict, TYPE_CHECKING
+import numpy as np
 from anygeometry import EntityRef, GeometryError
 from ..mesh.refinement import Refinement
 from ..opening_loads import OPENING_TAG
 from .attributes import LineLoad, Pressure, Support, SurfaceTraction
+from .imperfections import Imperfection
 from .regions import Region, RegionDomain
 if TYPE_CHECKING:
     from .project import Project
@@ -186,6 +190,84 @@ def left_by_opening(geometry, kind, identifiers):
     return False
 
 
+def _imperfection_refusal(item, geometry, reference):
+    """Which imperfection stops an edit, where it is as the user sees the model before the edit, and what to do."""
+    kind = "plate" if reference.kind == "face" else "line"
+    parts = sorted(part.id for part in geometry.resolve_ref(reference)) or [reference.id]
+    where = (f"{kind} {parts[0]}" if len(parts) == 1 else
+             f"{kind}s {', '.join(map(str, parts[:-1]))} and {parts[-1]} (divided from one {kind})")
+    return (f"Imperfection {item.name!r} on {where} cannot follow this change. "
+            "Remove the imperfection, make the change, then add it again.")
+
+
+def _exact(value):
+    """``value`` as plain data that compares bit for bit; anything not known here is refused."""
+    if value is None or isinstance(value, (bool, str, bytes)):
+        return value
+    if isinstance(value, Enum):
+        return type(value).__name__, _exact(value.value)
+    if isinstance(value, np.generic):
+        return _exact(value.item())
+    if isinstance(value, float):
+        return float.hex(value)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, np.ndarray) and not value.dtype.hasobject:
+        return value.dtype.str, value.shape, value.tobytes()
+    if isinstance(value, Mapping):
+        return tuple(sorted(((_exact(key), _exact(item)) for key, item in value.items()), key=repr))
+    if isinstance(value, (tuple, list)):
+        return tuple(map(_exact, value))
+    if is_dataclass(value) and not isinstance(value, type):
+        return (type(value).__qualname__,
+                tuple((field.name, _exact(getattr(value, field.name))) for field in fields(value) if field.compare))
+    raise TypeError(f"no exact comparison for {type(value).__name__}")
+
+
+def _part_definition(geometry, part):
+    """Everything that says what one plate or line is, and what lies on it."""
+    faces = (geometry.faces[part.id],) if part.kind == "face" else ()
+    inside = set(geometry.interior_edges_for_face(part.id)) if faces else set()
+    outline = {use.edge for face in faces for loop in (face.loop, *face.holes) for use in loop}
+    edges = sorted(outline | inside) if faces else [part.id]
+    records = [geometry.edges[edge] for edge in edges]
+    vertices = set()                                    # the face record holds which of them are its corners
+    for edge in records:
+        vertices.update((edge.start, edge.end, *getattr(edge.curve, "control_vertices", ())))
+        if hasattr(edge.curve, "via_vertex"):
+            vertices.add(edge.curve.via_vertex)
+    uses = [(use.sheet_id, use.orientation, use.metadata,
+             [[(geometry.coedges[i].edge_id, geometry.coedges[i].orientation) for i in loop] for loop in use.loops])
+            for _identifier, use in sorted(geometry.face_uses.items()) if faces and use.face_id == part.id]
+    targets = {("edge", edge) for edge in edges} | {("vertex", vertex) for vertex in vertices}
+    targets |= {("face", face.id) for face in faces}
+    attached = {identifier: item for identifier, item in geometry.attachments.items()
+                if (str(getattr(item.target_kind, "value", item.target_kind)), item.target_id) in targets}
+    junctions = [item for _identifier, item in sorted(geometry.junctions.items())
+                 if set(item.attachment_ids) & set(attached)]
+    interior = [record for edge, record in sorted(geometry.interior_edges.items()) if edge in edges]
+    return _exact((faces, records, [geometry.vertices[vertex] for vertex in sorted(vertices)], uses,
+                   [attached[identifier] for identifier in sorted(attached)], junctions, interior))
+
+
+def _parts_unchanged(project, previous, item, reference, targets):
+    """The edit leaves every part of the divided plate or line that ``item`` acts on exactly as it was.
+
+    Same parts, each with the same definition, compared without tolerance.  If that can not be
+    established the answer is no.
+    """
+    if previous is None:
+        return False
+    try:
+        before = _previous_scope(project, previous, item)
+        now = tuple(project.geometry.resolve_ref(reference))
+        if not (_all_parts(reference, now, targets) and before == set(now) == set(previous.resolve_ref(reference))):
+            return False
+        return all(_part_definition(previous, part) == _part_definition(project.geometry, part) for part in now)
+    except (AttributeError, GeometryError, KeyError, TypeError, ValueError):
+        return False
+
+
 def _all_parts(reference, parts, targets):
     """``reference`` was divided into parts of its own kind, and they are what is attached to."""
     return len(parts) > 1 and set(parts) == set(targets) and all(part.kind == reference.kind for part in parts)
@@ -315,6 +397,8 @@ def _rebind_feature_attachments(project: Project, log, *, previous_geometry=None
         if region is None and isinstance(item, Refinement) and _all_parts(reference, lineage, targets):
             # A mesh size on a divided plate or line stays a size on all of it, as it was before this edit.
             return item
+        if isinstance(item, Imperfection) and _parts_unchanged(project, previous_geometry, item, reference, targets):
+            return item
         if isinstance(item, _DIVISIBLE) and _divided_by_opening(project.geometry, reference, targets):
             # Everything that reads one of these resolves its scope, so it acts on all parts.
             return item
@@ -322,6 +406,8 @@ def _rebind_feature_attachments(project: Project, log, *, previous_geometry=None
             target = reference
         elif len(targets) == 1 and targets[0].kind == reference.kind:
             target = targets[0]
+        elif isinstance(item, Imperfection):
+            raise GeometryError(_imperfection_refusal(item, previous_geometry or project.geometry, reference))
         else:
             raise GeometryError(f"feature edit cannot uniquely rebind {reference} for {type(item).__name__}")
         if target not in project.geometry.resolve_ref(target):

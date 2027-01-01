@@ -356,13 +356,18 @@ def test_a_plate_divided_without_an_opening_keeps_both_parts_when_reopened(what)
     copy = project_from_dict(json.loads(json.dumps(project_to_dict(project))))
     (item,) = copy.imperfections if what == "imperfection" else copy.refinements
     assert {ref.id for ref in copy.resolve_geometry_attachment(item.ref)} == set(parts)
+    if what == "imperfection":
+        assert item.amplitude == .002
     stack = commands.CommandStack(copy)
     for part in parts:
         x, y, _z = copy.geometry.face_point(part, .5, .5)
         opening = rectangle(float(x) - 1, float(y) - 1, float(x) + 1, float(y) + 1)[0]
         if what == "imperfection":
-            with pytest.raises(GeometryError, match="cannot uniquely rebind"):
-                cut(stack, part, opening, name=f"Opening {part}")
+            source = stack.run(commands.AddPlaneSketch(opening, (0, 0, 0), (0, 0, 1), (1, 0, 0), f"Opening {part}"))
+            kept = project_to_dict(copy)
+            with pytest.raises(GeometryError, match="Remove the imperfection"):
+                stack.run(commands.CutPlateWithSketch(EntityRef("face", part), source.feature_id))
+            assert project_to_dict(copy) == kept
         else:
             cut(stack, part, opening, name=f"Opening {part}")
             assert {ref.id for ref in copy.resolve_geometry_attachment(copy.refinements[0].ref)} == set(copy.geometry.faces)

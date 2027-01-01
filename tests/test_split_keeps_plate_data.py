@@ -13,8 +13,7 @@ from anygeometry import EntityRef, GeometryError, SketchDefinition
 from anyfem import Project, commands, steel
 from anyfem.io.project_file import project_from_dict, project_to_dict
 from anyfem.mesh.refinement import Refinement
-from anyfem.automation.session import _settle_references
-from anyfem.model import Imperfection, LineLoad, Mass, Pressure, support
+from anyfem.model import Imperfection, support
 from anyfem.solve import solve_linear_static
 from anyfem.solve.build import build_fe_model
 
@@ -106,48 +105,6 @@ def test_the_calculated_model_is_the_same_after_reopening(what):
     assert solved(reopen(project)) == solved(project)
 
 
-def scoped_records(project):
-    case = project.load_case()
-    return [*project.supports, *project.masses, *case.pressures, *case.line_loads]
-
-
-def scope(project, item):
-    region = item.region
-    found = (project.geometry.resolve_ref(item.ref) if region is None else project.regions.resolve(
-        region.id, geometry=project.geometry,
-        feature_resolver=lambda anchor: project.geometry.features.resolve(anchor, project.geometry)))
-    return tuple(sorted((ref.kind, ref.id) for ref in found))
-
-
-def with_records_without_a_region():
-    """A script can put a record on a case or project without a region to hold its parts."""
-    project, face, stack = plate_project()
-    plate, edge = EntityRef("face", face), first_edge(project, face)
-    project.supports.append(support(edge, uz=0.))
-    project.masses.append(Mass(ref=plate, value=10.))
-    project.load_case().pressures.append(Pressure(ref=plate, value=1000.))
-    project.load_case().line_loads.append(LineLoad(ref=edge, force_per_length=(0., 0., -1.)))
-    return project, face, stack
-
-
-def test_a_load_or_support_without_a_region_keeps_all_parts_after_reopening():
-    project, face, stack = with_records_without_a_region()
-    divide(project, stack, face, "", "split-plate")
-    before = [scope(project, item) for item in scoped_records(project)]
-    assert all(len(parts) == 2 for parts in before)
-    once = reopen(project)
-    assert [scope(once, item) for item in scoped_records(once)] == before
-    assert [scope(twice, item) for twice in [reopen(once)] for item in scoped_records(twice)] == before
-
-
-def test_an_automation_batch_keeps_all_parts_of_a_record_without_a_region():
-    project, face, stack = with_records_without_a_region()
-    divide(project, stack, face, "", "split-plate")
-    before = [scope(project, item) for item in scoped_records(project)]
-    _settle_references(project, finished=True)
-    assert [scope(project, item) for item in scoped_records(project)] == before
-
-
 def test_deleting_one_part_leaves_it_on_the_other():
     project, face, stack = plate_project()
     edge = first_edge(project, face).id
@@ -208,16 +165,107 @@ def test_an_opening_in_one_part_keeps_a_mesh_size_on_the_whole_plate(reopened):
     assert acts_on(reopen(project)) == acts_on(project)
 
 
-@pytest.mark.parametrize("reopened", [False, True])
-def test_an_opening_in_a_divided_plate_with_an_imperfection_is_refused_before_and_after_saving(reopened):
+def test_an_opening_in_a_divided_plate_with_an_imperfection_is_refused_alike_before_and_after_saving():
+    said = []
+    for reopened in (False, True):
+        project, face, stack = plate_project()
+        ATTACHED["plate-imperfection"](project, face)
+        divide(project, stack, face, "plate-imperfection", "split-plate")
+        if reopened:
+            project = reopen(project)
+            stack = commands.CommandStack(project)
+        half, left = one_half(project)
+        faces, attached = set(project.geometry.faces), acts_on(project)
+        with pytest.raises(GeometryError) as refused:
+            cut_opening(stack, half, left + 1, 1, left + 2, 2)
+        said.append(str(refused.value))
+        assert set(project.geometry.faces) == faces and acts_on(project) == attached
+    assert said[0] == said[1] == (
+        "Imperfection 'imperfection' on plates 2 and 3 (divided from one plate) cannot follow this change. "
+        "Remove the imperfection, make the change, then add it again.")
+
+
+def test_a_file_saved_after_a_part_was_dropped_opens_and_cuts_as_before():
     project, face, stack = plate_project()
     ATTACHED["plate-imperfection"](project, face)
     divide(project, stack, face, "plate-imperfection", "split-plate")
+    data = json.loads(json.dumps(project_to_dict(project)))
+    part = min(project.geometry.faces)
+    data["imperfections"][0]["ref"]["id"] = part  # what a faulty opening left when it was saved again
+    saved = project_from_dict(data)
+    assert acts_on(saved)["imperfections"] == [(("face", part),)]
+    stack = commands.CommandStack(saved)
+    half, left = one_half(saved)
+    cut_opening(stack, half, left + 1, 1, left + 2, 2)
+    assert len(acts_on(saved)["imperfections"][0]) == 1
+
+
+def far_sketch(stack):
+    corners = {"a": (20, 1), "b": (21, 1), "c": (21, 2), "d": (20, 2)}
+    return stack.run(commands.AddPlaneSketch(
+        SketchDefinition(corners, tuple(corners)), (0, 0, 0), (0, 0, 1), (1, 0, 0), "far"))
+
+
+def divided_with_imperfection(what="plate-imperfection", reopened=False):
+    project, face, stack = plate_project()
+    ATTACHED[what](project, face)
+    divide(project, stack, face, what, "split-plate")
     if reopened:
         project = reopen(project)
         stack = commands.CommandStack(project)
+    return project, stack
+
+
+@pytest.mark.parametrize("reopened", [False, True])
+@pytest.mark.parametrize("what", ["plate-imperfection", "line-bow"])
+def test_an_edit_that_leaves_the_parts_alone_goes_through(what, reopened):
+    project, stack = divided_with_imperfection(what, reopened)
+    attached, item = acts_on(project), project.imperfections[0]
+    sketch = far_sketch(stack)
+    far_sketch(stack)
+    cylinder = stack.run(commands.AddCylinder(radius=1.0, height=2.0, origin=(40, 0, 0)))
+    assert acts_on(project) == attached and project.imperfections == [item]
+    # editing a later feature, undo, redo and reopening give the same
+    stack.run(commands.EditFeature(cylinder.feature_id, parameters=dict(cylinder.parameters, radius=1.2)))
+    for _step in range(2):
+        stack.undo()
+    for _step in range(2):
+        stack.redo()
+    assert acts_on(project) == attached and project.imperfections == [item]
+    again = reopen(project)
+    assert acts_on(again) == attached
+    far_sketch(commands.CommandStack(again))
+    assert acts_on(again) == attached
+
+
+@pytest.mark.parametrize("reopened", [False, True])
+def test_removing_a_feature_rebuilds_the_parts_and_is_refused(reopened):
+    # The regeneration gives the parts new handles: they can not be shown to be the same.
+    project, stack = divided_with_imperfection(reopened=reopened)
+    sketch = far_sketch(stack)
+    kept = project_to_dict(project)
+    with pytest.raises(GeometryError, match="Remove the imperfection"):
+        stack.run(commands.DeleteFeature(sketch.feature_id))
+    assert project_to_dict(project) == kept
+
+
+@pytest.mark.parametrize("reopened", [False, True])
+@pytest.mark.parametrize("edit", ["cut-in-a-part", "cut-over-the-line", "plate-across-a-part"])
+def test_an_edit_that_changes_a_part_is_refused_and_changes_nothing(edit, reopened):
+    project, stack = divided_with_imperfection(reopened=reopened)
     half, left = one_half(project)
-    faces = set(project.geometry.faces)
-    with pytest.raises(GeometryError, match="cannot uniquely rebind face1 for Imperfection"):
-        cut_opening(stack, half, left + 1, 1, left + 2, 2)
-    assert set(project.geometry.faces) == faces
+    if edit == "plate-across-a-part":
+        # half inside one part, in its plane: fragmenting the overlap divides the part
+        ring = [stack.run(commands.AddPoint(left + x, y, 0.0)) for x, y in ((1, 5), (2, 5), (2, 7), (1, 7))]
+        plate = stack.run(commands.AddPlate(ring))
+        change = commands.FragmentPlateOverlaps((half, plate))
+    else:
+        x0, x1 = (left + 1, left + 2) if edit == "cut-in-a-part" else (3, 5)
+        corners = {"a": (x0, 1), "b": (x1, 1), "c": (x1, 2), "d": (x0, 2)}
+        source = stack.run(commands.AddPlaneSketch(
+            SketchDefinition(corners, tuple(corners)), (0, 0, 0), (0, 0, 1), (1, 0, 0), "s"))
+        change = commands.CutPlateWithSketch(EntityRef("face", half), source.feature_id)
+    kept = project_to_dict(project)
+    with pytest.raises(GeometryError):
+        stack.run(change)
+    assert project_to_dict(project) == kept

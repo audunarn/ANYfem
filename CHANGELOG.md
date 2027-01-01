@@ -2,10 +2,9 @@
 
 ## Unreleased
 
-- Fixed: a plate or line that was divided (Split plate, Split line, Strips) kept its imperfection or mesh size on one part only after the project was saved and opened again, without a message. All parts keep it now, as before saving. This concerned plates and lines made without a construction feature; supports, loads, masses, sections, named regions and fixed divisions were not affected. Results of such a project change, to those it gave before it was first closed.
+- Fixed: a plate or line that was divided (Split plate, Split line, Strips) kept its imperfection or mesh size on one part only after the project was saved and opened again, without a message. All parts keep it now, as before saving. This concerned plates and lines made without a construction feature; reopening kept supports, loads, masses, sections, named regions and fixed divisions. Results of such a project change, to those it gave before it was first closed.
   A project file that was only saved after the division still names the divided plate, and opens complete. A file that was saved again after a faulty opening names one part, cannot be told from a deliberate choice, and is left as it is: check the imperfections and mesh sizes of divided plates in such projects.
-  A load, mass or support that a script put on a case or project without a region also keeps all parts, both on reopening and in an automation batch.
-  An opening drawn in one part of such a plate keeps a mesh size on all of it. With an imperfection it is refused ("cannot uniquely rebind"), as it already was before saving; remove the imperfection first. The Qt window can now edit the imperfection of a divided plate (it failed with "no face N").
+  Later edits of the model: a mesh size stays on all parts. An edit that leaves every part exactly as it was (a new sketch, a feature that does not meet them) keeps the imperfection and goes through; before, it was refused. Any other, such as an opening in a part or removing a feature, is refused and says which imperfection, on which plates, and what to do: remove it, make the change, add it again. The Qt window can now edit the imperfection of a divided plate (it failed with "no face N").
 
 - New warning after meshing: beam ends that stop less than 1 mm from a plate without being on it. They look connected on the screen, but are not
   connected there in the calculation. The message names the beam, its line, the end point, the plate and the gap, for the first ten such points, and
