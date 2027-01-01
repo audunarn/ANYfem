@@ -306,6 +306,7 @@ def test_spline_sides_count_as_they_are():
 
 def test_braces_beside_a_shell_are_looked_at_in_few_places(monkeypatch):
     """Two braces that start 0.4 mm off a cylinder and go away from it, one that goes back through it 60 mm further on."""
+    from anygeometry.flat_plates import CurvedPlate
     model = GeometryModel()
 
     def place(turn, height, radius=5.0):
@@ -316,11 +317,12 @@ def test_braces_beside_a_shell_are_looked_at_in_few_places(monkeypatch):
                           surface=Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 5.0, 3.0, 0.0, 1.0))
     posts = [model.add_line(place(turn, 1.5, 5 + 4e-4), place(turn + .2, 2.5, 8)) for turn in (.3, .6)]
     posts.append(model.add_line(place(.5, 1, 5 + 4e-4), place(.5, 1.6, 5 - 36e-4)))
-    asked, measure = [], GeometryModel.project_to_face_many
-    monkeypatch.setattr(GeometryModel, "project_to_face_many", lambda self, face, points: asked.append(len(points)) or measure(self, face, points))
+    asked = []
+    for kind, name in ((GeometryModel, "project_to_face_many"), (CurvedPlate, "nearest"), (CurvedPlate, "at_least")):
+        monkeypatch.setattr(kind, name, lambda self, *a, real=getattr(kind, name): asked.append(len(a[-1])) or real(self, *a))
     found = beam_end_gaps(model, posts)
     assert [(item.edges, item.face) for item in found] == [((posts[0],), face), ((posts[1],), face)]
-    assert all(item.gap == pytest.approx(4e-4, abs=1e-9) for item in found) and sum(asked) < 20 * len(posts)
+    assert all(item.gap == pytest.approx(4e-4, abs=1e-9) for item in found) and 0 < sum(asked) < 500 * len(posts), asked
 
 
 def test_stiffeners_beside_a_shell_are_looked_at_once(monkeypatch):
@@ -506,6 +508,9 @@ def test_a_beam_that_is_split_before_it_gets_its_section_goes_on():
         made.assign_beam(half, "beam")
     assert len({member for half in halves for member in g.members_using_edge(half)}) == 2
     assert {item.point for item in project_beam_end_gaps(made)} == {a, c}
+    commands.CommandStack(made).run(commands.SplitEdge(halves[0], .5))
+    made.generate_mesh(.5)                                       # which gives the new lines their section
+    assert {item.point for item in project_beam_end_gaps(made)} == {a, c}
     for name, ends in (("One", (d, e)), ("Two", (e, f))):
         commands.CommandStack(made).run(commands.AddBeamMember([g.add_line(*ends)], "beam", name))
     assert {item.point for item in project_beam_end_gaps(made)} == {a, c, d, e, f}
@@ -561,7 +566,7 @@ def test_the_warning_is_in_the_mesh_record_the_message_and_the_panel(route):
             warning = record.summary.get("beam_end_warning")
             assert ("beam_end_warning" in record.summary) == ("beam_end_gaps" in record.summary) == bool(gap)
             assert "'Post'" in warning and "0.4 mm from face 1" in warning if gap else warning is None
-            assert app.status.startswith("Warning: 1 beam end(s) stop") == bool(gap) and "esh" in app.status
+            assert app.status.startswith("Mesh created; warning: 1 beam end(s) stop") == bool(gap) and "ready to solve" in app.status
             if route == "Qt":
                 from anyfem.ui.qt.tasks import MeshTask
                 task = MeshTask(app)

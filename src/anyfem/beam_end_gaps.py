@@ -5,6 +5,7 @@ on the screen and hangs free in the calculation. The model is read only; the dis
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
@@ -233,6 +234,9 @@ class _Plate:
         return np.asarray(distances, dtype=float), np.asarray(nearest, dtype=float) - positions
 
 
+_BY_ITSELF = re.compile(r"assigned beam \d+")                  # also of a line that was split or joined since
+
+
 def _goes_on(geometry: Any, vertex: int, edge: int, edges: Iterable[int]) -> int | None:
     """The line in which a beam goes on at a point: another of its member, or without one a line that goes on straight.
 
@@ -240,7 +244,7 @@ def _goes_on(geometry: Any, vertex: int, edge: int, edges: Iterable[int]) -> int
     nothing about where the beam ends: such a line counts as one without."""
 
     def members(line):
-        return {member for member in geometry.members_using_edge(line) if geometry.members[member].name != f"assigned beam {line}"}
+        return {member for member in geometry.members_using_edge(line) if not _BY_ITSELF.fullmatch(geometry.members[member].name or "")}
 
     owners = members(edge)
     others = [line for line in edges if line != edge and members(line) == owners]
