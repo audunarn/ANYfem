@@ -6,7 +6,6 @@ on the screen and hangs free in the calculation. The model is read only; the dis
 from __future__ import annotations
 
 import re
-import textwrap
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
@@ -24,8 +23,9 @@ _ITERATED = 1.0e-7
 #: Places looked at along a beam beside a plate that is not flat, before the lowest of them decides. A curved beam with a
 #: dip onto the plate between two places (a very short knot span) can be listed although it is on the plate.
 _PLACES = 48
-#: Two lines go on straight where the cosine of their directions is below this (3 mrad, lines drawn to the millimetre).
-_STRAIGHT = -1.0 + 5.0e-6
+#: Two lines go on straight where the bend between them moves their point less than this off the line along them (metres), and
+#: is no more than 0.1 rad: lines that were drawn to the millimetre.
+_STRAIGHT = 1.5e-3
 
 
 @dataclass(frozen=True)
@@ -191,14 +191,13 @@ def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GA
     return tuple(found)
 
 
-def beam_end_lines(summary: Mapping[str, Any], width: int) -> list[str]:
-    """The warning of a mesh summary and the ends that it only counts, in lines for a narrow panel."""
+def beam_end_lines(summary: Mapping[str, Any]) -> list[str]:
+    """The warning of a mesh summary and the ends that it only counts, a line for each."""
 
     warning = summary.get("beam_end_warning")
     if not warning:
         return []
-    others = [f"  {end}" for end in summary.get("beam_end_gaps", ()) if end not in warning]
-    return [line for text in (f"warning: {warning}", *others) for line in textwrap.wrap(text, width, subsequent_indent="    ")]
+    return [f"warning: {warning}", *(f"  {end}" for end in summary.get("beam_end_gaps", ()) if end not in warning)]
 
 
 def beam_end_warning(gaps: Sequence[BeamEndGap], *, limit: float = GAP_LIMIT) -> str | None:
@@ -297,11 +296,12 @@ def _goes_on(geometry: Any, vertex: int, edge: int, edges: Iterable[int]) -> int
     here = np.asarray(geometry.vertex_position(vertex), dtype=float)
 
     def way(line):
-        step = _along(geometry, line, vertex, np.array([1.0e-3]))[0] - here
+        step = _along(geometry, line, vertex, np.array([1.0e-5]))[0] - here
         return step / np.linalg.norm(step)
 
-    straight, best = min((float(way(edge) @ way(line)), line) for line in others)
-    return best if straight < _STRAIGHT else None
+    bend, best = min((float(np.linalg.norm(way(edge) + way(line))), line) for line in others)
+    short = min(float(geometry.edge_length(line)) for line in (edge, best))
+    return best if bend <= 0.1 and bend * short / 2 <= _STRAIGHT else None
 
 
 def _along(geometry: Any, edge: int, vertex: int, parameters: np.ndarray) -> np.ndarray:

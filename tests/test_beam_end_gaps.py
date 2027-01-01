@@ -549,6 +549,16 @@ def test_lines_that_were_drawn_apart_are_one_beam_where_they_meet():
         assert len(project_beam_end_gaps(made)) == (2 if target else 0)
 
 
+@pytest.mark.parametrize("length, rise, bent", [(10, .025, True), (10, .04, True), (10, .001, False), (.1, .001, False), (.1, .02, True), (1, .01, True)])
+def test_lines_go_on_where_they_are_straight_to_the_millimetre(length, rise, bent):
+    """Whatever their length: a slight bend between two long girders is one."""
+    model = GeometryModel()
+    model.add_plate(model.add_points([(-20, -1, 0), (20, -1, 0), (20, 1, 0), (-20, 1, 0)]))
+    a, b, c = model.add_points([(-length, 0, 4e-4), (0, 0, 4e-4), (length, 0, 4e-4 + rise)])
+    lines = [model.add_line(a, b), model.add_line(b, c)]
+    assert (b in {item.point for item in beam_end_gaps(model, lines)}) == bent
+
+
 def test_a_beam_that_is_split_and_bent_after_it_got_its_section_goes_on():
     """Its lines are one member, straight or not."""
     made, _edge = project(1.0)
@@ -578,7 +588,7 @@ def test_a_beam_well_inside_a_cone_with_one_rim_is_not_near_it():
     assert len(found) == 1 and (found[0].gap is None or found[0].gap < 1e-3)
 
 
-def test_each_beam_of_a_joint_is_named_with_its_line_and_fits_a_narrow_panel():
+def test_each_beam_of_a_joint_is_named_with_its_line():
     from anyfem.beam_end_gaps import beam_end_lines, beam_end_summary
     made, _edge = project(1.0)
     g, stack = made.geometry, commands.CommandStack(made)
@@ -588,9 +598,28 @@ def test_each_beam_of_a_joint_is_named_with_its_line_and_fits_a_narrow_panel():
         stack.run(commands.AddBeamMember([line], "beam", name))
     found = project_beam_end_gaps(made)
     assert f"beam 'Z brace' on edge {lines[0]}, beam 'A brace' on edge {lines[1]}, end at point {foot}" in found[0].text and len(found) == 1
-    shown = beam_end_lines(beam_end_summary(found), 48)
-    assert max(map(len, shown)) <= 48 and " ".join(map(str.strip, shown)) == "warning: " + beam_end_warning(found)
-    assert beam_end_lines({}, 48) == []
+    assert beam_end_lines(beam_end_summary(found)) == ["warning: " + beam_end_warning(found)] and beam_end_lines({}) == []
+
+
+def test_the_warning_is_wrapped_to_the_width_of_the_tk_panel():
+    tk = pytest.importorskip("tkinter")
+    from anyfem.ui.panels import _pack_wrapped
+    made, _edge = project(4e-4)
+    found = project_beam_end_gaps(made)
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    try:
+        root.geometry("350x600-3000-3000")
+        for size in (9, 14):                                                               # also with larger letters
+            label = tk.Label(root, text=beam_end_warning(found), font=("TkDefaultFont", size), justify="left")
+            _pack_wrapped(label)
+            root.update()
+            root.update()
+            assert 300 < label.winfo_width() <= 350 and label.winfo_reqwidth() <= 350
+    finally:
+        root.destroy()
 
 
 def test_an_end_that_a_connection_names_is_tied_already():
