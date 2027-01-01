@@ -23,7 +23,7 @@ permissions:
   contents: read
 env:
   # Same ANYgeometry source as thread-route.yml (keep the two in step).
-  ANYGEOMETRY_REF: 7bfd86cedeb01596438b733d3fc5316f97bd610b
+  ANYGEOMETRY_REF: 3193ff48057adbcf2b10aa619f1eaf9bc189ae82
 jobs:
   stress-repeat:
     runs-on: windows-latest

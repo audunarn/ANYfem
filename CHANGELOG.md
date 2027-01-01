@@ -16,6 +16,9 @@
   small gap off such a plate whose beam touches the plate within 0.1 m of its end where the mesh could not join it either. That happens where ANYgeometry could not make the joint, as on a plate from a file with about nine digits, whose corners are some nanometres off its stored plane.
   The check needs the pinned ANYgeometry. **Changed result:** that version also connects a beam that lies in the plane of a flat plate and
   starts or ends exactly on its side or corner. Before, such a beam could stay unconnected without a message. Where that was so, the model gets a common node there, and other results.
+- **Changed result:** a straight beam that ends where it only touches a cylindrical plate, such as a column, is now joined to it also when it ends up to 0.1 mm
+  past the exact contact (less for a radius under 1.25 m). The model was refused before ("published stations do not correspond to the exact roots within the bound"). For such
+  a model the intersections are calculated again for each mesh: that plan is not kept for reuse.
 - A flat plate that goes through a curved free-form (NURBS) plate away from its edges, such as a deck through a dome, is now refused right after
   the connections are planned, with the numbers of the plates. Such a model cannot be meshed yet, with any strategy. With the pinned ANYgeometry its connections can be
   planned also when beams and other plates are in the model; the mesher then refused it after up to 39 minutes, without naming a plate. A dome and a deck alone did that before too.
@@ -26,7 +29,7 @@
   Refused by name: an opening that cuts nothing, covers the whole plate or touches an edge only in a point. A plate with a wet surface, mass or
   imperfection cannot be cut right across. A finer mesh zone round a whole plate that has got a notch is refused with the reason;
   a size for the plate itself works. `NeutralTrimHole` refuses a hole that reaches over a slanted edge. Openings inside the plate are as before.
-- Pins: ANYgeometry 7bfd86ce (#185 to #192; the changed results below are from #185 to #189) and ANYmesher 993cd4a5 (#67 to #69). Besides the openings over an edge they bring **changed results**:
+- Pins: ANYgeometry 3193ff48 (#185 to #193; the changed results below are from #185 to #189) and ANYmesher 993cd4a5 (#67 to #69). Besides the openings over an edge they bring **changed results**:
   - A cone that ends in a point, stored from its rim to its point, could lose its tips without a message when a plate cut it, or was refused. It is now cut right;
     cuts less than about 1 cm below the point may be refused. A plate that passes a few nanometres from the point now cuts it or is refused.
     The plate area that the intersections use for such a cone with one face was 0 and is now right.

@@ -924,3 +924,41 @@ def test_the_steps_of_a_refused_model_are_kept_too(project, tmp_path):
         assert "overlap in one plane" in geometry_intersections(again, handover).note and handover.produced.steps
         outcomes.append(handover.outcome)
     assert outcomes[0] == "calculated"; same, both = steps_reused(outcomes[1]); assert 0 < same <= both
+
+
+@pytest.mark.parametrize("past", [1e-5, 0.])
+def test_a_beam_that_ends_just_past_its_touch_on_a_column_is_joined_saved_and_reopened(project, planned, tmp_path, past):
+    """A beam whose end stands for a contact up to 0.1 mm before it gives a plan that cannot be packed. Such a model was refused
+    before ANYgeometry 3193ff48. It is meshed, saved and reopened as any other; only its crossings are searched for each time."""
+    import math
+
+    from anygeometry import Cylinder
+
+    from anyfem.io.project_file import load_project, save_project
+
+    geometry, ring = project.geometry, [math.pi / 4 + k * math.pi / 4 for k in range(8)]
+    rims = [[geometry.add_point(20. + math.cos(a), math.sin(a), z) for a in ring] for z in (0., 4.)]
+    arcs = [[geometry.add_arc(rim[2 * k], rim[2 * k + 1], rim[(2 * k + 2) % 8]) for k in range(4)] for rim in rims]
+    sides = [geometry.add_line(rims[0][2 * k], rims[1][2 * k]) for k in range(4)]
+    for k in range(4):
+        start = ring[2 * k] - math.pi / 4
+        project.assign_plate(geometry.add_face(
+            [arcs[0][k], sides[(k + 1) % 4], arcs[1][k], sides[k]],
+            surface=Cylinder((20., 0., 0.), (0., 0., 1.), (math.cos(start), math.sin(start), 0.), 1., 4.)), "plate")
+    beam = geometry.add_line(*geometry.add_points(((21., -3., 2.), (21., past, 2.))))
+    project.assign_beam(beam, "bar")
+
+    shelf = PlanShelf()
+    first = mesh(project, shelf.request(project))
+    end = first.mesh.nodes_of_edge[beam][-1]
+    assert any(end in nodes for nodes in first.mesh.shells.values())       # the end is a node of the column
+    assert "beam_end_warning" not in first.mesh.structural_preparation
+    save_project(project, tmp_path / "touch.anyfem")
+    again = mesh(load_project(tmp_path / "touch.anyfem"), PlanShelf().request(project))
+    same_mesh(first, again)
+    planned.clear()
+    if first.intersection_plan is not None:
+        shelf.offer(first.intersection_plan)
+    same_mesh(first, mesh(project, shelf.request(project)))
+    assert len(planned) == (1 if past else 0)
+    assert len(intersect_snapshot_project(project=project, plan_request=PlanShelf().request(project)).lines.plate_lines) > 0
