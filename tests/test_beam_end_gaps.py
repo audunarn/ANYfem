@@ -1125,6 +1125,49 @@ def test_what_counts_as_joined_in_a_mesh():
     assert ends(elements_of_face={}) == [] == ends(elements_of_edge={leg: [8]})
 
 
+def test_an_end_that_the_mesh_couples_across_its_gap_is_not_listed():
+    made, edge = project(4e-4)
+    mesh = meshed(made).mesh
+    assert [item.gap for item in project_beam_end_gaps(made, mesh=mesh)] == [pytest.approx(4e-4)]
+    node, near = mesh.node_of_vertex[made.geometry.edges[edge].start], next(iter(mesh.shells.values()))
+    mesh.couplings[max(mesh.couplings, default=10 ** 6) + 1] = SimpleNamespace(beam_node=node, plate_nodes=tuple(near))
+    assert project_beam_end_gaps(made, mesh=mesh) == ()
+
+
+def test_the_way_along_a_bent_beam_counts():
+    """The joint is 60 mm from the end in space and about 140 mm along the beam."""
+    made, _edge, face = plate_from_a_file((1., 0., 0.), off=8e-9)
+    g = made.geometry
+    first, bend, last = g.add_point(1., 0., 0.), g.add_point(1.07, .06, 0.), g.add_point(.9, .03, 0.)
+    lines = [g.add_line(first, bend), g.add_line(bend, last)]
+    g.add_member(lines, name="Bent")
+    mesh = SimpleNamespace(
+        nodes={1: np.array([1., 0., 0.]), 2: np.array([1.07, .06, 0.]), 3: np.array([1.02, .05, 0.]), 4: np.array([.9, .03, 0.])},
+        shells={1: (3,)}, couplings={}, elements_of_edge={line: [7] for line in lines}, elements_of_face={face: [1]},
+        node_of_vertex={first: 1, bend: 2, last: 4}, nodes_of_edge={lines[0]: [1, 2], lines[1]: [2, 3, 4]})
+    assert (lines[0],) in [item.edges for item in unjoined_beam_ends(g, lines, mesh)]
+
+
+def test_couplings_are_read_once_for_all_plates():
+    """Many plates with many stiffeners: the couplings are not gone through again for each plate."""
+    model, edges, faces = deck(*(((20. * k, 0., 0.), (20. * k, -1., 0.)) for k in range(1, 7)),
+                               extra=[[(20. * k + x, y, 0.) for x, y in ((0, 0), (10, 0), (10, 10), (0, 10))] for k in range(1, 7)])
+    read = []
+
+    class Couplings(dict):
+        def values(self):
+            read.append(1)
+            return super().values()
+
+    points = [vertex for edge in edges for vertex in (model.edges[edge].start, model.edges[edge].end)]
+    mesh = SimpleNamespace(nodes={vertex: np.array(model.vertex_position(vertex)) for vertex in points}, shells={face: (-face,) for face in faces},
+                           couplings=Couplings({1: SimpleNamespace(beam_node=-99, plate_nodes=(-faces[1],))}),
+                           elements_of_edge={edge: [1] for edge in edges}, elements_of_face={face: [face] for face in faces},
+                           node_of_vertex={vertex: vertex for vertex in points},
+                           nodes_of_edge={edge: [model.edges[edge].start, model.edges[edge].end] for edge in edges})
+    assert len(unjoined_beam_ends(model, edges, mesh)) == 6 and len(read) == 1
+
+
 def test_a_split_near_the_end_changes_nothing():
     """The beam is joined to the plate 60 mm from its end, and split 25 mm from it."""
     made, edge, face = plate_from_a_file((1., 0., 0.), off=8e-9)

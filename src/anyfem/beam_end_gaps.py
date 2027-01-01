@@ -96,6 +96,9 @@ def project_beam_end_gaps(project: Any, *, mesh: Any = None, check: Callable[[],
     geometry, tied, held = project.geometry, set(), set()
     found = beam_end_gaps(geometry, project.beam_edges, check=check)
     if mesh is not None:
+        if found:                                               # the mesh can couple an end to a plate across the gap
+            plated = _plated(mesh)(mesh.shells)
+            found = tuple(item for item in found if mesh.node_of_vertex.get(item.point) not in plated)
         found += unjoined_beam_ends(geometry, project.beam_edges, mesh, check=check)
     if not found or not project.connections:
         return found
@@ -252,12 +255,8 @@ def unjoined_beam_ends(geometry: Any, beam_edges: Iterable[int], mesh: Any, *,
     Not listed: an end whose beam has a node of that plate within ``NEAR_END`` of it."""
 
     lines = [edge for edge in sorted(set(map(int, beam_edges))) if mesh.elements_of_edge.get(edge)]
-    shells = mesh.shells
-
-    def with_coupled(nodes: set[int]) -> set[int]:
-        return nodes | {int(item.beam_node) for item in mesh.couplings.values() if nodes.issuperset(map(int, item.plate_nodes))}
-
-    plated = with_coupled({int(node) for nodes in shells.values() for node in nodes})
+    nodes_of = _plated(mesh)
+    plated = nodes_of(mesh.shells)
     one = _in_one_place(geometry, {vertex for line in lines for vertex in (geometry.edges[line].start, geometry.edges[line].end)})
     beams: dict[int, list[int]] = {}
     for edge in lines:
@@ -293,7 +292,7 @@ def unjoined_beam_ends(geometry: Any, beam_edges: Iterable[int], mesh: Any, *,
             if not gap <= plate.reach:
                 continue
             if own is None:
-                own = with_coupled({int(node) for element in mesh.elements_of_face[face] for node in shells.get(element, ())})
+                own = nodes_of(mesh.elements_of_face[face])
             for edge in loose[ends[row]]:
                 if own.isdisjoint(close[ends[row], edge]):
                     nearest[int(row), edge] = min(nearest.get((int(row), edge), (math.inf, 0)), (float(gap), face))
@@ -304,13 +303,29 @@ def unjoined_beam_ends(geometry: Any, beam_edges: Iterable[int], mesh: Any, *,
                  for (row, face, gap), edges in found.items())
 
 
-def _nodes_near(geometry: Any, mesh: Any, vertex: int, edge: int | None, beams: _Joints) -> set[int]:
-    """The nodes of a beam within ``NEAR_END`` of its end at the point ``vertex``, also of the lines in which it goes on."""
+def _plated(mesh: Any) -> Callable[[Iterable[int]], set[int]]:
+    """What gives the nodes of some plate elements, and the beam nodes that are coupled to these alone."""
 
-    place, left, passed, near = geometry.vertex_position(vertex), NEAR_END, set(), set()
+    shells, coupled = mesh.shells, {}
+    for item in mesh.couplings.values():
+        coupled.setdefault(int(item.plate_nodes[0]), []).append(item)
+
+    def nodes_of(elements: Iterable[int]) -> set[int]:
+        nodes = {int(node) for element in elements for node in shells.get(element, ())}
+        return nodes | {int(item.beam_node) for node in nodes & coupled.keys() for item in coupled[node]
+                        if nodes.issuperset(map(int, item.plate_nodes))}
+
+    return nodes_of
+
+
+def _nodes_near(geometry: Any, mesh: Any, vertex: int, edge: int | None, beams: _Joints) -> set[int]:
+    """The nodes of a beam within ``NEAR_END`` along it of its end at the point ``vertex``, also of the lines in which it goes on."""
+
+    left, passed, near = NEAR_END, set(), set()
     while edge is not None and left > 0 and edge not in passed:
         passed.add(edge)
-        near |= {int(node) for node in mesh.nodes_of_edge.get(edge, ()) if math.dist(mesh.nodes[node], place) <= NEAR_END}
+        place = geometry.vertex_position(vertex)
+        near |= {int(node) for node in mesh.nodes_of_edge.get(edge, ()) if math.dist(mesh.nodes[node], place) <= left}
         left -= float(geometry.edge_length(edge))
         vertex = geometry.edges[edge].end if _starts(geometry, edge, vertex) else geometry.edges[edge].start
         edge = beams.goes_on(vertex, edge)
