@@ -216,6 +216,7 @@
   "tests/test_panel_check.py": 194,
   "tests/test_panel_curved.py": 340,
   "tests/test_panel_curved_stored.py": 260,
+  "tests/test_panel_numbers.py": 50,
   "tests/test_panel_one_row.py": 87,
   "tests/test_panel_own_bending.py": 196,
   "tests/test_panel_warnings.py": 27,
