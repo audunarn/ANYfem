@@ -1246,7 +1246,9 @@ class _Ends:
         """Whether a beam with this section, its web on the side of the plate that ``up`` points to, leaves the point in this direction, on the same plate or on another
         one of the same cylinder.  One that stands on the other side of the plate is another stiffener."""
         cylinder = self._cylinders.get(plate)
-        same = lambda face: face == plate or (cylinder is not None and cylinder.same(self._cylinders.get(face)))        # noqa: E731
+        # The plate itself tells, because one with an opening or a slanted end is no panel that has a cylinder
+        surface = lambda face: getattr(self._project.geometry.faces.get(face), "surface", None)             # noqa: E731
+        same = lambda face: face == plate or (cylinder is not None and cylinder.holds(surface(face)))       # noqa: E731
         base = [round(value, 3) for value in point]
         for key in {self._key(np.add(point, (i * 1e-5, j * 1e-5, k * 1e-5))) for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1)} | {tuple(base)}:
             for place, step, face, sections, beams in self._at.get(key, ()):

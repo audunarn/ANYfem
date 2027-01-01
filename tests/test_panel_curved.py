@@ -464,6 +464,16 @@ def test_a_plate_that_turns_back_over_the_panel_does_not_go_on():
     assert _Beside(mesh).ending(leg.found.elements[first], frame) == (2, 1)
 
 
+def test_a_stiffener_goes_on_into_a_bay_that_is_no_panel():
+    """As one with an opening: its plates have no cylinder of their own among the panels, but lie on it."""
+    leg = Leg(order="linear", size=.6, stiffener=HEAVY, bays=2, girder=("T-bar", dict(web_height=.4, web_thickness=.01, flange_width=.1, flange_thickness=.01)), per_turn=40, sector=5)
+    low = [number for number in curved(leg) if leg.level(number)[0] < BAY]
+    found = replace(leg.found, panels=tuple(panel if number in low else replace(panel, cylinder=None, shape="curved plate", refused=("an opening",))
+                                            for number, panel in enumerate(leg.found.panels)))
+    edges, _reasons = panel_edges(leg.project, found, [frame if number in low else None for number, frame in enumerate(leg.frames)])
+    assert all(item.continues == (False, True) for number in low[1:-1] for item in edges[number][1])
+
+
 def test_webs_that_lean_a_little_each_way_go_on(monkeypatch):
     leg = Leg(order="linear", size=.6, stiffener=HEAVY, bays=2, girder=("T-bar", dict(web_height=.4, web_thickness=.01, flange_width=.1, flange_thickness=.01)), per_turn=40, sector=5)
     as_it_is, upper = leg.project.beam_section_frame, {row[1] for row in leg.lines}
