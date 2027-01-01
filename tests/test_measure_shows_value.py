@@ -85,7 +85,7 @@ def test_a_reference_that_cannot_be_read_leaves_no_earlier_value():
 
 
 @qt
-@pytest.mark.parametrize("change", ["selection", "model", "units", "operation"])
+@pytest.mark.parametrize("change", ["selection", "model", "units", "operation", "fields", "check"])
 def test_a_measurement_does_not_stay_when_something_changes(change):
     project, plate, corners, off, curved = model()
     main, panel = window(project)
@@ -96,11 +96,19 @@ def test_a_measurement_does_not_stay_when_something_changes(change):
         main.selection.select(EntityRef("vertex", corners[0]))
     elif change == "model":
         main.run(commands.MovePoint(off, 14, 0, 1))
+    elif change == "fields":
+        panel.fields["quantity"][0].setText("distance")
+    elif change == "check":
+        main.selection.set_mode("face")
+        panel._selection_signature = tuple(("face", face) for face in (1,))
+        main.selection.select(EntityRef("face", 1))
+        panel.check_mappable()
     elif change == "units":
         main.run(commands.SetUnitProfile(unit_profile("SI-mm-N-MPa")))
     else:
         panel.choice.setCurrentIndex(panel.choice.findData("AddPoint"))
     assert "approximate" not in panel.feedback.text() and not panel.feedback.toolTip()
+    assert "approximate" not in main.statusBar().currentMessage()
 
 
 @qt
