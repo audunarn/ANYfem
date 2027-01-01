@@ -272,3 +272,35 @@ def test_an_equal_but_distinct_refusal_is_still_named():
         call_naming_source_faces(action, {"face:2": ("face:9",)}, None, None, cancellation_check=check)
     assert caught.value.source_face_ids == (2,)
     assert str(caught.value).endswith("[quad-first face 9; source face 2]")
+
+
+@pytest.mark.parametrize("options", [{}, {"strategy": "auto", "order": "linear"}])
+@pytest.mark.parametrize("gap", [False, True])
+@pytest.mark.parametrize("shape", ["cylinder", "cone"])
+def test_a_refusal_in_the_text_names_the_plate_of_the_project(shape, gap, options):
+    """A wall or cone with one rim; the mesh is made on a copy without gaps in its numbers, so face 2 there can be plate 3."""
+    import math
+
+    from anygeometry import Cone, Cylinder, OrientedEdge
+    from anyfem.model.project import Project
+
+    project = Project()
+    g = project.geometry
+    plates = [g.add_plate(g.add_points(((x, 0, 0), (x + 1, 0, 0), (x + 1, 1, 0), (x, 1, 0)))) for x in (50, 60)[:1 + gap]]
+    at = [g.add_point(math.cos(k * math.pi / 4), math.sin(k * math.pi / 4), 0) for k in range(8)]
+    rim = [OrientedEdge(g.add_arc(at[2 * k], at[2 * k + 1], at[(2 * k + 2) % 8]), True) for k in range(4)]
+    surface = (Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 1.) if shape == "cylinder"
+               else Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 0., 1.))
+    face = g.add_face_from_loop(rim, (0, 1, 2, 3), surface=surface)
+    g.add_to_group("roof", [EntityRef("face", face)])
+    if gap:
+        g.remove_face(plates[0])
+    with pytest.raises(MeshError, match="single rim") as caught:
+        project.generate_mesh(.25, **options)
+    text = str(caught.value)
+    assert text.startswith("face 2 has a single rim")
+    if gap:
+        assert face == 3 and text.endswith(" [numbered for the mesh: face 2 belongs to plate 3 of the project; groups: roof]")
+        assert caught.value.source_face_ids == (3,)
+    else:
+        assert face == 2 and "[" not in text

@@ -3503,7 +3503,9 @@ class Project:
                         if "quality_options" in meshing_parameters:
                             raise ParallelMeshUnsupported(
                                 "explicit quality policy requires validated serial admission")
-                        mesh = run_parallel_hybrid_mesh(
+                        mesh = call_naming_source_faces(
+                            run_parallel_hybrid_mesh, preparation.source_to_working,
+                            source_geometry, closure.source_revision,
                             working,
                             meshing_parameters,
                             route,
