@@ -518,9 +518,22 @@ discovered at solve time.
 
 ## Scripting
 
-The GUI is a thin layer over the headless core. Buttons build the same command
-objects a script does, so anything the application can do is scriptable — and
-anything scripted is undoable.
+In the Python editor, press Ctrl+Enter to run trusted code on a working copy.
+Validated document changes commit as one undo step. File writes and other
+external effects are outside that transaction. Search current Python constructors
+by name or purpose with `commands.describe()`, optionally passing search words.
+
+```python
+print(commands.describe("point"))
+point = commands.run(commands.AddPoint(1, 2))
+result = project.point(point)
+```
+
+The editor supplies `project`, `selection`, `commands`, the command module `cmd`,
+`meshes`, `analyses`, `jobs`, `context`, `np`, `cancellation_token` and `checkpoint`.
+Call `checkpoint()` between long operations to check for cancellation.
+
+A standalone Python script creates its own project and command stack.
 
 ```python
 from anyfem import Project, steel
@@ -535,7 +548,7 @@ points = [stack.run(AddPoint(x, y)) for x, y in ((0, 0), (2, 0), (2, 1), (0, 1))
 face = stack.run(AddPlate(points))
 stack.run(AssignPlate(face, "deck"))
 
-stack.undo()          # the plate goes away
+stack.undo()          # remove the section assignment
 stack.redo()          # and comes back with the same IDs
 ```
 
@@ -554,6 +567,10 @@ offers them all.
 python -m anyxmcp serve --root C:/path/to/work --allow-write
 ```
 
+- Use `fem.describe_commands` with `{"query": "point"}` to find commands or
+  `{"names": ["AddPoint"]}` for JSON arguments. MCP exposes a restricted set
+  of commands and uses its own argument formats. Use the Python signatures
+  from `commands.describe()` in the editor.
 - `describe_commands` and `run_commands` use the same undoable commands as the GUI and a
   script. A list of commands is one step: if one is refused, the model is unchanged. A
   command can name what it creates, and later commands in the list use `$name`, or
@@ -581,6 +598,29 @@ python -m anyxmcp serve --root C:/path/to/work --allow-write
   it, also when you approved the code in ANYfem.
 - The server has its own open project. It does not connect to a running ANYfem window; use
   a saved project to move between them.
+
+### Choosing commands for MCP
+
+- Use `AddSketch` on a face or `AddPlaneSketch` in a local frame. For example,
+  `"definition": {"points": [[0,0], [1,0], [1,1], [0,1]]}` describes a closed
+  polyline in local metres. Pass the resulting `$sketch.feature_id` to
+  `CutPlateWithSketch`. Use Python for constraints, curves and source links.
+- `AddRegion` and `EditGeometrySet` work on visible manual geometry sets.
+  Pass `references: []` to clear membership. Hidden attachment sets stay private.
+- Use `SetMeshSizeProperty` to create a named size, then `AssignMeshSize` with
+  its `$size.id` and a list of edges or faces. Supplying an existing
+  `property_id` replaces the complete definition. Only unused sizes can be deleted.
+- `AddImperfection` needs an explicit amplitude in metres and a direction.
+  Use a face for a plate mode or an edge for a member bow. Only plates take
+  wave counts and axes. `SetUnitProfile` changes GUI units. MCP always uses SI.
+- `list_records` includes `geometry_sets`, `mesh_size_properties`, `imperfections`
+  and `wind_turbine_loads`. `DeleteWindTurbineLoad` takes a saved load ID.
+
+Some names differ between Python and MCP. A batch replaces `CompositeCommand`,
+`PunchHole` also covers `ButterflyHoleDecomposition`, and MCP provides the
+`AddSteel` shortcut. Use Python or the GUI for free-form feature edits, live
+attribute, preview and collision objects, turbine load creation or editing,
+output requests, project and mesh record management, and S3 reference policy.
 
 Client configuration is described in the `anyxmcp` README.
 

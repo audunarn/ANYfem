@@ -209,8 +209,15 @@ class ScriptTask(QWidget):
     def __init__(self,app):
         super().__init__();self.app=app;self.runner=None;self.task=None
         layout=QVBoxLayout(self)
-        layout.addWidget(QLabel("Scripts run against a snapshot and commit as one undoable edit."))
-        self.source=QPlainTextEdit("# Example: commands.run(commands.AddPoint(1, 0, 0))\n")
+        help_text=QLabel("Run trusted local Python with Ctrl+Enter. Document edits commit as one undo item. "
+                         "External effects such as file writes cannot be undone.")
+        help_text.setWordWrap(True)
+        layout.addWidget(help_text)
+        self.source=QPlainTextEdit(
+            "# Find commands by name or purpose\n"
+            "# print(commands.describe('point'))\n"
+            "# result = commands.run(commands.AddPoint(1, 0, 0))\n"
+        )
         layout.addWidget(self.source)
         run=QPushButton("Run script");run.clicked.connect(app.guarded(self.start));layout.addWidget(run)
         cancel=QPushButton("Cancel script");cancel.clicked.connect(self.cancel);layout.addWidget(cancel)

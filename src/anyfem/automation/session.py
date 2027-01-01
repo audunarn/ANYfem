@@ -103,12 +103,40 @@ def _map(value: Any, path: str) -> dict[str, float]:
     return {_string(key, path): _number(item, f"{path}.{key}") for key, item in value.items()}
 
 
+def _sketch(value: Any, path: str):
+    from anygeometry import SketchDefinition
+
+    if not isinstance(value, Mapping) or set(value) - {"points", "closed", "extrusion"}:
+        raise _bad(path, "expected a sketch with points and optional closed and extrusion")
+
+    def pair(item, where):
+        xy = _items(item, where, _number)
+        if len(xy) != 2:
+            raise _bad(where, "expected [x,y]")
+        return tuple(xy)
+
+    points = _items(value.get("points"), f"{path}.points", pair)
+    closed = _boolean(value.get("closed", True), f"{path}.closed")
+    if closed and len(points) > 1 and points[0] == points[-1]:
+        raise _bad(path, "omit the repeated closing point")
+    named = {f"p{i}": xy for i, xy in enumerate(points)}
+    return SketchDefinition(points=named, path=tuple(named), closed=closed,
+                            extrusion=_number(value.get("extrusion", 0), f"{path}.extrusion"))
+
+
+def _profile(value: Any, path: str):
+    from ..model.units import unit_profile
+
+    return unit_profile(_string(value, path))
+
+
 _CONVERT: dict[str, Callable[[Any, str], Any]] = {
     "number": _number, "integer": _integer, "string": _string, "global": _global, "boolean": _boolean, "vec3": _vec3, "map": _map,
     "numbers": lambda value, path: _items(value, path, _number),
     "integers": lambda value, path: _items(value, path, _integer),
     "strings": lambda value, path: _items(value, path, _string),
-    "ref": parse_ref,
+    "ref": parse_ref, "sketch": _sketch, "unit_profile": _profile,
+    "members": lambda value, path: [] if value == [] else _items(value, path, parse_ref),
     "refs": lambda value, path: _items(value, path, parse_ref),
 }
 for _kind, _store in _STORES.items():
@@ -145,6 +173,27 @@ def _follow(value: Any, results: Mapping[str, Any], path: str) -> Any:
     return value
 
 
+def _geometry_set(project: Project, name: str, references: Sequence[EntityRef]) -> Command:
+    from ..model.regions import ManualRegion, Region
+
+    name = name.strip()
+    if any(region.name == name for region in project.regions):
+        raise ValueError(f"a set or region named {name!r} already exists")
+    geometry = project.geometry
+    refs = dict.fromkeys(geometry.entity_ref(ref.kind, ref.id) for ref in references)
+    kinds = {ref.kind for ref in refs}
+    anchors = tuple(command_types._feature_anchor(geometry, ref) for ref in refs)
+    region = Region(name, "geometry", next(iter(kinds)) if len(kinds) == 1 else "mixed", ManualRegion(anchors))
+    return command_types.AddRegion(region)
+
+
+def _mesh_size(name: str, size: float, radius: float = 0.0, growth: float = 1.5, property_id: str | None = None) -> Command:
+    from ..mesh_sizes import MeshSizeProperty
+
+    identity = {} if property_id is None else {"id": property_id}
+    return command_types.SetMeshSizeProperty(MeshSizeProperty(name, size, radius, growth, **identity))
+
+
 def _constructor(name: str) -> Callable[..., Command | Sequence[Command]]:
     """The command class, or a small adapter where it takes a record object."""
 
@@ -178,12 +227,21 @@ def _constructor(name: str) -> Callable[..., Command | Sequence[Command]]:
 
         return command_types.AddCoordinateSystem(CoordinateSystem(**given))
 
+    def imperfection(**given: Any) -> Command:
+        from ..model.imperfections import Imperfection
+
+        item = Imperfection(**given)
+        if item.resolved_kind == "member_bow" and {"axes", "waves"} & given.keys():
+            raise ValueError("axes and waves apply only to a plate mode")
+        return command_types.AddImperfection(item)
+
     def refinement(**given: Any) -> Command:
         from ..mesh.refinement import Refinement
 
         return command_types.AddRefinement(Refinement(**given))
 
-    return {"AddSteel": steel, "AddMaterial": material, "AddPlateSection": plate_section, "AddBeamSection": beam_section,
+    return {"AddImperfection": imperfection, "SetMeshSizeProperty": _mesh_size,
+            "AddSteel": steel, "AddMaterial": material, "AddPlateSection": plate_section, "AddBeamSection": beam_section,
             "AddSupport": support, "AddCoordinateSystem": coordinate_system,
             "AddRefinement": refinement}.get(name) or getattr(command_types, name)
 
@@ -197,6 +255,16 @@ def _record_type(name: str) -> Any:
     from ..model.materials import Material, steel
     from ..model.sections import BeamSection, PlateSection
 
+    if name == "AddImperfection":
+        from ..model.imperfections import Imperfection
+
+        return Imperfection
+    if name == "SetMeshSizeProperty":
+        return _mesh_size
+    if name == "AddRegion":
+        from functools import partial
+
+        return partial(_geometry_set, None)
     return {"AddSteel": steel, "AddMaterial": Material, "AddPlateSection": PlateSection, "AddBeamSection": BeamSection,
             "AddSupport": Support, "AddCoordinateSystem": CoordinateSystem, "AddRefinement": Refinement}.get(name) or getattr(command_types, name)
 
@@ -618,6 +686,7 @@ class FemSession:
     def _do_summary(self) -> dict[str, Any]:
         project, geometry = self.project, self.project.geometry
         made: dict[str, Any] = {"name": project.name, "path": str(self.document.path) if self.document.path else None, **self._state(), **self._counts()}
+        made["unit_profile"] = project.units.name
         if geometry.vertices:
             bounds = _floats(geometry.bounds())
             made["bounds_m"] = {"min": bounds[:3], "max": bounds[3:]}
@@ -702,12 +771,15 @@ class FemSession:
         return {"saved": str(saved), **self._state()}
 
     # -- commands -------------------------------------------------------
-    def _do_describe_commands(self, names: Sequence[str] | None = None) -> dict[str, Any]:
-        if names is None:
-            return {name: spec.summary for name, spec in COMMANDS.items()}
-        for name in names:
-            self._spec(name, "names")
-        return {name: describe_command(name) for name in names}
+    def _do_describe_commands(self, names: Sequence[str] | None = None, query: str = "") -> dict[str, Any]:
+        from .catalogue import matches_command
+
+        result = {}
+        for name in COMMANDS if names is None else names:
+            spec = self._spec(name, "names")
+            if matches_command(name, spec.summary, query):
+                result[name] = spec.summary if names is None else describe_command(name)
+        return result
 
     @staticmethod
     def _spec(name: str, path: str) -> Spec:
@@ -753,6 +825,15 @@ class FemSession:
                     case = project.load_cases.get(values[key])
                     if case is not None and case.parent is not None:
                         raise _bad(where, f"{case.name!r} is a derived step of the load series {case.parent!r}; use {case.parent!r}, which holds the loads")
+            if name == "AddRegion":
+                return [_geometry_set(project, **values)]
+            if name == "EditGeometrySet":
+                from ..presentation.sets import is_geometry_set
+
+                if not is_geometry_set(project.regions[values["region_id"]]):
+                    raise _bad(path, "only visible manual geometry sets can be edited")
+            if name == "SetMeshSizeProperty" and "property_id" in values and values["property_id"] not in project.mesh_size_properties:
+                raise _bad(path, "unknown mesh size property ID")
             make = _constructor(name)
             made = [make(**values)] if several is None else [make(**{**values, several: item}) for item in values[several]]
             store = {"AddPlateSection": project.plate_sections, "AddBeamSection": project.beam_sections}.get(name, {})
@@ -858,7 +939,21 @@ class FemSession:
 
     def _do_list_records(self, kind: str, limit: int = 50, offset: int = 0) -> dict[str, Any]:
         project = self.project
+        from ..presentation.sets import is_geometry_set, set_geometry_references
+
+        def geometry_set(item):
+            result = _fields(item, "id", "name", "entity_kind")
+            try:
+                result["references"] = _simple(set_geometry_references(project, item.id))
+            except ValueError as error:
+                result["unresolved"] = str(error)
+            return result
+
         makers: dict[str, tuple[Callable[[], Iterable[Any]], Callable[[Any], Any]]] = {
+            "imperfections": (lambda: project.imperfections, lambda item: _fields(
+                item, "id", "name", "ref", "kind", "resolved_kind", "amplitude", "direction", "waves", "axes")),
+            "geometry_sets": (lambda: (region for region in project.regions if is_geometry_set(region)), geometry_set),
+            "wind_turbine_loads": (project.wind_turbine_loads.values, lambda item: _fields(item, "id", "name", "wind_mode", "hub_node_id")),
             "materials": (project.materials.values, lambda item: _fields(item, "name", "symmetry", "constants", "density", "yield_stress", "hardening")),
             "plate_sections": (project.plate_sections.values, lambda item: _fields(item, "name", "thickness", "material")),
             "beam_sections": (project.beam_sections.values, lambda item: _fields(
@@ -877,7 +972,8 @@ class FemSession:
                           "surfaces", "scale", "coordinate_system_id", "distribution_policy")}),
             "combinations": (project.combinations.values, lambda item: _fields(item, "name", "factors")),
             "coordinate_systems": (project.coordinate_systems.values, lambda item: _fields(item, "id", "name", "kind", "origin", "axis", "reference")),
-            "refinements": (lambda: project.refinements, lambda item: _fields(item, "name", "size", "radius", "ref", "center", "growth")),
+            "mesh_size_properties": (project.mesh_size_properties.values, lambda item: _fields(item, "id", "name", "size", "radius", "growth")),
+            "refinements": (lambda: project.refinements, lambda item: _fields(item, "property_id", "name", "size", "radius", "ref", "center", "growth")),
             "features": (lambda: project.geometry.features.records,
                          # "ok" and "frozen" both mean usable here: ANYgeometry calls some of ANYfem's kinds frozen after every reading.
                          lambda item: _fields(item, "feature_id", "kind", "name", "parameters", "suppressed",

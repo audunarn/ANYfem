@@ -57,10 +57,32 @@ def cantilever():
 
 
 # -- catalogue ----------------------------------------------------------
+def test_command_search_filters_without_bypassing_the_catalogue(fem):
+    found = fem.call("describe_commands", {"query": "POINT add"})
+    assert "AddPoint" in found and "AddMaterial" not in found
+    assert fem.call("describe_commands", {"query": "AddOutputRequest"}) == {}
+    assert fem.call("describe_commands", {"names": ["AddPoint", "AddMaterial"], "query": "point"}) == {
+        "AddPoint": describe_command("AddPoint")
+    }
+    assert refused(fem, "describe_commands", names=["Bogus"], query="point").code == "UNKNOWN_COMMAND"
+
+
+def test_editor_and_mcp_catalogues_account_for_each_difference(fem):
+    from anyfem.scripting import ScriptRunner
+
+    with ScriptRunner(fem.document) as runner:
+        python = set(runner.run("result = commands.describe()").return_value)
+    mcp = set(fem.call("describe_commands", {}))
+    assert python - mcp == set(NOT_OFFERED) | {"CompositeCommand"}
+    assert mcp - python == set(VIRTUAL)
+
+
 def test_every_public_command_is_offered_or_has_a_reason():
     public = {name for name, item in vars(command_types).items()
               if inspect.isclass(item) and issubclass(item, command_types.Command) and item.__module__ == command_types.__name__
               and not name.startswith("_")}
+    public.update(name for name in command_types.__all__
+                  if inspect.isclass(cls := getattr(command_types, name)) and issubclass(cls, command_types.Command))
     public -= {"Command", "CompositeCommand", "FeatureCommand", "GeometryCommand"}
     assert public == (set(COMMANDS) - set(VIRTUAL)) | set(NOT_OFFERED)
     assert not set(COMMANDS) & set(NOT_OFFERED)
@@ -154,7 +176,14 @@ def test_pattern_and_copy_return_the_new_entities(fem):
     (command("AddSupport", ref="edge:1", constraints={"ux": True}), "finite number"),
     (command("AddWetPressure", case="c", code="def pressure(x, y, z): return 0"), "unknown ['code']"),
     (command("SetAcceleration", case="c", vector=[0, 0, -9.81], coordinate_system_id="tilted"), "only 'global' is possible"),
-    (command("AddRegion"), "regions are not covered"),
+    (command("AddRegion"), "missing"),
+    (command("AddRegion", name="x", references=["vertex:999"]), "999"),
+    (command("SetUnitProfile", profile="invalid"), "invalid"),
+    (command("EditGeometrySet", region_id="unknown"), "provide a new name"),
+    (command("DeleteWindTurbineLoad", load_id="missing"), "unknown wind turbine"),
+    (command("AddSketch", support_face="edge:1", definition={"points": [[0, 0], [1, 0], [0, 1]]}), "plate face"),
+    (command("AddSketch", support_face="face:1", definition={"points": [], "code": "x"}), "expected a sketch"),
+    (command("AddSketch", support_face="face:1", definition={"points": [[0, False]]}), "finite number"),
     (command("AddPlat"), "no command 'AddPlat'"),
 ])
 def test_bad_commands_are_refused(fem, bad, text):
@@ -259,7 +288,33 @@ TABLE = {"path": "p.csv", "key": "time"}
 CORNERS = [command("AddPoint", x=x, y=y, z=9) for x, y in ((0, 0), (2, 0), (3, 1), (1, 2), (0, 2), (1, 0), (3, 0), (3, 2), (2, 2))]
 PANEL = [command("AddStiffenedPanel", length=2, width=1, longitudinal_spacing=0.5, origin=[0, 9, 0])]
 #: One use of every offered command; a pair also gives the commands it needs before it.
+SKETCH = {"points": [[0.3, 0.2], [0.6, 0.2], [0.6, 0.4], [0.3, 0.4]]}
+PLANE_SKETCH = dict(definition=SKETCH, origin=[0, 0, 0], normal=[0, 0, 1], x_axis=[1, 0, 0])
+
+
+def add_turbine(fem):
+    from anyfem.model.wind_turbine import WindTurbineLoad
+
+    load = WindTurbineLoad.create("Rotor", thrust_speeds=[0, 10, 20], thrust_values=[0, 1000, 1500],
+                                  hub_body=[0, 0, 10], hub_node_id=5, wind_mode="steady", reference_mean_world=[10, 0, 0])
+    fem.document.execute(command_types.AddWindTurbineLoad(load))
+    return load.id
+
+
+SIZE = command("SetMeshSizeProperty", name="Local", size=0.01)
 SAMPLES = {
+    "AddImperfection": dict(ref="face:1", amplitude=0.001, direction=[0, 0, 1], waves=[2, 1], axes=[0, 1]),
+    "SetMeshSizeProperty": SIZE["arguments"],
+    "AssignMeshSize": ([SIZE], dict(references=["edge:1", "face:1"])),
+    "DeleteMeshSizeProperty": ([SIZE], {}),
+    "AddConstructionPlane": dict(name="Deck", origin=[0, 0, 2]),
+    "AddSketch": dict(support_face="face:1", definition=SKETCH),
+    "AddPlaneSketch": PLANE_SKETCH,
+    "CutPlateWithSketch": ([command("AddPlaneSketch", **PLANE_SKETCH)], dict(target_face="face:1")),
+    "AddRegion": dict(name="Deck", references=["face:1"]),
+    "EditGeometrySet": ([command("AddRegion", name="Deck", references=["face:1"])], dict(name="Side", references=["edge:2"])),
+    "SetUnitProfile": dict(profile="SI-mm-N-MPa"),
+    "DeleteWindTurbineLoad": {},
     "AddPoint": dict(x=9, y=9, z=9), "AddLine": dict(start="vertex:1", end="vertex:5"),
     "AddArc": dict(start="vertex:5", via="vertex:8", end="vertex:6"), "AddPolyline": dict(vertex_ids=["vertex:1", "vertex:5", "vertex:7"]),
     "AddPlate": dict(vertex_ids=["vertex:1", "vertex:2", "vertex:6", "vertex:5"]),
@@ -316,11 +371,71 @@ def sample(fem, tmp_path, name, attachments=()):
         return command(name, ref="vertex:1")
     fem.call("run_commands", {"commands": workshop() + CORNERS + before + list(attachments)})
     arguments = dict(arguments)
+    if name in ("AssignMeshSize", "DeleteMeshSizeProperty"):
+        arguments["property_id"] = fem.call("list_records", {"kind": "mesh_size_properties"})["items"][0]["id"]
+    if name == "EditGeometrySet":
+        arguments["region_id"] = fem.call("list_records", {"kind": "geometry_sets"})["items"][0]["id"]
+    if name == "CutPlateWithSketch":
+        arguments["sketch_feature_id"] = max(item.feature_id for item in fem.project.geometry.features.records)
+    if name == "DeleteWindTurbineLoad":
+        arguments["load_id"] = add_turbine(fem)
     if arguments.get("feature_id") == "last":
         arguments["feature_id"] = max(item.feature_id for item in fem.project.geometry.features.records)
     if arguments.get("item_id") == "last":
         arguments["item_id"] = fem.project.load_cases["old"].pressures[0].id
     return command(name, **arguments)
+
+
+def test_member_bow_uses_explicit_geometry_and_rejects_plate_parameters(fem):
+    bow = dict(ref="edge:1", direction=[0, 1, 0], amplitude=0.002)
+    fem.call("run_commands", {"commands": plate() + [command("AddImperfection", **bow)]})
+    item, = fem.call("list_records", {"kind": "imperfections"})["items"]
+    assert item["resolved_kind"] == "member_bow" and item["amplitude"] == 0.002
+    before = whole_state(fem)
+    for patch in ({"waves": [1, 2]}, {"amplitude": -1}, {"direction": [0, 0, 0]}, {"kind": "plate_mode"}):
+        refused(fem, "run_commands", commands=[command("AddImperfection", **(bow | patch))])
+        assert whole_state(fem) == before
+
+
+def test_named_mesh_size_replacement_and_refusal(fem):
+    fem.call("run_commands", {"commands": plate() + [
+        dict(SIZE, name="fine"), command("AssignMeshSize", property_id="$fine.id", references=["$p"]),
+        command("SetMeshSizeProperty", property_id="$fine.id", name="Updated", size=0.005),
+    ]})
+    item, = fem.call("list_records", {"kind": "refinements"})["items"]
+    assert item["name"] == "Updated" and item["size"] == 0.005
+    before = whole_state(fem)
+    for step in (command("DeleteMeshSizeProperty", property_id=item["property_id"]),
+                 command("AssignMeshSize", property_id=item["property_id"], references=["vertex:1"]),
+                 command("SetMeshSizeProperty", property_id="missing", name="Missing", size=0.1)):
+        refused(fem, "run_commands", commands=[step])
+        assert whole_state(fem) == before
+
+
+def test_manual_sets_and_display_units_in_one_batch(fem):
+    steps = plate() + [
+        command("AddRegion", "deck", name="Deck", references=[]),
+        command("EditGeometrySet", region_id="$deck.id", references=["$p", "$a", "$p"]),
+        command("SetUnitProfile", profile="SI-mm-N-MPa"),
+    ]
+    before = whole_state(fem)
+    fem.call("run_commands", {"commands": steps, "dry_run": True})
+    assert whole_state(fem) == before
+    fem.call("run_commands", {"commands": steps})
+    assert fem.call("summary", {})["unit_profile"] == "SI-mm-N-MPa"
+    assert fem.call("summary", {})["bounds_m"]["max"][0] == 1
+    item, = fem.call("list_records", {"kind": "geometry_sets"})["items"]
+    assert item["references"] == ["face:1", "vertex:1"]
+    fem.call("run_commands", {"commands": [command("EditGeometrySet", region_id=item["id"], references=[])]})
+    assert fem.call("list_records", {"kind": "geometry_sets"})["items"][0]["references"] == []
+
+
+def test_hidden_set_is_protected_and_batch_rolled_back(fem):
+    fem.call("run_commands", {"commands": workshop()})
+    hidden = next(region.id for region in fem.project.regions if region.hidden)
+    before = whole_state(fem)
+    refused(fem, "run_commands", commands=[command("AddConstructionPlane"), command("EditGeometrySet", region_id=hidden, name="Bad")])
+    assert whole_state(fem) == before
 
 
 def test_every_command_has_a_sample():
@@ -688,9 +803,17 @@ def test_every_kind_of_long_result_is_bounded(results):
 
 @pytest.mark.parametrize("kind", RECORDS)
 def test_every_kind_of_record_can_be_listed(fem, kind):
+    if kind == "wind_turbine_loads":
+        add_turbine(fem)
     fem.call("run_commands", {"commands": workshop() + PANEL + [
         command("AddMass", ref="face:1", value=3), command("AddCombination", name="uls", factors={"old": 1}),
         command("AddCoordinateSystem", name="c", kind="cartesian", origin=[0, 0, 0], axis=[0, 0, 1], reference=[1, 0, 0])]})
+    if kind == "imperfections":
+        fem.call("run_commands", {"commands": [command("AddImperfection", **SAMPLES["AddImperfection"])]})
+    if kind == "mesh_size_properties":
+        fem.call("run_commands", {"commands": [SIZE]})
+    if kind == "geometry_sets":
+        fem.call("run_commands", {"commands": [command("AddRegion", name="Deck", references=["face:1"])]})
     made = fem.call("list_records", {"kind": kind, "limit": 1})
     assert made["total"] > 0 and made["items"][0]
 
