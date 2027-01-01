@@ -284,26 +284,30 @@ def _goes_on(geometry: Any, vertex: int, edge: int, beams: Mapping[int, Sequence
 
     Assigning a section to a line without a member gives it one of its own (``Project._ensure_beam_ownership``), which says
     nothing about where the beam ends: for lines of two such members it counts whether they go on straight."""
-
-    def by_hand(members):
-        return any(not _BY_ITSELF.fullmatch(geometry.members[member].name or "") for member in members)
-
     owners, others = set(geometry.members_using_edge(edge)), [line for line in beams.get(vertex, ()) if line != edge]
     same = [line for line in others if set(geometry.members_using_edge(line)) == owners]
-    if same and owners or by_hand(owners):
+    if same and owners or _by_hand(geometry, edge):
         return min(same, default=None)
-    others = [line for line in others if not by_hand(geometry.members_using_edge(line))]
+    others = [line for line in others if not _by_hand(geometry, line)]
     if not others:
         return None
     straight = []
     for line in others:
         bend = _bend(geometry, vertex, edge, line)
+        if bend > 0.1:
+            continue
         if bend > _SPLIT:
             length, other = _run(geometry, vertex, edge, beams), _run(geometry, vertex, line, beams)
-            if bend > 0.1 or bend * length * other / (length + other) > _STRAIGHT:
+            if bend * length * other / (length + other) > _STRAIGHT:
                 continue
         straight.append((bend, line))
     return min(straight, default=(0.0, None))[1]
+
+
+def _by_hand(geometry: Any, edge: int) -> bool:
+    """Whether a line is in a member that was not made by assigning a section."""
+
+    return any(not _BY_ITSELF.fullmatch(geometry.members[member].name or "") for member in geometry.members_using_edge(edge))
 
 
 def _bend(geometry: Any, vertex: int, first: int, second: int) -> float:
@@ -327,9 +331,10 @@ def _run(geometry: Any, vertex: int, edge: int | None, beams: Mapping[int, Seque
         passed.add(edge)
         length += float(geometry.edge_length(edge))
         vertex = geometry.edges[edge].end if _starts(geometry, edge, vertex) else geometry.edges[edge].start
-        owners = set(geometry.members_using_edge(edge))
+        owners, ends = set(geometry.members_using_edge(edge)), _by_hand(geometry, edge)
         edge = next((line for line in beams.get(vertex, ()) if line not in passed
-                     and (owners and set(geometry.members_using_edge(line)) == owners or _bend(geometry, vertex, edge, line) <= _SPLIT)), None)
+                     and (owners and set(geometry.members_using_edge(line)) == owners
+                          or not ends and not _by_hand(geometry, line) and _bend(geometry, vertex, edge, line) <= _SPLIT)), None)
     return length
 
 

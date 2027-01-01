@@ -569,6 +569,30 @@ def test_a_split_for_the_mesh_changes_nothing_at_another_joint(before):
     assert {item.point for item in found} == {joint} and sum(len(item.edges) for item in found) == 2
 
 
+def test_another_member_beyond_changes_nothing_at_a_joint():
+    """A member made by hand is a beam of its own, also where it goes on straight."""
+    made, _edge = project(1.0)
+    g = made.geometry
+    joint, left, right, far = g.add_points([(1, 1, 4e-4), (.8, 1, 16e-4), (1.2, 1, 16e-4), (.1, 1, 58e-4)])
+    for end in (left, right):
+        made.assign_beam(g.add_line(joint, end), "beam")
+    assert project_beam_end_gaps(made) == ()
+    commands.CommandStack(made).run(commands.AddBeamMember([g.add_line(left, far)], "beam", "Girder"))
+    assert project_beam_end_gaps(made) == ()
+
+
+def test_a_divided_girder_with_branches_is_not_walked_along_at_each(monkeypatch):
+    from anyfem import beam_end_gaps as module
+    model = GeometryModel()
+    model.add_plate(model.add_points([(-1, -1, 0), (51, -1, 0), (51, 1, 0), (-1, 1, 0)]))
+    points = model.add_points([(.25 * k, 0, 4e-4) for k in range(201)])
+    lines = [model.add_line(*pair) for pair in zip(points, points[1:])]
+    branches = [model.add_line(point, model.add_point(.25 * (k + 1), .6, .02)) for k, point in enumerate(points[1:-1])]
+    asked, run = [], module._run
+    monkeypatch.setattr(module, "_run", lambda *given: asked.append(1) or run(*given))
+    assert {edge for item in beam_end_gaps(model, lines + branches) for edge in item.edges} == {*branches, lines[0], lines[-1]} and not asked
+
+
 def test_a_short_piece_at_a_long_girder_and_a_branch():
     """The joint can be 1.5 mm off the line between the far ends; a branch at a smaller angle does not take the place of the piece."""
     model = GeometryModel()
