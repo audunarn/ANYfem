@@ -70,6 +70,8 @@ class Leg:
         if tangent:                         # a flat plate that goes on from the first line
             beside = [g.add_point(*world(radius, -.5, bay * i)) for i in range(bays + 1)]
             project.face_sections[g.add_plate((points[0][0], points[1][0], beside[1], beside[0]))] = "P"
+            behind = [g.add_point(*world(radius + .2, -.5, bay * i)) for i in range(2)]
+            project.face_sections[g.add_plate((beside[0], beside[1], behind[1], behind[0]))] = "P"
         if webs:
             project.plate_sections["web"] = replace(project.plate_sections["P"], name="web", thickness=.001)
             lines = []
@@ -297,6 +299,14 @@ def test_it_is_said_where_the_plate_does_not_go_on():
         assert all(any(f"does not go on in the same direction past {where}" in text for text in result.warnings) for result in results[number])      # above 1 too
     unknown = leg.check(replace(loads, ending=None))[first][0]
     assert any("it is not known whether the plate goes on" in text for text in unknown.warnings)
+
+
+def test_a_flat_panel_beside_a_curved_one_is_checked_as_flat():
+    leg, loads = plain()
+    flat = [number for number, panel in enumerate(leg.found.panels) if panel.status == "ready" and panel.cylinder is None]
+    assert len(flat) == 1 and not loads.reasons[flat[0]] and flat[0] not in loads.ending
+    for result in leg.check(loads)[flat[0]][::2]:
+        assert result.use is not None and not result.information and "radius" not in result.inputs and not any("curved" in text for text in result.notes + result.warnings)
 
 
 def test_in_the_middle_of_a_leg_the_plate_goes_on_on_all_sides():
