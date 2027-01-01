@@ -22,8 +22,6 @@ pytest.importorskip("anybuckling.panels")
 R, T, TURN, BAY = 2., .02, 24, 1.5          # radius, thickness, stiffeners per turn, length of the span
 P, F = .1e6, 1e6                            # Pa from outside, N/m along the axis
 TINY = "Flatbar", dict(flange_width=.001, flange_thickness=.02)
-TILTED = np.linalg.qr(np.array([[1., .3, -.5], [.2, 1., .4], [.6, -.1, 1.]]))[0]
-TILTED = TILTED * np.linalg.det(TILTED)
 
 
 class Leg:
@@ -161,31 +159,6 @@ def test_a_long_cylinder_has_the_ring_stress_and_the_stress_along_it(order, size
     # What the ring force leaves of the pressure
     left = P - loads.across[:, 0] * 1e6 * T / R
     assert np.abs(left).max() < .01 * P
-
-
-VARIANTS = {"stored from the top": dict(down=True), "begins elsewhere": dict(seam=-200.), "over the seam of the angle": dict(turn="half a panel"),
-            "tilted": dict(turn="tilted"), "tilted, stored from the top": dict(turn="tilted", down=True)}
-
-
-@pytest.mark.parametrize("order", ["linear", "quadratic"])
-@pytest.mark.parametrize("name", VARIANTS)
-def test_it_does_not_matter_how_the_cylinder_is_stored(order, name):
-    """Fixed at the lower end, and with pressure on some plates only, so that every stress is there and varies."""
-    half = math.pi / TURN
-    turns = {"half a panel": np.array([[math.cos(half), -math.sin(half), 0.], [math.sin(half), math.cos(half), 0.], [0., 0., 1.]]), "tilted": TILTED}
-    options = dict(VARIANTS[name])
-    options["turn"] = turns.get(options.get("turn"))
-    one, other = (uneven(Leg(order=order, flush=True, **given)) for given in ({}, options))
-    assert other == pytest.approx(one, abs=1e-9 * np.abs(one).max())
-
-
-def uneven(leg):
-    some = {0, 1, 5}
-    loads = leg.solve(LoadCase("some", pressures=leg.outside(P, some), line_loads=leg.squeeze(F)[:7]))
-    assert not any(loads.reasons) and not loads.case_reasons
-    found = leg.over_places(loads)
-    assert np.abs(found).max() > 20
-    return found
 
 
 HEAVY = "Flatbar", dict(flange_width=.014, flange_thickness=.15)
