@@ -33,7 +33,7 @@ class Leg:
     """
 
     def __init__(self, *, down=False, seam=-15., turn=None, stiffener=TINY, girder=None, order="quadratic", size=.27, bays=1, sector=TURN, radius=R,
-                 thickness=T, bay=BAY, per_turn=TURN, free=False, hinged=False, poisson=None, flush=False, webs=(), tangent=False):
+                 thickness=T, bay=BAY, per_turn=TURN, free=False, hinged=False, poisson=None, flush=False, webs=(), tangent=False, chord=None):
         project = self.project = model()
         project.plate_sections = {"P": replace(project.plate_sections["P"], thickness=thickness)}
         steel_ = project.materials["S355"]
@@ -72,6 +72,8 @@ class Leg:
             project.face_sections[g.add_plate((points[0][0], points[1][0], beside[1], beside[0]))] = "P"
             behind = [g.add_point(*world(radius + .2, -.5, bay * i)) for i in range(2)]
             project.face_sections[g.add_plate((beside[0], beside[1], behind[1], behind[0]))] = "P"
+        if chord:                           # a flat plate inside, between two lines
+            project.face_sections[g.add_plate((points[0][chord[0]], points[1][chord[0]], points[1][chord[1]], points[0][chord[1]]))] = "P"
         if webs:
             project.plate_sections["web"] = replace(project.plate_sections["P"], name="web", thickness=.001)
             lines = []
@@ -327,6 +329,15 @@ def test_a_panel_without_elements_refuses_only_itself():
     assert np.array_equal(made.own.corners[..., 1:, :], whole.own.corners[..., 1:, :]) and np.abs(made.own.mean[1:]).min() > 1
 
 
+def test_a_flat_plate_inside_is_something_that_stands_on_the_plate():
+    """With one element between two lines of the cylinder all its nodes are on it."""
+    for chord, wrong in ((None, 0), ((1, 3), 4)):                # the panels on both sides of the two lines
+        leg = Leg(order="linear", size=1.5, stiffener=HEAVY, sector=6, bay=3., chord=chord)
+        leg.solve(LoadCase("force", line_loads=leg.squeeze(F)))
+        found = [leg.operator.reasons.get(number) for number in curved(leg)]
+        assert found.count("something that stands on the plate between its sides") == wrong and found.count(None) == 6 - wrong
+
+
 def test_a_flat_plate_between_two_lines_of_the_cylinder_is_not_on_it():
     from anyfem.panel_buckling import _Beside
     leg, _loads = long_cylinder("linear", .6)
@@ -353,6 +364,9 @@ def test_a_flat_plate_between_two_lines_of_the_cylinder_is_not_on_it():
     middle, normal = np.mean(corners, axis=0), leg.frames[first].cylinder.turned_back(leg.frames[first].normal, np.mean(corners, axis=0))
     flat_one = SimpleNamespace(cylinder=object())
     beside.place = lambda _name, _frame: None
+    curved_one = _Beside(leg.mesh, leg.project)
+    curved_one.place = beside.place
+    assert not curved_one._follows(own[0], flat_one, normal, middle - leg.at[:, 2], leg.at[:, 2], True)          # its chord only looks tangent
     assert [beside._follows(own[0], flat_one, normal, middle - leg.at[:, 2], leg.at[:, 2], straight) for straight in (True, False)] == [True, False]
     faces[other.id] = SimpleNamespace(surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)))
     assert _Beside(leg.mesh, leg.project).ending(own, leg.frames[first])[1] == 0 and _Beside(leg.mesh, flat).ending(own, leg.frames[first])[1] == 1

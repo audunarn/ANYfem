@@ -263,7 +263,7 @@ class MembraneOperator:
         self.panel, self.element = np.array(self.panel, dtype=int), np.array(self.element, dtype=int)
         self.area, self.thickness = np.array(area), np.array(thickness)
         self.place, self.normal = np.array(place).reshape(-1, 2), np.array(normal)      # +1: element normal along the panel's
-        held, self.connected = _held_between(model, built.mesh, found, frames)
+        held, self.connected = _held_between(model, built.mesh, found, frames, self.project)
         for number, reason in held.items():
             self.reasons.setdefault(number, reason)
         wide = max((len(dofs) for _work, dofs in rows), default=0)
@@ -601,13 +601,13 @@ def _constraints(model):
     return single, tied
 
 
-def _held_between(model, mesh, found, frames):
+def _held_between(model, mesh, found, frames, project=None):
     """Panels with something between their held sides that is neither their plate nor their stiffeners: panel -> reason.
 
     A pillar, a support or a rigid connection there pushes on the plate without being a load.  Second answer: the panels
     with a connection on their nodes, through which a load on its reference point can bend them.
     """
-    links, users = _links(mesh), defaultdict(set)
+    links, users, surfaces = _links(mesh), defaultdict(set), _Surfaces(mesh, project)
     for name, element in model.mesh.elements.items():
         for node in element.node_ids if name not in mesh.couplings else ():        # a link names plate nodes that it does not use; see _links
             users[node].add(name)
@@ -640,7 +640,7 @@ def _held_between(model, mesh, found, frames):
             if node not in ends and any(name in tied or any(_across(frame, direction, axis) for direction, axis, _value in _rolled_supports(
                     frame, mesh, node, fixed.get(name, ()))) for name in names):
                 reasons[number] = "a support or a rigid connection on the plate between its sides"
-            elif not all(_belongs(frame, mesh, user, lines.get(node)) for name in names for user in users[name]):
+            elif not all(_belongs(frame, mesh, user, lines.get(node), surfaces) for name in names for user in users[name]):
                 reasons[number] = "something that stands on the plate between its sides"
             if number in reasons:
                 break
@@ -673,11 +673,11 @@ def _given(frame, own, others) -> bool:
                                                     or abs(axis @ frame.normal) > 1e-9 * np.linalg.norm(axis)) for direction, axis, value in own)
 
 
-def _belongs(frame, mesh, element, line) -> bool:
+def _belongs(frame, mesh, element, line, surfaces) -> bool:
     """Whether an element lies in the plate, or is the stiffener on this line."""
     nodes = mesh.quads.get(element) or mesh.tris.get(element)
     if nodes:
-        return max(abs(np.subtract(frame.unrolled(mesh.nodes[node]), frame.origin) @ frame.normal) for node in nodes) <= SAME_PLACE
+        return surfaces.on(element, frame) and max(abs(np.subtract(frame.unrolled(mesh.nodes[node]), frame.origin) @ frame.normal) for node in nodes) <= SAME_PLACE
     nodes = mesh.beams.get(element)
     if nodes is None or line is None:
         return False
@@ -857,16 +857,37 @@ def _part_for_each_element(mesh, case, each, beside, frame, names, found, areas)
     return (mean, most), None
 
 
+class _Surfaces:
+    """The surfaces of the plates that the elements are of.  A flat plate between two lines of a cylinder, or one on another cylinder, can have
+    the corners of its elements on it too, so places alone do not tell.  Without a project nothing is known, and the places decide."""
+
+    def __init__(self, mesh, project=None):
+        self._surface = None if project is None else {name: getattr(project.geometry.faces.get(face), "surface", None)
+                                                      for face, names in mesh.elements_of_face.items() for name in names}
+        self._held = {}
+
+    def on(self, name, frame) -> bool:
+        """Whether the plate of an element can be on the surface of a panel.  For a flat panel the places of the nodes tell all."""
+        if frame.cylinder is None or self._surface is None:
+            return True
+        surface = self._surface.get(name)
+        key = frame.cylinder, id(surface)
+        if key not in self._held:
+            self._held[key] = frame.cylinder.holds(surface)
+        return self._held[key]
+
+    def flat(self, name) -> bool:
+        """Whether the plate of an element is flat, or not known to be curved."""
+        return self._surface is None or type(self._surface.get(name)).__name__ in ("Plane", "CoonsSurface")
+
+
 class _Beside:
     """The elements that share a whole side with an element and lie in the plane, or on the cylinder, of its panel, wherever they are in
     the model."""
 
     def __init__(self, mesh, project=None):
         self.mesh, self._users = mesh, defaultdict(list)
-        # A flat plate between two lines of a cylinder, or one on another cylinder, can have its corners on it too: the plates themselves tell
-        self._surface = None if project is None else {name: getattr(project.geometry.faces.get(face), "surface", None)
-                                                      for face, names in mesh.elements_of_face.items() for name in names}
-        self._held = {}
+        self._surfaces = _Surfaces(mesh, project)
         for group in (mesh.quads, mesh.tris):
             for name in group:
                 for pair in chain(*self._pairs(name)):
@@ -883,13 +904,8 @@ class _Beside:
 
     def place(self, name, frame):
         """The corners along the length and the width of the panel, or None out of its plane."""
-        if frame.cylinder is not None and self._surface is not None:
-            surface = self._surface.get(name)
-            key = frame.cylinder, id(surface)
-            if key not in self._held:
-                self._held[key] = frame.cylinder.holds(surface)
-            if not self._held[key]:
-                return None
+        if not self._surfaces.on(name, frame):
+            return None
         nodes = self.mesh.quads.get(name) or self.mesh.tris[name]                   # also those in the middle of the sides
         flat = (frame.unrolled(element_corners(self.mesh, name)) - frame.origin) @ np.column_stack([frame.along, frame.across])
         out = (frame.unrolled(np.array([self.mesh.nodes[node] for node in nodes])) - frame.origin) @ frame.normal
@@ -933,7 +949,7 @@ class _Beside:
         if self.place(name, frame) is not None:
             return True
         area, _moment = polygon_measures(corners, corners[0])
-        return bool(straight and abs(area @ normal) > (1 - 1e-6) * np.linalg.norm(area))
+        return bool(straight and self._surfaces.flat(name) and abs(area @ normal) > (1 - 1e-6) * np.linalg.norm(area))
 
     def sides(self, name, frame):
         """``[(element, corners)]`` for each side, in the order of the corners."""
