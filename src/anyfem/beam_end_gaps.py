@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 import numpy as np
+from anygeometry.entities import EntityRef
 
 #: A larger gap than this (metres) is taken as meant.
 GAP_LIMIT = 1.0e-3
@@ -84,22 +85,27 @@ def project_beam_end_gaps(project: Any, *, check: Callable[[], None] | None = No
     if not getattr(project, "beam_edges", None):
         return ()
     geometry, tied = project.geometry, set()
+    found = beam_end_gaps(geometry, project.beam_edges, check=check)
+    if not found or not project.connections:
+        return found
+    one = _in_one_place(geometry, geometry.vertices)
+    points = {one[item.point] for item in found}
+    ends = {edge: {one[item.start], one[item.end]} & points for edge, item in geometry.edges.items()}
+    among = [EntityRef("vertex", vertex) for vertex, first in one.items() if first in points]
+    among += [EntityRef("edge", edge) for edge, at in ends.items() if at]
     for connection in project.connections:
+        if check is not None:
+            check()
         try:
-            targets = project.connection_targets(connection)
+            targets = project.connection_targets(connection, among=among)
         except Exception:           # a selection that is out of date or wrong: the solve says so, not this warning
             continue
         for target in targets:
             if target.kind == "vertex":
-                tied.add(target.id)
+                tied.add(one.get(target.id))
             elif target.kind == "edge":
-                tied.update((geometry.edges[target.id].start, geometry.edges[target.id].end))
-    found = beam_end_gaps(geometry, project.beam_edges, check=check)
-    if found and tied:
-        one = _in_one_place(geometry, tied.union(item.point for item in found))
-        tied = {one[point] for point in tied}
-        found = tuple(item for item in found if one[item.point] not in tied)
-    return found
+                tied |= ends.get(target.id, set())
+    return tuple(item for item in found if one[item.point] not in tied)
 
 
 def _in_one_place(geometry: Any, vertices: Iterable[int]) -> dict[int, int]:
@@ -169,15 +175,15 @@ def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GA
         ending = [edge for edge in beams[vertex] if _goes_on(geometry, vertex, edge, beams[vertex]) is None]
         close = sorted((gap, face) for gap, face in distances if gap < limit)
         unknown = next(((None, face) for gap, face in distances if gap != gap), None)
-        nearest: dict[tuple[float | None, int], list[int]] = {}
+        nearest: dict[tuple[float | None, int, int], list[int]] = {}
         for edge in ending:
             first = next((item for item in close if not _meets(geometry, edge, vertex, plates[item[1]], joints)), unknown)
             if first is not None:
-                nearest.setdefault(first, []).append(edge)
-        for (gap, face), loose in nearest.items():
+                line = geometry.edges[edge]                     # with its own point, where several are in one place
+                nearest.setdefault((*first, line.start if _starts(geometry, edge, vertex) else line.end), []).append(edge)
+        for (gap, face, point), loose in nearest.items():
             names = {geometry.members[member].name for edge in loose for member in geometry.members_using_edge(edge)}
-            line = geometry.edges[loose[0]]                     # its own point, where several are in one place
-            found.append(BeamEndGap(tuple(loose), line.start if _starts(geometry, loose[0], vertex) else line.end, tuple(map(float, position)), face, gap,
+            found.append(BeamEndGap(tuple(loose), point, tuple(map(float, position)), face, gap,
                                     tuple(sorted(filter(None, names)))))
     return tuple(found)
 

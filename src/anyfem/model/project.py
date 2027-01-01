@@ -2141,8 +2141,11 @@ class Project:
                 return item
         raise ProjectError(f"no connection with id or name {key!r}")
 
-    def connection_targets(self, connection: Connection) -> tuple[EntityRef, ...]:
-        """The geometry entities a connection ties, resolved through its region."""
+    def connection_targets(self, connection: Connection, *, among: Sequence[EntityRef] | None = None) -> tuple[EntityRef, ...]:
+        """The geometry entities a connection ties, resolved through its region.
+
+        With ``among`` at least those of them; a selection by a rule is then asked for no others, which saves time.
+        """
 
         if self.mesh_only:
             return (connection.ref,)
@@ -2163,7 +2166,7 @@ class Project:
                     candidates=tuple(
                         EntityRef(region.entity_kind, identifier)
                         for identifier in stores.get(region.entity_kind, {})
-                    ),
+                    ) if among is None else tuple(item for item in among if item.kind == region.entity_kind),
                     feature_resolver=lambda anchor: geometry.features.resolve(
                         anchor, geometry
                     ),

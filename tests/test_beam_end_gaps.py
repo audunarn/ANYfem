@@ -534,16 +534,19 @@ def test_lines_that_were_drawn_apart_are_one_beam_where_they_meet():
     p, q = g.add_points([(1.5, .5, 4e-4), (1.5, .5, 4e-4)])
     meets, clear = g.add_line(p, g.add_point(1.75, .5, -.01)), g.add_line(g.add_point(1.5, .8, .5), q)
     assert [(item.edges, item.point) for item in beam_end_gaps(g, [meets, clear])] == [((clear,), q)]
+    # Each loose beam with its own point.
+    other = g.add_line(p, g.add_point(1.5, .2, .5))
+    assert [(item.edges, item.point) for item in beam_end_gaps(g, [other, clear])] == [((clear,), q), ((other,), p)]
     # A connection to the point of one line holds the other too.
     made, _edge = project(1.0)
     g = made.geometry
     first, second = g.add_points([(1, 1, 4e-4), (1, 1, 4e-4)])
     for foot, head in ((first, (1, 1, 1)), (second, (1, 1.5, 1))):
         made.assign_beam(g.add_line(foot, g.add_point(*head)), "beam")
-    assert len(project_beam_end_gaps(made)) == 1
+    assert len(project_beam_end_gaps(made)) == 2
     for name, target in (("side", next(iter(g.faces[1].loop)).edge), ("foot", None)):
         commands.CommandStack(made).run(commands.AddConnection(refs=(made.edge(target) if target else commands.EntityRef("vertex", second),), name=name))
-        assert len(project_beam_end_gaps(made)) == bool(target)
+        assert len(project_beam_end_gaps(made)) == (2 if target else 0)
 
 
 def test_a_beam_that_is_split_and_bent_after_it_got_its_section_goes_on():
@@ -584,6 +587,19 @@ def test_an_end_that_a_connection_names_is_tied_already():
     assert len(project_beam_end_gaps(made)) == 1
     stack.run(commands.AddConnection(refs=(made.edge(edge), ), name="post"))
     assert project_beam_end_gaps(made) == ()
+
+
+@pytest.mark.parametrize("gap", [0.0, 4e-4])
+def test_connections_cost_nothing_without_an_end_near_them(gap, monkeypatch):
+    """They are only asked about the points with such an end, and without one not at all."""
+    from anyfem.model.project import Project
+    made, _edge = project(gap)
+    stack, asked, real = commands.CommandStack(made), [], Project.connection_targets
+    for number in range(5):
+        stack.run(commands.AddConnection(refs=(commands.EntityRef("vertex", made.geometry.add_point(5, number, 0)),), name=f"far {number}"))
+    monkeypatch.setattr(Project, "connection_targets", lambda self, connection, **given: asked.append(len(given["among"])) or real(self, connection, **given))
+    assert len(project_beam_end_gaps(made)) == bool(gap)
+    assert asked == ([2] * 5 if gap else [])
 
 
 @pytest.mark.parametrize("route", ["at once", "job", "Qt"])
