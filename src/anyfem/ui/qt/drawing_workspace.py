@@ -38,6 +38,27 @@ class SetThicknessSide(Command):
 class _Signals(QObject):
     done = Signal(int,object,str)
     exported = Signal(object,object,str)
+    studio_found = Signal(int,str,object,str)
+
+
+class _StudioJob(QRunnable):
+    """One executable lookup on a worker: it only calls find_studio and emits; it never touches widgets.
+
+    The configured setting it was dispatched with travels with the result, so the receiver can tell a stale one."""
+
+    def __init__(self,generation,configured,signals):
+        super().__init__()
+        self.generation,self.configured,self.signals = generation,configured,signals
+
+    def run(self):
+        try:
+            found, error = find_studio(self.configured), ""
+        except Exception as exc:
+            found, error = None, str(exc) or type(exc).__name__
+        try:
+            self.signals.studio_found.emit(self.generation,self.configured,found,error)
+        except RuntimeError:            # the workspace is already gone
+            pass
 
 
 class _ExportJob(QRunnable):
@@ -119,7 +140,17 @@ class DrawingWorkspace(QWidget):
         self.export_pool = QThreadPool(self)
         self.exporting = False
         self.export_rel = None
+        self.studio = None
+        self._closed = False
+        # Executable lookup: one request at a time on its own thread, never started by the constructor.
+        self.studio_pool = QThreadPool(self)
+        self.studio_pool.setMaxThreadCount(1)
+        self._studio_gen = 0            # bumped by anything that makes an outstanding lookup stale
+        self._studio_wait = None        # (generation, configured) of the outstanding lookup, if any
+        self._studio_known = False      # a lookup has finished since start
+        self._studio_failed = False
         self.signals = _Signals(self)
+        self.signals.studio_found.connect(self._studio_received,Qt.QueuedConnection)
         self.signals.done.connect(self._received,Qt.QueuedConnection)
         self.signals.exported.connect(self._exported,Qt.QueuedConnection)
         layout = QVBoxLayout(self)
@@ -331,27 +362,90 @@ class DrawingWorkspace(QWidget):
         self._studio()
 
     def _studio(self):
-        self.studio = find_studio(self.settings.value("drawings/studio",""))
-        self.studio_message.setText("" if self.studio else
-            "OpenCAD Studio was not found. Locate it for DWG export and viewing. DXF and PDF are available.")
+        """Show what is known about OpenCAD Studio. Passive: never searches."""
+        if self.studio is not None:
+            text = ""
+        elif self._studio_failed:
+            text = "The search for OpenCAD Studio failed. Locate it for DWG export and viewing. DXF and PDF are available."
+        elif self._studio_known:
+            text = "OpenCAD Studio was not found. Locate it for DWG export and viewing. DXF and PDF are available."
+        else:
+            text = "Looking for OpenCAD Studio…"
+        self.studio_message.setText(text)
         self.studio_notice.setVisible(self.studio is None)
         self.open_btn.setEnabled(bool(self.studio and self.last_file))
 
+    def _configured_studio(self):
+        return str(self.settings.value("drawings/studio","") or "")
+
+    def _request_studio(self):
+        """Look up the configured setting in the background: a repeat of the outstanding request is coalesced, a
+        request for another setting supersedes it (the old result is ignored, a queued scan of it never runs)."""
+        if self._closed:
+            return
+        configured = self._configured_studio()
+        if self._studio_wait==(self._studio_gen,configured):
+            return
+        self._studio_gen += 1
+        self.studio_pool.clear()
+        self._studio_wait = (self._studio_gen,configured)
+        try:
+            self.studio_pool.start(_StudioJob(self._studio_gen,configured,self.signals))
+        except Exception:
+            self._studio_wait = None
+            self._studio_result(None,True)
+
+    @Slot(int,str,object,str)
+    def _studio_received(self,generation,configured,found,error):
+        if self._closed or generation!=self._studio_gen:
+            return
+        self._studio_wait = None
+        if configured!=self._configured_studio():       # the setting was changed elsewhere meanwhile
+            self.studio = None
+            self._studio_known = self._studio_failed = False
+            self._studio()
+            self._request_studio()
+            return
+        self._studio_result(found,bool(error))
+
+    def _studio_result(self,found,failed):
+        self.studio = found
+        self._studio_known = True
+        self._studio_failed = failed and found is None
+        self._studio()
+
+    def _fresh_studio(self):
+        """Look up now, on the calling thread: only just before a launch or a converter choice."""
+        self._studio_gen += 1           # an outstanding lookup is now stale
+        self._studio_wait = None
+        self.studio_pool.clear()
+        try:
+            self._studio_result(find_studio(self._configured_studio()),False)
+        except Exception:
+            self._studio_result(None,True)
+        return self.studio
+
     def _locate(self):
         name,_ = QFileDialog.getOpenFileName(self,"Locate OpenCAD Studio executable")
-        if name:
+        if name and not self._closed:
             self.settings.setValue("drawings/studio",name)
+            self._studio_known = self._studio_failed = False
+            self.studio = None
             self._studio()
+            self._request_studio()
 
     def _open(self):
-        self._studio()
+        if self._closed:
+            return
+        self._fresh_studio()
         if self.studio and self.last_file:
             ok,_ = QProcess.startDetached(str(self.studio),[str(self.last_file)])
             if not ok:
                 self.feedback.setText("OpenCAD Studio could not launch. Check its installation.")
 
-    def _enable_pick(self):
-        self.app.show_geometry()
+    def _enable_pick(self, *_):
+        # The Pick buttons and the visible Plate tab both request the model.
+        self.app._choose_model_view(self.app.show_geometry)
         self.app._quick_select("face")
         self.feedback.setText("Click a plate face in the model.")
 
@@ -579,8 +673,11 @@ class DrawingWorkspace(QWidget):
             self.feedback.setText("Representation changed. Regenerate the queued sheets in the new representation.")
 
     def activate(self):
+        if self._closed:
+            return
         self.refresh()
         self._studio()
+        self._request_studio()
         if self.mode.currentIndex()==1:
             self.app.selection.set_mode("face")
             if self.face is not None and not self.views and not self.source:
@@ -785,8 +882,7 @@ class DrawingWorkspace(QWidget):
         converter = None
         backend = "oda"
         if self.format.currentIndex():
-            self._studio()
-            if self.studio:
+            if self._fresh_studio():
                 converter,backend = self.studio,"studio"
             else:
                 converter = self.settings.value("drawings/oda","")
@@ -830,6 +926,10 @@ class DrawingWorkspace(QWidget):
         self.app.set_status(message,error=bool(error))
 
     def dispose(self):
+        self._closed = True
+        self._studio_gen += 1           # a lookup in flight is ignored when it arrives
+        self._studio_wait = None
+        self.studio_pool.clear()
         self.sequence += 1
         self.pool.clear()
         if self.bound is not None:

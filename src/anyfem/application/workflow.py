@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from contextlib import nullcontext
 import json
 import os
 import traceback
@@ -2162,13 +2163,25 @@ class WorkbenchWorkflow:
             else:self.show_geometry()
             return
         self._view_mode = "mesh"
-        scene = build_mesh_scene(
-            self.project,
-            self.mesh,
-            show_beam_sections=self.viewport.visualization.show_beam_sections and not self.project.mesh_only,
-            show_nodes=self.viewport.visualization.show_mesh_nodes,
-        )
-        self.viewport.show(self._with_attributes(self._colour_model_scene(scene, mesh=self.mesh)))
+        from ..presentation.shell_layout import shell_scene
+        style = self.viewport.visualization
+        scene = None
+        density = getattr(self, "_model_colour_mode", "default") == "density"
+        if style.show_mesh_nodes is False:
+            scene, self._shell_layout = shell_scene(
+                self.project, self.mesh, getattr(self, "_shell_layout", None), density=density
+            )
+        if scene is None:
+            density = False
+            scene = build_mesh_scene(
+                self.project,
+                self.mesh,
+                show_beam_sections=style.show_beam_sections and not self.project.mesh_only,
+                show_nodes=style.show_mesh_nodes,
+            )
+        if not density:
+            scene = self._colour_model_scene(scene, mesh=self.mesh)
+        self.viewport.show(self._with_attributes(scene))
         self._update_view_label()
 
 
@@ -2277,8 +2290,10 @@ class WorkbenchWorkflow:
         if dataset is None:
             raise ValueError("the result artifact is unavailable")
         job_id=self.active_job_id
+        epoch=getattr(self,"_navigation_epoch",0)
         def metadata_ready():
-            if self.active_job_id!=job_id or self.result_datasets.get(job_id) is not dataset:
+            if (self.active_job_id!=job_id or self.result_datasets.get(job_id) is not dataset
+                    or getattr(self,"_navigation_epoch",0)!=epoch):
                 if on_cancel is not None:on_cancel()
                 return
             self.show_persisted_result(field_key,frame=frame,scale=scale,component=component,
@@ -2405,7 +2420,19 @@ class WorkbenchWorkflow:
             from anypostfe.errors import WorkingSetError
             refused=warm and (getattr(field,"_warm_refused",False) or not still_drawn())
             reservation=None
-            if access is not None and not refused:
+            # A complete, already prepared GPU frame that needs no attribute merge, view change or
+            # hidden-entity drawing is charged once, in full, before anything is shown.
+            ready_batches=None
+            if (not warm and access is not None and self._view_mode=="results" and getattr(self.viewport,"active_backend",None)=="gpu"
+                    and (stale or getattr(scene,'_result_attributes_prepared',False))):
+                ready_batches=getattr(scene,'_prepared_result_batches',None)
+                # Only a frame with prepared batches needs to know what is hidden.
+                effective=getattr(self.viewport,'effective_hidden',None) if ready_batches is not None else None
+                if callable(effective) and effective():ready_batches=None
+            if ready_batches is not None:
+                from ..presentation.retained_results import drawn_scalar_bytes
+                reservation=access.reserve_publication(field,prepared_publication_bytes(field,scene,drawn_scalar_bytes(self.viewport,scene,ready_batches)))
+            elif access is not None and not refused:
                 try:reservation=access.reserve_publication(field,prepared_publication_bytes(field,getattr(self.viewport,"_scene",None) if warm else scene,scalar_bytes))
                 except WorkingSetError:
                     if not warm:raise
@@ -2441,7 +2468,7 @@ class WorkbenchWorkflow:
                 show_imperfections=panel.show_imperfect_reference(),
             )
             if self._view_mode != "results":self._view_mode = "results"
-            if access is not None and getattr(self.viewport,"active_backend",None)=="gpu":
+            if ready_batches is None and access is not None and getattr(self.viewport,"active_backend",None)=="gpu":
                 from ..presentation.retained_results import prepare,drawn_scalar_bytes
                 prepared=getattr(scene,'_prepared_result_batches',None)
                 if prepared is None:prepared=prepare(self.viewport,scene)
@@ -2702,9 +2729,26 @@ class WorkbenchWorkflow:
             self.show_geometry()
 
 
+    def cancel_result_display(self):
+        """An explicit Model/Mesh choice retires display work begun earlier.
+
+        Only the 'display' channel is touched: queued or running display requests,
+        a scheduled retry and header waits (which compare ``_navigation_epoch``)
+        end as cancelled. Metadata, inspection, exports, source/read generations
+        and the results themselves stay. A later Results choice starts afresh.
+        """
+        self._navigation_epoch = getattr(self, "_navigation_epoch", 0) + 1
+        tokens = self.__dict__.get("_result_retry_tokens")
+        if tokens is not None:
+            tokens.pop("display", None)
+        loader = getattr(self, "_result_loader", None)
+        if loader is not None:
+            loader.cancel_channel("display")
+
     def invalidate_result_requests(self, *, source=False, reads=False):
         self._result_revision = getattr(self, "_result_revision", 0) + 1
         if source:
+            self._shell_layout = None
             self._result_source_epoch=getattr(self,'_result_source_epoch',0)+1
             self._persisted_frame_layout=self._persisted_frame_scene=self._persisted_drawing=None
         loader=getattr(self,"_result_loader",None)
@@ -3740,11 +3784,19 @@ class WorkbenchWorkflow:
         ):
             return
         project = project_from_dict(load_recovery(candidate))
-        self._set_project(project)
-        self.session.dirty = True
-        self.set_status("recovered autosave; use Save As to keep it")
-        self.refresh_all()
-        self.show_geometry(reset_view=True)
+        with WorkbenchWorkflow._transition_scope(self):
+            self._set_project(project)
+            self.session.dirty = True
+            self.set_status("recovered autosave; use Save As to keep it")
+            self.refresh_all()
+            self.show_geometry(reset_view=True)
+
+
+    @staticmethod
+    def _transition_scope(app):
+        """A frontend can combine document replacement and the first display."""
+        scope = getattr(app, "_project_transition", None)
+        return scope() if callable(scope) else nullcontext()
 
 
     def _load_recent_paths(self) -> list[str]:
@@ -3816,13 +3868,14 @@ class WorkbenchWorkflow:
 
         if confirm and not self._confirm_discard():
             return
-        self._set_project(default_project())
-        release_example = getattr(self, "_release_fatigue_example", None)
-        if release_example is not None:
-            release_example()
-        self.set_status("new model")
-        self.refresh_all()
-        self.show_geometry(reset_view=True)
+        with WorkbenchWorkflow._transition_scope(self):
+            self._set_project(default_project())
+            release_example = getattr(self, "_release_fatigue_example", None)
+            if release_example is not None:
+                release_example()
+            self.set_status("new model")
+            self.refresh_all()
+            self.show_geometry(reset_view=True)
 
 
     def open_project(
@@ -3861,6 +3914,11 @@ class WorkbenchWorkflow:
             if held_lock is not None and held_lock is not current_lock:
                 held_lock.release()
             raise
+        with WorkbenchWorkflow._transition_scope(self):
+            WorkbenchWorkflow._open_loaded_project(self, loaded, source, path, held_lock, decision)
+
+    def _open_loaded_project(self, loaded, source, path, held_lock, decision) -> None:
+        """Replace the document by a loaded one and restore its meshes and results."""
         self._set_project(
             loaded,
             path=source,

@@ -324,11 +324,19 @@ class InternalIntersections(QObject):
             self._stop()
         self._report()
 
+    @property
+    def will_stop(self):
+        """Whether the next button press stops an existing calculation."""
+        return self.running and not self.live
+
     def calculate(self):
         """The button: start for the present model, or stop what the button started."""
-        if self.running and not self.live:
+        if self.will_stop:
             self._asked = False
             self._stop()
+            self._report()
+            if not self._shown():
+                return  # Only the current Intersections or Panels view needs its status redrawn.
         else:
             self.lines()                        # first the present model, which drops an earlier request
             if self._done and self._failed:

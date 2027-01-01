@@ -882,6 +882,12 @@ class SubmodelTask:
         self._history_epoch += 1
         epoch = self._history_epoch
         runs = list(self.app.project.submodel_runs.values())
+        if not runs:
+            # The new epoch also invalidates a pending check of a previous run.
+            # No files or document snapshot are needed to clear the list.
+            self.history = []
+            self._notify()
+            return
         try:
             store, snapshot = self.store(), self.app.session.snapshot()
         except ValueError as error:

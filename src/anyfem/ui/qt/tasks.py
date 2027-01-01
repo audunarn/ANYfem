@@ -1071,6 +1071,11 @@ class ResultsTask(QWidget):
                 self.app.guarded(draw)()
         QTimer.singleShot(0,self,display)
 
+    def leave_results(self):
+        """Explicit Model/Mesh choice: playback and a pending activation stop; the app cancels display requests."""
+        self._activation_request=None
+        if self.playback_active:self.stop_playback()
+
     def cancel_pending_display(self):
         """An explicit current-controls draw replaces its queued duplicate."""
         self._display_pending=False
@@ -1472,9 +1477,11 @@ class ResultsTask(QWidget):
         on_ready=published
         dataset=self.app.result_datasets.get(self.app.active_job_id)
         job_id=self.app.active_job_id
+        epoch=getattr(self.app,"_navigation_epoch",0)
         def metadata_ready():
             if (self.app.active_job_id!=job_id or self.app.result_datasets.get(job_id) is not dataset
-                    or selection!=self._display_selection()):
+                    or selection!=self._display_selection()
+                    or getattr(self.app,"_navigation_epoch",0)!=epoch):
                 if on_cancel is not None:on_cancel()
                 return
             self.show_results(on_ready=on_ready,on_cancel=on_cancel)

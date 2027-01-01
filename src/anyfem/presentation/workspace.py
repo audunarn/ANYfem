@@ -32,6 +32,66 @@ def store_presentation(session, change, label='Presentation settings'):
         session.project.presentation=validate_presentation(state)
 
 
+def store_workspace(session, record, label='Presentation settings'):
+    """Replace ``presentation['workspace']`` with ``record``.
+
+    Only an exact ``DocumentSession`` over an exact ``Project`` that is idle and
+    writable, with ordinary JSON data in both the old presentation and the new
+    record, takes the one-serialization route.  Everything else (subclasses,
+    instance overrides, open transactions, read-only, custom containers,
+    non-finite numbers) takes the general ``store_presentation`` transaction
+    before any side-effectful validation.  An invalid old presentation is
+    refused (``ValueError``) and left untouched on either route.
+    """
+    if _eligible(session, record):
+        old = session.project.presentation
+        state = validate_presentation(old) or {'version': 1}
+        state['workspace'] = record
+        session._replace_presentation(validate_presentation(state), label)
+        return
+    store_presentation(session, lambda state: state.update(workspace=record), label)
+
+
+_OVERRIDABLE = ('transaction', '_make_revision', '_commit', '_replace_presentation')
+
+
+def _plain_json(value, depth=0):
+    """True only for ordinary finite JSON data built from exact builtin types.
+
+    Lists and exact ``tuple`` values are both accepted as sequences."""
+    if depth > 64:
+        return False
+    kind = type(value)
+    if value is None or kind in (str, bool, int):
+        return True
+    if kind is float:
+        return math.isfinite(value)
+    if kind is list or kind is tuple:
+        # Exact built-in tuples (e.g. contour levels from parse_numeric_sequence)
+        # are ordinary JSON input; validate_presentation normalizes them to lists.
+        # Tuple subclasses such as namedtuples are rejected by the exact-type test.
+        return all(_plain_json(item, depth + 1) for item in value)
+    if kind is dict:
+        return all(type(key) is str and _plain_json(item, depth + 1) for key, item in value.items())
+    return False
+
+
+def _eligible(session, record):
+    from ..document import DocumentSession
+    from ..model.project import Project
+    if type(session) is not DocumentSession:
+        return False
+    attributes = vars(session)
+    if any(name in attributes for name in _OVERRIDABLE):
+        return False
+    project = attributes.get('project')
+    if type(project) is not Project or 'presentation' not in vars(project):
+        return False
+    if attributes.get('read_only') is not False or attributes.get('_transaction_depth') != 0:
+        return False
+    return _plain_json(vars(project)['presentation']) and _plain_json(record) and type(record) is dict
+
+
 def stable_sample_ids(ids, maximum=2000):
     if isinstance(maximum, bool) or not 1 <= int(maximum) <= 2000:
         raise ValueError('glyph sample count must be between 1 and 2000')

@@ -250,6 +250,37 @@ def test_registered_widget_is_lazy_then_binds_the_shared_task_once(window, desig
     assert workspace.source.count() == 1 and workspace.source.currentData() == "job-1"
 
 
+def test_empty_workspace_needs_no_project_snapshot_or_history_job(window, monkeypatch):
+    task = submodel_task(window)
+    monkeypatch.setattr(task, "store", lambda: pytest.fail("no run to check"))
+    monkeypatch.setattr(window.session, "snapshot", lambda: pytest.fail("unnecessary snapshot"))
+    monkeypatch.setattr(task, "_submit", lambda *_: pytest.fail("unnecessary history job"))
+    workspace = ws.SubmodelWorkspace(window)
+    try:
+        workspace.activate()
+        assert task.history == [] and workspace.runs.rowCount() == 0
+    finally:
+        workspace.dispose()
+
+
+def test_empty_history_supersedes_pending_staleness_check(window, monkeypatch):
+    task = submodel_task(window)
+    pending, changes = [], []
+    run = SimpleNamespace(id="old", source={})
+    monkeypatch.setattr(window.project, "submodel_runs", {"old": run})
+    monkeypatch.setattr(task, "store", lambda: object())
+    monkeypatch.setattr(window.session, "snapshot", lambda: object())
+    monkeypatch.setattr(task, "_submit", lambda work, done: pending.append(done))
+    task.history = [{"run": run, "reasons": ()}]
+    task.add_listener(lambda: changes.append(task.history))
+    task.refresh_history()
+    window.project.submodel_runs.clear()
+    task.refresh_history()
+    assert len(pending) == 1 and changes == [[]]
+    pending[0](SimpleNamespace(result=lambda: pytest.fail("stale result was consumed")))
+    assert task.history == [] and changes == [[]]
+
+
 def test_global_refresh_does_not_churn_history_and_hidden_panel_does_nothing(window, design, monkeypatch):
     calls = []
     monkeypatch.setattr(SubmodelTask, "refresh_history", lambda self: calls.append(1))
