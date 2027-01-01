@@ -41,20 +41,24 @@ class Attempt:
 
     def __init__(self, refused=None, record=None, deadline=None):
         self.refused, self.record, self._deadline = refused, record, deadline
-        self._working = None
+        self._working = self.state = None
 
-    def prepared(self, working) -> None:
+    def prepared(self, working, state) -> None:
+        """``state``: the project's geometry, its revision and the stored settings that this pass works on."""
+        self.state = state
         if self.refused is not None and seams(working) == self.refused:
             raise NothingGained
 
-    def generating(self, working, automation):
-        """The mesher starts on ``working``; returns its ``automation`` with the time that is left."""
+    def generating(self, working) -> None:
+        self._working = working
+
+    def left_of(self, automation):
+        """The mesher starts now: its ``automation`` with the time that is left."""
         if self._deadline is not None:
             remaining = self._deadline - perf_counter()
             if remaining <= 0.:
                 raise OutOfTime
             automation = replace(automation, max_seconds=remaining)
-        self._working = working
         return automation
 
     def generated(self) -> None:
@@ -112,10 +116,6 @@ def with_seam_retry(project, once, target_size, options):
     else:
         def ended():
             return False
-
-    def state():
-        return project.geometry, project.geometry.revision, project.native_mesh_settings
-    before = state()
     started, first = perf_counter(), Attempt()
     try:
         return once(target_size, **options, _seam_attempt=first)
@@ -124,7 +124,8 @@ def with_seam_retry(project, once, target_size, options):
     except anymesher.errors.MeshError as refusal:
         refused = () if ended() else first.seams()
         first.generated()                       # do not hold that model during the second pass
-        if not refused or state() != before:    # or a callback has changed the model that was refused
+        if not refused or first.state != (project.geometry, project.geometry.revision, project.native_mesh_settings):
+            # Nothing to leave out, or a callback has changed the model that was refused.
             raise
         budget = getattr(options.get("automation"), "max_seconds", None)
         deadline = None if budget is None else started + budget
@@ -150,4 +151,8 @@ def with_seam_retry(project, once, target_size, options):
         else:
             project._last_mesh_execution["seam_retry"] = dict(record, refusal_seconds=perf_counter() - started)
             return mesh
+        if check is not None and not ended():
+            check("mesh generation")
+        if ended():
+            raise anymesher.errors.MeshError("mesh generation cancelled") from None
         raise

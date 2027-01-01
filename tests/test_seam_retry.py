@@ -9,6 +9,7 @@ import json
 import math
 from dataclasses import replace
 
+import numpy as np
 import pytest
 from anygeometry import EllipticArc
 from anygeometry.surfaces import Cylinder
@@ -164,6 +165,37 @@ def test_cancelling_in_the_second_preparation_is_not_reported_as_a_refusal(meshe
     with pytest.raises(Exception) as caught:
         column().generate_mesh(cancellation_check=check)
     assert caught.value is not mesher.error and len(mesher.seen) == 1
+
+
+def test_beams_of_an_older_project_are_members_only_after_the_first_look(mesher):
+    """Their members are made when the mesh is asked for, which is no change by the caller."""
+    project = column(beams=False)
+    g = project.geometry
+    for edge in [edge for edge in g.edges.values() if abs(np.ptp([g.vertex_position(v)[2] for v in (edge.start, edge.end)])) > 1]:
+        project.edge_sections[edge.id] = "stiffener"
+    assert not g.members
+    project.generate_mesh()
+    assert len(g.members) == 4 and len(mesher.seen) == 2
+
+
+@pytest.mark.parametrize("answer", (True, False))
+def test_cancelling_at_the_end_of_a_second_preparation_that_gained_nothing(mesher, monkeypatch, answer):
+    from anygeometry import CancellationSignal
+    monkeypatch.setattr(seam_retry, "RETRY_POLICY", "baseline")
+    signal, real = CancellationSignal(), project_module.prepare_structural_connectivity
+    calls = []
+
+    def prepare(*args, **options):
+        made = real(*args, **options)
+        calls.append(1)
+        if len(calls) == 2:
+            signal.cancel()
+        return made
+    monkeypatch.setattr(project_module, "prepare_structural_connectivity", prepare)
+    check = signal if answer else lambda stage: signal.cancelled
+    with pytest.raises(Exception, match="(?i)cancel") as caught:
+        column().generate_mesh(cancellation_check=check)
+    assert caught.value is not mesher.error
 
 
 def test_a_cancellation_signal_stays_one():

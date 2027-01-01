@@ -3139,7 +3139,7 @@ class Project:
             )
         preparation.source_to_working = source_work_mapping(closure, edge_paths=preparation.source_edge_paths)
         if _seam_attempt is not None:
-            _seam_attempt.prepared(working)
+            _seam_attempt.prepared(working, (source_geometry, closure.source_revision, settings))
 
         def descendants(kind: str, identifier: int) -> tuple[EntityRef, ...]:
             source = source_geometry.handle(kind, identifier)
@@ -3263,7 +3263,7 @@ class Project:
         if cancellation_check is not None:
             cancellation_check("mesh element generation")
         if _seam_attempt is not None:
-            automation = _seam_attempt.generating(working, automation)
+            _seam_attempt.generating(working)
         generation_check = source_check
         if (_source_cancellation is not None and qualification is not None
                 and has_curved_free_form_face(working)):
@@ -3583,7 +3583,7 @@ class Project:
                         generate_automatic_mesh_result, preparation.source_to_working, source_geometry,
                         closure.source_revision,
                         working,
-                        automation=automation,
+                        automation=automation if _seam_attempt is None else _seam_attempt.left_of(automation),
                         **({'curvilinear_recovery_selection': curvilinear_recovery_selection}
                            if curvilinear_recovery_selection is not None else {}),
                         fallback_structured_options=(
