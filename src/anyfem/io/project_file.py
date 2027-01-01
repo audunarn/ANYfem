@@ -1043,7 +1043,8 @@ def _project_from_dict(data: Mapping[str, Any]) -> Project:
                 )
             ),
         )
-        if project.mesh_only or imperfection.ref in project.geometry_attachment_regions:
+        divided = len(project.geometry.resolve_ref(imperfection.ref)) > 1
+        if project.mesh_only or divided or imperfection.ref in project.geometry_attachment_regions:
             project.imperfections.append(imperfection)
         else:
             project.add_imperfection(imperfection)

@@ -121,8 +121,13 @@ def _resolve_built(
         resolved = _resolve_mesh(project, mesh, target_size, overrides)
         _report(progress, "building the model")
         built = build_fe_model(project, resolved, **build_options)
-    _tell_lost_loads(progress, built.load_warning)
+    _tell_lost_loads(progress, _lost_loads(built))
     return built
+
+
+def _lost_loads(built: Any) -> Optional[str]:
+    """The warning of a built model; a model that a caller put together itself need not have one."""
+    return getattr(built, "load_warning", None)
 
 
 def _tell_lost_loads(progress: Progress, lost: Optional[str]) -> None:
@@ -246,7 +251,7 @@ def solve_linear_static(
         )
     if not inertia_relief and _is_solved(info):
         info = {**info, **_coarse_mesh_info(progress, built, (built.load_case,), cancellation_token)}
-    info = {**info, **_lost_load_info(built.load_warning)}
+    info = {**info, **_lost_load_info(_lost_loads(built))}
     return LinearSolution(
         displacements=displacements, built=built, info=info,
         label="static (inertia relief)" if inertia_relief else "static"
@@ -995,7 +1000,7 @@ def solve_buckling(
             "prestress": provenance,
             "diagnostics": result.diagnostics,
             "raw": result,
-            **_lost_load_info(built.load_warning),
+            **_lost_load_info(_lost_loads(built)),
         },
         reference_case=reference_name,
     )
@@ -1131,7 +1136,7 @@ def solve_capacity(
             for mode in result.buckling_result.modes
         ],
         status=result.buckling_result.solver_status,
-        info={"raw": result.buckling_result, **_lost_load_info(built.load_warning)},
+        info={"raw": result.buckling_result, **_lost_load_info(_lost_loads(built))},
         reference_case=reference_name,
     )
     adequacy = result.mesh_adequacy
@@ -1160,7 +1165,7 @@ def solve_capacity(
             "nonlinear_status": result.nonlinear_result.status,
             "thread_policy": thread_policy,
             "raw": result,
-            **_lost_load_info(built.load_warning),
+            **_lost_load_info(_lost_loads(built)),
         },
         peak_load_factor=float(result.capacity_factor),
         deleted_elements=_deleted_elements(result.nonlinear_result),
@@ -1301,7 +1306,7 @@ def solve_nonlinear_static(
         value=float(result.load_factor),
         steps=list(result.steps),
         status=result.status,
-        info={**dict(result.info), "raw": result, **_lost_load_info(built.load_warning)},
+        info={**dict(result.info), "raw": result, **_lost_load_info(_lost_loads(built))},
         deleted_elements=_deleted_elements(result),
         raw_result=result,
     )
@@ -1365,7 +1370,7 @@ def solve_arc_length(
         value=float(result.load_factor),
         steps=list(result.steps),
         status=result.status,
-        info={**dict(result.info), "raw": result, **_lost_load_info(built.load_warning)},
+        info={**dict(result.info), "raw": result, **_lost_load_info(_lost_loads(built))},
         peak_load_factor=float(result.peak_load_factor),
         deleted_elements=_deleted_elements(result),
         raw_result=result,
@@ -1611,7 +1616,7 @@ def solve_transient(
         built=built,
         shapes=shapes,
         status=result.status,
-        info={"diagnostics": result.diagnostics, "raw": result, **_lost_load_info(built.load_warning)},
+        info={"diagnostics": result.diagnostics, "raw": result, **_lost_load_info(_lost_loads(built))},
         times=times,
         peak_displacement=float(result.peak_displacement),
         peak_node=result.peak_displacement_node,
@@ -1814,7 +1819,7 @@ def solve_impact(
             "contact": contact_config,
             "contact_resolution": _contact_resolution(built.mesh, collision),
             "raw": result,
-            **_lost_load_info(built.load_warning),
+            **_lost_load_info(_lost_loads(built)),
         },
         times=times,
         sphere_positions=np.asarray(result.sphere_positions, dtype=float),
