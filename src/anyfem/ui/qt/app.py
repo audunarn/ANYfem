@@ -210,8 +210,15 @@ class ScriptTask(QWidget):
     def __init__(self,app):
         super().__init__();self.app=app;self.runner=None;self.task=None
         layout=QVBoxLayout(self)
-        layout.addWidget(QLabel("Scripts run against a snapshot and commit as one undoable edit."))
-        self.source=QPlainTextEdit("# Example: commands.run(commands.AddPoint(1, 0, 0))\n")
+        help_text=QLabel("Run trusted local Python with Ctrl+Enter. Document edits commit as one undo item. "
+                         "External effects such as file writes cannot be undone.")
+        help_text.setWordWrap(True)
+        layout.addWidget(help_text)
+        self.source=QPlainTextEdit(
+            "# Find commands by name or purpose\n"
+            "# print(commands.describe('point'))\n"
+            "# result = commands.run(commands.AddPoint(1, 0, 0))\n"
+        )
         layout.addWidget(self.source)
         run=QPushButton("Run script");run.clicked.connect(app.guarded(self.start));layout.addWidget(run)
         cancel=QPushButton("Cancel script");cancel.clicked.connect(self.cancel);layout.addWidget(cancel)
@@ -385,6 +392,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
                         viewport.clear()
                     else:
                         viewport.show(previous_scene, interaction_scene=interaction)
+                        self.close_stale_panel_check()
                 finally:
                     viewport.set_collection_highlight(previous_refs)
             elif viewport._visibility_scene is parent_scene:
@@ -1086,6 +1094,9 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
             self._update_window_title()
             self._update_wordmark()
             self._last_refreshed_revision=revision
+            self.close_stale_panel_check()
+            dialog=self.panels["Results"].panel_check_dialog
+            if dialog is not None:dialog.sync()
             self._tell_lost_loads()
         finally:self._refreshing=False
 
@@ -1306,6 +1317,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         self.viewport.cancel_plate()
         self.panels["Scripts"].reset()
         self.panels["Results"].reset()
+        self.panels["Results"].close_panel_check()
         self._cancel_intersections()
         super()._set_project(*args,**kwargs)
         self.panels["Solve"].reset()  # only after a successful replacement: a failed switch keeps the Solve controls
@@ -1386,6 +1398,7 @@ class QtFemWindow(WorkbenchWorkflow, QMainWindow):
         self.panels["Solve"].graph_timer.stop()
         self.panels["Scripts"].reset()
         self.panels["Results"].reset()
+        self.panels["Results"].close_panel_check()
         self.panels["Visualization"].presentation_controls.close()
         self.close_result_access()
         from .barge_fatigue_example import release_example_copy

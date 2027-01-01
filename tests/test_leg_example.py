@@ -77,7 +77,9 @@ def test_every_panel_is_found_between_stiffeners_and_ring_girders():
     panels = geometry_intersections(tripod_leg_section(LegDimensions(bays=1))).panels.panels
     assert len(panels) == 48
     for panel in panels:
-        assert (panel.shape, panel.refused, panel.unclear, panel.thickness) == ("curved plate", ("a curved plate",), (), .022)
+        assert (panel.shape, panel.status, panel.refused, panel.unclear, panel.thickness) == ("curved rectangle", "ready", (), (), .022)
+        assert (panel.length, panel.width) == pytest.approx((4., math.tau * 6. / 48), rel=1e-9)
+        assert (panel.cylinder.radius, panel.cylinder.angle) == pytest.approx((6., math.tau / 48), rel=1e-9)
         assert sorted((side.roles, side.straight) for side in panel.sides) == [
             (("girder",), False), (("girder",), False), (("stiffener",), True), (("stiffener",), True)]
         assert sorted(side.length for side in panel.sides) == pytest.approx([math.tau * 6. / 48] * 2 + [4., 4.], abs=1e-5)

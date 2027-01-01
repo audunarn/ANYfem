@@ -47,8 +47,9 @@ class ScriptingPanel(ttk.Frame):
                 "Runs on a working copy. Successful changes are validated and "
                 "applied as one undo item. This is trusted local code, not an "
                 "OS sandbox.\n"
-                "Globals: project, selection, commands, meshes, analyses, "
-                "jobs, np and checkpoint."
+                "Globals: project, selection, commands, cmd, meshes, analyses, "
+                "jobs, context, cancellation_token, np and checkpoint. "
+                "Assign to result to return a value."
             ),
             foreground="#555555",
             wraplength=330,
@@ -81,6 +82,7 @@ class ScriptingPanel(ttk.Frame):
             "1.0",
             "# Trusted local Python; Ctrl+Enter runs atomically.\n"
             "print(project.name)\n"
+            "# print(commands.describe('point'))\n"
             "# point = commands.run(commands.AddPoint(0, 0, 0))\n",
         )
         self.source.bind("<Control-Return>", self._run_shortcut)

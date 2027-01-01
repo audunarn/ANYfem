@@ -203,7 +203,7 @@ def test_plates_with_unknown_crossings_are_outlined_in_the_view():
 
 def test_an_anygeometry_without_a_survey_keeps_the_shared_edges(monkeypatch):
     import anygeometry
-    monkeypatch.delattr(anygeometry, "survey_intersections")
+    monkeypatch.setattr(anygeometry, "survey_intersections", None)         # a name that is taken away is loaded again when it is asked for
     p, _edge = shared_seam(third=True)
     plate(p, [(1, 1, 0), (3, 1, 0), (3, 3, 0), (1, 3, 0)])     # overlaps the deck over an area
     result = geometry_intersections(p)

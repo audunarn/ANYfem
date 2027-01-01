@@ -50,7 +50,29 @@ _TIMES = {
     "times?": ("numbers", "explicit times, s, instead of duration and step"),
 }
 
+_SKETCH = ("sketch", "points: ordered [[x,y], ...] in local metres, closed: optional boolean (default true), "
+           "extrusion: optional distance in m (default 0). Do not repeat the start point.")
+
 COMMANDS: dict[str, Spec] = {
+    "AddConstructionPlane": Spec("Save a Cartesian sketch plane", "record", {
+        "name?": _NAME, "origin?": ("vec3", _POINT), "normal?": ("vec3", "plane normal"), "x_direction?": ("vec3", "local X direction")}),
+    "AddSketch": Spec("Draw a polyline on a plate", "feature", {
+        "support_face": ("ref", "supporting face:N"), "definition": _SKETCH, "name?": _NAME}, ("references",)),
+    "AddPlaneSketch": Spec("Draw a polyline in a local plane", "feature", {
+        "definition": _SKETCH, "origin": ("vec3", _POINT), "normal": ("vec3", "plane normal"),
+        "x_axis": ("vec3", "local X direction"), "name?": _NAME}, ("references",)),
+    "CutPlateWithSketch": Spec("Cut a plate with closed sketch contours", "feature", {
+        "target_face": ("ref", "plate face:N"), "sketch_feature_id": ("integer", "source sketch feature ID"),
+        "wire_ids?": ("strings", "contour IDs, defaults to all closed contours"), "name?": _NAME}),
+    "AddRegion": Spec("Create a named manual geometry set", "record", {
+        "name": _NAME, "references": ("members", "geometry members, [] for an empty set")}),
+    "EditGeometrySet": Spec("Rename or replace members of a manual geometry set", "record", {
+        "region_id": ("string", "ID from list_records geometry_sets"), "name?": _NAME,
+        "references?": ("members", "replacement members, [] to clear")}),
+    "SetUnitProfile": Spec("Set GUI display and entry units. All MCP values stay SI", "record", {
+        "profile": ("unit_profile", "SI-m-N-Pa, SI-mm-N-MPa or SI-m-kN-kPa")}),
+    "DeleteWindTurbineLoad": Spec("Remove a saved turbine load by ID", "record", {
+        "load_id": ("string", "ID from list_records wind_turbine_loads")}),
     # -- geometry ------------------------------------------------------
     "AddPoint": Spec("Add a point", "vertex", {"x": ("number", "m"), "y": ("number", "m"), "z": ("number", "m")}),
     "AddLine": Spec("Straight line between two points", "edge", {"start": ("vertex", "first point"), "end": ("vertex", "last point")}),
@@ -187,9 +209,20 @@ COMMANDS: dict[str, Spec] = {
     "DeleteLoadCase": Spec("Delete a load case", "none", {"name": _NAME}),
     "DeleteAttribute": Spec("Delete one support, load or mass", "none", {"item_id": ("string", "ID from list_records")}),
     # -- mesh requests -------------------------------------------------
+    "AddImperfection": Spec("Define a stress-free plate mode or member bow", "record", {
+        "ref": ("ref", "face:N for plate_mode or edge:N for member_bow"), "kind?": ("string", "auto, plate_mode or member_bow"),
+        "amplitude": ("number", "specified amplitude, m"), "direction": ("vec3", "nonzero global direction"),
+        "waves?": ("integers", "plate only: two positive wave counts"),
+        "axes?": ("integers", "plate only: two distinct global axes (0, 1, 2)"), "name?": _NAME}),
     "AddRefinement": Spec("Smaller elements near an entity or point", "record",
                           {"size": ("number", "element size, m"), "radius": ("number", "m"), "ref?": ("ref", "entity"), "center?": ("vec3", _POINT),
                            "growth?": ("number", "size growth"), "name?": _NAME}, ("mode",)),
+    "SetMeshSizeProperty": Spec("Create or replace a named mesh size. Give property_id only to replace", "record", {
+        "name": _NAME, "size": ("number", "element size, m"), "radius?": ("number", "m"), "growth?": ("number", "size growth"),
+        "property_id?": ("string", "existing mesh size ID; replacement resets omitted fields to defaults")}),
+    "AssignMeshSize": Spec("Apply a named mesh size to lines and plates", "records", {
+        "property_id": ("string", "mesh size ID"), "references": ("refs", "edge:N and face:N targets")}),
+    "DeleteMeshSizeProperty": Spec("Delete an unassigned mesh size", "record", {"property_id": ("string", "mesh size ID")}),
     "ClearRefinements": Spec("Remove all refinements", "none", {}),
     "SetElementOrder": Spec("Element order for the next mesh", "none", {"order": ("string", "linear or quadratic")}),
 }
@@ -198,22 +231,13 @@ COMMANDS: dict[str, Spec] = {
 NOT_OFFERED = {
     "AddWindTurbineLoad": "needs a prepared wind turbine load definition",
     "EditWindTurbineLoad": "needs a prepared wind turbine load definition",
-    "DeleteWindTurbineLoad": "needs a prepared wind turbine load definition",
     "AddFeature": "takes free-form feature data; the generators above cover it",
     "EditFeature": "takes free-form feature data",
-    "AddSketch": "sketches need an interactive definition",
-    "AddPlaneSketch": "sketches need an interactive definition",
-    "CutPlateWithSketch": "sketches need an interactive definition",
-    "AddConstructionPlane": "only used for sketches",
     "CommitStructuredLayout": "takes a live mesh preview object",
     "EditAttribute": "takes a live attribute object; delete and add instead",
     "RefineForImpact": "takes a live collision object",
     "ButterflyHoleDecomposition": "same operation as PunchHole",
-    "AddImperfection": "nonlinear imperfections are not covered yet",
     "SetS3ReferenceSurface": "solver qualification choice for the engineer",
-    "EditGeometrySet": "geometry sets are not covered yet",
-    "AddRegion": "regions are not covered yet",
-    "SetUnitProfile": "display units only; every value here is SI",
     "AddMeshRecord": "internal bookkeeping",
     "DeleteProjectRecord": "removes meshes, jobs and results; left to the engineer",
     "AddOutputRequest": "output requests are not covered yet",
@@ -225,12 +249,20 @@ NOT_OFFERED = {
 VIRTUAL = {"AddSteel": "AddMaterial"}
 
 
+def matches_command(name: str, summary: str, query: str) -> bool:
+    """Match all search words in any order."""
+    text = f"{name} {summary}".casefold()
+    return all(word in text for word in query.casefold().split())
+
+
 def argument_conflict(name: str, given: Mapping[str, Any]) -> str | None:
     """What ANYfem would leave out without a word: arguments that do not go together."""
 
     def text(key: str, default: str) -> str:
         return str(given.get(key, default)).strip().lower()
 
+    if name == "EditGeometrySet" and not {"references", "name"} & given.keys():
+        return "provide a new name or references"
     if name in ("AddLoadSeries", "SetLoadSeriesTimes"):
         sampled = sorted({"duration", "step", "start"} & set(given))
         if "times" in given and sampled:
@@ -255,7 +287,7 @@ def type_text(kind: str) -> str:
 
     names: dict[str, Any] = {
         "vec3": "[x,y,z]", "numbers": "list of numbers", "integers": "list of integers", "strings": "list of strings",
-        "map": "object of numbers", "global": "string", "path": "file path", "ref": "'vertex:N', 'edge:N' or 'face:N'", "refs": "list of 'kind:N'",
+        "members": "list of 'kind:N'", "sketch": "object", "unit_profile": "string", "map": "object of numbers", "global": "string", "path": "file path", "ref": "'vertex:N', 'edge:N' or 'face:N'", "refs": "list of 'kind:N'",
         "vertex": "'vertex:N'", "edge": "'edge:N'", "face": "'face:N'",
         "vertices": "list of 'vertex:N'", "edges": "list of 'edge:N'", "faces": "list of 'face:N'",
     }

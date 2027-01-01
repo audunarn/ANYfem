@@ -139,6 +139,11 @@ def _class_location(cls: type) -> str:
     return f"{cls.__module__}.{cls.__qualname__}"
 
 
+def _built_class() -> type:
+    from .solve.build import BuiltModel
+    return BuiltModel
+
+
 def _is_solver_mesh(value: Any) -> bool:
     from anyfesolver.fe_core import FEMesh
 
@@ -289,6 +294,9 @@ class _Encoder:
         }
         if cls in _extras_classes():
             record["application_extras"] = self._extras(obj, owner)
+        if cls is _built_class():
+            from .panel_pressure import notes_to_send
+            record["pressure_notes"] = notes_to_send(obj.load_case)     # kept beside the load case, not on it
         return record
 
     def _stress(self, solution: Any) -> dict[str, Any]:
@@ -575,6 +583,9 @@ class _Decoder:
             )
         if cls is FEModel:
             _verify_fe_model(obj)
+        if cls is BuiltModel:
+            from .panel_pressure import notes_arrived
+            notes_arrived(obj.load_case, record.get("pressure_notes"))
         return obj
 
 

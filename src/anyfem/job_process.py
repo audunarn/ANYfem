@@ -122,6 +122,14 @@ def _restore_geometry_definition(document, preparation_invalidated):
     return model
 
 
+def _set_built_model(model, state):
+    """The fields of a ``BuiltModel``, and the notes on its pressures, which are kept beside its load case and not on it."""
+    from .panel_pressure import notes_arrived
+    fields, notes = state
+    model.__dict__.update(fields)
+    notes_arrived(model.load_case, notes)
+
+
 class _TransportPickler(pickle.Pickler):
     # Private dispatch table; nothing else about pickling changes.
     #  * Read-only mapping views travel as their contents and are rebuilt as read-only views.
@@ -129,6 +137,7 @@ class _TransportPickler(pickle.Pickler):
     #    as a fresh, empty one.  That is exact, not a loss: by definition no other thread
     #    ever sees what a thread stored in it, so the receiving process starts where any
     #    other thread of the worker would have.
+    #  * A built model takes the notes on its pressures along.
     def reducer_override(self, value):
         # Geometry's public persisted definition is the process boundary.
         # Invocation callbacks, weak owner receipts and transient caches are
@@ -138,6 +147,12 @@ class _TransportPickler(pickle.Pickler):
             invalidated = requires_preparation(value) or any(hasattr(value, name) for name in (
                 "_intersection_preparation_receipt", "_edge_subcurve_preimages_receipt"))
             return (_restore_geometry_definition, (to_dict(value), invalidated))
+        if type(value).__name__ == "BuiltModel":
+            from .panel_pressure import notes_to_send
+            from .solve.build import BuiltModel
+            notes = notes_to_send(value.load_case) if type(value) is BuiltModel else ()
+            if notes:
+                return copyreg.__newobj__, (BuiltModel,), (dict(value.__dict__), notes), None, None, _set_built_model
         return NotImplemented
 
     dispatch_table = copyreg.dispatch_table.copy()

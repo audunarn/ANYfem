@@ -400,6 +400,8 @@ class Project:
     # the automatic interpretation (``application.thickness_side``).  Entries
     # naming no current Sheet are inert and are not saved.
     drawing_thickness_sides: Dict[Any, str] = field(default_factory=dict)
+    # Method of the panel buckling check, of ``panel_buckling.METHODS``; no part of the model, its mesh or its results.
+    panel_check_method: str = "rp-c201"
     _singleton_region_cache: Dict[object, str] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
@@ -2777,6 +2779,7 @@ class Project:
         quad_t3_minimum_angle: float | None = None,
         quad_t3_angle_action: str | None = None,
         automation: MeshAutomationOptions | None = None,
+        mesh_for_buckling: bool | None = None,
         change_set: object | None = None,
         cancellation_check: Callable[[str], None] | None = None,
         _source_cancellation=None,
@@ -2785,6 +2788,9 @@ class Project:
         pool_lease: object | None = None,
     ) -> Mesh:
         """One meshing pass (see :meth:`generate_mesh`, which adds the Automatic fallback).
+
+        ``mesh_for_buckling`` (off unless given or stored with the mesh settings) gives every plate panel that the
+        buckling check accepts at least two rows of elements each way (see :mod:`anyfem.buckling_mesh`).
 
         ``refinements`` and ``order`` default to the project's own, so a script
         that sets them once does not have to repeat them at every call, and a
@@ -3031,6 +3037,8 @@ class Project:
                     cached[1].working_model.clone(preserve_identity=True)),
             )
             preparation = deepcopy(cached[2])
+            if preparation.panels is not None:
+                preparation.panels = preparation.panels.current(self)
             preparation_runtime = {}
         else:
             closure = self.extract_mesh_closure(**({} if _plan_handover is None else _plan_handover.closure_options))
@@ -3071,7 +3079,8 @@ class Project:
         from .._meshing_runtime import collect_geometry_runtime, merge_geometry_runtime
 
         if not cache_hit:
-            preparation_runtime = {}
+            from ..panel_mesh import PanelListener
+            preparation_runtime, panel_listener = {}, PanelListener(self, closure)
             try:
                 with collect_geometry_runtime() as preparation_runtime:
                     preparation = prepare_structural_connectivity(
@@ -3081,10 +3090,12 @@ class Project:
                         member_ids=working_member_ids,
                         cancellation_check=cancellation_check,
                         seam_policy=seam_policy,
+                        plan_listener=panel_listener,
                         **({} if _plan_handover is None else {"handover": _plan_handover}),
                     )
             except StructuralPreparationError as error:
                 raise _StructuralMeshPreparationError(error, preparation_runtime) from error
+            preparation.panels = panel_listener.prepared(working)
             preparation.source_edge_paths = source_edge_paths(closure)
             preparation.source_to_working = source_work_mapping(closure, edge_paths=preparation.source_edge_paths)
             pending_mesh_preparation_cache = (
@@ -3315,6 +3326,29 @@ class Project:
                 resolved_t3_angle, resolved_t3_action = automatic_t3
                 native_backend = "python"
 
+        for_buckling = parameters.get("mesh_for_buckling", False) if mesh_for_buckling is None else mesh_for_buckling
+        if type(for_buckling) is not bool:
+            raise ProjectError("mesh_for_buckling must be True or False")
+        buckling = None
+        if for_buckling:
+            from importlib.util import find_spec
+
+            from ..buckling_mesh import buckling_divisions
+
+            if find_spec("anybuckling") is None:
+                raise ProjectError('the setting "mesh for buckling" needs ANYbuckling, which is not installed')
+            buckling = buckling_divisions(self, working, preparation.panels, resolved_size, working_refinements, working_overrides,
+                                          mapped=quad_options is None and resolved_strategy in ("mapped", "native"),
+                                          growth=None if quad_options is not None or working_refinements or owner_tensor_layout or resolved_strategy == "native"
+                                          else structure_options.max_element_growth)
+            local = resolved_strategy != "smart_mapped"
+            if buckling.edges:
+                if not local:       # takes no numbers on edges: smaller elements everywhere
+                    resolved_size = buckling.size
+                else:
+                    working_overrides.update(buckling.edges)
+                    working_seeding = None      # made without them
+
         mapped_fast_path = (
             qualification is None
             and automation is None
@@ -3522,8 +3556,11 @@ class Project:
                     ).mesh
         if self.geometry is not source_geometry or source_geometry.revision != closure.source_revision:
             raise ProjectError("source geometry changed during mesh generation; stale result rejected")
+        panels = None
         owner_parallel = getattr(mesh, "hybrid_diagnostics", {}).get("parallel")
         self._last_mesh_execution["preparation_cache_hit"] = cache_hit
+        if buckling is not None:
+            self._last_mesh_execution["mesh_for_buckling"] = buckling.record(local)
         if _plan_handover is not None:
             self._last_mesh_execution["intersections"] = _plan_handover.outcome
         if isinstance(owner_parallel, Mapping) and "used" in owner_parallel:
@@ -3566,6 +3603,8 @@ class Project:
                     and not item.reused
                 )
             )
+            # The mesher lists the elements per prepared plate, which is one cell of the plan; the next step merges them.
+            panels = None if preparation.panels is None else preparation.panels.on_mesh(mesh)
             source_stage("source transfer", remap_mesh_to_source, mesh, closure, edge_paths=preparation.source_edge_paths,
                 source_geometry=self.geometry, cancellation_check=source_check,
                 **({'qualification': qualification} if qualification is not None else {}))
@@ -3613,6 +3652,7 @@ class Project:
             self._mesh_preparation_qualification = qualification
         self._last_mesh_preparation = preparation_payload
         mesh._anyfem_mesher_beam_offsets = dict(source_offsets)
+        mesh._anyfem_panels = panels
         return mesh
 
     def native_meshing_session(

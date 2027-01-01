@@ -2044,9 +2044,11 @@ def test_qt_script_commits_and_invalid_input_preserves_document(window,qapp):
     with pytest.raises(ValueError):editor.execute()
     assert not window.project.geometry.vertices
     script=window.panels["Scripts"]
-    script.source.setPlainText("commands.run(commands.AddPoint(1, 2, 3))")
+    assert "commands.describe" in script.source.toPlainText()
+    script.source.setPlainText("print(commands.describe('point')['AddPoint'])\ncommands.run(commands.AddPoint(1, 2, 3))")
     script.start()
     wait_until(qapp,lambda:script.task is None)
+    assert "commands.AddPoint(" in script.output.toPlainText()
     assert len(window.project.geometry.vertices)==1
     window.undo()
     assert not window.project.geometry.vertices

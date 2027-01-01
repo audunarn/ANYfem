@@ -238,6 +238,29 @@ class _ScriptCommands:
     def stack(self):
         return self.session.commands
 
+    def describe(self, query: str = "") -> dict[str, str]:
+        """Find Python constructors by command name or modelling purpose."""
+        import inspect
+
+        from .automation.catalogue import COMMANDS, matches_command
+
+        result = {}
+        # __all__ also includes public commands loaded lazily by module __getattr__.
+        for name in sorted(set(vars(command_types)) | set(command_types.__all__)):
+            cls = getattr(command_types, name)
+            if name.startswith("_") or not inspect.isclass(cls):
+                continue
+            if cls.__module__ != command_types.__name__ and name not in command_types.__all__:
+                continue
+            if not issubclass(cls, Command) or cls in (
+                Command, command_types.GeometryCommand, command_types.FeatureCommand
+            ):
+                continue
+            summary = COMMANDS[name].summary if name in COMMANDS else ""
+            if matches_command(name, summary, query):
+                result[name] = f"commands.{name}{inspect.signature(cls)}"
+        return result
+
     def run(self, command: Command, *, solver_affecting: bool = True) -> Any:
         if isinstance(command, command_types.AddSupport):
             support = command.support

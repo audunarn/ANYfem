@@ -96,6 +96,7 @@ class SketchCutDialog(QDialog):
     def restore_view(self):
         if self._scene is not None:
             self.app.viewport.show(self._scene, interaction_scene=self._interaction_scene)
+            self.app.close_stale_panel_check()
 
     def preview(self):
         from anygeometry import EntityRef

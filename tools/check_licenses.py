@@ -34,6 +34,9 @@ ALLOWED_EXPRESSIONS = {
     "MPL-2.0",
 }
 FORBIDDEN_LICENSE_TOKENS = ("AGPL", "GPL", "SSPL")
+# Reviewed one by one: (package, its license).  PySide6 may be used under the LGPL.  ANYbuckling has the owner of ANYfem, is
+# optional and not bundled, and version 3 of its license is that of ANYfem.
+REVIEWED_COPYLEFT = {("pyside6", "LGPL-3.0-only"), ("anybuckling", "GPL-3.0-or-later")}
 INSTALLED_LICENSE_ALIASES = {
     "pyside6": {"LGPL-3.0-only"},
     "any3dview": {"MPL-2.0"},
@@ -51,6 +54,7 @@ INSTALLED_LICENSE_ALIASES = {
     "anyfesolver-results": {"MPL-2.0"},
     "anytk3d": {"MPL-2.0"},
     "anyfatigue": {"MPL-2.0"},
+    "anybuckling": {"GPL-3.0-or-later"},
     "ezdxf": {"MIT", "MIT License"},
     "shapely": {"BSD-3-Clause"},
     "pypardiso": {"BSD-3-Clause", "BSD License"},
@@ -187,8 +191,7 @@ def _check_installed(rows: list[dict[str, object]]) -> None:
         actual = _license_from_metadata(distribution, name=name)
         if not actual:
             _fail(f"installed dependency {name!r} has unknown license metadata")
-        qt_lgpl = name == "pyside6" and actual == "LGPL-3.0-only"
-        if not qt_lgpl and any(token in actual.upper() for token in FORBIDDEN_LICENSE_TOKENS):
+        if (name, actual) not in REVIEWED_COPYLEFT and any(token in actual.upper() for token in FORBIDDEN_LICENSE_TOKENS):
             _fail(
                 f"installed dependency {name!r} reports review-required license "
                 f"{actual!r}"
@@ -251,13 +254,13 @@ def check(*, check_installed: bool = False) -> None:
         if row.get("bundled") is not False:
             _fail(f"dependency {name!r} must be explicitly recorded as not bundled")
         expression = str(row.get("license_expression", ""))
-        qt_lgpl = name == "pyside6" and expression == "LGPL-3.0-only"
-        if expression not in ALLOWED_EXPRESSIONS and not qt_lgpl:
+        reviewed = (name, expression) in REVIEWED_COPYLEFT
+        if expression not in ALLOWED_EXPRESSIONS and not reviewed:
             _fail(
                 f"dependency {name!r} has unknown or review-required license "
                 f"{expression!r}"
             )
-        if not qt_lgpl and any(token in expression.upper() for token in FORBIDDEN_LICENSE_TOKENS):
+        if not reviewed and any(token in expression.upper() for token in FORBIDDEN_LICENSE_TOKENS):
             _fail(f"dependency {name!r} has a forbidden strong-copyleft license")
         recorded[key] = str(row.get("requirement", ""))
     if recorded != declared:

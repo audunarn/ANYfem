@@ -132,6 +132,7 @@ def test_older_owner_without_alias_query_retains_lineage_mapping(monkeypatch):
     geometry=GeometryModel()
     edge=geometry.add_line(geometry.add_point(0,0,0),geometry.add_point(1,0,0))
     closure=extract_model_closure(geometry,(geometry.handle('edge',edge),),include_features=False)
-    monkeypatch.delattr(anygeometry,'query_prepared_edge_subcurve_preimages')
+    # A name that is taken away is loaded again when it is asked for
+    monkeypatch.setattr(anygeometry,'query_prepared_edge_subcurve_preimages',None)
     assert source_edge_paths(closure)=={}
     assert source_work_mapping(closure)['edge:'+str(edge)]==('edge:'+str(edge),)

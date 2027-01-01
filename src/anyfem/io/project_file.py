@@ -105,7 +105,10 @@ DRAWING_THICKNESS_SIDES_FORMAT = 21
 # A model that selects an owner seam policy: an older reader would keep the field but mesh with the default policy,
 # so a file holding one is format 22 and refused there.
 SEAM_POLICY_FORMAT = 22
-MAX_READ_FORMAT = SEAM_POLICY_FORMAT
+# A project that chose another method for its panel buckling check than DNV-RP-C201: an older reader would drop the choice and
+# check with DNV-RP-C201, so a file holding one is format 23 and refused there.
+PANEL_CHECK_METHOD_FORMAT = 23
+MAX_READ_FORMAT = PANEL_CHECK_METHOD_FORMAT
 SUFFIX = ".anyfem"
 _NATIVE_TRIANGULATION_BACKENDS = ("auto", "python", "native")
 
@@ -2423,4 +2426,43 @@ def project_from_dict(data, *args, **kwargs):  # noqa: F811 - additive wrapper o
     project = _rule_base_project_from_dict(data, *args, **kwargs)
     if header_rule(data) != CURRENT_RULE:
         migrate_pre_rule_meshes(project)
+    return project
+
+# ---------------------------------------------------------------------------
+# The method of the panel buckling check.  Written only when it is another one
+# than DNV-RP-C201, so other documents keep their exact bytes and hashes.
+
+PANEL_CHECK_METHOD_KEY = "panel_check_method"
+_check_base_project_to_dict = project_to_dict
+_check_base_project_from_dict = project_from_dict
+
+
+def project_to_dict(project, *args, **kwargs):  # noqa: F811 - additive wrapper over the established writer
+    from ..panel_check_methods import METHODS, RP_C201
+    data = _check_base_project_to_dict(project, *args, **kwargs)
+    if project.panel_check_method not in METHODS:
+        raise ProjectFileError(f"unknown method of the panel buckling check: {project.panel_check_method!r}")
+    if project.panel_check_method != RP_C201:
+        data[PANEL_CHECK_METHOD_KEY] = project.panel_check_method
+        data["anyfem"]["format"] = max(data["anyfem"]["format"], PANEL_CHECK_METHOD_FORMAT)
+    return data
+
+
+def project_from_dict(data, *args, **kwargs):  # noqa: F811 - additive wrapper over the established reader
+    from ..panel_check_methods import METHODS
+    if not isinstance(data, Mapping) or PANEL_CHECK_METHOD_KEY not in data:
+        return _check_base_project_from_dict(data, *args, **kwargs)
+    header = data.get("anyfem")
+    try:
+        version = int(header["format"]) if isinstance(header, Mapping) else 0
+    except (KeyError, TypeError, ValueError):
+        version = 0
+    if version < PANEL_CHECK_METHOD_FORMAT:
+        raise ProjectFileError(f"{PANEL_CHECK_METHOD_KEY} requires project format {PANEL_CHECK_METHOD_FORMAT}")
+    raw = dict(data)
+    method = raw.pop(PANEL_CHECK_METHOD_KEY)
+    if not isinstance(method, str) or method not in METHODS:
+        raise ProjectFileError(f"unknown method of the panel buckling check: {method!r}")
+    project = _check_base_project_from_dict(raw, *args, **kwargs)
+    project.panel_check_method = method
     return project
