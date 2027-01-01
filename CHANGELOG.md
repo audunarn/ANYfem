@@ -8,7 +8,16 @@
   or beam is left. The line load that is lost in the opening is told in length and force: at the cut, in the model tree, and for the load cases, combinations, series and load patterns that are solved, with their factors, in every analysis, its saved result and its report.
   Refused by name: an opening that cuts nothing, covers the whole plate or touches an edge only in a point. A plate with a wet surface, mass or
   imperfection cannot be cut right across. A finer mesh zone round a whole plate that has got a notch is refused with the reason;
-  a size for the plate itself works. `NeutralTrimHole` refuses a hole that reaches over a slanted edge. Openings inside the plate are as before. Needs an ANYgeometry that has it; the pinned one still refuses.
+  a size for the plate itself works. `NeutralTrimHole` refuses a hole that reaches over a slanted edge. Openings inside the plate are as before.
+- Pins: ANYgeometry 6ccc89b6 (#185 to #189) and ANYmesher 993cd4a5 (#67 to #69). Besides the openings over an edge they bring **changed results**:
+  - A cone that ends in a point, stored from its rim to its point, could lose its tips without a message when a plate cut it, or was refused. It is now cut right;
+    cuts less than about 1 cm below the point may be refused.
+  - A cone with one face, or a cylinder wall with only one rim, was **meshed as a flat disc** without a message. It is now refused by name: divide it into panels.
+    A four-sided plate that bulges by more than 0.5 % of its size between its sides, such as a round piece cut out of a pipe wall, is meshed on its surface, not flat.
+  - Some meshes that stopped with an error, or were refused with "final boundary changed", are now made.
+  - Measure: the distance between lines, arcs, vertices and flat plates is exact. It was the smallest distance between samples, which could be far off:
+    a point on a 4 x 3 m plate could measure 1.1 m instead of 0. Other distances are still approximate, and some that cannot be measured are refused.
+  - Curved panels with slanted ends, such as at a mitre, have a name of their own in ANYgeometry. The panel check still refuses them, as before.
 - **Panels after a deletion:** when a plate, a line or a member had been deleted, the panel check refused the whole model ("the mesh job
   numbered the plates anew"), and the Panels view could show plates with the numbers and thicknesses of others. Both now use the
   numbers of the project. Models without gaps in their numbers give the same as before.
@@ -20,7 +29,7 @@
   a pressure that cannot be read any more refuses only the panels that it can concern, not all. A stiffener whose web stands on the other side of
   the plate past a girder is calculated as one that ends there, on flat plates too. This needs the ANYgeometry and ANYbuckling with
   curved panels; with older ones these panels are refused as before.
-- The pinned ANYgeometry is 0febbc00 and the pinned ANYbuckling 85c41b58, for the curved panels above. ANYgeometry has corrections with it that
+- The pinned ANYbuckling is 85c41b58 and the pinned ANYgeometry has 0febbc00, for the curved panels above. ANYgeometry has corrections with it that
   **can change the joints, and so the mesh and the results, of some models:** plates that touch a cylinder or cone along a short arc
   are now joined, where they could be left loose without a message, and some such contacts are refused with a reason; the ends of some intersection curves on
   cylinders and extruded walls, which could be far off, are now on both surfaces, and joints that were refused only for that are made. The strict

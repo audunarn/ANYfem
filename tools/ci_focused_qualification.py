@@ -9,7 +9,7 @@ import subprocess
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_MESHER_REF = '7dc6a45e2d7615215268583b07a6dadc46f286a2'
+DEFAULT_MESHER_REF = '993cd4a58e74250ea79d28c52f540f4f641c0d75'
 CASE = 'reported-spline-four-face'
 NODE = 'diagnostics/test_spline_mesh_ownership_acceptance.py::test_unassigned_reported_spline_mesh_has_exact_boundary_and_shared_nodes'
 OUTPUT = ROOT / 'reports/qualification-spline4'

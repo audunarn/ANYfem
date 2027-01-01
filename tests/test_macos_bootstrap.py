@@ -23,8 +23,8 @@ def test_macos_pins_are_the_shared_lanes_pins():
     root = Path(__file__).resolve().parents[1]
     lane = (root / ".github/workflows/application-lane.yml").read_text(encoding="utf-8")
     pins = source_pins()
-    assert pins["ANYmesher"] == "7dc6a45e2d7615215268583b07a6dadc46f286a2"
-    assert pins["ANYgeometry"] == "0febbc0061b78cef0aa5666e369ba5f82f5f72ac"
+    assert pins["ANYmesher"] == "993cd4a58e74250ea79d28c52f540f4f641c0d75"
+    assert pins["ANYgeometry"] == "6ccc89b645d9355667f1fff47748c7f3724b0abb"
     for name, sha in pins.items():
         assert f"repository: audunarn/{name}" in lane and sha in lane
     assert not (root / "tools" / "macos-ecosystem.json").exists(), "no second pin list"
