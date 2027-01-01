@@ -666,6 +666,36 @@ def test_a_beam_well_inside_a_cone_with_one_rim_is_not_near_it():
     assert {(item.face, None if item.gap is None else round(item.gap, 7)) for item in both} == {(found[0].face, None), (bracket, 7e-4)}
 
 
+def test_every_plate_that_cannot_be_measured_is_named():
+    """Any of them can be the nearest: an end between two cones that almost touch."""
+    from anygeometry.surfaces import Cone
+    model, faces = GeometryModel(), []
+    for x in (0.0, 2.0008):
+        ring = model.add_points([(x + math.cos(k * math.pi / 2), math.sin(k * math.pi / 2), 0) for k in range(4)])
+        faces.append(model.add_face([model.add_arc(ring[k], model.add_point(x + math.cos((k + .5) * math.pi / 2), math.sin((k + .5) * math.pi / 2), 0),
+                                                   ring[(k + 1) % 4]) for k in range(4)], surface=Cone((x, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 0.0, 2.0)))
+    line = model.add_line(*model.add_points([(1.00065, 0, 2e-4), (1.00065, .8, 2e-4)]))
+    assert {(item.face, item.gap) for item in beam_end_gaps(model, [line])} == {(face, None) for face in faces}
+
+
+@pytest.mark.parametrize("turn", [.3, .785, 1.2, 2.0, 2.4, 3.9, 5.5])
+def test_only_the_plate_of_a_cone_at_the_end_is_named(turn):
+    """A cone to its tip, of plates, open from 4.7 to 2 pi: the distance is not always known, but at which plate the end is."""
+    from anygeometry.surfaces import Cone
+    model = GeometryModel()
+    cone, tip = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 0.0, 2.0), model.add_point(0, 0, 2)
+    at = lambda angle, radius=1.0, z=0.0: (radius * math.cos(angle), radius * math.sin(angle), z)
+    turns = (0.0, 1.0, math.pi / 2, math.pi, 1.5 * math.pi)
+    rim = model.add_points([at(angle) for angle in turns])
+    slopes = [model.add_line(point, tip) for point in rim]
+    faces = [model.add_face([model.add_arc(rim[k], model.add_point(*at((turns[k] + turns[k + 1]) / 2)), rim[k + 1]), slopes[k + 1], slopes[k]],
+                            surface=cone) for k in range(4)]
+    line = model.add_line(model.add_point(*at(turn, .5004, 1)), model.add_point(*at(turn, 1.2, 1)))
+    found = beam_end_gaps(model, [line])
+    assert [item.face for item in found] == [face for face, low, high in zip(faces, turns, turns[1:]) if low < turn < high]
+    assert all(item.gap is None or abs(item.gap - 4e-4 * 2 / math.sqrt(5)) < 1e-9 for item in found)
+
+
 def test_each_beam_of_a_joint_is_named_with_its_line():
     from anyfem.beam_end_gaps import beam_end_lines, beam_end_summary
     made, _edge = project(1.0)

@@ -213,11 +213,11 @@ def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GA
             continue
         ending = [edge for edge in beams[vertex] if joints.goes_on(vertex, edge) is None]
         close = sorted((gap, face) for gap, face in distances if gap < limit)
-        unknown = next(((None, face) for gap, face in distances if gap != gap), None)
+        unknown = [(None, face) for gap, face in distances if gap != gap]
         nearest: dict[tuple[float | None, int, int], list[int]] = {}
         for edge in ending:
             first = next((item for item in close if not _meets(geometry, edge, vertex, plates[item[1]], joints)), None)
-            for first in filter(None, (first, unknown)):        # one whose distance is not known can be nearer
+            for first in ([first] if first else []) + unknown:  # any whose distance is not known can be the nearest
                 line = geometry.edges[edge]                     # with its own point, where several are in one place
                 nearest.setdefault((*first, line.start if _starts(geometry, edge, vertex) else line.end), []).append(edge)
         for (gap, face, point), loose in nearest.items():
@@ -289,12 +289,35 @@ class _Plate:
         except GeometryError:
             self.flat = self.curved = None
         exact = self.flat is not None or isinstance(geometry.faces[face].surface, (Plane, Cylinder, Cone))
+        self._geometry, self._face = geometry, face
         self.reach = geometry.tolerance.length if exact else max(geometry.tolerance.length, _ITERATED)
 
     def surely_off(self, position: np.ndarray, limit: float) -> bool:
-        """Whether a point is ``limit`` or more from the whole surface that the plate is cut from."""
+        """Whether a point is ``limit`` or more from the whole surface that the plate is cut from, or from its part of a cone."""
 
-        return self.curved is not None and bool(self.curved.at_least(position)[0] >= limit)
+        from anygeometry import Cone
+
+        if self.curved is not None and self.curved.at_least(position)[0] >= limit:
+            return True
+        geometry = self._geometry
+        surface = geometry.faces[self._face].surface
+        if not isinstance(surface, Cone):
+            return False
+        # Seen along the axis the plates of a cone lie side by side, and nothing is farther away than it is.
+        across = np.stack([surface.radial_direction, np.cross(surface.axis, surface.radial_direction)], axis=1)
+        line = []
+        for use in geometry.faces[self._face].loop:
+            places = np.asarray(geometry.sample_edge(use.edge, np.linspace(0.0, 1.0, 129)), dtype=float)
+            line.append((places if use.forward else places[::-1])[:-1])
+        start = (np.concatenate(line) - position) @ across
+        end = np.roll(start, -1, axis=0)                        # closed, so that the ends of two lines are the same
+        way = end - start
+        size = (way * way).sum(axis=1)
+        share = np.clip(-(start * way).sum(axis=1) / np.maximum(size, 1.0e-300), 0.0, 1.0)
+        if np.any(np.linalg.norm(start + share[:, None] * way, axis=1) < limit + np.sqrt(size) / 2):
+            return False
+        cut = (start[:, 1] > 0) != (end[:, 1] > 0)
+        return np.count_nonzero(start[cut, 0] - start[cut, 1] * way[cut, 0] / way[cut, 1] > 0) % 2 == 0
 
     def distance(self, positions: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """The distances of points and the ways to the nearest points; not a number where ANYgeometry cannot tell."""
