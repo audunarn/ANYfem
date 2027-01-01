@@ -6,6 +6,7 @@ from pathlib import Path
 from threading import RLock
 from weakref import finalize
 
+from .beam_end_gaps import beam_end_summary
 from .application.mesh_publication import (
     require_snapshot_of_ticket,
     commit_generated_mesh, publication_ticket, retained_mesh, unchanged_record, verify_published_content,
@@ -143,7 +144,8 @@ class ProjectMeshSession:
             name=f"Mesh {len(self.project.mesh_records) + 1}",
             source_model_hash=ticket.model_hash, mesh_input_hash=result.mesh_input_hash,
             mesh_hash="", structural_preparation=dict(result.structural_preparation),
-            summary={"nodes": mesh.num_nodes, "elements": mesh.num_elements, "quality": dict(quality)},
+            summary={"nodes": mesh.num_nodes, "elements": mesh.num_elements, "quality": dict(quality),
+                     **beam_end_summary(result.beam_end_gaps)},
         )
         token.raise_if_cancelled("mesh publication")
         with self._file_guard:

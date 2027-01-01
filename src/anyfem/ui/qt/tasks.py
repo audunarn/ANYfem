@@ -3,6 +3,7 @@ import json
 from collections.abc import Mapping
 import inspect
 import math
+from html import escape
 from bisect import bisect_left
 from .theme import overlay
 from dataclasses import replace, fields,asdict
@@ -211,6 +212,19 @@ class MeshRepairDialog(QDialog):
             self.actions.button(QDialogButtonBox.Ok).setEnabled(bool(self.repairs))
 
 
+def _beam_end_text(task,record):
+    """The warning about beam ends close to a plate, first of a mesh kept for inspection; the tooltip has more."""
+    from ...beam_end_gaps import beam_end_record
+    kept=getattr(task.app,"_inspection_mesh",None)
+    record=beam_end_record(task.app,record) if kept is not None else record
+    if record is None or not record.summary.get("beam_end_warning"):return ""
+    ends=record.summary.get("beam_end_gaps",())
+    more=[f"and {len(ends)-20} more entries: Copy mesh diagnosis has all"] if len(ends)>20 else []
+    task.summary.setToolTip("<qt>"+"<br>".join(map(escape,[*ends[:20],*more])))      # a name can have a < in it
+    task._beam_ends_shown=True
+    return f" · {'Warning' if kept is None else 'Inspection mesh warning'}: {record.summary['beam_end_warning']}"
+
+
 class MeshTask(QWidget):
     def __init__(self,app):
         super().__init__();self.app=app
@@ -266,7 +280,7 @@ class MeshTask(QWidget):
         cancel=QPushButton("Cancel mesh")
         cancel.clicked.connect(app.guarded(app.cancel_mesh));actions.addWidget(cancel)
         layout.addLayout(actions)
-        self.summary=QLabel();self.summary.setObjectName("Hint");self.summary.setWordWrap(True);layout.addWidget(self.summary)
+        self.summary=QLabel();self.summary.setObjectName("Hint");self.summary.setWordWrap(True);self.summary.setTextFormat(Qt.PlainText);layout.addWidget(self.summary)
         advanced=QFormLayout()
         self.backend=QComboBox();self.backend.addItems(["auto","python","native"]);self.backend.setCurrentText(app.project.native_triangulation_backend);advanced.addRow("Triangulation backend",self.backend)
         self.layout_policy=QComboBox();self.layout_policy.addItems(["adaptive","existing"]);advanced.addRow("Quad-first layout policy",self.layout_policy)
@@ -553,8 +567,11 @@ class MeshTask(QWidget):
             self.update_mesh.setToolTip("Preview the affected region and update the current mesh. "
                                         "Review any mesh references that need new targets before publication.")
         mesh=self.app.mesh
+        if getattr(self,"_beam_ends_shown",False):
+            self.summary.setToolTip("")
+            self._beam_ends_shown=False
         if mesh is None:
-            self.summary.setText("No active mesh")
+            self.summary.setText("No active mesh"+_beam_end_text(self,None))
         else:
             summary=f"{mesh.num_nodes} nodes · {mesh.num_elements} elements"
             record=self.app.project.mesh_records.get(getattr(self.app,"mesh_record_id",None))
@@ -575,7 +592,7 @@ class MeshTask(QWidget):
             warnings=int(rule.get("warning_count",0)) if isinstance(rule,dict) else 0
             if warnings:
                 summary+=f" · Warning: {warnings} triangles below {rule['minimum_angle']:g}° (uncertified)"
-            self.summary.setText(summary)
+            self.summary.setText(summary+_beam_end_text(self,record))
 
 
 class SolveTask(QWidget):

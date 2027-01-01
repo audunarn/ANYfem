@@ -16,6 +16,7 @@ import numpy as np
 from anygeometry import EntityRef
 
 from .. import commands as command_types
+from ..beam_end_gaps import beam_end_summary
 from ..commands import Command, CompositeCommand
 from ..document import DocumentSession
 from ..model.project import Project
@@ -1141,6 +1142,7 @@ class FemSession:
                 "beams": len(mesh.beams), "order": mesh.order}
         quality = {f"{key}_deg" if key.endswith("angle") else key: _simple(value) for key, value in dict(outcome.quality).items()
                    if isinstance(value, (bool, int, float, str, np.number))}
+        made.update(beam_end_summary(outcome.beam_end_gaps))
         return {**made, "quality": quality} if quality else made
 
     def _mesh_state(self) -> dict[str, Any] | None:

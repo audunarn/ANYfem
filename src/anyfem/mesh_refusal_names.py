@@ -10,10 +10,10 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Iterable, Mapping, TypeVar
 
-from anygeometry import EntityRef
+from anygeometry import EntityRef, Plane
 from anymesher.errors import MeshError
 
-__all__ = ["call_naming_source_faces", "call_parallel_naming_source_faces", "name_source_of_face_refusal"]
+__all__ = ["closed_cut_refusal", "call_naming_source_faces", "call_parallel_naming_source_faces", "name_source_of_face_refusal"]
 
 T = TypeVar("T")
 
@@ -61,6 +61,46 @@ def _groups(sources: tuple[int, ...], source_geometry: Any, source_revision: Any
     names = tuple(sorted(name for name, items in members.items() if refs.intersection(items)))
     # A committed edit between the check and the read would mix revisions: check again.
     return names if current() else None
+
+
+def closed_cut_refusal(working: Any, source_to_working: Mapping[str, Iterable[str]], source_geometry: Any,
+                       source_revision: Any = None, *, requested: Iterable[int] | None = None) -> str | None:
+    """What to say if a flat plate goes through the middle of a curved free-form plate, which cannot be meshed yet.
+
+    The cut is then a closed curve: a hole in the curved face, whose edges the piece inside it and the flat plate also
+    have. The mesher refuses such a model in the end, but after up to 39 minutes and without naming a plate. Meshing it
+    is held by the owner, see ``docs/NURBS_CUT_MESH_RELEASE_HOLD.md``. ``requested``: the working faces to mesh, if not all;
+    a cut that none of them has part in does not matter then.
+    """
+    from anygeometry.nurbs import NurbsSurface
+    from anygeometry.support_curves import PlaneNurbsCurve
+
+    cuts, requested = [], None if requested is None else set(requested)
+    for identifier, face in sorted(working.faces.items()):
+        if not isinstance(face.surface, NurbsSurface):
+            continue
+        for hole in face.holes:
+            if not all(isinstance(working.edges[use.edge].curve, PlaneNurbsCurve) for use in hole):
+                continue
+            beside = set(working.faces_using_edge(hole[0].edge)) - {identifier}
+            flat = {item for item in beside if isinstance(working.faces[item].surface, Plane)}
+            inside = {item for item in beside - flat if working.faces[item].surface == face.surface}
+            if flat and inside and (requested is None or requested & ({identifier} | flat | inside)):
+                sources = [sorted({source for item in items for source in _source_faces(item, source_to_working)})
+                           for items in (flat, (identifier,))]
+                if sources not in cuts:
+                    cuts.append(sources)
+    if not cuts:
+        return None
+
+    def plates(numbers):
+        return ("plates " if len(numbers) > 1 else "plate ") + ", ".join(map(str, numbers))
+
+    groups = _groups(tuple(sorted({item for cut in cuts for items in cut for item in items})), source_geometry, source_revision)
+    return ("; ".join(f"{plates(flat)} {'go' if len(flat) > 1 else 'goes'} through the curved {plates(curved)} away from its edges" for flat, curved in cuts)
+            + ". A curved free-form plate with such a closed cut cannot be meshed yet, with any strategy. No mesh was made. "
+              "Take the flat plate out, or let it end before the curved plate"
+            + (f" [groups: {'; '.join(groups)}]" if groups else ""))
 
 
 def _name_plates_in_text(error, source_to_working, source_geometry, source_revision) -> None:

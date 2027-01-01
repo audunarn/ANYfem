@@ -61,7 +61,7 @@ post = ["ANYpostFE[results]>=0.1.3,<0.2"]
 gui = [
   # The Panels view needs anygeometry.plate_fields and anygeometry.plate_openings, and the direction of beams
   # anygeometry.oriented_normals, which no release has yet.
-  "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@6ccc89b645d9355667f1fff47748c7f3724b0abb",
+  "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@3193ff48057adbcf2b10aa619f1eaf9bc189ae82",
   "ANY3dView[gpu,qt,webgpu]>=0.5.6,<0.6",
   "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@993cd4a58e74250ea79d28c52f540f4f641c0d75",
   "Pillow>=10,<13",

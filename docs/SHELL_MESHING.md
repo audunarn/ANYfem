@@ -84,7 +84,9 @@ to an eligible structured element-limit refusal.
 planar deck faces remains unsupported. Automatic clearance and explicit
 planar spline sampling have separate proof requirements. Keep CONNECT on.
 The [full-cut NURBS](NURBS_CUT_MESH_RELEASE_HOLD.md) and
-[reported spline](REPORTED_SPLINE_MESH_RELEASE_HOLD.md) holds remain active.
+[reported spline](REPORTED_SPLINE_MESH_RELEASE_HOLD.md) holds remain active. A flat plate that goes
+through a curved free-form plate away from its edges makes such a closed cut: the
+mesh is refused by plate number after the connections are planned.
 
 ## Focused checks
 

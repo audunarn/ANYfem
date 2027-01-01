@@ -24,7 +24,7 @@ from .native_meshing import (
     NativeMeshSettings,
     NativeMeshingRuntime,
 )
-from .mesh_refusal_names import call_naming_source_faces as _call_naming_source_faces, source_stage
+from .mesh_refusal_names import call_naming_source_faces as _call_naming_source_faces, closed_cut_refusal, source_stage
 from .structural_preparation import (
     prepare_structural_connectivity,
     seam_policy_of,
@@ -416,6 +416,11 @@ class NativeProjectMeshingSession:
             raise ValueError(
                 f"unsupported native mesh component kind {component.kind!r}"
             )
+        held = closed_cut_refusal(geometry, preparation.source_to_working, snapshot.source_geometry, snapshot.revision,
+                                  requested=face_ids)
+        if held is not None:
+            request.cancellation.raise_if_cancelled()
+            raise ProjectError(held)
 
         target_size = float(request.settings.target_size)
         parameters: dict[str, Any] = request.settings.to_dict()["parameters"]

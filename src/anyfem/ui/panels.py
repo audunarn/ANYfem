@@ -21,6 +21,7 @@ from anygeometry.entities import EntityRef
 from anygeometry import SketchDefinition, face_sketch_plane
 
 from .. import commands as cmd
+from ..beam_end_gaps import beam_end_lines, beam_end_record
 from ..application.ports import StatusMessage, send_status
 from ..application.presenters import required_items
 from ..geometry.construction import ConstructionMode, ConstructionTask
@@ -1554,6 +1555,12 @@ class GeometryPanel(StagePanel):
 
 
 # ----------------------------------------------------------------------
+def _pack_wrapped(label):
+    """Pack a label over the width of its panel, which does not scroll sideways, with its text wrapped to that width."""
+    label.pack(fill="x")
+    label.bind("<Configure>", lambda event: label.configure(wraplength=event.width))
+
+
 class MeshPanel(StagePanel):
     title = "Mesh"
     _PLACEMENT_LABELS = {
@@ -2003,7 +2010,7 @@ class MeshPanel(StagePanel):
             self, "Copy mesh diagnosis", self._copy_mesh_diagnosis
         )
         self._stats = ttk.Label(self, text="no mesh", justify="left")
-        self._stats.pack(anchor="w")
+        _pack_wrapped(self._stats)
         self._update_method_controls()
 
     def _toggle_native_controls(self):
@@ -2631,6 +2638,7 @@ class MeshPanel(StagePanel):
                 lines.append(
                     f"{connections} automatic shell T-junction tie(s) created"
                 )
+            lines.extend(beam_end_lines(beam_end_record(self.app, record).summary))
             requested_backend = record.summary.get("native_backend_requested")
             if requested_backend is not None:
                 lines.append(f"native triangulator requested: {requested_backend}")

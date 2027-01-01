@@ -9,6 +9,7 @@ tests/test_background_meshing.py::test_recovery_writes_are_nonblocking_and_coale
 tests/test_background_meshing.py::test_synchronous_mesh_api_remains_available_and_records_quality	real Tk GUI test is opt-in; set ANYFEM_RUN_GUI_TESTS=1
 tests/test_background_meshing.py::test_synchronous_mesh_identity_and_provenance_include_native_backend	real Tk GUI test is opt-in; set ANYFEM_RUN_GUI_TESTS=1
 tests/test_background_meshing.py::test_terminal_job_log_is_written_off_thread_and_survives_save_as	real Tk GUI test is opt-in; set ANYFEM_RUN_GUI_TESTS=1
+tests/test_beam_end_gaps.py::test_the_warning_is_wrapped_to_the_width_of_the_tk_panel	real Tk GUI test is opt-in; set ANYFEM_RUN_GUI_TESTS=1
 tests/test_ci_n2c_gate.py::test_real_t7b_haswell_run_fails_on_kernel_and_digests	saved 2026-11-13 N2c outputs not on this machine (local-only test, set ANYFEM_N2C_SAVED)
 tests/test_ci_n2c_gate.py::test_saved_2026_11_13_outputs_with_an_added_skylakex_record_pass	saved 2026-11-13 N2c outputs not on this machine (local-only test, set ANYFEM_N2C_SAVED)
 tests/test_ci_n2c_gate.py::test_saved_2026_11_13_outputs_without_a_kernel_record_fail_closed	saved 2026-11-13 N2c outputs not on this machine (local-only test, set ANYFEM_N2C_SAVED)

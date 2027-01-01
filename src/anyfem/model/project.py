@@ -30,7 +30,7 @@ from anygeometry.surfaces import Cone, CoonsSurface, RuledSurface
 from ..mesh.mapped import ELEMENT_ORDERS, Mesh, generate_mesh as generate_mapped_mesh
 from ..mesh_numbering import MeshNumbering
 from anymesher.hybrid import generate_hybrid_mesh
-from ..mesh_refusal_names import call_naming_source_faces, call_parallel_naming_source_faces, source_stage
+from ..mesh_refusal_names import call_naming_source_faces, call_parallel_naming_source_faces, closed_cut_refusal, source_stage
 from anymesher import check_mappable
 if TYPE_CHECKING:
     from anymesher import MeshAutomationOptions
@@ -2182,8 +2182,11 @@ class Project:
                 return item
         raise ProjectError(f"no connection with id or name {key!r}")
 
-    def connection_targets(self, connection: Connection) -> tuple[EntityRef, ...]:
-        """The geometry entities a connection ties, resolved through its region."""
+    def connection_targets(self, connection: Connection, *, among: Sequence[EntityRef] | None = None) -> tuple[EntityRef, ...]:
+        """The geometry entities a connection ties, resolved through its region.
+
+        With ``among`` at least those of them; a selection by a rule is then asked for no others, which saves time.
+        """
 
         if self.mesh_only:
             return (connection.ref,)
@@ -2204,7 +2207,7 @@ class Project:
                     candidates=tuple(
                         EntityRef(region.entity_kind, identifier)
                         for identifier in stores.get(region.entity_kind, {})
-                    ),
+                    ) if among is None else tuple(item for item in among if item.kind == region.entity_kind),
                     feature_resolver=lambda anchor: geometry.features.resolve(
                         anchor, geometry
                     ),
@@ -3114,6 +3117,11 @@ class Project:
             preparation.panels = panel_listener.prepared(working)
             preparation.source_edge_paths = source_edge_paths(closure)
             preparation.source_to_working = source_work_mapping(closure, edge_paths=preparation.source_edge_paths)
+            held = closed_cut_refusal(working, preparation.source_to_working, source_geometry, closure.source_revision)
+            if held is not None:            # a kept preparation has no such cut: it is kept after a mesh was made
+                if cancellation_check is not None:
+                    cancellation_check("mesh element generation")
+                raise ProjectError(held)
             pending_mesh_preparation_cache = (
                 cache_key,
                 replace(closure, working_model=(

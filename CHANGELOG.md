@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- New warning after meshing: beam ends that stop less than 1 mm from a plate without being on it. They look connected on the screen, but are not
+  connected there in the calculation. The message names the beam, its line, the end point, the plate and the gap, for the first ten such points, and
+  counts the other ends. It is shown in the status line and the Mesh panel, saved with the mesh record, also by `project.mesh_session()`, and given by automation as `beam_end_warning`;
+  `beam_end_gaps` beside it, and Copy mesh diagnosis, have every end; the tooltip in the Mesh panel (Qt) has the first 20 entries. A mesh without such ends has
+  neither entry, unless the check itself fails: then the mesh is kept and both say why. The check moves and connects nothing and changes no mesh or result. Not listed: an end that is on another plate, a point inside a beam, or where a line goes on straight (to 0.1 mrad, as after a split) in the next one that got its section by itself,
+  also at a bend, a beam that is on the plate within 0.1 m of its end (the check does not say whether the mesh connects it there), and an end that a connection made by hand names or has on one of its lines. For
+  each beam end only the nearest such plate is named. Curved plates beside the end that ANYgeometry cannot measure are all named as such, in addition: any of them can be nearer.
+  A curved beam with a dip onto the plate in a very short knot span can be listed although it is on the plate. A beam that runs less than 1 mm beside
+  a curved plate that is no cylinder, cone or extruded wall, or beside a rim that is neither straight nor an arc, takes up to 0.2 s per end to check.
+  The same warning names beam ends that are on a plate while the mesh does not join them to it: the end has a node of its own that no plate element uses, nor a
+  coupling to one, and the beam has none within 0.1 m of its end. It names the first ten points of this kind too. Not named: an end a
+  small gap off such a plate whose beam touches the plate within 0.1 m of its end where the mesh could not join it either. That happens where ANYgeometry could not make the joint, as on a plate from a file with about nine digits, whose corners are some nanometres off its stored plane.
+  The check needs the pinned ANYgeometry. **Changed result:** that version also connects a beam that lies in the plane of a flat plate and
+  starts or ends exactly on its side or corner. Before, such a beam could stay unconnected without a message. Where that was so, the model gets a common node there, and other results.
+- **Changed result:** a straight beam that ends where it only touches a cylindrical plate, such as a column, is now joined to it also when it ends up to 0.1 mm
+  past the exact contact (less for a radius under 1.25 m). The model was refused before ("published stations do not correspond to the exact roots within the bound"). For such
+  a model the intersections are calculated again for each mesh: that plan is not kept for reuse.
+- A flat plate that goes through a curved free-form (NURBS) plate away from its edges, such as a deck through a dome, is now refused right after
+  the connections are planned, with the numbers of the plates. Such a model cannot be meshed yet, with any strategy. With the pinned ANYgeometry its connections can be
+  planned also when beams and other plates are in the model; the mesher then refused it after up to 39 minutes, without naming a plate. A dome and a deck alone did that before too.
 - **Changed result:** Cut plate with sketch now takes an opening that crosses an edge of the plate, or of a hole in it, and cuts only the part on the
   plate, for outlines of lines and circular arcs. It was refused before. An opening right across gives two or more plates, all kept, with the same thickness,
   material, loads, supports, mesh sizes, named regions and result selections. A beam on the cut edge spans the notch; a line load or support on the edge stays where plate
@@ -9,7 +29,7 @@
   Refused by name: an opening that cuts nothing, covers the whole plate or touches an edge only in a point. A plate with a wet surface, mass or
   imperfection cannot be cut right across. A finer mesh zone round a whole plate that has got a notch is refused with the reason;
   a size for the plate itself works. `NeutralTrimHole` refuses a hole that reaches over a slanted edge. Openings inside the plate are as before.
-- Pins: ANYgeometry 6ccc89b6 (#185 to #189) and ANYmesher 993cd4a5 (#67 to #69). Besides the openings over an edge they bring **changed results**:
+- Pins: ANYgeometry 3193ff48 (#185 to #193; the changed results below are from #185 to #189) and ANYmesher 993cd4a5 (#67 to #69). Besides the openings over an edge they bring **changed results**:
   - A cone that ends in a point, stored from its rim to its point, could lose its tips without a message when a plate cut it, or was refused. It is now cut right;
     cuts less than about 1 cm below the point may be refused. A plate that passes a few nanometres from the point now cuts it or is refused.
     The plate area that the intersections use for such a cone with one face was 0 and is now right.

@@ -79,7 +79,13 @@ class DetailsWorkspace(ttk.Frame):
         self._content_window = self._canvas.create_window(
             (0, 0), window=self._content, anchor="nw"
         )
+        # The content has its own height, so that it says when that changes, as
+        # with a longer text; this strip makes it fill at least the canvas.
+        self._filler = ttk.Frame(self._content)
+        self._filler.pack(side="left")
         self._content.bind("<Configure>", self._content_configured)
+        # Out of view it says nothing when it gets shorter: bring it back into view.
+        self._content.bind("<Unmap>", self._content_configured, add="+")
         self._canvas.bind("<Configure>", self._canvas_configured)
         self._canvas.bind("<MouseWheel>", self._mousewheel, add="+")
         self._content.bind("<MouseWheel>", self._mousewheel, add="+")
@@ -124,14 +130,11 @@ class DetailsWorkspace(ttk.Frame):
             self._on_select(name)
 
     def _content_configured(self, _event=None) -> None:
-        requested = max(
-            self._content.winfo_reqheight(), self._canvas.winfo_height()
-        )
-        self._canvas.itemconfigure(self._content_window, height=requested)
         self._canvas.configure(scrollregion=self._canvas.bbox("all"))
 
     def _canvas_configured(self, event: tk.Event) -> None:
         self._canvas.itemconfigure(self._content_window, width=max(int(event.width), 1))
+        self._filler.configure(height=max(int(event.height), 1))
         self._content_configured()
 
     def _mousewheel(self, event: tk.Event) -> None:

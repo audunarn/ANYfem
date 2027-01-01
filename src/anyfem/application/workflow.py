@@ -36,6 +36,7 @@ from ..io.sesam import import_sesam
 from ..solve.build import build_fe_model
 from ..model.project import Project, ProjectError
 from ..plan_handover import plan_shelf
+from ..beam_end_gaps import beam_end_record, beam_end_summary, checked_beam_end_gaps
 from ..structural_preparation import seam_policy_of
 from ..model.records import AnalysisDefinition, MeshRecord
 from ..selection import MeshEntityRef
@@ -163,6 +164,13 @@ class _WorkbenchField:
 
 #: Returned by a publication that asked for another drawing instead.
 _DRAWN_LATER = object()
+
+
+def _mesh_status(record: Any, text: str) -> str:
+    """The text with the warning about beam ends right after whether the mesh can be solved: a narrow status line cuts off the end."""
+    warning = record.summary.get("beam_end_warning")
+    state = next(end for end in ("ready to solve", "admission is blocked") if end in text)
+    return text.replace(state, f"{state}; warning: {warning}", 1) if warning else text
 
 
 class WorkbenchWorkflow:
@@ -857,6 +865,7 @@ class WorkbenchWorkflow:
                     )
                     else None
                 ),
+                **beam_end_summary(checked_beam_end_gaps(self.project, mesh=created_mesh)),
                 "solver_admission": "BLOCKED" if inspection_only else "ADMITTED",
             },
         )
@@ -876,13 +885,13 @@ class WorkbenchWorkflow:
         if inspection_only:
             self._inspection_mesh = created_mesh
             self.show_inspection_mesh()
-            self.set_status("Mesh created â€” inspection only; solver admission is blocked")
+            self.set_status(_mesh_status(record, "Mesh created â€” inspection only; solver admission is blocked"))
         else:
             self.mesh = created_mesh
             self._inspection_mesh = None
             self.solution = None
             self.mesh_record_id = record.id
-            self.set_status(
+            self.set_status(_mesh_status(record,
                 f"Mesh created â€” ready to solve: {created_mesh.num_nodes} nodes, "
                 f"{created_mesh.num_elements} elements; "
                 f"{getattr(created_mesh, 'automatic_intersections', 0)} plate "
@@ -893,7 +902,7 @@ class WorkbenchWorkflow:
                 "T-junction tie(s) created; "
                 f"max aspect {quality['max_aspect_ratio']:.3g}, "
                 f"warp {quality['max_warp']:.3g}"
-            )
+            ))
             self.show_mesh()
         self.refresh_panels()
         return created_mesh
@@ -1351,6 +1360,7 @@ class WorkbenchWorkflow:
                                 )
                                 else None
                             ),
+                            **beam_end_summary(result.beam_end_gaps),
                             "mesh_validity": "VALID",
                             "solver_admission": (
                                 "BLOCKED" if inspection_only else "ADMITTED"
@@ -1363,9 +1373,9 @@ class WorkbenchWorkflow:
                     if inspection_only:
                         self._inspection_mesh = result.mesh
                         self.show_inspection_mesh()
-                        self.set_status(
+                        self.set_status(_mesh_status(record,
                             "Mesh created â€” inspection only; solver admission is blocked"
-                        )
+                        ))
                     else:
                         self._inspection_mesh = None
                         self.mesh = result.mesh
@@ -1378,7 +1388,7 @@ class WorkbenchWorkflow:
                             f"; method used: {used_method}"
                             if used_method is not None else ""
                         )
-                        self.set_status(
+                        self.set_status(_mesh_status(record,
                             f"Mesh created â€” ready to solve: {result.mesh.num_nodes} nodes, "
                             f"{result.mesh.num_elements} elements{method_note}; "
                             f"{getattr(result.mesh, 'automatic_intersections', 0)} "
@@ -1389,7 +1399,7 @@ class WorkbenchWorkflow:
                             "shell T-junction tie(s) created; "
                             f"max aspect {float(quality['max_aspect_ratio']):.3g}, "
                             f"warp {float(quality['max_warp']):.3g}"
-                        )
+                        ))
                 else:
                     self.set_status(
                         "mesh completed for an older model revision and was retained as stale"
@@ -4596,6 +4606,8 @@ class WorkbenchWorkflow:
             },
         }
         evidence = _bounded_mesh_diagnosis(evidence)
+        shown = beam_end_record(self, record)
+        ends = () if shown is None else tuple(shown.summary.get("beam_end_gaps", ()))
         return ("ANYfem mesh diagnosis\n\n"
                 "Target size is nominal. Local controls, seeding pins, structural "
                 "bay conformity and quality rules can limit size changes.\n"
@@ -4605,6 +4617,7 @@ class WorkbenchWorkflow:
                 "seeding; its absence does not mean the native backend is unavailable.\n"
                 "This is a bounded summary. Omission paths/counts are listed; "
                 "full detail remains in mesh diagnostics, project settings and job records.\n\n"
+                + "".join(f"Close to a plate: {end}\n" for end in ends) + "\n" * bool(ends)
                 + json.dumps(evidence, indent=2, sort_keys=True,
                              ensure_ascii=False, default=str) + "\n")
 
