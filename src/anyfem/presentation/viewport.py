@@ -345,6 +345,9 @@ class SceneViewport:
         self._render_scene(scene, reset_view=reset_view)
 
 
+    def _world_marker_size(self, scene: Scene) -> float:
+        return 0.012 * scene.characteristic_size()
+
     def _render_scene(self, scene: Scene, *, reset_view: bool = False) -> None:
         """Draw one retained scene while retaining ``self._scene`` as source."""
 
@@ -432,7 +435,7 @@ class SceneViewport:
         self._retained_result = None
         self._retained_result_canvas = None
         self._retained_result_topology = topology
-        self._marker_size = 0.012 * scene.characteristic_size()
+        self._marker_size = self._world_marker_size(scene)
         self._retained_styles = None
         self._retained_opacity = None
         self.canvas.clear(keep_canvas=True)

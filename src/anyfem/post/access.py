@@ -422,7 +422,11 @@ class LiveResultAccess:
         import sys
         from anypostfe.errors import WorkingSetError
         mappings=(field.node_values,field.element_values)
-        required=sys.getsizeof(field)+sum(sys.getsizeof(m)+sum(sys.getsizeof(k)+sys.getsizeof(v) for k,v in m.items()) for m in mappings)+sys.getsizeof(field.missing)+scalar_buffer_bytes
+        size=sys.getsizeof
+        # Exact dicts: the same key-then-value sizes in the same order, summed in C.
+        from itertools import chain
+        items=lambda m:sum(map(size,chain.from_iterable(m.items()))) if type(m) is dict else sum(size(k)+size(v) for k,v in m.items())
+        required=size(field)+sum(size(m)+items(m) for m in mappings)+size(field.missing)+scalar_buffer_bytes
         # Candidate dictionaries and conversion arrays coexist until accepted.
         if required*2 > self.working_bytes:raise WorkingSetError("field publication conversion exceeds working cap")
         while self._readers and required+self._publication_bytes+sum(v[2].diagnostics["cache_resident_bytes"] for v in self._readers.values())+sum(v[2] for v in self._recovery_resident.values())>self.cache_bytes:

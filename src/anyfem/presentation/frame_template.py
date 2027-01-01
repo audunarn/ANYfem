@@ -165,15 +165,24 @@ def _drop_coordinates(template, face_count):
     """Release the first frame: every frame computes its own coordinates."""
     scene, layout, blanks = template.scene, template.layout, {}
 
-    def blank(points):
-        size = len(points)
+    def blank_of(size):
         if size not in blanks:
             blanks[size] = np.broadcast_to(np.zeros(3), (size, 3))
         return blanks[size]
 
+    def blank(points):
+        return blank_of(len(points))
+
+    def blanked(polygons):
+        # Polygons of one width share one read-only view, as they did by size.
+        sizes = set(map(len, polygons))
+        if len(sizes) == 1:
+            return [blank_of(sizes.pop())] * len(polygons)
+        return list(map(blank, polygons))
+
     for index in range(face_count):
         patch = scene.faces[index]
-        scene.faces[index] = replace(patch, polygons=list(map(blank, patch.polygons)))
+        scene.faces[index] = replace(patch, polygons=blanked(patch.polygons))
     for index in range(template.lines):
         line = scene.lines[index]
         scene.lines[index] = replace(line, points=blank(line.points))
@@ -266,7 +275,7 @@ def redraw(template, field, positions, *, metadata, colouring):
     for (_corners, _z, _members, faces), made in zip(template.sections, sections):
         for index, block in zip(faces, made):
             scene.faces[index] = replace(old.faces[index], polygons=list(block), colors=colour_of[index],
-                                     **_own_records(old.faces[index]))
+                                         **_own_records(old.faces[index]))
     for (index, colour), points in zip(line_colours, beams):
         scene.lines[index] = replace(old.lines[index], points=points, color=colour)
     scene.legend = legend

@@ -41,6 +41,18 @@ def help_event(qapp, item):
     qapp.sendEvent(item, QHelpEvent(QEvent.ToolTip, point, item.mapToGlobal(point)))
 
 
+def test_paint_and_layout_do_not_walk_button_parents(window, monkeypatch):
+    helper = window.button_help
+    item = button(window.panels['Solve'], 'Solve')
+    checks = []
+    monkeypatch.setattr(helper, 'owns', lambda obj: checks.append(obj) or False)
+    for kind in (QEvent.Paint, QEvent.Resize, QEvent.LayoutRequest, QEvent.MouseMove):
+        assert not helper.eventFilter(item, QEvent(kind))
+    assert not checks
+    assert not helper.eventFilter(item, QEvent(QEvent.Enter))
+    assert checks == [item]
+
+
 def test_all_workbench_buttons_have_descriptions(window, qapp):
     buttons = window.findChildren(QAbstractButton)
     assert len(buttons)>100

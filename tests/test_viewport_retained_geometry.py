@@ -41,6 +41,31 @@ def viewport(monkeypatch):
     app.processEvents()
 
 
+def test_pixel_markers_do_not_measure_the_whole_drawing(viewport, monkeypatch):
+    from anyfem.ui.scene import PointMarker
+
+    view, app = viewport
+    drawing = triangle_scene()
+    drawing.points.append(PointMarker(EntityRef("vertex", 3), np.array([0., 0., 0.])))
+    measured = []
+    monkeypatch.setattr(Scene, "characteristic_size", lambda self: measured.append(self) or 50.)
+    before = view.canvas.add_markers
+    pixels = []
+
+    def markers(*args, **kwargs):
+        pixels.extend(kwargs["size"])
+        return before(*args, **kwargs)
+
+    monkeypatch.setattr(view.canvas, "add_markers", markers)
+    view.show(drawing)
+    app.processEvents()
+    assert pixels == [7] and not measured
+    with monkeypatch.context() as fallback:
+        fallback.setattr(view, "_commercial_selection", False)
+        assert view._world_marker_size(drawing) == pytest.approx(.6)
+        assert measured == [drawing]
+
+
 def hit_at_centre(view):
     view.set_view("top")
     view.fit()

@@ -229,6 +229,36 @@ class DocumentSession:
                 self._transaction_rollbacks.clear()
                 self._transaction_writers.clear()
 
+    def _replace_presentation(self, presentation: dict, label: str) -> None:
+        """Private atomic swap of ``project.presentation`` (presentation-only).
+
+        ``presentation`` must already be validated canonical JSON data owned by
+        the caller.  Exactly one full serialization (``_make_revision``) both
+        validates and hashes the prospective document; on failure the previous
+        value is restored.  Only valid outside any transaction.
+        """
+        if self._transaction_depth or self.read_only:
+            raise RuntimeError("presentation replacement needs an idle writable session")
+        previous = self.project.presentation
+        # Depth stays 1 while observers run, exactly like an outermost transaction.
+        self._transaction_depth += 1
+        try:
+            self.project.presentation = presentation
+            try:
+                next_revision = self._make_revision(
+                    sequence=self.revision.sequence + 1,
+                    label=label,
+                    model_hash=self.revision.model_hash,
+                )
+            except BaseException:
+                self.project.presentation = previous
+                raise
+            self._commit(next_revision, solver_affecting=False)
+        finally:
+            self._transaction_depth -= 1
+            self._transaction_rollbacks.clear()
+            self._transaction_writers.clear()
+
     def execute(self, command: Command, *, solver_affecting: bool = True) -> Any:
         with self.transaction(command.label, solver_affecting=solver_affecting):
             return self.commands.run(command)
