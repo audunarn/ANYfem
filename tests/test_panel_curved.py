@@ -301,6 +301,15 @@ def test_it_is_said_where_the_plate_does_not_go_on():
     assert any("it is not known whether the plate goes on" in text for text in unknown.warnings)
 
 
+def test_a_panel_that_is_wider_than_long_is_not_turned_and_is_refused():
+    leg = Leg(order="linear", size=.2, webs=tuple(range(3)), sector=2, bay=.4)
+    loads, numbers = leg.solve(LoadCase("force", line_loads=leg.squeeze(F))), curved(leg)
+    assert len(numbers) == 2
+    for number in numbers:
+        panel, result = leg.found.panels[number], leg.check(loads)[number][0]
+        assert (panel.length, panel.width) == pytest.approx((.4, math.tau * R / TURN)) and result.use is None and result.reasons
+
+
 def test_a_flat_panel_beside_a_curved_one_is_checked_as_flat():
     leg, loads = plain()
     flat = [number for number, panel in enumerate(leg.found.panels) if panel.status == "ready" and panel.cylinder is None]
