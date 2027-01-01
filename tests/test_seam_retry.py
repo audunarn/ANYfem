@@ -203,3 +203,50 @@ def test_the_record_says_so_and_the_project_is_the_same_after_reopening(tmp_path
     again = load_project(session.save(tmp_path / "a.anyfem"))
     assert json.dumps(project_to_dict(again), sort_keys=True) == json.dumps(project_to_dict(session.project), sort_keys=True)
     assert list(again.mesh_records.values())[-1].structural_preparation["seam_retry"] == record
+
+
+@pytest.mark.parametrize("call", (1, 2))
+@pytest.mark.parametrize("answer", (True, MeshError("the caller's own"), ValueError("the caller's own")))
+def test_what_the_caller_says_while_the_mesher_works_is_no_refusal(call, answer):
+    """A cancellation or an error of the callback ends the request, in the first pass and in the second."""
+    passes = []
+
+    def check(stage):
+        if stage == "mesh element generation":
+            passes.append(stage)
+        if len(passes) == call and stage == ("quad-first:seed" if answer is True else "mesh element generation"):
+            if answer is True:
+                return True
+            raise answer
+    project = column()
+    with pytest.raises((ValueError, RuntimeError)) as caught:
+        project.generate_mesh(cancellation_check=check)
+    assert len(passes) == call and "corner angle" not in str(caught.value)
+    assert answer is True or caught.value is answer
+
+
+def test_the_second_preparation_counts_against_the_time_budget(mesher, monkeypatch):
+    from anymesher import MeshAutomationOptions
+    now = [0.]
+    monkeypatch.setattr(seam_retry, "perf_counter", lambda: now[0])
+    real = project_module.prepare_structural_connectivity
+
+    def slow(*args, **options):
+        now[0] += 6.
+        return real(*args, **options)
+    monkeypatch.setattr(project_module, "prepare_structural_connectivity", slow)
+    with pytest.raises(MeshError) as caught:
+        column().generate_mesh(automation=MeshAutomationOptions(max_seconds=10.))
+    assert caught.value is mesher.error and len(mesher.seen) == 1
+    assert any("time budget is spent" in note for note in caught.value.__notes__)
+
+
+def test_a_model_that_was_changed_between_the_passes_is_not_meshed(mesher):
+    project = column()
+
+    def check(stage):
+        if "the mesh was refused" in stage:
+            project.geometry.add_point(9., 9., 9.)
+    with pytest.raises(MeshError) as caught:
+        project.generate_mesh(cancellation_check=check)
+    assert caught.value is mesher.error and len(mesher.seen) == 1

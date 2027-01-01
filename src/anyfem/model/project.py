@@ -3139,7 +3139,7 @@ class Project:
             )
         preparation.source_to_working = source_work_mapping(closure, edge_paths=preparation.source_edge_paths)
         if _seam_attempt is not None:
-            _seam_attempt.generating(working)
+            automation = _seam_attempt.generating(working, automation)
 
         def descendants(kind: str, identifier: int) -> tuple[EntityRef, ...]:
             source = source_geometry.handle(kind, identifier)
