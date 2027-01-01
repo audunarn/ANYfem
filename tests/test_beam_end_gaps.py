@@ -737,6 +737,23 @@ def test_a_post_on_a_line_that_a_connection_holds_is_tied(curved):
     assert project_beam_end_gaps(made) == ()
 
 
+def test_only_curves_that_a_connection_holds_are_measured(monkeypatch):
+    """Frames with a bowed edge and a stub 0.4 mm off each, and one connection, to a straight edge of the last."""
+    made, _edge = project(1.0)
+    g = made.geometry
+    for x in range(3, 13):
+        a, b, c, d = g.add_points([(x, 0, 0), (x, 2, 0), (x, 2, 1), (x, 0, 1)])
+        last = g.add_line(c, d)
+        made.assign_plate(g.add_face([g.add_arc(a, g.add_point(x, 1, -.2), b), g.add_line(b, c), last, g.add_line(d, a)]), "plate")
+        made.assign_beam(g.add_line(*g.add_points([(x + 4e-4, 1, .5), (x + .5, 1, .5)])), "beam")
+    asked, real = [], GeometryModel.closest_edge_point
+    monkeypatch.setattr(GeometryModel, "closest_edge_point", lambda self, edge, place: asked.append(edge) or real(self, edge, place))
+    without, before = len(project_beam_end_gaps(made)), len(asked)
+    commands.CommandStack(made).run(commands.AddConnection(refs=(made.edge(last),), name="last"))
+    del asked[:]
+    assert len(project_beam_end_gaps(made)) == without == 10 and len(asked) == before
+
+
 def test_a_beam_without_a_name_has_the_one_of_the_tree():
     made, _edge = project(1.0)
     g = made.geometry

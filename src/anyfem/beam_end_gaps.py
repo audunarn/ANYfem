@@ -91,9 +91,9 @@ def project_beam_end_gaps(project: Any, *, check: Callable[[], None] | None = No
         return found
     one = _in_one_place(geometry, geometry.vertices)
     points = {one[item.point] for item in found}
-    lines = _lines_through(geometry, sorted(points), one)
+    lines, curves = _lines_through(geometry, sorted(points), one)
     among = [EntityRef("vertex", vertex) for vertex, first in one.items() if first in points]
-    among += [EntityRef("edge", edge) for edge in lines]
+    among += [EntityRef("edge", edge) for edge in sorted({*lines, *curves})]
     for connection in project.connections:
         if check is not None:
             check()
@@ -106,16 +106,23 @@ def project_beam_end_gaps(project: Any, *, check: Callable[[], None] | None = No
                 tied.add(one.get(target.id))
             elif target.kind == "edge":
                 tied |= lines.get(target.id, set())
+                for point in curves.pop(target.id, ()):         # measured only for a curve that a connection holds
+                    if point not in tied and geometry.closest_edge_point(target.id, geometry.vertex_position(point))[2] <= _ITERATED:
+                        tied.add(point)
+                        lines.setdefault(target.id, set()).add(point)
     return tuple(item for item in found if one[item.point] not in tied)
 
 
-def _lines_through(geometry: Any, points: Sequence[int], one: Mapping[int, int]) -> dict[int, set[int]]:
-    """The lines that end at some of these points or go through them, with those points: the mesh has a node of the line there."""
+def _lines_through(geometry: Any, points: Sequence[int], one: Mapping[int, int]) -> tuple[dict[int, set[int]], dict[int, list[int]]]:
+    """The lines that end at some of these points or go through them, with those points: the mesh has a node of the line there.
+
+    And the curves that can go through others of them."""
 
     from anygeometry import Straight
 
     places = np.array([geometry.vertex_position(point) for point in points], dtype=float)
     through = {edge: {one[item.start], one[item.end]} & set(points) for edge, item in geometry.edges.items()}
+    curves: dict[int, list[int]] = {}
 
     def away(known):
         start, way = known[:, 0, None], (known[:, 1] - known[:, 0])[:, None]
@@ -130,12 +137,14 @@ def _lines_through(geometry: Any, points: Sequence[int], one: Mapping[int, int])
             through[straight[row]].add(points[column])
     for edge in geometry.edges.keys() - set(straight):
         known = np.asarray(geometry.sample_edge(edge, np.linspace(0.0, 1.0, 17)), dtype=float)
-        # A curve is nowhere farther from its chords than it is long.
-        near = away(np.stack([known[:-1], known[1:]], axis=1)).min(axis=0) <= float(geometry.edge_length(edge))
-        for column in np.flatnonzero(near):
-            if geometry.closest_edge_point(edge, places[column])[2] <= _ITERATED:
-                through[edge].add(points[column])
-    return {edge: at for edge, at in through.items() if at}
+        # A part of the curve is longer than its chord by no more than the whole is longer than all chords: so far it can be from it.
+        chords = np.linalg.norm(np.diff(known, axis=0), axis=1)
+        more = max(float(geometry.edge_length(edge)) - float(chords.sum()), 0.0) + 1.0e-6 * float(chords.sum())
+        reach = np.sqrt((chords + more) ** 2 - chords ** 2)[:, None] / 2 + _ITERATED
+        near = (away(np.stack([known[:-1], known[1:]], axis=1)) <= reach).any(axis=0)
+        if rest := [points[column] for column in np.flatnonzero(near) if points[column] not in through[edge]]:
+            curves[edge] = rest
+    return {edge: at for edge, at in through.items() if at}, curves
 
 
 def _in_one_place(geometry: Any, vertices: Iterable[int]) -> dict[int, int]:
