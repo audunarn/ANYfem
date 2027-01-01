@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import combinations
 from types import SimpleNamespace
 
@@ -469,6 +469,41 @@ def _doubts(field):
         else:
             plates.setdefault(doubt.face, reason)
     return sorted(set(plates.values())) + whole
+
+
+def in_project_numbers(fields, closure):
+    """Plate fields of the working model of ``closure``, with the numbers of the project's own plates, lines and members.
+
+    The working model is numbered without gaps, so the numbers differ once a plate, a line or a member has been deleted.
+    """
+    number = {(work.kind, work.id): source.id for source, work in closure.source_to_work.items()}
+    if all(work == source for (_kind, work), source in number.items()):
+        return fields
+
+    def faces(given):
+        return tuple(number["face", face] for face in given)
+
+    def members(given):
+        return tuple(number["member", member] for member in given)
+
+    def line(given):
+        return replace(given, face=number["face", given.face], edge=None if given.edge is None else number["edge", given.edge],
+                       members=members(given.members), plates=tuple(replace(plate, face=number["face", plate.face]) for plate in given.plates))
+
+    def lines(given):
+        return tuple(map(line, given))
+
+    def field(given):
+        return replace(
+            given, cells=tuple((number["face", face], cell) for face, cell in given.cells), loops=tuple(map(lines, given.loops)),
+            sides=tuple(replace(side, lines=lines(side.lines)) for side in given.sides), inside=lines(given.inside),
+            contacts=tuple(replace(contact, face=number["face", contact.face], members=members(contact.members), plates=faces(contact.plates))
+                           for contact in given.contacts),
+            undecided=tuple(replace(doubt, face=None if doubt.face is None else number["face", doubt.face],
+                                    operands=tuple((kind, number[kind, item]) for kind, item in doubt.operands)) for doubt in given.undecided))
+
+    return replace(fields, fields=tuple(map(field, fields.fields)), undivided=faces(fields.undivided),
+                   plates=tuple(replace(plate, face=number["face", plate.face], lines=lines(plate.lines)) for plate in fields.plates))
 
 
 def find_panels(project, geometry, plan, found=None) -> PanelSet:
