@@ -78,8 +78,9 @@ class PanelListener:
 
     def _unusable(self):
         project, geometry = self._project, self._project.geometry
-        owned = {use.edge_id for use in geometry.member_edge_uses.values()}
-        if not owned >= set(project.edge_sections) or project.mesh_members() != set(geometry.members):
+        members = {source.id for source in self._closure.source_to_work if source.kind == "member"}         # those in the mesh
+        owned = {use.edge_id for use in geometry.member_edge_uses.values() if use.member_id in members}
+        if not owned >= set(project.edge_sections) or project.mesh_members() != members:
             return "the mesh leaves out a beam that may divide a plate"
         return ""
 

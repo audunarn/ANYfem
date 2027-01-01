@@ -33,7 +33,7 @@ def deck(delete):
     return project, plates, far
 
 
-def places(mesh, elements):
+def places_of(mesh, elements):
     return sorted(tuple(np.round(np.mean([mesh.nodes[node] for node in mesh.corners_of(element)], axis=0), 9)) for element in elements)
 
 
@@ -48,8 +48,29 @@ def test_the_mesh_has_the_same_panels_and_elements():
     one, other = whole.generate_mesh(.25, order="linear"), gaps.generate_mesh(.25, order="linear")
     found, kept = one._anyfem_panels, other._anyfem_panels
     assert not kept.problem and not any(kept.reasons)
-    rows = [(panel, places(one, own)) for panel, own in zip(found.panels, found.elements) if panel.cells[0][0] != far]
-    assert rows == [(panel, places(other, own)) for panel, own in zip(kept.panels, kept.elements)]
+    rows = [(panel, places_of(one, own)) for panel, own in zip(found.panels, found.elements) if panel.cells[0][0] != far]
+    assert rows == [(panel, places_of(other, own)) for panel, own in zip(kept.panels, kept.elements)]
+
+
+@pytest.mark.parametrize("first", [False, True])
+def test_a_beam_without_a_section_is_not_in_the_mesh_and_does_not_matter(first):
+    """With the last number, and with the first one, which leaves a gap in the mesh job."""
+    def found(places):
+        project = model()
+        del project.plate_sections["lost"]
+        if places and first:
+            beam(project, *places, None)
+        plate(project, DECK)
+        beam(project, (0, 1, 0), (4, 1, 0))
+        supported(project)
+        if places and not first:
+            beam(project, *places, None)
+        mesh = project.generate_mesh(.5, order="linear")
+        panels_ = mesh._anyfem_panels
+        assert not panels_.problem and not any(panels_.reasons)
+        return [(panel.cells, panel.length, panel.width, panel.status, places_of(mesh, own))
+                for panel, own in zip(panels_.panels, panels_.elements)]
+    assert found(((20, 5, 0), (24, 5, 0))) == found(None)
 
 
 def test_a_changed_section_is_taken_from_the_right_plate_in_the_next_mesh():
