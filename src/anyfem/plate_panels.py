@@ -4,9 +4,12 @@ ANYgeometry finds the fields in its intersection plan, with their lines, shape a
 they get their engineering meaning: supports, knuckles, girders and stiffeners, plate properties, and whether a buckling check
 can use them.  Nothing is searched for in space and nothing here changes a project.
 
+A rectangle on a cylinder, with two sides along the axis, is a panel too (``curved rectangle``, :class:`PanelCylinder`).  Any other
+curved plate is refused.
+
 Whatever a buckling check could not use as it is gets a reason: ``refused`` when the facts are known (an opening, a free
 long side, two thicknesses), ``unclear`` when they are not (unknown crossings, a small knuckle).  A panel without a reason is
-``ready``: a flat rectangle of one thickness, held on its long sides, with every crossing known.  Its short sides are held
+``ready``: a rectangle, flat or on a cylinder, of one thickness, held on its long sides, with every crossing known.  Its short sides are held
 or free; a free one is an end of the panel, and its ``kinds`` say so.
 
 A flat rectangle with rectangular openings is divided further, into rectangles (``anygeometry.plate_openings``).  Nothing holds
@@ -21,10 +24,11 @@ import math
 from collections import defaultdict
 from dataclasses import dataclass
 from itertools import combinations
+from types import SimpleNamespace
 
 import numpy as np
 
-__all__ = ["GIRDER_DEPTH_RATIO", "KNUCKLE_COSINE", "Panel", "PanelLine", "PanelSet", "PanelSide", "find_panels"]
+__all__ = ["GIRDER_DEPTH_RATIO", "KNUCKLE_COSINE", "Panel", "PanelCylinder", "PanelLine", "PanelSet", "PanelSide", "find_panels"]
 
 #: Plates at a smaller angle than this (20 degrees) form a knuckle, which may or may not hold a panel.
 KNUCKLE_COSINE = math.cos(math.radians(20.))
@@ -32,6 +36,7 @@ KNUCKLE_COSINE = math.cos(math.radians(20.))
 GIRDER_DEPTH_RATIO = 1.5
 SQUARE = math.cos(math.radians(5.))         # a web or flange within this of the plate's normal has a depth on it
 BEAMS_CONTINUE = .94                # cosine: of a beam that ends in a point and one that begins there
+ONE_CYLINDER = 2e-7                 # of the radius, and of a direction: two plates on one cylinder
 _SMALL_KNUCKLE = math.acos(KNUCKLE_COSINE + 1e-12)
 
 
@@ -61,13 +66,92 @@ class PanelSide:
 
 
 @dataclass(frozen=True, slots=True)
+class PanelCylinder:
+    """Where a curved rectangle lies on its cylinder, and the surface rolled out into a plane.
+
+    The plane touches the cylinder along the middle of the panel.  A point keeps its height along the axis, its distance from the
+    surface, and the length of its arc from the middle, so that the panel is a flat rectangle there.
+    """
+    radius: float
+    angle: float                    # round the axis, radians
+    centre: tuple                   # the point of the axis at half of the length
+    axis: tuple                     # unit direction; which of the two ways does not matter and follows the model's axes
+    outward: tuple                  # unit direction from the axis to the middle of the panel
+    length: float                   # along the axis, also where that is the shorter way
+    width: float                    # along the arc
+
+    def _base(self):
+        axis, outward = np.array(self.axis), np.array(self.outward)
+        return np.array(self.centre), axis, outward, np.cross(axis, outward)
+
+    def _turn(self, points):
+        """Height, angle from the middle and distance from the axis."""
+        centre, axis, outward, round_ = self._base()
+        offset = np.asarray(points, dtype=float) - centre
+        out, side = offset @ outward, offset @ round_
+        return offset @ axis, np.arctan2(side, out), np.hypot(out, side)
+
+    def unrolled(self, points) -> np.ndarray:
+        """Places in space as places in the plane, or off it."""
+        centre, axis, outward, round_ = self._base()
+        height, angle, distance = (item[..., None] for item in self._turn(points))
+        return centre + height * axis + self.radius * angle * round_ + distance * outward
+
+    def rolled(self, points) -> np.ndarray:
+        """Places in the plane as places in space."""
+        centre, axis, outward, round_ = self._base()
+        offset = np.asarray(points, dtype=float) - centre
+        angle = (offset @ round_ / self.radius)[..., None]
+        return centre + (offset @ axis)[..., None] * axis + (offset @ outward)[..., None] * (np.cos(angle) * outward + np.sin(angle) * round_)
+
+    def surface(self, points) -> np.ndarray:
+        """Places beside the surface, as on a chord, moved onto it square to the axis."""
+        centre, axis, outward, _round_ = self._base()
+        flat = self.unrolled(points)
+        return self.rolled(flat + (self.radius - (flat - centre) @ outward)[..., None] * outward)
+
+    def unrolled_vector(self, vector, point) -> np.ndarray:
+        """A direction at a place in space, turned with the surface there into the plane."""
+        _centre, axis, outward, round_ = self._base()
+        angle, vector = float(self._turn(point)[1]), np.asarray(vector, dtype=float)
+        out, side = vector @ outward, vector @ round_
+        return ((vector @ axis)[..., None] * axis + (out * math.cos(angle) + side * math.sin(angle))[..., None] * outward
+                + (side * math.cos(angle) - out * math.sin(angle))[..., None] * round_)
+
+    def turned_back(self, vector, point) -> np.ndarray:
+        """A direction in the plane as the one in space that it is at this place of the model."""
+        _centre, axis, outward, round_ = self._base()
+        angle = float(self._turn(point)[1])
+        out, side = vector @ outward, vector @ round_
+        return (vector @ axis * axis + (out * math.cos(angle) - side * math.sin(angle)) * outward
+                + (side * math.cos(angle) + out * math.sin(angle)) * round_)
+
+    def holds(self, surface) -> bool:
+        """Whether a surface of ANYgeometry is this cylinder, within the same limits."""
+        from anygeometry.surfaces import Cylinder
+        if not isinstance(surface, Cylinder):
+            return False
+        axis = np.asarray(surface.axis, dtype=float)
+        return self.same(SimpleNamespace(radius=float(surface.radius), centre=np.asarray(surface.origin, dtype=float), axis=axis / np.linalg.norm(axis)))
+
+    def same(self, other) -> bool:
+        """Whether two panels lie on one cylinder, within what ANYgeometry allows where it joins plates."""
+        if other is None or abs(self.radius - other.radius) > ONE_CYLINDER * self.radius:
+            return False
+        centre, axis, *_rest = self._base()
+        offset = np.subtract(other.centre, centre)
+        return bool(np.linalg.norm(np.cross(axis, other.axis)) <= ONE_CYLINDER
+                    and np.linalg.norm(offset - offset @ axis * axis) <= ONE_CYLINDER * (self.radius + np.linalg.norm(offset)))
+
+
+@dataclass(frozen=True, slots=True)
 class Panel:
     cells: tuple                    # (plate, cell of the plan) pairs, as of the plate field; panels beside an opening may share them
     sides: tuple                    # of the outline, in order
     openings: int
-    shape: str                      # rectangle | triangle | quadrilateral | polygon | curved outline | curved plate | unknown
-    length: float | None            # of a rectangle
-    width: float | None
+    shape: str                      # rectangle | triangle | quadrilateral | polygon | curved outline | curved rectangle | curved plate | unknown
+    length: float | None            # of a rectangle; of a curved one along the axis, also where that is the shorter way
+    width: float | None             # of a curved one the length of the arc
     thickness: float | None
     material: str | None
     refused: tuple                  # reasons, in words
@@ -76,6 +160,7 @@ class Panel:
                                     # the plate in its rounded corners, which the sides leave out
     inside: tuple                   # PanelLines that end inside
     regions: tuple = ()             # of one beside an opening: what of each plate is in it, as ANYgeometry gives it
+    cylinder: PanelCylinder | None = None                   # of a curved rectangle
 
     @property
     def status(self) -> str:
@@ -281,11 +366,14 @@ def _side(lines, *place):
                      tuple(sorted({line.role for line in lines if line.role})), *place)
 
 
-def _free_only_at_ends(loops, sides, shape):
+def _free_only_at_ends(loops, sides, shape, cylinder=None):
     """Whether only short sides of a rectangle are free, or parts of them: such a side is an end of the panel, as where a model is cut.
 
-    A free long side is no support for the plate, and in a square (to 1e-6) neither side is the short one.
+    A free long side is no support for the plate, and in a square (to 1e-6) neither side is the short one.  The sides of a curved one
+    along the axis are the long ones of its check, so only its arcs can be ends.
     """
+    if cylinder is not None:
+        return cylinder.width < cylinder.length * (1 - 1e-6) and not any("free" in side.kinds and not _round(side, cylinder.axis) for side in sides)
     if shape != "rectangle" or any(line.kind == "free" for loop in loops[1:] for line in loop):
         return False
     both = [sides[number].length + sides[number + 2].length for number in (0, 1)]       # the same from whichever side one starts
@@ -322,6 +410,53 @@ NOT_DIVIDED = {"curved_field": None, "undecided_field": None, "not_a_rectangle":
                "curved_seam": "plates that meet along a curve"}
 
 
+def _round(side, axis):
+    """Whether a side, or a part of it, goes round the axis rather than along it."""
+    step = np.subtract(side.end, side.start)
+    return abs(step @ axis) < np.linalg.norm(np.cross(step, axis))
+
+
+def _cylinder(field, sides, divisions):
+    """``(PanelCylinder, its four sides)`` of a curved rectangle; an arc can have come in several pieces.  ``None``: not certain."""
+    if field.shape != "curved rectangle" or None in (field.axial_length, field.arc_width, field.angle, field.axis, field.radius):
+        return None
+    centre, axis = (np.array(item, dtype=float) for item in field.axis)
+    axis = axis / np.linalg.norm(axis)
+    axis = axis * np.sign(axis[np.argmax(np.abs(axis) > .5)])           # the same however the cylinder is stored: one component is above 0.57
+    groups = []
+    for side in sides:
+        if groups and _round(groups[-1][-1], axis) == _round(side, axis):
+            groups[-1].append(side)
+        else:
+            groups.append([side])
+    if len(groups) > 1 and _round(groups[0][0], axis) == _round(groups[-1][0], axis):
+        groups[0] = groups.pop() + groups[0]
+    if len(groups) != 4:
+        return None
+    joined = tuple(own[0] if len(own) == 1 else PanelSide(
+        *(tuple(sorted({item for side in own for item in getattr(side, name)})) for name in ("kinds", "plates", "beams", "roles")),
+        sum(side.length for side in own), all(side.straight for side in own), own[0].start, own[-1].end) for own in groups)
+    arc = next(own for own in groups if _round(own[0], axis))
+    turned = lambda point: (lambda offset: offset - offset @ axis * axis)(np.subtract(point, centre))           # noqa: E731
+    first, last = turned(arc[0].start), turned(arc[-1].end)
+    # The middle of the arc is half of its angle from each end, on the side where its points are.
+    half, points = field.angle / 2, [point for line in field.loops[0] for point in line.points]
+    for way in (1, -1):
+        outward = first * math.cos(half) + way * np.cross(axis, first) * math.sin(half)
+        outward = outward / np.linalg.norm(outward)
+        made = PanelCylinder(float(field.radius), float(field.angle), tuple(centre.tolist()), tuple(axis.tolist()), tuple(outward.tolist()),
+                             float(field.axial_length), float(field.arc_width))
+        place = made.unrolled(np.array([*points, arc[-1].end])) - centre
+        tangent, near = np.cross(axis, outward), 1e-3 * min(made.width, made.length)
+        if (np.abs(place @ axis).max() <= made.length / 2 + near and np.abs(place @ tangent).max() <= made.width / 2 + near
+                and abs(abs(place[-1] @ tangent) - made.width / 2) <= near
+                and abs(abs((made.unrolled(first + centre) - centre) @ tangent) - made.width / 2) <= near):
+            face = field.cells[0][0]            # ANYgeometry's normals point away from the axis, whatever the plate's own normal does
+            at = made.rolled(centre + made.radius * outward)
+            return (made, joined) if np.dot(divisions[face].normal(at), outward) > .99 else None
+    return None
+
+
 def _doubts(field):
     """One reason per plate, the first, and those that concern the whole field."""
     plates, whole = {}, []
@@ -354,7 +489,7 @@ def find_panels(project, geometry, plan, found=None) -> PanelSet:
             role = _first_role({roles.get((line.face, member)) for member in line.members}) if known.kind == "beam" else ""
             if role:
                 seen[line.face, line.number] = PanelLine("beam", known.points, known.plates, known.beams, known.plate, role)
-    divided, why = {}, {}
+    divided, why, divisions = {}, {}, {plate.face: plate for plate in found.plates}
     for item in round_openings(found, least_angle=_SMALL_KNUCKLE):
         if item.parts:
             divided[item.field] = item.parts
@@ -363,7 +498,7 @@ def find_panels(project, geometry, plan, found=None) -> PanelSet:
             why[item.field] = None if told else NOT_DIVIDED.get(item.reason, "an opening that the plate could not be divided around")
     panels = [panel for number, field in enumerate(found.fields) for panel in (
         [_beside(project, field, part, seen, beams) for part in divided[number]] if number in divided else
-        [_whole(project, field, seen, beams, why.get(number))])]
+        [_whole(project, field, seen, beams, why.get(number), divisions)])]
     if divided:
         panels.sort(key=lambda panel: panel.cells[0])
     return PanelSet(tuple(panels), found.undivided)
@@ -376,12 +511,14 @@ def _seen(line, points, seen):
         known.kind, points, known.plates, known.beams, known.plate, known.role, () if points == known.points[::-1] else known.points)
 
 
-def _whole(project, field, seen, beams, why):
+def _whole(project, field, seen, beams, why, divisions):
     loops = tuple(tuple(_seen(line, line.points, seen) for line in loop) for loop in field.loops)
     sides = tuple(_side([seen[line.face, line.number] for line in side.lines], side.length, side.straight, side.start, side.end)
                   for side in field.sides)
-    return _panel(project, field, "curved plate" if field.shape == "curved" else field.shape, sides, loops,
-                  [line for loop in loops for line in loop], seen, beams, field.curved, (OPENING, why) if len(loops) > 1 else ())
+    cylinder, sides = _cylinder(field, sides, divisions) or (None, sides)
+    shape = "curved rectangle" if cylinder else "curved plate" if field.shape in ("curved", "curved rectangle") else field.shape
+    return _panel(project, field, shape, sides, loops, [line for loop in loops for line in loop], seen, beams, field.curved and not cylinder,
+                  (OPENING, why) if len(loops) > 1 else (), cylinder=cylinder)
 
 
 def _beside(project, field, part, seen, beams):
@@ -398,7 +535,7 @@ def _beside(project, field, part, seen, beams):
                   seen, beams, False, (BESIDE_OPENING,), free, part.regions)
 
 
-def _panel(project, field, shape, sides, loops, lines, seen, beams, curved, opening, free=False, regions=()):
+def _panel(project, field, shape, sides, loops, lines, seen, beams, curved, opening, free=False, regions=(), cylinder=None):
     """A field, or a part of one, with its reasons, ``opening`` those that an opening gives.
 
     ``free``: a side has a free edge of an opening, which is no end of the panel.
@@ -427,12 +564,12 @@ def _panel(project, field, shape, sides, loops, lines, seen, beams, curved, open
     refused += [reason for contact in field.contacts for there, reason in (
         (contact.members, "a beam that meets it in a point"), (contact.plates, "a plate that touches it in a point")) if there]
     kinds = {line.kind for line in lines}
-    if free or "free" in kinds and not _free_only_at_ends(loops, sides, shape):
+    if free or "free" in kinds and not _free_only_at_ends(loops, sides, shape, cylinder):
         refused.append("a free edge")
     unclear += [reason for kind, reason in UNCLEAR_SIDES.items() if kind in kinds]
     if any(line.beams and None in beams.sections(line.beams) for line in lines):
         unclear.append("a beam without a section")
     return Panel(field.cells, sides, 0 if curved else max(0, len(loops) - 1), shape,
-                 field.length, field.width, thicknesses.pop() if len(thicknesses) == 1 else None,
+                 *((field.length, field.width) if cylinder is None else (cylinder.length, cylinder.width)), thicknesses.pop() if len(thicknesses) == 1 else None,
                  materials.pop() if len(materials) == 1 else None, tuple(dict.fromkeys(refused)), tuple(dict.fromkeys(unclear)),
-                 loops, inside, regions)
+                 loops, inside, regions, cylinder)

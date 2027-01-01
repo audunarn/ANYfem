@@ -16,7 +16,7 @@ from importlib.util import find_spec
 from ..commands import Command
 from ..panel_check_methods import METHODS
 
-__all__ = ["METHODS", "MATERIAL_FACTOR", "KeptCheck", "PanelCheckError", "PanelCheckProgress", "PanelCheckRun", "SetPanelCheckMethod", "calculate", "load_choices", "panel_rows",
+__all__ = ["METHODS", "MATERIAL_FACTOR", "KeptCheck", "PanelCheckError", "PanelCheckProgress", "PanelCheckRun", "SetPanelCheckMethod", "calculate", "information_lines", "load_choices", "panel_rows",
            "payload_of", "require_panel_check", "rows_as_csv", "shown_use", "why_out_of_date"]
 
 MATERIAL_FACTOR = 1.15
@@ -254,8 +254,14 @@ def panel_rows(run) -> list[dict]:
             "refused": "" if refused is None else ("" if worst is None else f"{run.loads[refused.case]}: ") + "; ".join(refused.reasons),
             "notes": "" if worst is None else "; ".join(worst.notes), "warnings": "; ".join(run.warnings(number)),
             "warned in other loads": sum(bool(item.warnings) for item in results if item.use is not None and item is not worst),
-            "edition": "" if some is None else some.edition, "beta": "" if worst is None else worst.beta})
+            "edition": "" if some is None else some.edition, "beta": "" if worst is None else worst.beta,
+            **({} if worst is None or not worst.information else {"for information only": "; ".join(information_lines(worst))})})
     return rows
+
+
+def information_lines(result) -> tuple[str, ...]:
+    """Usage factors of other standards, which do not count, in words."""
+    return tuple(f"{name}: {'no value' if use is None else shown_use(use)}" for name, use in result.information.items())
 
 
 def rows_as_csv(rows) -> str:

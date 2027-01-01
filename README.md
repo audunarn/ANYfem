@@ -172,7 +172,7 @@ ANY3dView checkout at candidate commit
 Install this exact source candidate before the ANYfem GUI extra:
 
 ```bash
-python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@2a1016f56ab13a1fa98ec9743671de2fa5a9713e" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@ee08f4c8df9222511605b411f8e833e384dc2646" "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@7dc6a45e2d7615215268583b07a6dadc46f286a2"
+python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@2a1016f56ab13a1fa98ec9743671de2fa5a9713e" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@0febbc0061b78cef0aa5666e369ba5f82f5f72ac" "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@7dc6a45e2d7615215268583b07a6dadc46f286a2"
 python -m pip install "ANY3dView[gpu,qt] @ git+https://github.com/audunarn/ANY3dView.git@9f88d1aff6ee26d100829c89b0a22104c3eebb5d"
 python -m pip install -e ".[gui]"
 ```
@@ -1263,6 +1263,20 @@ there.
 A pressure that is given as one value for each element does not show how high it is at the free edge
 of a plate. A panel there with one row of elements has a warning that its usage factor can be too low:
 give the pressure as an equation, or use a finer mesh. With triangles it is refused.
+
+**Panels on a cylinder** are checked when they have two sides along the axis and two arcs across it. Cones,
+slanted ends and any other curved plate are refused. The panel is checked as a flat one of the length along
+the axis and the width along the arc, with the stress along the axis, round the cylinder and the shear.
+
+- The pressure that counts is the pressure towards the axis minus what the ring force carries. ANYbuckling
+  refuses a plate that bulges more than its thickness between its long sides.
+- With stiffeners the semi-analytical method is recommended, without them DNV-RP-C201.
+- Bending of the stiffeners between ring girders stays in the stress if it gives compression, and does not
+  count if it gives tension. The result says how much it is.
+- Without stiffeners there is a warning where DNV-RP-C201 can be too optimistic, and where the plate does
+  not go on past the edges of the panel.
+- The usage factor of DNV-RP-C202 is shown for information only and never counts. The shell as a whole, its
+  ring girders and columns are not checked.
 
 A result that was opened from a file, an imported mesh and a mesh that was made anew in a part
 cannot be checked: make the mesh of the whole model and solve again. (An update that makes the whole

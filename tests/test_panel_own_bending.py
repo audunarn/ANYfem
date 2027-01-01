@@ -293,6 +293,21 @@ def test_tension_from_the_panel_beside_it_does_not_count():
     assert before.along[dry, 0] < -.15 * 5 * theory() and after.along[dry, 0] == pytest.approx(0, abs=1e-6)
 
 
+@pytest.mark.parametrize("pressure, theirs", [(0., 0.), (.1, 2.), (.1, 10.)])
+def test_compression_in_a_corner_stays_beside_a_mean_tension_from_the_panel_beside_it(pressure, theirs):
+    """Only as much of it as the pressure of the panel itself can cause is taken out there, and the mean tension does not count."""
+    from anyfem.panel_buckling import OwnBending, PanelLoads
+    mean, slopes = np.array([[-3.]]), np.array([[[[8.]], [[4.]]]] + [[[[0.]], [[0.]]]] * 3)            # from -9 to +3 MPa
+    none = np.zeros((1, 1))
+    own = OwnBending(mean, slopes[0], np.array([False]), np.array([theirs / .1]), {})
+    loads = PanelLoads(mean + 50, none, none, none + pressure, slopes.copy(), ((),), own=own)
+    after, taken, change, left = own_bending_taken_out(loads)
+    highest = lambda item: item.along[0, 0] + np.abs(item.slopes[0, :, 0, 0]).sum() / 2
+    assert highest(loads) == 53 and after.along[0, 0] >= 50 and highest(after) >= 53 - min(theirs, 3.) - 1e-12
+    if not theirs:                              # 3 MPa more everywhere than with the tension
+        assert after.along == loads.along + 3 and taken[0, 0] == -3 and change[0, 0] == 0 and left[0, 0] == 6 and np.array_equal(after.slopes, loads.slopes)
+
+
 def test_no_more_compression_is_taken_out_than_the_own_pressure_gives():
     for part, name in ((.1, "some, more"), (-.1, "some suction, more")):
         strips, _operator, _shapes, before, after = shared(name, rows=2)
