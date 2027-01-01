@@ -578,6 +578,21 @@ def test_a_beam_well_inside_a_cone_with_one_rim_is_not_near_it():
     assert len(found) == 1 and (found[0].gap is None or found[0].gap < 1e-3)
 
 
+def test_each_beam_of_a_joint_is_named_with_its_line_and_fits_a_narrow_panel():
+    from anyfem.beam_end_gaps import beam_end_lines, beam_end_summary
+    made, _edge = project(1.0)
+    g, stack = made.geometry, commands.CommandStack(made)
+    foot = g.add_point(1, 1, 4e-4)
+    lines = [g.add_line(foot, g.add_point(x, 1, 1)) for x in (.5, 1.5)]
+    for line, name in zip(lines, ("Z brace", "A brace")):
+        stack.run(commands.AddBeamMember([line], "beam", name))
+    found = project_beam_end_gaps(made)
+    assert f"beam 'Z brace' on edge {lines[0]}, beam 'A brace' on edge {lines[1]}, end at point {foot}" in found[0].text and len(found) == 1
+    shown = beam_end_lines(beam_end_summary(found), 48)
+    assert max(map(len, shown)) <= 48 and " ".join(map(str.strip, shown)) == "warning: " + beam_end_warning(found)
+    assert beam_end_lines({}, 48) == []
+
+
 def test_an_end_that_a_connection_names_is_tied_already():
     made, edge = project(4e-4)
     assert len(project_beam_end_gaps(made)) == 1
@@ -592,14 +607,13 @@ def test_an_end_that_a_connection_names_is_tied_already():
 @pytest.mark.parametrize("gap", [0.0, 4e-4])
 def test_connections_cost_nothing_without_an_end_near_them(gap, monkeypatch):
     """They are only asked about the points with such an end, and without one not at all."""
-    from anyfem.model.project import Project
     made, _edge = project(gap)
-    stack, asked, real = commands.CommandStack(made), [], Project.connection_targets
+    stack, asked, real = commands.CommandStack(made), [], type(made.regions).resolve
     for number in range(5):
         stack.run(commands.AddConnection(refs=(commands.EntityRef("vertex", made.geometry.add_point(5, number, 0)),), name=f"far {number}"))
-    monkeypatch.setattr(Project, "connection_targets", lambda self, connection, **given: asked.append(len(given["among"])) or real(self, connection, **given))
+    monkeypatch.setattr(type(made.regions), "resolve", lambda self, region, **given: asked.append(len(given["candidates"])) or real(self, region, **given))
     assert len(project_beam_end_gaps(made)) == bool(gap)
-    assert asked == ([2] * 5 if gap else [])
+    assert asked == ([1] * 5 if gap else [])
 
 
 @pytest.mark.parametrize("route", ["at once", "job", "Qt"])

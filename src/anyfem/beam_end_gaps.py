@@ -6,6 +6,7 @@ on the screen and hangs free in the calculation. The model is read only; the dis
 from __future__ import annotations
 
 import re
+import textwrap
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
@@ -29,7 +30,7 @@ _STRAIGHT = -1.0 + 5.0e-6
 
 @dataclass(frozen=True)
 class BeamEndGap:
-    """One beam end: the lines of the beams that end there, its point, the nearest plate and the gap in metres.
+    """One beam end: the lines of the beams that end there and a name for each, its point, the nearest plate and the gap in metres.
 
     The gap is None where the distance to that plate could not be measured."""
 
@@ -43,7 +44,8 @@ class BeamEndGap:
     @property
     def text(self) -> str:
         place = ", ".join(f"{value:.6g}" for value in self.position)
-        beams = "beam " + "".join(f"'{name}' " for name in self.names) + "on edge " + ", ".join(map(str, self.edges))
+        names = self.names or ("",) * len(self.edges)
+        beams = ", ".join((f"beam '{name}'" if name else "beam") + f" on edge {edge}" for name, edge in zip(names, self.edges))
         gap = "distance not known" if self.gap is None else f"{self.gap * 1000:.3g} mm"
         return f"{beams}, end at point {self.point} ({place}): {gap} from face {self.face}"
 
@@ -182,10 +184,21 @@ def beam_end_gaps(geometry: Any, beam_edges: Iterable[int], *, limit: float = GA
                 line = geometry.edges[edge]                     # with its own point, where several are in one place
                 nearest.setdefault((*first, line.start if _starts(geometry, edge, vertex) else line.end), []).append(edge)
         for (gap, face, point), loose in nearest.items():
-            names = {geometry.members[member].name for edge in loose for member in geometry.members_using_edge(edge)}
+            names = tuple("', '".join(sorted({name for member in geometry.members_using_edge(edge) if (name := geometry.members[member].name)}))
+                          for edge in loose)
             found.append(BeamEndGap(tuple(loose), point, tuple(map(float, position)), face, gap,
-                                    tuple(sorted(filter(None, names)))))
+                                    names if any(names) else ()))
     return tuple(found)
+
+
+def beam_end_lines(summary: Mapping[str, Any], width: int) -> list[str]:
+    """The warning of a mesh summary and the ends that it only counts, in lines for a narrow panel."""
+
+    warning = summary.get("beam_end_warning")
+    if not warning:
+        return []
+    others = [f"  {end}" for end in summary.get("beam_end_gaps", ()) if end not in warning]
+    return [line for text in (f"warning: {warning}", *others) for line in textwrap.wrap(text, width, subsequent_indent="    ")]
 
 
 def beam_end_warning(gaps: Sequence[BeamEndGap], *, limit: float = GAP_LIMIT) -> str | None:
