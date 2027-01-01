@@ -366,6 +366,8 @@ def _settle_references(project: Project, *, finished: bool) -> None:
                 continue
             if not scoped:
                 project.adopt_geometry_attachment_regions()  # as the writer does
+            elif region is None and len(project.geometry.resolve_ref(ref)) > 1:
+                region = project.singleton_region(ref)  # before a part replaces it: it holds them all
             try:
                 ref = _existing_ref(project, _ref(ref), what, region=None if region is None else region.id, raw_attachment=not scoped)
             except ProjectFileError:
@@ -373,7 +375,7 @@ def _settle_references(project: Project, *, finished: bool) -> None:
                     continue
                 text = f"{what} {getattr(item, 'name', '')!r}" if getattr(item, "name", "") else what
                 raise _broken(f"{text} names {ref.kind}:{ref.id}, which does not exist") from None
-            items[index] = replace(item, ref=ref, **({"region": project.singleton_region(ref)} if scoped and region is None else {}))
+            items[index] = replace(item, ref=ref, **({"region": region or project.singleton_region(ref)} if scoped and getattr(item, "region", None) is None else {}))
 
     for store in ("supports", "masses", "wet_surfaces", "connections"):
         settle(getattr(project, store), "mass" if store == "masses" else store[:-1].replace("_", " "))

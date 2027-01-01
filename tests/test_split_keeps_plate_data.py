@@ -13,7 +13,9 @@ from anygeometry import EntityRef, GeometryError, SketchDefinition
 from anyfem import Project, commands, steel
 from anyfem.io.project_file import project_from_dict, project_to_dict
 from anyfem.mesh.refinement import Refinement
-from anyfem.model import Imperfection, support
+from anyfem.automation.session import _settle_references
+from anyfem.model import Imperfection, LineLoad, Mass, Pressure, support
+from anyfem.solve import solve_linear_static
 from anyfem.solve.build import build_fe_model
 
 
@@ -84,10 +86,13 @@ def test_every_part_keeps_it_after_saving_and_reopening(what, how):
     assert project_to_dict(once)["imperfections"] == project_to_dict(project)["imperfections"]
 
 
-def built(project):
+def solved(project):
+    """The calculated model: its nodes, and the displacements under the pressure."""
     mesh = project.generate_mesh(.5, order="linear")
     model = build_fe_model(project, mesh=mesh).fe_model
-    return sorted(tuple(round(float(value), 12) for value in node.coords()) for node in model.mesh.nodes.values())
+    nodes = sorted(tuple(round(float(value), 12) for value in node.coords()) for node in model.mesh.nodes.values())
+    moved = sorted(round(float(value), 9) for value in solve_linear_static(project, mesh=mesh).displacements)
+    return nodes, len(model.mesh.elements), moved
 
 
 @pytest.mark.parametrize("what", ["plate-imperfection", "plate-mesh-size", "plate-element-size"])
@@ -98,7 +103,49 @@ def test_the_calculated_model_is_the_same_after_reopening(what):
     project.load_case().add_pressure(EntityRef("face", face), 1000.)
     ATTACHED[what](project, face)
     divide(project, stack, face, what, "split-plate")
-    assert built(reopen(project)) == built(project)
+    assert solved(reopen(project)) == solved(project)
+
+
+def scoped_records(project):
+    case = project.load_case()
+    return [*project.supports, *project.masses, *case.pressures, *case.line_loads]
+
+
+def scope(project, item):
+    region = item.region
+    found = (project.geometry.resolve_ref(item.ref) if region is None else project.regions.resolve(
+        region.id, geometry=project.geometry,
+        feature_resolver=lambda anchor: project.geometry.features.resolve(anchor, project.geometry)))
+    return tuple(sorted((ref.kind, ref.id) for ref in found))
+
+
+def with_records_without_a_region():
+    """A script can put a record on a case or project without a region to hold its parts."""
+    project, face, stack = plate_project()
+    plate, edge = EntityRef("face", face), first_edge(project, face)
+    project.supports.append(support(edge, uz=0.))
+    project.masses.append(Mass(ref=plate, value=10.))
+    project.load_case().pressures.append(Pressure(ref=plate, value=1000.))
+    project.load_case().line_loads.append(LineLoad(ref=edge, force_per_length=(0., 0., -1.)))
+    return project, face, stack
+
+
+def test_a_load_or_support_without_a_region_keeps_all_parts_after_reopening():
+    project, face, stack = with_records_without_a_region()
+    divide(project, stack, face, "", "split-plate")
+    before = [scope(project, item) for item in scoped_records(project)]
+    assert all(len(parts) == 2 for parts in before)
+    once = reopen(project)
+    assert [scope(once, item) for item in scoped_records(once)] == before
+    assert [scope(twice, item) for twice in [reopen(once)] for item in scoped_records(twice)] == before
+
+
+def test_an_automation_batch_keeps_all_parts_of_a_record_without_a_region():
+    project, face, stack = with_records_without_a_region()
+    divide(project, stack, face, "", "split-plate")
+    before = [scope(project, item) for item in scoped_records(project)]
+    _settle_references(project, finished=True)
+    assert [scope(project, item) for item in scoped_records(project)] == before
 
 
 def test_deleting_one_part_leaves_it_on_the_other():

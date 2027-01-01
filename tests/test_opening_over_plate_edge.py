@@ -8,7 +8,7 @@ import json
 import numpy as np
 import pytest
 
-from anygeometry import EntityRef, SketchDefinition, SketchEntity, SketchWire
+from anygeometry import EntityRef, GeometryError, SketchDefinition, SketchEntity, SketchWire
 
 if find_spec("anygeometry._opening_over_edge") is None:
     pytest.skip("needs an ANYgeometry that cuts openings over an edge", allow_module_level=True)
@@ -342,8 +342,9 @@ def test_a_mesh_size_of_the_plate_goes_to_all_pieces_after_reload():
 
 
 @pytest.mark.parametrize("what", ["imperfection", "Refinement"])
-def test_a_plate_divided_without_an_opening_is_reopened_and_cut_as_before(what):
-    """Dividing a plate by itself is no opening: one part keeps what is on the plate when the project is opened again."""
+def test_a_plate_divided_without_an_opening_keeps_both_parts_when_reopened(what):
+    """Both parts keep what is on the plate (decision 352). A mesh size follows them through openings; an
+    imperfection cannot, and the opening is refused, as before the project was saved."""
     from anyfem.model import plate_mode
 
     project, face, _stack = plate_project()
@@ -354,11 +355,17 @@ def test_a_plate_divided_without_an_opening_is_reopened_and_cut_as_before(what):
     parts = commands.CommandStack(project).run(commands.SplitFace(face, axis=0, fraction=.5))
     copy = project_from_dict(json.loads(json.dumps(project_to_dict(project))))
     (item,) = copy.imperfections if what == "imperfection" else copy.refinements
-    assert item.ref.id in parts
+    assert {ref.id for ref in copy.resolve_geometry_attachment(item.ref)} == set(parts)
     stack = commands.CommandStack(copy)
     for part in parts:
         x, y, _z = copy.geometry.face_point(part, .5, .5)
-        cut(stack, part, rectangle(float(x) - 1, float(y) - 1, float(x) + 1, float(y) + 1)[0], name=f"Opening {part}")
+        opening = rectangle(float(x) - 1, float(y) - 1, float(x) + 1, float(y) + 1)[0]
+        if what == "imperfection":
+            with pytest.raises(GeometryError, match="cannot uniquely rebind"):
+                cut(stack, part, opening, name=f"Opening {part}")
+        else:
+            cut(stack, part, opening, name=f"Opening {part}")
+            assert {ref.id for ref in copy.resolve_geometry_attachment(copy.refinements[0].ref)} == set(copy.geometry.faces)
     project_from_dict(json.loads(json.dumps(project_to_dict(copy))))
 
 

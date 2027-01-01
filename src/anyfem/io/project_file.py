@@ -932,6 +932,7 @@ def _project_from_dict(data: Mapping[str, Any]) -> Project:
         project.resolve_section_assignments(strict=False, adopt_legacy=True)
 
     for entry in data.get("supports", ()):
+        entry = _with_scope(project, entry)
         support = Support(
             id=str(entry.get("id")) if entry.get("id") else str(uuid4()),
             name=entry["name"],
@@ -948,6 +949,7 @@ def _project_from_dict(data: Mapping[str, Any]) -> Project:
         else:
             project.add_support(support)
     for entry in data.get("masses", ()):
+        entry = _with_scope(project, entry)
         mass = Mass(
             id=str(entry.get("id")) if entry.get("id") else str(uuid4()),
             ref=_existing_ref(project, entry["ref"], "mass.ref", region=entry.get("region")),
@@ -962,6 +964,7 @@ def _project_from_dict(data: Mapping[str, Any]) -> Project:
             project.add_mass(mass)
 
     for entry in data.get("connections", ()):
+        entry = _with_scope(project, entry)
         try:
             connection = Connection(
                 id=str(entry.get("id")) if entry.get("id") else str(uuid4()),
@@ -988,6 +991,7 @@ def _project_from_dict(data: Mapping[str, Any]) -> Project:
             project.add_connection(connection)
 
     for entry in data.get("wet_surfaces", ()):
+        entry = _with_scope(project, entry)
         surface = WetSurface(
             id=str(entry.get("id")) if entry.get("id") else str(uuid4()),
             name=str(entry.get("name", "wet surface")),
@@ -1618,6 +1622,24 @@ def _names_parts(ref: EntityRef, resolved) -> bool:
     return len(resolved) > 1 and all(item.kind == ref.kind for item in resolved)
 
 
+def _with_scope(project: Project, entry):
+    """A record without a region, on a plate or line that was divided, gets one that holds all the parts.
+
+    ``_existing_ref`` then names one of the parts in the record, and the region keeps them all.
+    """
+    data = entry.get("ref")
+    if project.mesh_only or entry.get("region") or not data or data.get("domain") == "mesh":
+        return entry
+    try:
+        ref = _ref_from(data)
+        resolved = project.geometry.resolve_ref(ref)
+    except (KeyError, TypeError, ValueError):
+        return entry  # _existing_ref says what is wrong with it
+    if not _names_parts(ref, resolved):
+        return entry
+    return {**entry, "region": _region_ref(project.singleton_region(ref))}
+
+
 def _existing_ref(
     project: Project, data: Mapping[str, Any], context: str, *, region=None, raw_attachment=False
 ) -> EntityRef:
@@ -2125,6 +2147,7 @@ def _load_case_from_dict(project: Project, data: Mapping[str, Any]) -> LoadCase:
         case.set_acceleration(*vector)
 
     for index, entry in enumerate(data.get("point_loads", ())):
+        entry = _with_scope(project, entry)
         load = case.add_point_load(
             ref=_existing_ref(
                 project,
@@ -2145,6 +2168,7 @@ def _load_case_from_dict(project: Project, data: Mapping[str, Any]) -> LoadCase:
         if entry.get("id"):
             case.point_loads[-1] = replace(load, id=str(entry["id"]))
     for index, entry in enumerate(data.get("pressures", ())):
+        entry = _with_scope(project, entry)
         load = case.add_pressure(
             ref=_existing_ref(
                 project,
@@ -2224,6 +2248,7 @@ def _load_case_from_dict(project: Project, data: Mapping[str, Any]) -> LoadCase:
             ) from None
         case.wet_pressures.append(load)
     for index, entry in enumerate(data.get("line_loads", ())):
+        entry = _with_scope(project, entry)
         load = case.add_line_load(
             ref=_existing_ref(
                 project,
@@ -2242,6 +2267,7 @@ def _load_case_from_dict(project: Project, data: Mapping[str, Any]) -> LoadCase:
         if entry.get("id"):
             case.line_loads[-1] = replace(load, id=str(entry["id"]))
     for index, entry in enumerate(data.get("surface_tractions", ())):
+        entry = _with_scope(project, entry)
         load = case.add_surface_traction(
             ref=_existing_ref(
                 project,

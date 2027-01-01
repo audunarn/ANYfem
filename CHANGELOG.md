@@ -4,6 +4,7 @@
 
 - Fixed: a plate or line that was divided (Split plate, Split line, Strips) kept its imperfection or mesh size on one part only after the project was saved and opened again, without a message. All parts keep it now, as before saving. This concerned plates and lines made without a construction feature; supports, loads, masses, sections, named regions and fixed divisions were not affected. Results of such a project change, to those it gave before it was first closed.
   A project file that was only saved after the division still names the divided plate, and opens complete. A file that was saved again after a faulty opening names one part, cannot be told from a deliberate choice, and is left as it is: check the imperfections and mesh sizes of divided plates in such projects.
+  A load, mass or support that a script put on a case or project without a region also keeps all parts, both on reopening and in an automation batch.
   An opening drawn in one part of such a plate keeps a mesh size on all of it. With an imperfection it is refused ("cannot uniquely rebind"), as it already was before saving; remove the imperfection first. The Qt window can now edit the imperfection of a divided plate (it failed with "no face N").
 
 - New warning after meshing: beam ends that stop less than 1 mm from a plate without being on it. They look connected on the screen, but are not
