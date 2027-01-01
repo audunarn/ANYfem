@@ -150,8 +150,8 @@ python -m pip install --upgrade -e "C:\Github\ANYmaterial" -e "C:\Github\ANYgeom
 The launcher uses the sibling ANY3dView and ANYtk3D 0.5 source trees directly,
 so the application can switch between their coordinated GPU and software
 implementations without mixing installed generations.
-Use the `qt` extra for editable source development: it accepts the sibling viewer.
-The `gui` extra instead pins its published viewer source for installed use.
+Both the `qt` and `gui` extras accept a compatible sibling viewer and request WebGPU.
+For the tested combination, install the viewer revision below.
 
 The ANYmesher source is selected the same way. The shared `ANYmesher` checkout
 is used whenever it declares version 0.5.1 or newer; newer compatible releases
@@ -166,14 +166,13 @@ that appears in place of the selected source tree.
 python -m anyfem.ui.qt
 ```
 
-The default PySide6 workbench uses the shared workflow and the Qt host in the updated
-ANY3dView checkout at candidate commit
-[`9f88d1aff6ee26d100829c89b0a22104c3eebb5d`](https://github.com/audunarn/ANY3dView/commit/9f88d1aff6ee26d100829c89b0a22104c3eebb5d).
-Install this exact source candidate before the ANYfem GUI extra:
+The PySide6 workbench uses the shared Qt host. CI checks out ANY3dView at
+[`9c52ea076cf664f448a3c3377b8ebf2a0bc967aa`](https://github.com/audunarn/ANY3dView/commit/9c52ea076cf664f448a3c3377b8ebf2a0bc967aa).
+Install that revision before the ANYfem GUI extra.
 
 ```bash
 python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@2a1016f56ab13a1fa98ec9743671de2fa5a9713e" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@0febbc0061b78cef0aa5666e369ba5f82f5f72ac" "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@7dc6a45e2d7615215268583b07a6dadc46f286a2"
-python -m pip install "ANY3dView[gpu,qt,webgpu] @ git+https://github.com/audunarn/ANY3dView.git@9f88d1aff6ee26d100829c89b0a22104c3eebb5d"
+python -m pip install "ANY3dView[gpu,qt,webgpu] @ git+https://github.com/audunarn/ANY3dView.git@9c52ea076cf664f448a3c3377b8ebf2a0bc967aa"
 python -m pip install -e ".[gui]"
 ```
 

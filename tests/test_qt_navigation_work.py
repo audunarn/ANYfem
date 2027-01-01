@@ -215,13 +215,22 @@ def test_webgpu_mesh_colour_opacity_and_owner_lifetime(qapp, monkeypatch, reques
     original = np.asarray(vp.canvas.capture_image())
     guard = vp._retained_scene[2]
     geometry_uploads = vp.canvas.diagnostic_snapshot()["geometry_uploads"]
+    # A capture renders on demand. Check the widget painted on its own first.
+    frames = vp.canvas.diagnostic_snapshot()["frame_count"]
     window.set_model_colour_mode("density")
+    qapp.processEvents()
+    assert vp.canvas.diagnostic_snapshot()["frame_count"] > frames
     density = np.asarray(vp.canvas.capture_image())
     assert not guard.removed
     assert not np.array_equal(original, density)
     assert len(vp._scene.legend["entries"]) == 2
+    tip = window._model_colour_actions["density"].toolTip()
+    assert all(label in tip for label, _ in vp._scene.legend["entries"])
     assert vp.canvas.diagnostic_snapshot()["geometry_uploads"] == geometry_uploads
+    frames = vp.canvas.diagnostic_snapshot()["frame_count"]
     window.panels["Visualization"].transparency.setValue(55)
+    qapp.processEvents()
+    assert vp.canvas.diagnostic_snapshot()["frame_count"] > frames
     transparent = np.asarray(vp.canvas.capture_image())
     assert not guard.removed and not np.array_equal(density, transparent)
     assert vp.canvas.diagnostic_snapshot()["geometry_uploads"] == geometry_uploads
@@ -236,6 +245,19 @@ def test_webgpu_mesh_colour_opacity_and_owner_lifetime(qapp, monkeypatch, reques
     window.show_mesh()
     assert not any(call.kwargs.get("triangles") for call in pack.call_args_list)
     np.testing.assert_array_equal(transparent, np.asarray(vp.canvas.capture_image()))
+    guard = vp._retained_scene[2]
+    # Geometry ownership determines the presentation tag. Losing the face
+    # association must rebind both the handle and the pick owners.
+    previous_tag = vp._scene.faces[0].tag
+    assert previous_tag
+    mesh.elements_of_face.clear()
+    window.show_mesh()
+    assert guard.removed and not vp._scene.faces[0].tag
+    assert any(call.kwargs.get("triangles") for call in pack.call_args_list)
+    mesh.elements_of_face[face] = [10, 11]
+    window.show_mesh()
+    assert vp._scene.faces[0].tag == previous_tag
+    pack.reset_mock()
     guard = vp._retained_scene[2]
     mesh._anyfem_mesh_record_id = "other"
     window.show_mesh()
