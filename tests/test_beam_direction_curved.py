@@ -477,6 +477,35 @@ def test_an_edge_with_its_middle_on_the_tip_of_a_cone_needs_a_direction(tip_firs
             assert float(np.linalg.norm(project.beam_offset_vector(both) - .15 * web)) == pytest.approx(.01)
 
 
+@pytest.mark.parametrize("last_bit", (False, True))
+@pytest.mark.parametrize("tip_first", (True, False))
+def test_the_offset_at_the_tip_of_a_cone_does_not_depend_on_the_last_bit(monkeypatch, tip_first, last_bit):
+    """Rounding decides whether the local coordinates are exactly on the tip, where the cone itself has no normal."""
+    for directions in CONES:
+        project = _project()
+        g = project.geometry
+        cone, tip, a, b, arc = _tilted_cone(directions, tip_first)
+        start, _one, _two, end = rim = [g.add_point(*at) for at in (a, arc.evaluate(1 / 3), arc.evaluate(2 / 3), b)]
+        thirds = [g.add_curve(rim[k], rim[k + 1], EllipticArc(arc.center, arc.u_vector, arc.v_vector, k * math.pi / 6, math.pi / 6)) for k in range(3)]
+        both = g.add_curve(end, start, NurbsCurve(1, (0., 0., .5, 1., 1.), tuple(tuple(map(float, at)) for at in (b, tip, a))))
+        face = g.add_face([*thirds, both], surface=cone)
+        project.assign_plate(face, "skin")
+        project.assign_beam(both, "bar")
+        project.beam_sections["bar"] = BeamSection("bar", "Flatbar", "S355", flange_width=.014, flange_thickness=.3,
+                                                   offset_mode="automatic", web_direction=(0., 0., 1.))
+        end_of_cone = 0. if tip_first else 1.
+        beside = float(np.nextafter(end_of_cone, .5)) if last_bit and not tip_first else 2.**-53 if last_bit else end_of_cone
+        for u in (0., .25, 1.):
+            monkeypatch.setattr(type(g), "face_local_uv", lambda self, face_id, point, u=u: (u, beside))
+            web = project.beam_section_frame(both)[2]
+            half = project.beam_offset_vector(both) - .15 * web
+            out = cone.evaluate(u, 1. - end_of_cone) - tip
+            inside = np.cross(np.cross(cone.axis, out), out)        # square to the line from the tip, and to the circle
+            inside /= np.linalg.norm(inside)
+            np.testing.assert_allclose(half, math.copysign(.01, float(half @ inside)) * inside, atol=1e-12)
+            monkeypatch.undo()
+
+
 def _pointed_plate(controls, beside, move=(0., 0., 0.), wide=1., weights=None, **section):
     """A NURBS plate that ends in a point at v = 0, up to v = ``wide``, with an edge whose middle is ``beside`` from it in v."""
     project = _project(**section)

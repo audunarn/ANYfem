@@ -112,6 +112,21 @@ def _middle_on_support(curve: Any, surface: Any) -> tuple[float, float] | None:
     return float(u), float(v)
 
 
+def _off_the_tip(surface: Any, uv: Sequence[float]) -> tuple[float, float]:
+    """The same local coordinates, but inside the plate for a place on the tip of a cone.
+
+    There is no normal on the tip itself, and rounding decides whether the coordinates are on it or beside it. The normal of
+    a cone is the same all along a line from its tip, so the one inside is the one beside the tip.
+    """
+
+    u, v = (float(value) for value in uv)
+    if type(surface) is Cone:
+        start, end = float(surface.radius_start), float(surface.radius_end)
+        if abs((1.0 - v) * start + v * end) <= 1.0e-9 * max(start, end):
+            return u, 0.5
+    return u, v
+
+
 def _oriented_normals() -> Any:
     """``anygeometry.oriented_normals``, which no release of ANYgeometry has yet; only the direction of beams on plates needs it."""
 
@@ -1885,6 +1900,7 @@ class Project:
                         dtype=float,
                     )[0]
                     uv = geometry.face_local_uv(int(face_id), midpoint)
+                uv = _off_the_tip(evaluable, uv)
             normal = np.asarray(
                 geometry.face_normal_many(int(face_id), [uv])[0], dtype=float
             )

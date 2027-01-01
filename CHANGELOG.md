@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A beam whose middle is on the tip of a cone plate, with an automatic offset and a web direction, could be refused with "degenerate normal" on some computers,
+  depending on rounding. It now always gets the offset that it got on the others.
 - **Panels after a deletion:** when a plate, a line or a member had been deleted, the panel check refused the whole model ("the mesh job
   numbered the plates anew"), and the Panels view could show plates with the numbers and thicknesses of others. Both now use the
   numbers of the project. Models without gaps in their numbers give the same as before.
