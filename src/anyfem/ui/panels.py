@@ -50,6 +50,7 @@ from ..model.attributes import (
     SurfaceTraction,
 )
 from ..model.imperfections import Imperfection
+from ..presentation.measurement_text import measurement_text
 from ..model.materials import Material, dnv_steel_material
 from ..model.sections import PROFILES, BeamSection, PlateSection
 from ..model.workplanes import Workplane
@@ -1526,15 +1527,8 @@ class GeometryPanel(StagePanel):
         items = self._geometry_selection()
         quantity = self._measurement.get().strip().lower()
         result = self.app.commands.query(cmd.MeasureGeometry(items, quantity))
-        value = result.value
-        if isinstance(value, tuple):
-            rendered = "(" + ", ".join(f"{item:.7g}" for item in value) + ")"
-        else:
-            rendered = f"{value:.7g}"
-        unit = "" if result.unit == "1" else f" {result.unit}"
-        if result.kind == "angle":
-            rendered += f" ({np.rad2deg(float(value)):.7g} deg)"
-        self.app.set_status(f"{result.kind}: {rendered}{unit}")
+        line, note = measurement_text(result)
+        self.app.set_status(f"{line}: {note}" if note else line)
 
     def _check(self) -> None:
         faces = self.require_selection("face")

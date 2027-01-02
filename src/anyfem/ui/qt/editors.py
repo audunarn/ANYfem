@@ -18,6 +18,7 @@ from ...model.materials import MaterialSpec
 from ...model.sections import PlateSection, BeamSection
 from ...model.coordinates import CoordinateSystem
 from ...model.imperfections import Imperfection
+from ...presentation.measurement_text import measurement_text
 from ...model.records import OutputRequest
 from ...model.regions import region_from_dict, RegionRef
 from ...model.units import UnitProfile
@@ -181,6 +182,7 @@ class CommandEditor(QWidget):
 
     def rebuild(self):
         self.loaded_ids={};self.loaded_refs={};self.optional_records={}
+        self.clear_measurement()
         self.dimensions={}
         self.fields = {}
         self.record_fields = {}
@@ -224,6 +226,7 @@ class CommandEditor(QWidget):
         self.scroll.setWidget(container)
         for field in container.findChildren(QWidget):
             field.installEventFilter(self)
+            if isinstance(field,QLineEdit):field.textChanged.connect(self.clear_measurement)
         self.feedback.clear()
         self.update_guidance()
 
@@ -437,11 +440,43 @@ class CommandEditor(QWidget):
             options[name]=record(**values)
         return options
 
+    def clear_measurement(self):
+        """Take away a shown measurement: it says nothing about what is there now."""
+        if getattr(self,"_measured",None) is None:return
+        self._measured=None
+        self.feedback.clear();self.feedback.setToolTip("")
+        # The status line goes too, unless something else has been said since.
+        if self.app._status.get()==self._measured_status:
+            shown=self.app.statusBar().currentMessage().replace(self._measured_status,"")
+            self.app._status.set("");self.app.statusBar().showMessage(shown.removesuffix(" · "))
+
+    def measured_state(self):
+        return (self.app.session,self.app.session.revision.id,self.app.project.units.name)
+
     def execute(self):
+        # Also before the fields are read: a reference that cannot be read leaves no earlier value.
+        self.clear_measurement()
+        if self.operation is commands.MeasureGeometry:self.feedback.clear()
         options=self.command_options()
         command=self.operation(**options)
-        result=self.app.commands.query(command) if self.operation is commands.MeasureGeometry else self.app.run(command)
+        if self.operation is commands.MeasureGeometry:
+            return self.show_measurement(command)
+        result=self.app.run(command)
         self.feedback.setText(f"Applied {title(self.operation.__name__)}"+(f": {result}" if isinstance(result,(int,str)) else ""))
+        return result
+
+    def show_measurement(self,command):
+        result=self.app.commands.query(command)
+        line,note=measurement_text(result,self.app.project.units)
+        line=line[0].upper()+line[1:]
+        measured=(command.references,) if hasattr(command.references,"kind") else command.references
+        measured=", ".join(self.encoded(item) for item in measured)
+        self.feedback.setText(f"{line}\nMeasured: {measured}"+(f"\n{note}" if note else ""))
+        self.feedback.setToolTip(note)
+        self._measured=self.measured_state()
+        # The status line stays when the selection moves on, so it says what was measured.
+        self._measured_status=f"{line} ({measured})"
+        self.app.set_status(self._measured_status)
         return result
 
     @staticmethod
@@ -479,6 +514,8 @@ class CommandEditor(QWidget):
 
     def refresh(self):
         self.apply.setEnabled(not self.app.session.read_only and not self.app._closing)
+        if getattr(self,"_measured",None) is not None and self._measured!=self.measured_state():
+            self.clear_measurement()
         from .widgets import ChoiceEdit
         for name,(field,_,_) in self.fields.items():
             if name.endswith("coordinate_system_id") and isinstance(field,ChoiceEdit):
@@ -615,6 +652,7 @@ class GeometryTask(CommandEditor):
         self.feedback.setText(help_text)
         if self.operation is commands.AddSketch:
             self.apply.setToolTip("Start an interactive sketch on the chosen support. Finish sketch saves one undoable model edit; Escape cancels.")
+        elif self.operation is commands.MeasureGeometry:self.apply.setToolTip("Measure the named or selected geometry and show the value here. The model is not changed.")
         else:self.apply.setToolTip(f"Apply {self.choice.currentText()} using the entered values as an undoable model edit. {help_text}")
         if hasattr(self, "construct_plate"):
             self.construct_plate.setVisible(self.choice.currentData() == "AddPlate")
@@ -690,6 +728,7 @@ class GeometryTask(CommandEditor):
         signature = tuple((ref.kind, ref.id) for ref in refs)
         if signature == getattr(self, "_selection_signature", None):return
         self._selection_signature = signature
+        self.clear_measurement()
         from anygeometry.entities import EntityRef
         for name, (field, _, _) in self.fields.items():
             kind = {"vertex_ids":"vertex", "edge_ids":"edge", "face_ids":"face"}.get(name)
@@ -708,6 +747,7 @@ class GeometryTask(CommandEditor):
 
     def check_mappable(self):
         from anymesher.decomposition import check_mappable
+        self.clear_measurement()
         refs=self.app.selection.ordered_items
         if not refs or any(ref.kind!="face" for ref in refs):raise ValueError("Select plates to check")
         reports=[check_mappable(self.app.project.geometry,ref.id) for ref in refs]

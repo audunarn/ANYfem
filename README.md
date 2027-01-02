@@ -171,7 +171,7 @@ The PySide6 workbench uses the shared Qt host. CI checks out ANY3dView at
 Install that revision before the ANYfem GUI extra.
 
 ```bash
-python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@2a1016f56ab13a1fa98ec9743671de2fa5a9713e" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@3193ff48057adbcf2b10aa619f1eaf9bc189ae82" "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@993cd4a58e74250ea79d28c52f540f4f641c0d75"
+python -m pip install "ANYfeSolver @ git+https://github.com/audunarn/ANYfeSolver.git@2a1016f56ab13a1fa98ec9743671de2fa5a9713e" "ANYgeometry[planar] @ git+https://github.com/audunarn/ANYgeometry.git@8a5790b0aa79d402987ca061b8060b84137da00e" "ANYmesher @ git+https://github.com/audunarn/ANYmesher.git@993cd4a58e74250ea79d28c52f540f4f641c0d75"
 python -m pip install "ANY3dView[gpu,qt,webgpu] @ git+https://github.com/audunarn/ANY3dView.git@161b2177bc70409104c3d37dc3038c256184880d"
 python -m pip install -e ".[gui]"
 ```
