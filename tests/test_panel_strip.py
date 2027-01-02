@@ -15,11 +15,12 @@ from anygeometry.surfaces import Cylinder, Plane
 from anyfem import panel_buckling
 from anyfem.model.attributes import LoadCase, Pressure
 from anyfem.model.sections import BeamSection
-from anyfem.panel_buckling import (RP_C201, SEMI_ANALYTICAL, SLANTED, STEEP, MembraneOperator, _load, _measures, _places, check_panels, combined, panel_edges, panel_frames,
+from anyfem.panel_buckling import (BEND, RP_C201, SEMI_ANALYTICAL, SLANTED, STEEP, MembraneOperator, _load, _measures, _places, check_panels, combined, panel_edges, panel_frames,
                                    panel_loads, stress_breaks)
 from anyfem.panel_mesh import _differs, attributes, element_corners, polygon_measures, strip_border
 from anyfem.panel_pressure import _places as _element_places
 from anyfem.solve.build import build_fe_model
+from anyfem.plate_panels import _bare_bend
 from test_plate_panels import model
 
 panels = pytest.importorskip("anybuckling.panels")
@@ -435,3 +436,53 @@ def test_without_the_change_the_mean_over_the_plate_counts():
     for item in (loads, combined(loads, [[1.]])):
         given = _load(item, number, 0, False)
         assert given.sigma_x[0] / 1e6 == pytest.approx(mean, rel=1e-3) and given.sigma_x[1:] == (0., 0.)
+
+
+# ---------------------------------------------------------------------- an end at a bend
+@pytest.mark.parametrize("slope, bend", [(.9, True), (.1, False)])
+def test_a_bend_that_nothing_holds_gets_a_warning(slope, bend):
+    """The flange leans by 48 to 58 degrees to the plates where it is steep, and is nearly square to them where it is not."""
+    leg = tube(slope=slope, order="linear")
+    results = leg.check(leg.loads(squeezed))
+    for number in leg.curved:
+        assert leg.found.panels[number].cylinder.bend == bend
+        assert results[number][0].use is not None and (BEND in results[number][0].warnings) == bend
+
+
+def test_a_flange_between_two_plates_of_the_tube_holds_them():
+    leg = tube(slope=None, cuts=((0., 0.), (3., .9), (6., 0.)), order="linear")
+    lower = [number for number in leg.curved if leg.middle(number)[0] < 3]
+    assert len(lower) == 3 and not any(leg.found.panels[number].cylinder.bend for number in lower)
+
+
+def strip_end(*plates, members=(), cells=1, more=(), angle=.5):
+    """An end of a strip of plate 1 with these plates ``(face, relation)``, and plate 2 with so many cells at it."""
+    points = ((1., 0., 0.), (0., 1., .5))
+    other = lambda face, relation: SimpleNamespace(face=face, relation=relation, angle=angle)          # noqa: E731
+    line = SimpleNamespace(face=1, points=points, plates=tuple(other(*plate) for plate in plates), members=members)
+    along = SimpleNamespace(face=1, points=((1., 0., 0.), (1., 0., -3.)), plates=(other(4, "angle"),), members=())
+    field = SimpleNamespace(sides=[SimpleNamespace(start=item.points[0], end=item.points[1], lines=(item,)) for item in (line, along)])
+    own = SimpleNamespace(number=7, points=points[::-1], plates=(other(1, "angle"), *(other(*plate) for plate in more)))
+    return field, {2: SimpleNamespace(lines=(own,), tolerance=1e-7, cells=(((((7, True)),),),) * cells)}
+
+
+@pytest.mark.parametrize("end, bend", [
+    (strip_end((2, "angle")), True),                                # one other plate that ends here too
+    (strip_end((2, "angle"), (3, "angle")), False),                 # a ring, or the tube behind a ring
+    (strip_end((2, "angle"), members=(5,)), False),                 # a beam along it
+    (strip_end((2, "angle"), cells=2), False),                      # a plate that goes through
+    (strip_end((2, "angle"), more=[(3, "continues")]), False),      # the same, of two plates
+    (strip_end((2, "angle"), angle=math.radians(81)), False),       # a corner
+    (strip_end((2, "angle"), angle=math.radians(101)), True),
+    (strip_end((3, "angle")), True),                                # a plate of which nothing is known
+    (strip_end(), False),                                           # a free end, which has a warning of its own
+])
+def test_what_holds_a_bend(end, bend):
+    field, divisions = end
+    assert _bare_bend(field, np.array([0., 0., 1.]), divisions) == bend
+
+
+def test_a_rectangle_has_no_warning_for_a_bend():
+    leg = tube(slope=0.)
+    results = leg.check(leg.loads(squeezed))
+    assert not any(leg.found.panels[number].cylinder.bend or BEND in results[number][0].warnings for number in leg.curved)

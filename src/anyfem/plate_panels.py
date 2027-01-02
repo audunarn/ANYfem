@@ -81,6 +81,7 @@ class PanelCylinder:
     width: float                    # along the arc
     straight: float | None = None   # of a strip only: its longer straight side, which is the length of its check (owner, 2026-12-31)
     rise: float = 0.                # of a strip only: the most that one of its ends goes along the axis
+    bend: bool = False              # of a strip only: an end where one other plate goes on at an angle and nothing else holds the two
 
     def _base(self):
         axis, outward = np.array(self.axis), np.array(self.outward)
@@ -466,6 +467,37 @@ def _cylinder(field, sides, divisions):
     return None
 
 
+def _bare_bend(field, axis, divisions) -> bool:
+    """Whether the plate of a strip only goes on as one other plate, at an angle, somewhere along one of its ends.
+
+    A beam there, a third plate, or a plate that goes on past the line on both sides holds the two.  So does a corner that is square to 10
+    degrees: each plate holds the other in its own plane.  What is not certain counts as a bend.
+    """
+    for side in field.sides:
+        for line in side.lines if _round(side, axis) else ():
+            others = [other for other in line.plates if other.relation not in ("continues", "tangent")]
+            if len(others) == 1 and len(line.plates) == 1 and not line.members and not _square(others[0]) and not _goes_through(divisions.get(others[0].face), line):
+                return True
+    return False
+
+
+def _square(other) -> bool:
+    return other.angle is not None and abs(other.angle - math.pi / 2) <= math.radians(10.)
+
+
+def _goes_through(division, line) -> bool:
+    """Whether a plate, or that with one that continues it, is on both sides of a line of another plate."""
+    for own in division.lines if division is not None else ():
+        if all(other.face != line.face for other in own.plates):
+            continue
+        ends = np.array([own.points[0], own.points[-1]]) - np.array([line.points[0], line.points[-1]])
+        turned = np.array([own.points[-1], own.points[0]]) - np.array([line.points[0], line.points[-1]])
+        if min(np.abs(ends).max(), np.abs(turned).max()) <= 10 * division.tolerance:
+            uses = sum(number == own.number for loops in division.cells for loop in loops for number, _forward in loop)
+            return uses > 1 or any(other.relation in ("continues", "tangent") for other in own.plates)
+    return False
+
+
 def _doubts(field):
     """One reason per plate, the first, and those that concern the whole field."""
     plates, whole = {}, []
@@ -560,6 +592,8 @@ def _whole(project, field, seen, beams, why, divisions):
     sides = tuple(_side([seen[line.face, line.number] for line in side.lines], side.length, side.straight, side.start, side.end)
                   for side in field.sides)
     cylinder, sides = _cylinder(field, sides, divisions) or (None, sides)
+    if cylinder is not None and cylinder.straight is not None and _bare_bend(field, cylinder.axis, divisions):
+        cylinder = replace(cylinder, bend=True)
     shape = field.shape if cylinder else "curved plate" if field.shape in ("curved", "curved rectangle", "curved strip") else field.shape
     return _panel(project, field, shape, sides, loops, [line for loop in loops for line in loop], seen, beams, field.curved and not cylinder,
                   (OPENING, why) if len(loops) > 1 else (), cylinder=cylinder)

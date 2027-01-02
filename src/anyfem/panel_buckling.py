@@ -73,6 +73,8 @@ ANALYSES = {"linear_static", "linear_static_many"}
 SLANTED = "calculated as a rectangle with the length of its longer straight side: the ends of this curved plate are not both square to the axis"
 STEEP = ("the ends of this curved plate are cut more steeply, or one of its straight sides is shorter, than in the comparisons with shell models "
          "(an end that rises by the width of the plate at most, and straight sides of at least that): the usage factor can be too low")
+BEND = ("this curved plate ends at a bend where only one other plate goes on, and no ring or third plate holds the two: compression pushes them sideways there, "
+        "which this check does not include, and shell models with such a bend carried much less. The usage factor can be much too low: check the strength of the bend itself, or hold it with a ring")
 _CURVED = "curved"                          # marks the sides of panels on cylinders, by their place, among those by their ends
 
 
@@ -1627,7 +1629,7 @@ def _of_strip(result, panel, frame):
         return result
     shorter = min(side.length for name, side in zip(_places(panel, frame), panel.sides) if name in ("first", "last"))
     steep = max(frame.cylinder.rise / frame.width, frame.width / shorter) > 1 + 1e-6
-    return replace(result, notes=(SLANTED, *result.notes), warnings=result.warnings + (STEEP,) * steep)
+    return replace(result, notes=(SLANTED, *result.notes), warnings=result.warnings + (STEEP,) * steep + (BEND,) * frame.cylinder.bend)
 
 
 def _of_anybuckling(method):

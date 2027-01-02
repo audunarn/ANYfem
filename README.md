@@ -1281,6 +1281,9 @@ the axis and the width along the arc, with the stress along the axis, round the 
   count if it gives tension. The result says how much it is.
 - Without stiffeners there is a warning where DNV-RP-C201 can be too optimistic, and where the plate does
   not go on past the edges of the panel.
+- At a bend where only one other plate goes on, compression pushes the plates sideways. The check does not include
+  that, for flat panels neither. Plates with slanted ends get a warning there: check the strength of the bend, or hold
+  it with a ring.
 - The usage factor of DNV-RP-C202 is shown for information only and never counts. The shell as a whole, its
   ring girders and columns are not checked.
 
