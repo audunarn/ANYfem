@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A model with beams that the mesher refuses is now prepared and meshed once more without the helper edges that start where a beam ends on a point that plates already share (ANYgeometry's seam policy
+  `shared_vertex`). On a stiffened column with a base plate these edges cut slivers: the tripod example with beams (12 webs) was refused at a corner of 5.3 degrees and now meshes. A model that meshes at the first try keeps
+  its mesh. The mesh record says so (`structural_preparation["seam_retry"]`, with the first refusal); if the second try fails as well, the first refusal is shown. No second try after a cancellation, a limit on
+  the number of elements or a spent time limit. Such a refused model takes up to twice as long. With 48 webs the tripod did not finish within 40 minutes.
+
 - New warning after meshing: beam ends that stop less than 1 mm from a plate without being on it. They look connected on the screen, but are not
   connected there in the calculation. The message names the beam, its line, the end point, the plate and the gap, for the first ten such points, and
   counts the other ends. It is shown in the status line and the Mesh panel, saved with the mesh record, also by `project.mesh_session()`, and given by automation as `beam_end_warning`;
