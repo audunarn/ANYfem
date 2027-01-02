@@ -6,7 +6,9 @@
   a sloping plate. It was refused before. It is calculated as a rectangle with the length of its longer straight side, with either method, and a note says so. The stresses are those of the
   plate itself, with the highest at its ends. Only plates without stiffeners: with a stiffener on a straight side they are refused, as before, and so is a stiffened panel beside one.
   The limit of one plate thickness for the bulge and the warnings are those of other curved panels. One more warning is for ends that rise by more than the width of the plate, and for a straight side
-  shorter than that: the comparisons with shell models do not go further. These comparisons had both ends slanted alike, and plates up to six times as long as wide. Flat plates and curved rectangles are checked as before.
+  shorter than that: the comparisons with shell models do not go further. These comparisons had both ends slanted alike, and plates up to six times as long as wide. "Mesh for buckling" gives such plates two rows of elements too.
+  A beam along a line that another plate holds as well is no stiffener here, as for all other panels. Flat plates and curved rectangles are checked as before, with the same usage factors. One thing
+  can be new for a curved rectangle beside a plate with a slanted end: the warning that the stresses of the two do not meet, because there is now something to compare with.
 - A model with beams that the mesher refuses is now prepared and meshed once more without the helper edges that start where a beam ends on a point that plates already share (ANYgeometry's seam policy
   `shared_vertex`). On a stiffened column with a base plate these edges cut slivers: the tripod example with beams (12 webs) was refused at a corner of 5.3 degrees and now meshes. A model that meshes at the first try keeps
   its mesh. The mesh record says so (`structural_preparation["seam_retry"]`, with the first refusal); if the second try fails as well, the first refusal is shown. No second try after a cancellation, a limit on

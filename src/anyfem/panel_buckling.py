@@ -147,6 +147,7 @@ class PanelLoads:
     three_nodes: frozenset = frozenset()    # panels with one row of elements, with triangles of 3 nodes among them
     open_side: frozenset = frozenset()      # (panel, case) as in estimated, also without a pressure, with a side where nothing shows the change
     ending: dict | None = None              # of curved panels without stiffeners: at how many ends and straight sides the plate does not go on
+    middle: dict | None = None              # of panels with slanted ends: the middle of the plate from that of the frame, in lengths and widths of it
 
 
 @dataclass(frozen=True)
@@ -832,6 +833,7 @@ def panel_loads(operator: MembraneOperator, found: MeshPanels, frames, displacem
     beyond, coarse, linear, one_row, four_nodes, estimated, three_nodes, open_side = np.zeros((count, cases)), set(), set(), {}, set(), set(), set(), set()
     order = np.argsort(operator.panel, kind="stable")
     bounds = np.searchsorted(operator.panel[order], np.arange(count + 1))
+    middle = {}
     for number, frame in enumerate(frames):
         own = order[bounds[number]:bounds[number + 1]]
         if frame is None or not len(own):
@@ -847,6 +849,8 @@ def panel_loads(operator: MembraneOperator, found: MeshPanels, frames, displacem
                 beyond[number] = np.abs(values[3, own] - mean[3, number]).max(axis=0)
                 coarse.add(number)
                 continue
+            if _slanted(frame):
+                middle[number] = operator.area[own] @ place / total[number]
             slopes[3, :, number] = 0.       # no pressure, unless the loads say otherwise
             slopes[:3, :, number] = operator.changes(number, own, values[:3, own], displacements)
             one_row[number] = own
@@ -855,7 +859,7 @@ def panel_loads(operator: MembraneOperator, found: MeshPanels, frames, displacem
             if any(len(mesh.tris.get(name, ())) == 3 for name in names):
                 three_nodes.add(number)
             if _slanted(frame):             # the pressure comes below, as it is in the middle of the frame
-                mean[:3, number] -= np.einsum("kdc,d->kc", slopes[:3, :, number], operator.area[own] @ place / total[number])
+                mean[:3, number] -= np.einsum("kdc,d->kc", slopes[:3, :, number], middle[number])
             continue
         root = np.sqrt(operator.area[own])
         matrix = np.linalg.pinv(plane * root[:, None])
@@ -865,7 +869,8 @@ def panel_loads(operator: MembraneOperator, found: MeshPanels, frames, displacem
         rest = np.abs(values[3, own] - followed).max(axis=0)
         beyond[number] = np.where(rest > 1e-12 * np.abs(values[3, own]).max(axis=0), rest, 0.)
         if _slanted(frame):                 # its middle is not that of its frame, in the middle of which the check takes the stresses
-            mean[:, number] -= np.einsum("kdc,d->kc", slopes[:, :, number], operator.area[own] @ place / total[number])
+            middle[number] = operator.area[own] @ place / total[number]
+            mean[:, number] -= np.einsum("kdc,d->kc", slopes[:, :, number], middle[number])
     reasons = tuple(tuple(filter(None, (found.reasons[number], operator.reasons.get(number)))) for number in range(count))
     others = _other_loads(found, frames, solver_cases, mesh, operator.model)
     for number, case, why in _pressures_of_loads(operator, mesh, frames, solver_cases, one_row, mean, slopes, beyond, estimated, open_side):
@@ -885,7 +890,7 @@ def panel_loads(operator: MembraneOperator, found: MeshPanels, frames, displacem
                 others[number, column] = (*others.get((number, column), ()), "a load that reaches a side through a connection")
     return PanelLoads(*mean, slopes, reasons, others, operator.moved, frozenset(coarse), beyond, found.attributes, frozenset(linear),
                       frozenset(one_row), None, frozenset(four_nodes), frozenset(estimated), frozenset(three_nodes), frozenset(open_side),
-                      _ending(found, frames, mesh, operator.project))
+                      _ending(found, frames, mesh, operator.project), middle)
 
 
 def _ending(found, frames, mesh, project) -> dict:
@@ -917,10 +922,16 @@ def _pressures_of_loads(operator, mesh, frames, solver_cases, one_row, mean, slo
     index = {operator.element[item]: item for own in one_row.values() for item in own}
     corners, beside = {int(name): element_corners(mesh, int(name)) for name in index}, None
     surface = {int(operator.element[item]): frames[number].cylinder.surface for number, own in one_row.items() if frames[number].cylinder is not None for item in own}
+    middles = {}                            # at a slanted end the sides of 8- and 6-node elements are curved, and reach past the lines between their corners
+    for number, own in one_row.items():
+        for name in operator.element[own].tolist() if _slanted(frames[number]) else ():
+            nodes, count = mesh.quads.get(name) or mesh.tris[name], len(corners[name])
+            if len(nodes) >= 2 * count:
+                middles[name] = np.array([mesh.nodes[node] for node in nodes[count:2 * count]], dtype=float)
     for case, item in enumerate(solver_cases):
         if not one_row or not (item.pressure_loads or sources(item)):
             continue                        # zero, as put there already
-        found, each = pressure_over(mesh, item, corners, on=surface), known_for_each_element(mesh, item)
+        found, each = pressure_over(mesh, item, corners, on=surface, middles=middles), known_for_each_element(mesh, item)
         surfaces = surfaces_for_each_element(mesh, item) if each else ()
         for number, own in one_row.items():
             names, frame = operator.element[own].tolist(), frames[number]
@@ -1215,7 +1226,7 @@ def combined(loads: PanelLoads, factors) -> PanelLoads:
                       loads.one_row, None if loads.own is None else _combined_bending(loads.own, factors), loads.four_nodes,
                       frozenset((number, column) for number, case in loads.estimated for column in np.flatnonzero(factors[case]).tolist()),
                       loads.three_nodes, frozenset((number, column) for number, case in loads.open_side for column in np.flatnonzero(factors[case]).tolist()),
-                      loads.ending)
+                      loads.ending, loads.middle)
 
 
 def _combined_bending(own: OwnBending, factors) -> OwnBending:
@@ -1672,6 +1683,8 @@ def _load(loads, number, case, variation):
     changes = loads.slopes[:, :, number, case] if variation else np.zeros((4, 2))
     values = [tuple(float(value) * 1e6 for value in (mean[number, case], *change))
               for mean, change in zip((loads.along, loads.across, loads.shear, loads.pressure), changes)]
+    if not variation and loads.middle and number in loads.middle:           # the stresses are those in the middle of the frame
+        values = [(value + float(change @ loads.middle[number]) * 1e6, *zero) for (value, *zero), change in zip(values, loads.slopes[:, :, number, case])]
     beyond = float(loads.beyond[number, case]) * 1e6 if variation and loads.beyond is not None else 0.
     return PanelLoad(*values, pressure_spread=beyond)
 

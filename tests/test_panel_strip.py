@@ -1,5 +1,7 @@
 """Curved plates with slanted ends in the buckling check: a part of a tube with webs along it, cut on a slope and closed by a flange there."""
 import math
+from collections import Counter
+from copy import copy
 from dataclasses import replace
 from functools import cache
 from types import SimpleNamespace
@@ -10,11 +12,13 @@ from anygeometry import EntityRef
 from anygeometry.entities import OrientedEdge
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.surfaces import Cylinder, Plane
+from anyfem import panel_buckling
 from anyfem.model.attributes import LoadCase, Pressure
 from anyfem.model.sections import BeamSection
-from anyfem.panel_buckling import (RP_C201, SEMI_ANALYTICAL, SLANTED, STEEP, MembraneOperator, _measures, _places, check_panels, panel_edges, panel_frames,
+from anyfem.panel_buckling import (RP_C201, SEMI_ANALYTICAL, SLANTED, STEEP, MembraneOperator, _load, _measures, _places, check_panels, combined, panel_edges, panel_frames,
                                    panel_loads, stress_breaks)
-from anyfem.panel_mesh import _differs, attributes, polygon_measures
+from anyfem.panel_mesh import _differs, attributes, element_corners, polygon_measures, strip_border
+from anyfem.panel_pressure import _places as _element_places
 from anyfem.solve.build import build_fe_model
 from test_plate_panels import model
 
@@ -169,7 +173,7 @@ def test_a_node_beside_its_cylinder_or_its_end_is_found():
     end = next(nodes for name, nodes in zip(_places(panel, leg.frames[number]), border) if name == "end" and len(nodes) > 2)
     nodes, axis, outward = dict(mesh.nodes), np.array(panel.cylinder.axis), np.array(panel.cylinder.outward)
     for step in (.02 * axis, 1e-3 * outward):
-        moved = SimpleNamespace(nodes={**nodes, end[1]: tuple(np.add(nodes[end[1]], step))}, quads=mesh.quads, tris=mesh.tris)
+        moved = SimpleNamespace(nodes={**nodes, end[1]: tuple(np.add(nodes[end[1]], step))}, quads=mesh.quads, tris=mesh.tris, nodes_of_edge=mesh.nodes_of_edge)
         assert _differs(panel, elements, moved)
 
 
@@ -312,3 +316,122 @@ def test_polygon_and_element_measures_agree():
     vector, moment = polygon_measures(np.column_stack([corners, np.zeros(4)]), np.zeros(3))
     area, middle, _second = _measures(corners, 4)
     assert area == pytest.approx(np.linalg.norm(vector)) and middle == pytest.approx(moment[:2] / area)
+
+
+# ---------------------------------------------------------------------- what the first review found
+def ends_of(leg, number):
+    """The elements of a strip at its upper end, and the nodes there: ``[(element, corner, corner, middle)]``."""
+    panel, mesh, found = leg.found.panels[number], leg.mesh, []
+    names, border = _places(panel, leg.frames[number]), strip_border(panel, leg.found.elements[number], leg.mesh)
+    line = border[names.index("end")]
+    for element in leg.found.elements[number]:
+        own = mesh.quads.get(element) or mesh.tris[element]
+        count = 4 if element in mesh.quads else 3
+        for at in range(count):
+            pair = own[at], own[(at + 1) % count]
+            if {*pair} in [{*two} for two in zip(line, line[1:])]:
+                found.append((element, *pair, own[count + at] if len(own) > count else None))
+    return found
+
+
+def changed(mesh, **parts):
+    made = copy(mesh)
+    for name, value in parts.items():
+        setattr(made, name, value)
+    return made
+
+
+def test_an_end_must_have_the_nodes_of_the_edge():
+    """Without a node of the end the outline through the others would fit itself."""
+    leg = tube(order="linear")
+    number = leg.curved[0]
+    _element, one, two, _middle = ends_of(leg, number)[0]
+    edges = {edge: nodes if {one, two} - set(nodes) else [other for node in nodes for other in ((node, 10 ** 6) if node == (one if nodes.index(one) < nodes.index(two) else two) else (node,))]
+             for edge, nodes in leg.mesh.nodes_of_edge.items()}
+    assert _differs(leg.found.panels[number], leg.found.elements[number], leg.mesh) == ""
+    assert _differs(leg.found.panels[number], leg.found.elements[number], changed(leg.mesh, nodes_of_edge=edges)) == "elements that leave a gap"
+
+
+def test_a_middle_node_beside_the_end_is_found():
+    leg = tube()
+    number = leg.curved[0]
+    middle = ends_of(leg, number)[0][3]
+    x, y, z = leg.mesh.nodes[middle]
+    for by, refused in ((.015, True), (-.015, True), (0., False)):
+        mesh = changed(leg.mesh, nodes={**leg.mesh.nodes, middle: (x, y, z + by)})
+        assert bool(_differs(leg.found.panels[number], leg.found.elements[number], mesh)) == refused
+
+
+def test_elements_with_two_nodes_in_the_middle_of_one_side_are_not_joined():
+    leg = tube()
+    number, mesh = leg.curved[0], leg.mesh
+    panel, elements = leg.found.panels[number], leg.found.elements[number]
+    shared = Counter(node for element in elements for node in (mesh.quads.get(element) or mesh.tris[element])[4 if element in mesh.quads else 3:])
+    element, node = next((element, node) for element in elements if element in mesh.quads for node in mesh.quads[element][4:8] if shared[node] == 2)
+    quads = {**mesh.quads, element: tuple(10 ** 6 if item == node else item for item in mesh.quads[element])}
+    assert _differs(panel, elements, changed(mesh, quads=quads, nodes={**mesh.nodes, 10 ** 6: mesh.nodes[node]})) == "elements that are not joined"
+
+
+def test_a_pressure_in_the_bow_of_an_end_counts():
+    """Only the middle nodes at the curved end are in it: between the corners of the elements there is none."""
+    leg = tube(size=.6, low=-.5)
+    number = leg.curved[1]
+    frame, ends = leg.frames[number], ends_of(leg, leg.curved[1])
+    assert len(ends) == 1
+    element, one, two, middle = ends[0]
+    corners = element_corners(leg.mesh, element)
+    own = leg.mesh.quads.get(element) or leg.mesh.tris[element]
+    places = np.array([leg.mesh.nodes[item] for item in own[len(corners):2 * len(corners)]], dtype=float)
+    points = frame.cylinder.surface(_element_places(corners, places))
+    assert np.linalg.norm(points - leg.mesh.nodes[middle], axis=1).min() < 1e-5
+    flat = frame.cylinder.surface(_element_places(corners))
+    assert np.linalg.norm(flat - leg.mesh.nodes[middle], axis=1).min() > 2e-3
+    assert np.allclose(_element_places(corners, (corners + np.roll(corners, -1, axis=0)) / 2), _element_places(corners), atol=1e-12)
+
+
+def test_the_loads_take_the_pressure_from_there():
+    asked = {}
+    leg = Tube(size=.6, low=-.5)
+    real = panel_buckling.pressure_over
+
+    def seen(mesh, case, corners, middle=False, on=None, middles=None):
+        asked.update(middles or {})
+        return real(mesh, case, corners, middle=middle, on=on, middles=middles)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(panel_buckling, "pressure_over", seen)
+        leg.loads(squeezed, pressure=.05e6)
+    for number in leg.curved:
+        assert set(leg.found.elements[number]) <= set(asked)
+
+
+def test_mesh_for_buckling_gives_a_strip_two_rows():
+    leg = tube(size=.6, low=-.5)
+    assert any(len(ends_of(leg, number)) == 1 for number in leg.curved)
+    mesh = leg.project.generate_mesh(target_size=.6, mesh_for_buckling=True)
+    finer = SimpleNamespace(found=mesh._anyfem_panels, mesh=mesh, frames=panel_frames(leg.project, mesh._anyfem_panels))
+    strips = [number for number, panel in enumerate(finer.found.panels) if panel.shape == "curved strip"]
+    assert len(strips) == 3 and all(len(ends_of(finer, number)) >= 2 for number in strips)
+
+
+def test_a_beam_along_a_web_is_no_stiffener():
+    """As for other panels: the web holds the side, so nothing there can buckle as a stiffener."""
+    leg = Tube(slope=.5)
+    panel = leg.found.panels[leg.curved[0]]
+    sides = tuple(replace(side, beams=(1,), roles=("stiffener",)) if side.straight else side for side in panel.sides)
+    panels_now = [replace(item, sides=sides) if item is panel else item for item in leg.found.panels]
+    edges, reasons = panel_edges(leg.project, replace(leg.found, panels=tuple(panels_now)), leg.frames)
+    assert reasons[leg.curved[0]] == () and edges[leg.curved[0]][1] == ("plate", "plate")
+
+
+def test_without_the_change_the_mean_over_the_plate_counts():
+    """The stresses are kept for the middle of the frame, which is not that of the plate.  By hand here with the mean of the corners, which is not quite the middle of an element with curved sides."""
+    leg = Tube(slope=.9, flange=False)
+    loads = leg.loads(squeezed_more_and_more)
+    number = leg.curved[2]
+    own = np.flatnonzero(leg.operator.panel == number)
+    height = np.array([(leg.turn.T @ np.mean(element_corners(leg.mesh, int(name)), axis=0))[2] for name in leg.operator.element[own]])
+    mean = float(leg.operator.area[own] @ height / leg.operator.area[own].sum()) * stress(STRAIN)
+    assert abs(loads.along[number, 0] - mean) > 5e-3 * mean
+    for item in (loads, combined(loads, [[1.]])):
+        given = _load(item, number, 0, False)
+        assert given.sigma_x[0] / 1e6 == pytest.approx(mean, rel=1e-3) and given.sigma_x[1:] == (0., 0.)
