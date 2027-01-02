@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Panel buckling of curved plates with slanted ends:** a plate on a cylinder between two sides along the axis is now checked also when its ends are not square to the axis, as at a mitre or
+  a sloping plate. It was refused before. It is calculated as a rectangle with the length of its longer straight side, with either method, and a note says so. The stresses are those of the
+  plate itself, with the highest at its ends. Only plates without stiffeners: with a stiffener on a straight side they are refused, as before, and so is a stiffened panel beside one.
+  The limit of one plate thickness for the bulge and the warnings are those of other curved panels. One more warning is for ends that rise by more than the width of the plate, and for a straight side
+  shorter than that: the comparisons with shell models do not go further. These comparisons had both ends slanted alike, and plates up to six times as long as wide. "Mesh for buckling" gives such plates two rows of elements too.
+  Another new warning is for a slanted end where only one other plate goes on at an angle (but not square to it), without a ring, beam or third plate, as at most mitres: compression pushes the plates sideways at
+  such a bend, and the check does not include that. Simple shell models of a flat plate with a bend of 10 degrees collapsed at about a quarter less load than the straight one reached with webs along its sides, and at almost half without. Flat plates
+  and curved rectangles that end at such a bend have the same limit, without the warning.
+  A beam along a line that another plate holds as well is no stiffener here, as for all other panels. Flat plates and curved rectangles are checked as before, with the same usage factors. One thing
+  can be new for a curved rectangle beside a plate with a slanted end: the warning that the stresses of the two do not meet, because there is now something to compare with.
 - Fixed: a plate or line that was divided (Split plate, Split line, Strips) kept its imperfection or mesh size on one part only after the project was saved and opened again, without a message. All parts keep it now, as before saving. This concerned plates and lines made without a construction feature; reopening kept supports, loads, masses, sections, named regions and fixed divisions. Results of such a project change, to those it gave before it was first closed.
   A project file that was only saved after the division still names the divided plate, and opens complete. A file that was saved again after a faulty opening names one part, cannot be told from a deliberate choice, and is left as it is: check the imperfections and mesh sizes of divided plates in such projects.
   With a divided plate, a mesh size follows all parts through a later opening or other feature edit. With an imperfection such an edit is refused, after reopening just as it already was before saving (after reopening it used to go through, on one part only); the message says which imperfection, on which plates, and what to do: remove it, make the change, add it again. The Qt window can now edit the imperfection of a divided plate (it failed with "no face N").
@@ -55,7 +65,7 @@
   - Measure: the distance between points, straight lines, arcs and flat plates bounded by those is now calculated, in nearly all cases exactly. It was the smallest distance between samples, which could be far
     off: a point on a 4 x 3 m plate could measure 1.1 m instead of 0. Other distances are approximate, as before, and some that cannot be measured are refused.
   - `NeutralTrimHole` refuses a round hole that crosses a straight edge also where it crosses it by little. A feature that copies an edge from a cut through a pipe works.
-  - Curved panels with slanted ends, such as at a mitre, have a name of their own in ANYgeometry. The panel check still refuses them, as before.
+  - Curved panels with slanted ends, such as at a mitre, have a name of their own in ANYgeometry. The panel check takes those without stiffeners, see above.
 - A refusal of the mesher that names a face in its text now also names the plate of the project and its groups, if a deletion has made the numbers differ.
   In a mesh made by several processes the number can count within one separate part of the model; the message then says so.
 - A beam whose middle is on the tip of a cone plate, with an automatic offset and a web direction, could be refused with "degenerate normal" on some computers,

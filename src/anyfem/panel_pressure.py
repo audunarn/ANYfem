@@ -287,30 +287,36 @@ def _wet_notes(project, case, factor, envelope, resolve) -> list:
     return made
 
 
-def _places(corners) -> np.ndarray:
-    """Points of a quadrilateral or a triangle, its middle first."""
+def _places(corners, middles=None) -> np.ndarray:
+    """Points of a quadrilateral or a triangle, its middle first.  ``middles``: the nodes in the middle of its sides, where these are curved."""
     one, two = (item.ravel() for item in np.meshgrid(POINTS, POINTS))
     if len(corners) == 3:
         kept = one + two <= 1 + 1e-12
         one, two = one[kept], two[kept]
         weights = np.column_stack([1 - one - two, one, two])
+        bows = 4 * weights * np.roll(weights, -1, axis=1)
     else:
         weights = np.column_stack([(1 - one) * (1 - two), one * (1 - two), one * two, (1 - one) * two])
-    return np.vstack([np.mean(corners, axis=0), weights @ corners])
+        bows = 4 * np.column_stack([one * (1 - one) * (1 - two), two * (1 - two) * one, one * (1 - one) * two, two * (1 - two) * (1 - one)])
+    points = weights @ corners
+    if middles is not None:
+        points = points + bows @ (middles - (corners + np.roll(corners, -1, axis=0)) / 2)
+    return np.vstack([np.mean(corners, axis=0), points])
 
 
-def pressure_over(mesh, case, corners: dict, middle: bool = False, on: dict | None = None) -> dict:
+def pressure_over(mesh, case, corners: dict, middle: bool = False, on: dict | None = None, middles: dict | None = None) -> dict:
     """``element -> (points, pressures, rest)`` along the element's normal in Pa, or a reason; the element's middle is the first point.
 
     The rest is the part of the pressure that is known for each element only, one number, and None without such a part.
     ``corners`` has the corners of each element that is asked for, ``case`` is the solver's load case; ``middle``: nowhere else.
-    ``on``: for elements of a curved plate, what moves places between their corners onto the plate.
+    ``on``: for elements of a curved plate, what moves places between their corners onto the plate.  ``middles``: the places in the middle
+    of their sides, for elements whose sides are curved also on the plate.
     """
     from anyloads import LoadError
     from .model.wetfield import fluid_sign
     from .solve.build import _element_centroid_normal
     names = sorted(corners)
-    points = {name: np.mean(corners[name], axis=0)[None] if middle else _places(corners[name]) for name in names}
+    points = {name: np.mean(corners[name], axis=0)[None] if middle else _places(corners[name], (middles or {}).get(name)) for name in names}
     # The solver reads a pressure at the mean of the corners: that place stays the first, to compare with, and is left out at the end.
     on = {name: move for name, move in (on or {}).items() if name in points}
     points |= {name: np.vstack([points[name][:1], move(points[name])]) for name, move in on.items()}

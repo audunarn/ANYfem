@@ -1266,8 +1266,12 @@ A pressure that is given as one value for each element does not show how high it
 of a plate. A panel there with one row of elements has a warning that its usage factor can be too low:
 give the pressure as an equation, or use a finer mesh. With triangles it is refused.
 
-**Panels on a cylinder** are checked when they have two sides along the axis and two arcs across it. Cones,
-slanted ends and any other curved plate are refused. The panel is checked as a flat one of the length along
+With two or more rows the pressure of each element is that in its middle, in the solution and in the check. A pressure
+that only reaches a strip at an edge narrower than half an element is then in neither: use smaller elements there.
+
+**Panels on a cylinder** are checked when they have two sides along the axis. Their ends can be arcs or, for plates
+without stiffeners, be cut on a slope, as at a mitre: then the length is that of the longer straight side. Cones
+and any other curved plate are refused. The panel is checked as a flat one of the length along
 the axis and the width along the arc, with the stress along the axis, round the cylinder and the shear.
 
 - The pressure that counts is the pressure towards the axis minus what the ring force carries. ANYbuckling
@@ -1277,6 +1281,10 @@ the axis and the width along the arc, with the stress along the axis, round the 
   count if it gives tension. The result says how much it is.
 - Without stiffeners there is a warning where DNV-RP-C201 can be too optimistic, and where the plate does
   not go on past the edges of the panel.
+- At a bend where only one other plate goes on, compression pushes the plates sideways. The check does not include
+  that, for flat panels neither. Plates with slanted ends get a warning there, unless a beam, a third plate or a plate that
+  goes through holds the bend, or the two plates are square to each other within 10 degrees: check the strength of the
+  bend, or hold it with a ring.
 - The usage factor of DNV-RP-C202 is shown for information only and never counts. The shell as a whole, its
   ring girders and columns are not checked.
 

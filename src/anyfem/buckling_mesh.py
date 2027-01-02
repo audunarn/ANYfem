@@ -113,11 +113,13 @@ def _one_row(single, divisions):
 
 
 def _single_edges(geometry, faces, frame):
-    """The sides of a rectangular panel that consist of one edge."""
+    """The sides of a panel that consist of one edge."""
     uses = {}
     for face in faces:
         for item in geometry.faces[face].loop:
             uses[item.edge] = uses.get(item.edge, 0) + 1
+    if frame.cylinder is not None and frame.cylinder.straight is not None:
+        return _single_edges_of_strip(geometry, [edge for edge, count in uses.items() if count == 1], frame)
     sides = {}
     for edge, count in uses.items():
         if count > 1:                       # between two parts of the panel
@@ -128,3 +130,19 @@ def _single_edges(geometry, faces, frame):
                 if np.abs(ends @ direction - place).max() <= ON_SIDE * max(frame.length, frame.width):
                     sides.setdefault((name, bool(place)), []).append(edge)
     return tuple(edges[0] for edges in sides.values() if len(edges) == 1)
+
+
+def _single_edges_of_strip(geometry, edges, frame):
+    """The same with slanted ends, which are at no one place along the axis: an edge there belongs to the end on its side of the plate's middle."""
+    places = {edge: (frame.unrolled(geometry.sample_edge(edge, np.array([0., 1.]))) - frame.origin) @ np.column_stack([frame.along, frame.across / frame.width])
+              for edge in edges}
+    straight = [[edge for edge in edges if np.abs(places[edge][:, 1] - side).max() <= ON_SIDE] for side in (0., 1.)]
+    if not all(straight):
+        return ()
+    first, last = (np.concatenate([places[edge][:, 0] for edge in side]) for side in straight)
+    first, last = (first.min() + first.max()) / 2, (last.min() + last.max()) / 2
+    ends = [], []
+    for edge in set(edges) - set(straight[0]) - set(straight[1]):
+        along, across = places[edge].mean(axis=0)
+        ends[int(along > first + (last - first) * across)].append(edge)
+    return tuple(side[0] for side in (*straight, *ends) if len(side) == 1)

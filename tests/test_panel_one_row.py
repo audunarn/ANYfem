@@ -695,7 +695,7 @@ def test_the_note_of_the_estimate_needs_the_estimate():
 
 def test_the_fields_of_the_loads_keep_their_order():
     """Earlier ones stay in place, because they can be given by position."""
-    assert [item.name for item in fields(PanelLoads)][-8:] == ["linear", "one_row", "own", "four_nodes", "estimated", "three_nodes", "open_side", "ending"]
+    assert [item.name for item in fields(PanelLoads)][-9:] == ["linear", "one_row", "own", "four_nodes", "estimated", "three_nodes", "open_side", "ending", "middle"]
 
 
 @pytest.mark.parametrize("ends", [(-1, 3), ()])

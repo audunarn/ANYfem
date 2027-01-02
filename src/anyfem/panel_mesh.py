@@ -3,7 +3,7 @@
 The mesher divides a plate along the cells of the intersection plan and lists the elements per cell; afterwards the lists
 are merged to the authored plates.  Here the panels are found from that very plan, before it is applied, and the lists
 are kept.  A panel and its elements therefore always belong together, also when the model is edited after the mesh.
-The same is done for a panel on a cylinder, rolled out into a plane (``plate_panels.PanelCylinder``).
+The same is done for a panel on a cylinder, rolled out into a plane (``plate_panels.PanelCylinder``); of a strip the nodes show where its ends are.
 
 Nothing is searched for in space.  The areas, centres and edges of the elements are compared with the exact outline as a check.
 Nothing here changes the mesh, its hash or the project.
@@ -13,11 +13,12 @@ from __future__ import annotations
 from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from itertools import chain
 from types import SimpleNamespace
 
 import numpy as np
 
-from .plate_panels import Panel, PanelLine, find_panels, in_project_numbers
+from .plate_panels import Panel, PanelLine, _round, find_panels, in_project_numbers
 
 __all__ = ["MeshPanels", "PanelListener", "PreparedPanels", "attributes"]
 
@@ -28,6 +29,10 @@ CENTRE_TOLERANCE = 1e-9
 ON_LINE = 1e-7
 #: m, for a node on the cylinder of its panel.
 ON_CYLINDER = 1e-6
+#: The same for a strip with slanted ends: the mesher puts nodes between these up to some micrometres beside the cylinder.
+STRIP_ON_CYLINDER = 1e-5
+#: Of the length of an element side inside such a strip: how far its middle node can be from the line between its corners.
+MOST_BOW = .1
 
 
 def attributes(project) -> tuple:
@@ -184,9 +189,12 @@ def _differs(panel, elements, mesh) -> str:
     if not exact_outline(panel):
         return ""
     if panel.cylinder is not None:
-        panel, mesh = _rolled_out(panel, elements, mesh)
+        strip = panel.cylinder.straight is not None
+        panel, mesh = (_strip_rolled_out if strip else _rolled_out)(panel, elements, mesh)
         if mesh is None:
             return "elements that are not on the cylinder of the panel"
+        if isinstance(mesh, str):
+            return mesh
     origin = np.array(panel.loops[0][0].points[0])
     area, moment = panel_measures(panel, origin)
     size = max(float(np.linalg.norm(np.subtract(line.points[0], origin))) for line in panel.loops[0])
@@ -225,11 +233,139 @@ def _rolled_out(panel, elements, mesh):
     nodes = sorted({node for element in elements for node in (mesh.quads.get(element) or mesh.tris[element])})
     places = cylinder.unrolled(np.array([mesh.nodes[node] for node in nodes], dtype=float))
     middle, axis, outward = (np.array(item) for item in (cylinder.centre, cylinder.axis, cylinder.outward))
-    if np.abs((places - middle) @ outward - cylinder.radius).max() > ON_CYLINDER:
+    if np.abs((places - middle) @ outward - cylinder.radius).max() > (ON_CYLINDER if cylinder.straight is None else STRIP_ON_CYLINDER):
         return panel, None
     corners = [tuple(cylinder.unrolled(side.start).tolist()) for side in panel.sides]
     flat = replace(panel, cylinder=None, loops=(tuple(PanelLine("", pair) for pair in zip(corners, corners[1:] + corners[:1])),))
     return flat, SimpleNamespace(nodes=dict(zip(nodes, places)), quads=mesh.quads, tris=mesh.tris)
+
+
+def _strip_rolled_out(panel, elements, mesh):
+    """As :func:`_rolled_out` for a strip: its ends are the lines between the nodes there, once these are shown to be on them.
+
+    An end is a curve, and the sides of the elements are straight.  So the lines between the nodes bound the elements, and the nodes are
+    compared with the curve.
+    """
+    cylinder = panel.cylinder
+    flat, rolled = _rolled_out(panel, elements, mesh)
+    if rolled is None:
+        return panel, None
+    found = strip_border(panel, elements, mesh)
+    if isinstance(found, str):
+        return panel, found
+    axis, across = np.array(cylinder.axis), np.cross(cylinder.axis, cylinder.outward)
+    middles, joined = middle_nodes(mesh, elements), {}
+    for element in elements:
+        own, count = mesh.quads.get(element) or mesh.tris[element], 4 if element in mesh.quads else 3
+        for at, pair in enumerate(element_sides(mesh, element)):
+            if joined.setdefault(frozenset(pair), middle := own[count + at] if len(own) > count else None) != middle:
+                return panel, "elements that are not joined"
+    outline = []
+    for side, nodes in zip(panel.sides, found):
+        places = np.array([rolled.nodes[node] for node in nodes])
+        corners = cylinder.unrolled(np.array([side.start, side.end]))
+        if np.linalg.norm(places[[0, -1]] - corners, axis=1).max() > ON_LINE * max(cylinder.length, 1.):
+            return panel, "elements that do not reach the corners of the panel"
+        if _round(side, axis):
+            drawn = cylinder.unrolled(np.array([point for line in panel.loops[0] for point in line.points])) - cylinder.centre
+            between = [rolled.nodes[middles[pair]] for pair in map(frozenset, zip(nodes, nodes[1:])) if pair in middles]
+            if not _on_end(np.array([*places, *between]) - cylinder.centre, drawn, axis, across, cylinder) or not _along_edges(nodes, middles, mesh):
+                return panel, "elements that leave a gap"
+            outline += [(tuple(one.tolist()), tuple(two.tolist())) for one, two in zip(places, places[1:])]
+        else:
+            outline.append((tuple(places[0].tolist()), tuple(places[-1].tolist())))
+    # Towards a curved end the element sides across the strip follow it, so that their middle nodes are not between the corners.  Two elements
+    # share each of them, so nothing is left out or there twice; the corners alone count here, also for the areas.  The long sides are straight.
+    straight = {frozenset(pair) for side, nodes in zip(panel.sides, found) if not _round(side, axis) for pair in zip(nodes, nodes[1:])}
+    for pair, middle in middles.items():
+        if pair not in straight:
+            one, two = (rolled.nodes[node] for node in pair)
+            if np.linalg.norm(rolled.nodes[middle] - (one + two) / 2) > MOST_BOW * np.linalg.norm(one - two):
+                return panel, "elements with a curved side"
+            rolled.nodes[middle] = (one + two) / 2
+    return replace(flat, loops=(tuple(PanelLine("", pair) for pair in outline),)), rolled
+
+
+def _along_edges(nodes, middles, mesh) -> bool:
+    """Whether the nodes at an end are all those that the mesh has on the edges there.  Without an element the others would fit their own outline."""
+    wanted = list(zip(nodes, nodes[1:]))
+    here, pairs = set(nodes), set()
+    for line in mesh.nodes_of_edge.values():
+        if not here.isdisjoint(line):
+            pairs |= {(frozenset((one, two)), None) for one, two in zip(line, line[1:])} | {
+                (frozenset((one, two)), middle) for one, middle, two in zip(line, line[1:], line[2:])}
+    return all((frozenset(pair), middles.get(frozenset(pair))) in pairs for pair in wanted)
+
+
+def _on_end(places, drawn, axis, across, cylinder) -> bool:
+    """Whether nodes are on an end of the outline as it is drawn, which is a little inside of its bends."""
+    near = 1e-3 * min(cylinder.width, cylinder.straight)
+    flat, lines = (np.column_stack([item @ axis, item @ across]) for item in (places, drawn))
+    starts, steps = lines, np.roll(lines, -1, axis=0) - lines
+    size = np.einsum("ij,ij->i", steps, steps)
+    for place in flat:
+        part = np.clip(np.einsum("ij,ij->i", place - starts, steps) / np.where(size > 0, size, 1.), 0., 1.)
+        if np.linalg.norm(starts + part[:, None] * steps - place, axis=1).min() > near:
+            return False
+    return True
+
+
+def strip_border(panel, elements, mesh):
+    """The corner nodes of the elements along each side of a strip, in the order of its sides and from their start to their end; or why not.
+
+    They come from the sides that one element only has, which are one closed line with the corners of the panel on it.
+    """
+    after = {}
+    uses = Counter(frozenset(pair) for pair in chain(*(element_sides(mesh, element) for element in elements)))
+    unrolled = panel.cylinder.unrolled
+    axis, across = np.array(panel.cylinder.axis), np.cross(panel.cylinder.axis, panel.cylinder.outward)
+    for element in elements:
+        places = unrolled(element_corners(mesh, element)) - panel.cylinder.centre
+        pairs = element_sides(mesh, element)
+        if _turned(np.column_stack([places @ axis, places @ across])) < 0:
+            pairs = [pair[::-1] for pair in pairs]
+        for one, two in pairs:
+            if uses[frozenset((one, two))] == 1:
+                if one in after:
+                    return "elements that leave a gap"
+                after[one] = two
+    if not after or max(uses.values()) > 2:
+        return "elements that lie over each other"
+    line = [next(iter(after))]
+    while after.get(line[-1]) not in (None, line[0]) and len(line) <= len(after):
+        line.append(after[line[-1]])
+    if len(line) != len(after):
+        return "elements that leave a gap"
+    places = unrolled(np.array([mesh.nodes[node] for node in line], dtype=float)) - panel.cylinder.centre
+    corners = unrolled(np.array([side.start for side in panel.sides])) - panel.cylinder.centre
+    if _turned(np.column_stack([corners @ axis, corners @ across])) < 0:
+        line, places = line[::-1], places[::-1]
+    at = [int(np.linalg.norm(places - corner, axis=1).argmin()) for corner in corners]
+    line, at = line[at[0]:] + line[:at[0]], [(item - at[0]) % len(line) for item in at] + [len(line)]
+    if sorted(set(at)) != at:
+        return "elements that do not reach the corners of the panel"
+    line.append(line[0])
+    return tuple(tuple(line[start:end + 1]) for start, end in zip(at, at[1:]))
+
+
+def middle_nodes(mesh, elements) -> dict:
+    """``{both ends of an element side: its middle node}`` of 8- and 6-node elements."""
+    found = {}
+    for element in elements:
+        own, count = mesh.quads.get(element) or mesh.tris[element], 4 if element in mesh.quads else 3
+        found.update((frozenset((own[at], own[(at + 1) % count])), middle) for at, middle in enumerate(own[count:2 * count]))
+    return found
+
+
+def element_sides(mesh, element):
+    own = (mesh.quads.get(element) or mesh.tris[element][:3])[:4]
+    return list(zip(own, (*own[1:], own[0])))
+
+
+def _turned(places) -> float:
+    """Twice the area of a polygon, with its sign."""
+    x, y = places.T
+    return float(x @ np.roll(y, -1) - y @ np.roll(x, -1))
 
 
 def _nodes(mesh, element):
