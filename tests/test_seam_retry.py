@@ -407,3 +407,40 @@ def test_a_limit_on_the_number_of_elements_is_no_reason_to_try_again(monkeypatch
         plate_with_a_post().generate_mesh(.5, order="linear", strategy="mapped",
                                           structured_controls=StructuredMeshControls(maximum_estimated_elements=50))
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("model", ("plates", "stored_policy", "beam_alone"))
+def test_where_no_second_try_is_possible_the_options_arrive_untouched(monkeypatch, model):
+    """The same objects, and nothing is kept for a second try."""
+    project = plate_with_a_post() if model == "stored_policy" else default_project()
+    g = project.geometry
+    if model == "plates":
+        project.assign_plate(g.add_plate(g.add_points(((0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0)))), "plate")
+    elif model == "beam_alone":
+        project.assign_beam(g.add_line(*g.add_points(((2, 2, 0), (2, 2, 3)))), "stiffener")
+    else:
+        project.set_native_mesh_settings(NativeMeshSettings.create(
+            1., element_order="linear", backend="quad_first", parameters={"seam_policy": seam_retry.RETRY_POLICY}))
+    options = {"cancellation_check": lambda stage: False, "refinements": iter(()), "automation": object(), "strategy": "quad_first"}
+    size, seen = 1.25, []
+    monkeypatch.setattr(project, "_generate_mesh_once", lambda *args, **given: seen.append((args, given)))
+    monkeypatch.setattr(seam_retry, "Attempt", lambda *args: pytest.fail("kept something for a second try"))
+    project.generate_mesh(size, **options)
+    (args, given), = seen
+    assert args == (size,) and given.keys() == options.keys()
+    assert all(given[name] is value for name, value in options.items())
+
+
+@pytest.mark.parametrize("known_by", ("edge_sections", "section_assignments"))
+def test_beams_are_known_before_the_first_pass(mesher, known_by):
+    """From the older map or from the stored assignments; each alone is enough for the second try."""
+    project = column(beams=known_by == "section_assignments")
+    if known_by == "edge_sections":
+        g = project.geometry
+        for edge in [edge for edge in g.edges.values() if abs(np.ptp([g.vertex_position(v)[2] for v in (edge.start, edge.end)])) > 1]:
+            project.edge_sections[edge.id] = "stiffener"
+    else:
+        project.edge_sections.clear()
+        project.edge_assignment_ids.clear()
+    project.generate_mesh()
+    assert len(mesher.seen) == 2

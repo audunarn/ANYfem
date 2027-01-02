@@ -102,6 +102,12 @@ class _Callback:
         return answer
 
 
+def _possible(project, stored) -> bool:
+    """Whether a second try can come at all: read before the first pass, which makes the members of stored beams."""
+    return stored != RETRY_POLICY and bool(project.geometry.faces) and (
+        bool(project.edge_sections) or any(item.kind == "beam" for item in project.section_assignments.values()))
+
+
 def with_seam_retry(project, once, target_size, options):
     """``once`` (one meshing pass), and once more without the seams at shared points if the mesher refuses it."""
     import anymesher.errors
@@ -112,7 +118,7 @@ def with_seam_retry(project, once, target_size, options):
 
     limit = getattr(anymesher.errors, "StructuredElementLimitExceeded", ())     # an older ANYmesher has none
     stored = seam_policy_of(project.native_mesh_settings)
-    if stored == RETRY_POLICY:
+    if not _possible(project, stored):          # the caller's own objects, and nothing is kept
         return once(target_size, **options)
     options = dict(options)
     if options.get("refinements") is not None:
