@@ -376,3 +376,19 @@ def test_an_answer_of_the_caller_that_the_mesher_drops_still_ends_the_second_pas
         project.generate_mesh(cancellation_check=check, automation=MeshAutomationOptions(strict_method=True))
     assert len(passes) == 2
     assert [getattr(project, name) for name in names] == before         # nothing is left of a mesh that is discarded
+
+
+def test_plates_without_beams_are_prepared_once(monkeypatch):
+    """The seams of two plates alone are none the retry can leave out."""
+    project, calls, real = default_project(), [], project_module.prepare_structural_connectivity
+    g = project.geometry
+    project.assign_plate(g.add_plate(g.add_points(((0, 0, 0), (6, 0, 0), (6, 5, 0), (0, 5, 0)))), "plate")
+    project.assign_plate(g.add_plate(g.add_points(((1, 1, 0), (4, 1.3, 0), (4, 1.3, 2), (1, 1, 2)))), "plate")
+
+    def prepare(*args, **options):
+        calls.append(1)
+        return real(*args, **options)
+    monkeypatch.setattr(project_module, "prepare_structural_connectivity", prepare)
+    with pytest.raises(MeshError, match="corner"):
+        project.generate_mesh(1., order="linear", strategy="quad_first")
+    assert len(calls) == 1

@@ -135,10 +135,10 @@ def with_seam_retry(project, once, target_size, options):
     except limit:                               # about the number of elements; Automatic has its own answer
         raise
     except anymesher.errors.MeshError as refusal:
-        refused = () if ended() else first.seams()
+        refused = () if ended() or not project.beam_edges else first.seams()
         first.generated()                       # do not hold that model during the second pass
         if not refused or first.state != (project.geometry, project.geometry.revision, project.native_mesh_settings):
-            # Nothing to leave out, or a callback has changed the model that was refused.
+            # Nothing to leave out (the beams are known by now), or a callback has changed the model that was refused.
             raise
         budget = getattr(options.get("automation"), "max_seconds", None)
         deadline = None if budget is None else started + budget
