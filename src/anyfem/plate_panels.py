@@ -500,13 +500,16 @@ class _Joints:
         return self._of(line.face)[1][line.number] > 1
 
     def square(self, face, line) -> bool:
-        """Whether two plates are square to 10 degrees all along a line.  The angle that the line has is that in its middle."""
+        """Whether two plates are square to 10 degrees all along a line.  The angle that the line has is that in its middle.
+
+        At the points of the line half a degree less is asked for, because the angle can be a little larger between two of them.
+        """
         one, two = self._divisions.get(line.face), self._divisions.get(face)
         if one is None or two is None:
             return False
         for point in line.points:
             normals = one.normal(point), two.normal(point)
-            if None in normals or abs(float(np.dot(*normals))) > math.sin(math.radians(10.)):
+            if None in normals or abs(float(np.dot(*normals))) > math.sin(math.radians(9.5)):
                 return False
         return True
 

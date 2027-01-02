@@ -480,6 +480,8 @@ def strip_end(*plates, members=(), cells=1, more=(), normal=leaning(30), own_cel
     (strip_end((2, "angle"), own_cells=2), False),                  # the tube itself goes through, and a ring stands on it
     (strip_end((2, "angle"), more=[(3, "continues")]), False),      # a deck of two plates
     (strip_end((2, "angle"), normal=leaning(81)), False),           # a corner
+    (strip_end((2, "angle"), normal=leaning(99)), False),
+    (strip_end((2, "angle"), normal=leaning(99.9999)), True),       # it can be more than 10 degrees between the points
     (strip_end((2, "angle"), normal=leaning(101)), True),
     (strip_end((2, "angle"), normal=lambda point: leaning(85 if point[0] == .5 else 76)(point)), True),         # square in the middle of the line only
     (strip_end((2, "angle"), normal=lambda point: None), True),     # nothing is known of its surface
