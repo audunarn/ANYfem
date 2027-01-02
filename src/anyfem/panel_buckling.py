@@ -58,6 +58,7 @@ SAME_PLACE = 1e-6                           # m, for the ends of two beams
 EDITED = "plates, beams or materials were changed after the mesh was made: make a new mesh"
 CONSTANT_STRAIN = 1e-6                      # relative error allowed in an element's response to a constant strain
 CURVED_STRAIN = 1e-3                        # the same for an element on a cylinder, whose shape is not exactly that of the cylinder
+STRIP_STRAIN = 5e-3                         # the same in a strip: at a slanted end elements are warped (.24 % at most in the tripod example, 6 mm out of plane)
 
 # What the check knows.  Anything else in a model, a load case or a result refuses the panels, by name; ANYfem's tests list
 # what there is (test_panel_buckling_known.py).
@@ -425,7 +426,7 @@ class MembraneOperator:
         stiffness = np.asarray(shell.compute_stiffness_matrix(model.mesh, material), dtype=float)
         work, plane = fields @ stiffness, elastic * thickness / (1 - poisson ** 2)
         wanted = true * plane * np.array([[1, poisson, 0], [poisson, 1, 0], [0, 0, (1 - poisson) / 2]])
-        if np.abs(work @ fields.T - wanted).max() > CURVED_STRAIN * true * plane:
+        if np.abs(work @ fields.T - wanted).max() > (STRIP_STRAIN if _slanted(frame) else CURVED_STRAIN) * true * plane:
             return "an element that does not carry a constant membrane stress well enough on the cylinder"
         turning = _linear_strains(points, own) @ stiffness / size if one_row else None
         return (work / true, list(shell.get_dof_mapping(model.mesh)), size, (centre @ frame.along, centre @ frame.across), thickness,

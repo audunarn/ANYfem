@@ -291,13 +291,15 @@ def test_curved_plates_are_refused_with_their_outline():
 
 
 def test_a_curved_plate_with_a_slanted_end_is_a_strip():
-    """Its sides along the pipe are straight, and the sloping plate cuts its end.  Its length is that of the longer straight side."""
+    """Its sides along the pipe are straight, and the sloping plate cuts its end.  Its length is that of the longer straight side.
+
+    Here that is less than the width, so that the free end is a free long side."""
     p = model(); pipe(p)
     for x, y in ((1, 0), (0, 1), (-1, 0), (0, -1)):
         beam(p, (x, y, 0), (x, y, 2))
     plate(p, ((-3, -3, .5), (3, -3, 1.5), (3, 3, 1.5), (-3, 3, .5)))
     curved = [panel for panel in panels(p).panels if panel.cylinder is not None]
-    assert [(panel.shape, panel.refused) for panel in curved] == [("curved strip", ())] * 8
+    assert [(panel.shape, panel.refused) for panel in curved] == [("curved strip", ("a free edge",))] * 8
     assert sorted(panel.length for panel in curved) == pytest.approx(sorted(
         max(side.length for side in panel.sides if side.straight) for panel in curved))
     assert all(panel.width == pytest.approx(np.pi / 2) and panel.cylinder.rise == pytest.approx(1 / 6, rel=.01) for panel in curved)
