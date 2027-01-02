@@ -6,6 +6,7 @@
   `shared_vertex`). On a stiffened column with a base plate these edges cut slivers: the tripod example with beams (12 webs) was refused at a corner of 5.3 degrees and now meshes. A model that meshes at the first try keeps
   its mesh. The mesh record says so (`structural_preparation["seam_retry"]`, with the first refusal); if the second try fails as well, the first refusal is shown. No second try after a cancellation, a limit on
   the number of elements or a spent time limit. Such a refused model takes up to twice as long. With 48 webs the tripod did not finish within 40 minutes.
+  ANYgeometry is pinned at 8a5790b0 for it (#194 and #195; no changed results).
 - Fixed: Measure in the Qt window only said "Applied Measure geometry". It shows the value with its unit (the project's display units), what was measured, and, where ANYgeometry says the number is approximate, "about ... (approximate)" with the reason; the line is also in the status bar. A shown value is taken away when a measurement fails and when the selection, the model, the units or the project changes; the status line says what was measured.
   The Tk window marks an approximate value the same way and shows the reason in its status line; its units and other lines are as before. A value without a mark is not thereby stated to be exact: areas and lengths say nothing about their accuracy.
 
