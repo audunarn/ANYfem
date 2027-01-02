@@ -1266,6 +1266,9 @@ A pressure that is given as one value for each element does not show how high it
 of a plate. A panel there with one row of elements has a warning that its usage factor can be too low:
 give the pressure as an equation, or use a finer mesh. With triangles it is refused.
 
+With two or more rows the pressure of each element is that in its middle, in the solution and in the check. A pressure
+that only reaches a strip at an edge narrower than half an element is then in neither: use smaller elements there.
+
 **Panels on a cylinder** are checked when they have two sides along the axis. Their ends can be arcs or, for plates
 without stiffeners, be cut on a slope, as at a mitre: then the length is that of the longer straight side. Cones
 and any other curved plate are refused. The panel is checked as a flat one of the length along
