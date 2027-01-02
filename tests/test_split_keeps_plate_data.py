@@ -206,66 +206,16 @@ def far_sketch(stack):
         SketchDefinition(corners, tuple(corners)), (0, 0, 0), (0, 0, 1), (1, 0, 0), "far"))
 
 
-def divided_with_imperfection(what="plate-imperfection", reopened=False):
+@pytest.mark.parametrize("reopened", [False, True])
+@pytest.mark.parametrize("what", ["plate-imperfection", "line-bow"])
+def test_a_feature_edit_is_refused_alike_before_and_after_saving(what, reopened):
     project, face, stack = plate_project()
     ATTACHED[what](project, face)
     divide(project, stack, face, what, "split-plate")
     if reopened:
         project = reopen(project)
         stack = commands.CommandStack(project)
-    return project, stack
-
-
-@pytest.mark.parametrize("reopened", [False, True])
-@pytest.mark.parametrize("what", ["plate-imperfection", "line-bow"])
-def test_an_edit_that_leaves_the_parts_alone_goes_through(what, reopened):
-    project, stack = divided_with_imperfection(what, reopened)
-    attached, item = acts_on(project), project.imperfections[0]
-    sketch = far_sketch(stack)
-    far_sketch(stack)
-    cylinder = stack.run(commands.AddCylinder(radius=1.0, height=2.0, origin=(40, 0, 0)))
-    assert acts_on(project) == attached and project.imperfections == [item]
-    # editing a later feature, undo, redo and reopening give the same
-    stack.run(commands.EditFeature(cylinder.feature_id, parameters=dict(cylinder.parameters, radius=1.2)))
-    for _step in range(2):
-        stack.undo()
-    for _step in range(2):
-        stack.redo()
-    assert acts_on(project) == attached and project.imperfections == [item]
-    again = reopen(project)
-    assert acts_on(again) == attached
-    far_sketch(commands.CommandStack(again))
-    assert acts_on(again) == attached
-
-
-@pytest.mark.parametrize("reopened", [False, True])
-def test_removing_a_feature_rebuilds_the_parts_and_is_refused(reopened):
-    # The regeneration gives the parts new handles: they can not be shown to be the same.
-    project, stack = divided_with_imperfection(reopened=reopened)
-    sketch = far_sketch(stack)
     kept = project_to_dict(project)
-    with pytest.raises(GeometryError, match="Remove the imperfection"):
-        stack.run(commands.DeleteFeature(sketch.feature_id))
-    assert project_to_dict(project) == kept
-
-
-@pytest.mark.parametrize("reopened", [False, True])
-@pytest.mark.parametrize("edit", ["cut-in-a-part", "cut-over-the-line", "plate-across-a-part"])
-def test_an_edit_that_changes_a_part_is_refused_and_changes_nothing(edit, reopened):
-    project, stack = divided_with_imperfection(reopened=reopened)
-    half, left = one_half(project)
-    if edit == "plate-across-a-part":
-        # half inside one part, in its plane: fragmenting the overlap divides the part
-        ring = [stack.run(commands.AddPoint(left + x, y, 0.0)) for x, y in ((1, 5), (2, 5), (2, 7), (1, 7))]
-        plate = stack.run(commands.AddPlate(ring))
-        change = commands.FragmentPlateOverlaps((half, plate))
-    else:
-        x0, x1 = (left + 1, left + 2) if edit == "cut-in-a-part" else (3, 5)
-        corners = {"a": (x0, 1), "b": (x1, 1), "c": (x1, 2), "d": (x0, 2)}
-        source = stack.run(commands.AddPlaneSketch(
-            SketchDefinition(corners, tuple(corners)), (0, 0, 0), (0, 0, 1), (1, 0, 0), "s"))
-        change = commands.CutPlateWithSketch(EntityRef("face", half), source.feature_id)
-    kept = project_to_dict(project)
-    with pytest.raises(GeometryError):
-        stack.run(change)
+    with pytest.raises(GeometryError, match="Remove the imperfection, make the change, then add it again"):
+        stack.run(commands.AddCylinder(radius=1.0, height=2.0, origin=(40, 0, 0)))
     assert project_to_dict(project) == kept

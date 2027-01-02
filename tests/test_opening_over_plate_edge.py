@@ -363,10 +363,9 @@ def test_a_plate_divided_without_an_opening_keeps_both_parts_when_reopened(what)
         x, y, _z = copy.geometry.face_point(part, .5, .5)
         opening = rectangle(float(x) - 1, float(y) - 1, float(x) + 1, float(y) + 1)[0]
         if what == "imperfection":
-            source = stack.run(commands.AddPlaneSketch(opening, (0, 0, 0), (0, 0, 1), (1, 0, 0), f"Opening {part}"))
             kept = project_to_dict(copy)
             with pytest.raises(GeometryError, match="Remove the imperfection"):
-                stack.run(commands.CutPlateWithSketch(EntityRef("face", part), source.feature_id))
+                cut(stack, part, opening, name=f"Opening {part}")
             assert project_to_dict(copy) == kept
         else:
             cut(stack, part, opening, name=f"Opening {part}")
