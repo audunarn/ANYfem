@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed: a plate or line that was divided (Split plate, Split line, Strips) kept its imperfection or mesh size on one part only after the project was saved and opened again, without a message. All parts keep it now, as before saving. This concerned plates and lines made without a construction feature; reopening kept supports, loads, masses, sections, named regions and fixed divisions. Results of such a project change, to those it gave before it was first closed.
+  A project file that was only saved after the division still names the divided plate, and opens complete. A file that was saved again after a faulty opening names one part, cannot be told from a deliberate choice, and is left as it is: check the imperfections and mesh sizes of divided plates in such projects.
+  With a divided plate, a mesh size follows all parts through a later opening or other feature edit. With an imperfection such an edit is refused, after reopening just as it already was before saving (after reopening it used to go through, on one part only); the message says which imperfection, on which plates, and what to do: remove it, make the change, add it again. The Qt window can now edit the imperfection of a divided plate (it failed with "no face N").
 - A model with beams that the mesher refuses is now prepared and meshed once more without the helper edges that start where a beam ends on a point that plates already share (ANYgeometry's seam policy
   `shared_vertex`). On a stiffened column with a base plate these edges cut slivers: the tripod example with beams (12 webs) was refused at a corner of 5.3 degrees and now meshes. A model that meshes at the first try keeps
   its mesh. The mesh record says so (`structural_preparation["seam_retry"]`, with the first refusal); if the second try fails as well, the first refusal is shown. No second try after a cancellation, a limit on

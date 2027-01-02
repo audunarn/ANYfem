@@ -1043,7 +1043,8 @@ def _project_from_dict(data: Mapping[str, Any]) -> Project:
                 )
             ),
         )
-        if project.mesh_only or imperfection.ref in project.geometry_attachment_regions:
+        if (project.mesh_only or imperfection.ref in project.geometry_attachment_regions
+                or len(project.geometry.resolve_ref(imperfection.ref)) > 1):
             project.imperfections.append(imperfection)
         else:
             project.add_imperfection(imperfection)
@@ -1612,6 +1613,11 @@ def _ref_from(data: Mapping[str, Any]) -> EntityRef:
     return EntityRef(kind, identifier)  # type: ignore[arg-type]
 
 
+def _names_parts(ref: EntityRef, resolved) -> bool:
+    """``ref`` was divided into several parts of its own kind."""
+    return len(resolved) > 1 and all(item.kind == ref.kind for item in resolved)
+
+
 def _existing_ref(
     project: Project, data: Mapping[str, Any], context: str, *, region=None, raw_attachment=False
 ) -> EntityRef:
@@ -1623,6 +1629,9 @@ def _existing_ref(
     representative through ANYgeometry's explicit replacement history only;
     the region still retains the complete descendant set.  No proximity
     matching is permitted.
+
+    An imperfection or mesh size (``raw_attachment``) with no region has no such
+    set: the predecessor is what names all its parts, and it is kept.
     """
 
     try:
@@ -1646,10 +1655,8 @@ def _existing_ref(
             return project.geometry.entity_ref(ref.kind, ref.id)
         except (KeyError, ValueError):
             resolved = project.geometry.resolve_ref(ref)
-            if raw_attachment and region is None and len(resolved) > 1:
-                from ..model.feature_bindings import _divided_by_opening
-                if _divided_by_opening(project.geometry, ref, resolved):
-                    return ref  # no region holds the scope: the predecessor is what names all its parts
+            if raw_attachment and region is None and _names_parts(ref, resolved):
+                return ref
             if resolved:
                 return sorted(resolved, key=lambda item: (item.kind, item.id))[0]
             if region is not None:
