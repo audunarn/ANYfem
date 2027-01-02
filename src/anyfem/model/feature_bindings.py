@@ -7,6 +7,7 @@ from anygeometry import EntityRef, GeometryError
 from ..mesh.refinement import Refinement
 from ..opening_loads import OPENING_TAG
 from .attributes import LineLoad, Pressure, Support, SurfaceTraction
+from .imperfections import Imperfection
 from .regions import Region, RegionDomain
 if TYPE_CHECKING:
     from .project import Project
@@ -186,6 +187,21 @@ def left_by_opening(geometry, kind, identifiers):
     return False
 
 
+def _imperfection_refusal(item, geometry, reference):
+    """Which imperfection stops an edit, where it is as the user sees the model before the edit, and what to do."""
+    kind = "plate" if reference.kind == "face" else "line"
+    parts = sorted(part.id for part in geometry.resolve_ref(reference)) or [reference.id]
+    where = (f"{kind} {parts[0]}" if len(parts) == 1 else
+             f"{kind}s {', '.join(map(str, parts[:-1]))} and {parts[-1]} (divided from one {kind})")
+    return (f"Imperfection {item.name!r} on {where} cannot follow this change. "
+            "Remove the imperfection, make the change, then add it again.")
+
+
+def _all_parts(reference, parts, targets):
+    """``reference`` was divided into parts of its own kind, and they are what is attached to."""
+    return len(parts) > 1 and set(parts) == set(targets) and all(part.kind == reference.kind for part in parts)
+
+
 def _divided_by_opening(geometry, reference, targets):
     """The targets hold all the parts of the plate or plate edge ``reference`` that an opening over the edge has divided.
 
@@ -307,6 +323,9 @@ def _rebind_feature_attachments(project: Project, log, *, previous_geometry=None
             # The authored scalar cache may name a predecessor. Canonical
             # regions own scope; consumers materialize their live targets.
             return item
+        if region is None and isinstance(item, Refinement) and _all_parts(reference, lineage, targets):
+            # A mesh size on a divided plate or line stays a size on all of it, as it was before this edit.
+            return item
         if isinstance(item, _DIVISIBLE) and _divided_by_opening(project.geometry, reference, targets):
             # Everything that reads one of these resolves its scope, so it acts on all parts.
             return item
@@ -314,6 +333,8 @@ def _rebind_feature_attachments(project: Project, log, *, previous_geometry=None
             target = reference
         elif len(targets) == 1 and targets[0].kind == reference.kind:
             target = targets[0]
+        elif isinstance(item, Imperfection):
+            raise GeometryError(_imperfection_refusal(item, previous_geometry or project.geometry, reference))
         else:
             raise GeometryError(f"feature edit cannot uniquely rebind {reference} for {type(item).__name__}")
         if target not in project.geometry.resolve_ref(target):
