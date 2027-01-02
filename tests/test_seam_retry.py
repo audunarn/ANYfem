@@ -392,3 +392,18 @@ def test_plates_without_beams_are_prepared_once(monkeypatch):
     with pytest.raises(MeshError, match="corner"):
         project.generate_mesh(1., order="linear", strategy="quad_first")
     assert len(calls) == 1
+
+
+def test_a_limit_on_the_number_of_elements_is_no_reason_to_try_again(monkeypatch):
+    """Seams hardly change the estimate, which follows the area of the plates."""
+    from anyfem.mesh_controls import StructuredMeshControls
+    calls, real = [], project_module.prepare_structural_connectivity
+
+    def prepare(*args, **options):
+        calls.append(1)
+        return real(*args, **options)
+    monkeypatch.setattr(project_module, "prepare_structural_connectivity", prepare)
+    with pytest.raises(MeshError, match="maximum_estimated_elements=50"):
+        plate_with_a_post().generate_mesh(.5, order="linear", strategy="mapped",
+                                          structured_controls=StructuredMeshControls(maximum_estimated_elements=50))
+    assert len(calls) == 1

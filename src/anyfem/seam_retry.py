@@ -4,7 +4,7 @@ The preparation divides a plate along helper edges ("seams") where a beam meets 
 joined at that point, such an edge can leave a sliver, and the mesher refuses it.  ANYgeometry's seam policy
 ``shared_vertex`` makes no seam for a beam end that is already the end of an intersection by their common point; it moves
 nothing.  ANYfem asks for it only after the mesher has refused the ordinary model, so every model that meshes today keeps
-its mesh.  ``structural_preparation['seam_retry']`` of the mesh record says so.  (Not the diagnostics of the mesh itself:
+its mesh.  A time limit of the mesher's recovery holds from the start of the request for both passes together.  ``structural_preparation['seam_retry']`` of the mesh record says so.  (Not the diagnostics of the mesh itself:
 ANYmesher numbers a mesh for publication only when it knows every field there.)
 """
 from __future__ import annotations
@@ -135,6 +135,8 @@ def with_seam_retry(project, once, target_size, options):
     except limit:                               # about the number of elements; Automatic has its own answer
         raise
     except anymesher.errors.MeshError as refusal:
+        if "maximum_estimated_elements=" in str(refusal):       # the same limit, from the plan: no type of its own
+            raise
         refused = () if ended() or not project.beam_edges else first.seams()
         first.generated()                       # do not hold that model during the second pass
         if not refused or first.state != (project.geometry, project.geometry.revision, project.native_mesh_settings):
