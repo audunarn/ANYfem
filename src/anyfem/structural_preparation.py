@@ -37,7 +37,7 @@ __all__ = [
 ]
 
 #: The owner's intersection seam policies a model may select (``None``: the owner's default, unchanged).
-SEAM_POLICIES = ("baseline", "ring_split")
+SEAM_POLICIES = ("baseline", "ring_split", "shared_vertex")
 
 
 def seam_policy_of(settings) -> str | None:
@@ -56,14 +56,14 @@ def seam_policy_of(settings) -> str | None:
 
 
 def require_resolved_seam_policy(seam_policy) -> None:
-    """The one policy-level check: an explicit ``ring_split`` the owner resolves to anything else is a typed refusal."""
-    if seam_policy != "ring_split":
+    """The one policy-level check: an explicit policy the owner resolves to anything else is a typed refusal."""
+    if seam_policy in (None, "baseline"):
         return
     from ._batch_prepare import resolved_route
     resolved = resolved_route(seam_policy)[1]
-    if resolved != "ring_split":
+    if resolved != seam_policy:
         raise StructuralPreparationError(
-            f"seam_policy 'ring_split' was requested but the owner resolves {resolved!r} in this planning context "
+            f"seam_policy {seam_policy!r} was requested but the owner resolves {resolved!r} in this planning context "
             "(a budget or a non-default planning context such as decision tracing forces the baseline seam policy)")
 
 
