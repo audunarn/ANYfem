@@ -768,19 +768,30 @@ class QtModelTree(QTreeView):
             self.app.set_status(f"{attribute.replace('_',' ')}: {key}");return
         self.app.notebook.select(page)
 
+    @staticmethod
+    def _shared_refs(index, refs):
+        """Refs present in both a reverse index and a selection set.
+
+        Only the smaller container is iterated; the larger one is probed.
+        """
+        smaller, larger = (index, refs) if len(index) <= len(refs) else (refs, index)
+        return [ref for ref in smaller if ref in larger]
+
     def sync_from_selection(self):
         if getattr(self,"_tree_driven",False):return
         current = set(self.selectionModel().selectedRows())
         wanted = {index for index in current
                   if isinstance(value := index.data(RECORD_ROLE), (tuple, list)) and value[0] != "members"}
-        refs = set(self.app.selection)
-        beams = set()
-        for ref in refs:
-            wanted.update(item.index() for item in self._ref_rows.get(ref, ()))
-            beams.update(self._ref_beams.get(ref, ()))
-        for identifier in beams:
-            if self._beam_refs[identifier] <= refs:
-                wanted.add(self._rows["Beams"][identifier][0].index())
+        if self._ref_rows or self._ref_beams:
+            refs = set(self.app.selection)
+            for ref in self._shared_refs(self._ref_rows, refs):
+                wanted.update(item.index() for item in self._ref_rows[ref])
+            beams = set()
+            for ref in self._shared_refs(self._ref_beams, refs):
+                beams.update(self._ref_beams[ref])
+            for identifier in beams:
+                if self._beam_refs[identifier] <= refs:
+                    wanted.add(self._rows["Beams"][identifier][0].index())
         self._select_rows(current - wanted, QItemSelectionModel.Deselect)
         self._select_rows(wanted - current, QItemSelectionModel.Select)
 
