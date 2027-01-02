@@ -20,7 +20,7 @@ from anyfem.panel_buckling import (BEND, RP_C201, SEMI_ANALYTICAL, SLANTED, STEE
 from anyfem.panel_mesh import _differs, attributes, element_corners, polygon_measures, strip_border
 from anyfem.panel_pressure import _places as _element_places
 from anyfem.solve.build import build_fe_model
-from anyfem.plate_panels import _bare_bend
+from anyfem.plate_panels import _bare_bend, _Joints
 from test_plate_panels import model
 
 panels = pytest.importorskip("anybuckling.panels")
@@ -455,15 +455,21 @@ def test_a_flange_between_two_plates_of_the_tube_holds_them():
     assert len(lower) == 3 and not any(leg.found.panels[number].cylinder.bend for number in lower)
 
 
-def strip_end(*plates, members=(), cells=1, more=(), angle=.5):
+def leaning(degrees):
+    """The normal of a plate that makes this angle with the strip."""
+    return lambda point: (0., math.sin(math.radians(degrees)), math.cos(math.radians(degrees)))
+
+
+def strip_end(*plates, members=(), cells=1, more=(), normal=leaning(30), own_cells=1):
     """An end of a strip of plate 1 with these plates ``(face, relation)``, and plate 2 with so many cells at it."""
-    points = ((1., 0., 0.), (0., 1., .5))
-    other = lambda face, relation: SimpleNamespace(face=face, relation=relation, angle=angle)          # noqa: E731
-    line = SimpleNamespace(face=1, points=points, plates=tuple(other(*plate) for plate in plates), members=members)
-    along = SimpleNamespace(face=1, points=((1., 0., 0.), (1., 0., -3.)), plates=(other(4, "angle"),), members=())
-    field = SimpleNamespace(sides=[SimpleNamespace(start=item.points[0], end=item.points[1], lines=(item,)) for item in (line, along)])
-    own = SimpleNamespace(number=7, points=points[::-1], plates=(other(1, "angle"), *(other(*plate) for plate in more)))
-    return field, {2: SimpleNamespace(lines=(own,), tolerance=1e-7, cells=(((((7, True)),),),) * cells)}
+    points = ((1., 0., 0.), (.5, .5, .25), (0., 1., .5))
+    other = lambda face, relation: SimpleNamespace(face=face, relation=relation, angle=math.pi / 2)          # noqa: E731
+    line = SimpleNamespace(face=1, number=3, points=points, plates=tuple(other(*plate) for plate in plates), members=members)
+    along = SimpleNamespace(face=1, number=4, points=((1., 0., 0.), (1., 0., -3.)), plates=(other(4, "angle"),), members=())
+    field = SimpleNamespace(sides=[SimpleNamespace(start=item.points[0], end=item.points[-1], lines=(item,)) for item in (line, along)])
+    beside = SimpleNamespace(face=2, number=7, points=points[::-1], plates=(other(1, "angle"), *(other(*plate) for plate in more)))
+    return field, {1: SimpleNamespace(lines=(line, along), tolerance=1e-7, cells=(((((3, True)),),),) * own_cells, normal=leaning(0)),
+                   2: SimpleNamespace(lines=(beside,), tolerance=1e-7, cells=(((((7, True)),),),) * cells, normal=normal)}
 
 
 @pytest.mark.parametrize("end, bend", [
@@ -471,15 +477,29 @@ def strip_end(*plates, members=(), cells=1, more=(), angle=.5):
     (strip_end((2, "angle"), (3, "angle")), False),                 # a ring, or the tube behind a ring
     (strip_end((2, "angle"), members=(5,)), False),                 # a beam along it
     (strip_end((2, "angle"), cells=2), False),                      # a plate that goes through
-    (strip_end((2, "angle"), more=[(3, "continues")]), False),      # the same, of two plates
-    (strip_end((2, "angle"), angle=math.radians(81)), False),       # a corner
-    (strip_end((2, "angle"), angle=math.radians(101)), True),
+    (strip_end((2, "angle"), own_cells=2), False),                  # the tube itself goes through, and a ring stands on it
+    (strip_end((2, "angle"), more=[(3, "continues")]), False),      # a deck of two plates
+    (strip_end((2, "angle"), normal=leaning(81)), False),           # a corner
+    (strip_end((2, "angle"), normal=leaning(101)), True),
+    (strip_end((2, "angle"), normal=lambda point: leaning(85 if point[0] == .5 else 76)(point)), True),         # square in the middle of the line only
+    (strip_end((2, "angle"), normal=lambda point: None), True),     # nothing is known of its surface
     (strip_end((3, "angle")), True),                                # a plate of which nothing is known
     (strip_end(), False),                                           # a free end, which has a warning of its own
 ])
 def test_what_holds_a_bend(end, bend):
     field, divisions = end
-    assert _bare_bend(field, np.array([0., 0., 1.]), divisions) == bend
+    assert _bare_bend(field, np.array([0., 0., 1.]), _Joints(divisions)) == bend
+
+
+def test_a_joint_is_looked_up_once():
+    """A deck with many lines is not gone through again for each plate that stands on it."""
+    field, divisions = strip_end((2, "angle"), cells=2)
+    joints, asked = _Joints(divisions), []
+    deck = divisions[2]
+    divisions[2] = SimpleNamespace(**{**vars(deck), "lines": type("Lines", (tuple,), {"__iter__": lambda self: asked.append(1) or tuple.__iter__(self)})(deck.lines)})
+    for _time in range(5):
+        assert not _bare_bend(field, np.array([0., 0., 1.]), joints)
+    assert len(asked) == 1
 
 
 def test_a_rectangle_has_no_warning_for_a_bend():

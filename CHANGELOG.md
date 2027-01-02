@@ -8,7 +8,7 @@
   The limit of one plate thickness for the bulge and the warnings are those of other curved panels. One more warning is for ends that rise by more than the width of the plate, and for a straight side
   shorter than that: the comparisons with shell models do not go further. These comparisons had both ends slanted alike, and plates up to six times as long as wide. "Mesh for buckling" gives such plates two rows of elements too.
   Another new warning is for a slanted end where only one other plate goes on at an angle (but not square to it), without a ring, beam or third plate, as at most mitres: compression pushes the plates sideways at
-  such a bend, and the check does not include that. Simple shell models of a flat plate with a bend of 30 degrees carried about a third less with webs along its sides, and two thirds less without. Flat plates
+  such a bend, and the check does not include that. Simple shell models of a flat plate with a bend of 10 degrees collapsed at about a quarter less load than the straight one reached with webs along its sides, and at almost half without. Flat plates
   and curved rectangles that end at such a bend have the same limit, without the warning.
   A beam along a line that another plate holds as well is no stiffener here, as for all other panels. Flat plates and curved rectangles are checked as before, with the same usage factors. One thing
   can be new for a curved rectangle beside a plate with a slanted end: the warning that the stresses of the two do not meet, because there is now something to compare with.

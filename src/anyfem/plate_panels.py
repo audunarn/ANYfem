@@ -467,34 +467,63 @@ def _cylinder(field, sides, divisions):
     return None
 
 
-def _bare_bend(field, axis, divisions) -> bool:
+class _Joints:
+    """What the plates do at their common lines; each plate is gone through once."""
+
+    def __init__(self, divisions):
+        self._divisions, self._known = divisions, {}
+
+    def _of(self, face):
+        """``({other plate: lines of this one with it}, {line: how many cells it bounds})``"""
+        if face not in self._known:
+            division, lines, uses = self._divisions.get(face), defaultdict(list), defaultdict(int)
+            for line in division.lines if division is not None else ():
+                for other in {plate.face for plate in line.plates}:
+                    lines[other].append(line)
+            for loops in division.cells if division is not None else ():
+                for number, _forward in (item for loop in loops for item in loop):
+                    uses[number] += 1
+            self._known[face] = lines, uses
+        return self._known[face]
+
+    def through(self, face, line) -> bool:
+        """Whether a plate, or that with one that continues it, is on both sides of a line of another plate."""
+        lines, uses = self._of(face)
+        for own in lines.get(line.face, ()):
+            places, ends = np.array([line.points[0], line.points[-1]]), np.array([own.points[0], own.points[-1]])
+            if min(np.abs(ends - places).max(), np.abs(ends[::-1] - places).max()) <= 10 * self._divisions[face].tolerance:
+                return uses[own.number] > 1 or any(other.relation in ("continues", "tangent") for other in own.plates)
+        return False
+
+    def passes(self, line) -> bool:
+        """Whether the plate of this line is itself on both sides of it."""
+        return self._of(line.face)[1][line.number] > 1
+
+    def square(self, face, line) -> bool:
+        """Whether two plates are square to 10 degrees all along a line.  The angle that the line has is that in its middle."""
+        one, two = self._divisions.get(line.face), self._divisions.get(face)
+        if one is None or two is None:
+            return False
+        for point in line.points:
+            normals = one.normal(point), two.normal(point)
+            if None in normals or abs(float(np.dot(*normals))) > math.sin(math.radians(10.)):
+                return False
+        return True
+
+
+def _bare_bend(field, axis, joints) -> bool:
     """Whether the plate of a strip only goes on as one other plate, at an angle, somewhere along one of its ends.
 
-    A beam there, a third plate, or a plate that goes on past the line on both sides holds the two.  So does a corner that is square to 10
-    degrees: each plate holds the other in its own plane.  What is not certain counts as a bend.
+    A beam there, a third plate, or one of the two that goes on past the line holds them.  So does a corner that is square to 10 degrees: each
+    plate holds the other in its own plane.  What is not certain counts as a bend.
     """
     for side in field.sides:
         for line in side.lines if _round(side, axis) else ():
-            others = [other for other in line.plates if other.relation not in ("continues", "tangent")]
-            if len(others) == 1 and len(line.plates) == 1 and not line.members and not _square(others[0]) and not _goes_through(divisions.get(others[0].face), line):
+            if len(line.plates) != 1 or line.members or line.plates[0].relation in ("continues", "tangent"):
+                continue
+            face = line.plates[0].face
+            if not (joints.passes(line) or joints.through(face, line) or joints.square(face, line)):
                 return True
-    return False
-
-
-def _square(other) -> bool:
-    return other.angle is not None and abs(other.angle - math.pi / 2) <= math.radians(10.)
-
-
-def _goes_through(division, line) -> bool:
-    """Whether a plate, or that with one that continues it, is on both sides of a line of another plate."""
-    for own in division.lines if division is not None else ():
-        if all(other.face != line.face for other in own.plates):
-            continue
-        ends = np.array([own.points[0], own.points[-1]]) - np.array([line.points[0], line.points[-1]])
-        turned = np.array([own.points[-1], own.points[0]]) - np.array([line.points[0], line.points[-1]])
-        if min(np.abs(ends).max(), np.abs(turned).max()) <= 10 * division.tolerance:
-            uses = sum(number == own.number for loops in division.cells for loop in loops for number, _forward in loop)
-            return uses > 1 or any(other.relation in ("continues", "tangent") for other in own.plates)
     return False
 
 
@@ -566,6 +595,7 @@ def find_panels(project, geometry, plan, found=None) -> PanelSet:
             if role:
                 seen[line.face, line.number] = PanelLine("beam", known.points, known.plates, known.beams, known.plate, role)
     divided, why, divisions = {}, {}, {plate.face: plate for plate in found.plates}
+    joints = _Joints(divisions)
     for item in round_openings(found, least_angle=_SMALL_KNUCKLE):
         if item.parts:
             divided[item.field] = item.parts
@@ -574,7 +604,7 @@ def find_panels(project, geometry, plan, found=None) -> PanelSet:
             why[item.field] = None if told else NOT_DIVIDED.get(item.reason, "an opening that the plate could not be divided around")
     panels = [panel for number, field in enumerate(found.fields) for panel in (
         [_beside(project, field, part, seen, beams) for part in divided[number]] if number in divided else
-        [_whole(project, field, seen, beams, why.get(number), divisions)])]
+        [_whole(project, field, seen, beams, why.get(number), divisions, joints)])]
     if divided:
         panels.sort(key=lambda panel: panel.cells[0])
     return PanelSet(tuple(panels), found.undivided)
@@ -587,12 +617,12 @@ def _seen(line, points, seen):
         known.kind, points, known.plates, known.beams, known.plate, known.role, () if points == known.points[::-1] else known.points)
 
 
-def _whole(project, field, seen, beams, why, divisions):
+def _whole(project, field, seen, beams, why, divisions, joints):
     loops = tuple(tuple(_seen(line, line.points, seen) for line in loop) for loop in field.loops)
     sides = tuple(_side([seen[line.face, line.number] for line in side.lines], side.length, side.straight, side.start, side.end)
                   for side in field.sides)
     cylinder, sides = _cylinder(field, sides, divisions) or (None, sides)
-    if cylinder is not None and cylinder.straight is not None and _bare_bend(field, cylinder.axis, divisions):
+    if cylinder is not None and cylinder.straight is not None and _bare_bend(field, cylinder.axis, joints):
         cylinder = replace(cylinder, bend=True)
     shape = field.shape if cylinder else "curved plate" if field.shape in ("curved", "curved rectangle", "curved strip") else field.shape
     return _panel(project, field, shape, sides, loops, [line for loop in loops for line in loop], seen, beams, field.curved and not cylinder,
